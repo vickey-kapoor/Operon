@@ -40,6 +40,7 @@ _NAME_SHOWN = 80
 # cancelled, but a backend must not rely on that for cleanup (see backend.py).
 READ_TIMEOUT_S = 15.0
 ACT_TIMEOUT_S = 20.0
+_TIMED_OUT_UNCERTAIN = "timed out; the control may or may not have been acted on"
 # A typed value shorter than this cannot be scrubbed from a note without garbling it.
 _MIN_SCRUBBABLE = 4
 _HIDDEN_STATES = frozenset({"password", "protected", "secret"})
@@ -276,7 +277,7 @@ class StructureRunner:
                         result = await asyncio.wait_for(backend.act(control, op, value), ACT_TIMEOUT_S)
                     except TimeoutError:
                         raise _TimedOut(
-                            "timed out; the control may or may not have been acted on (outcome uncertain). "
+                            f"{_TIMED_OUT_UNCERTAIN} (outcome uncertain). "
                             f"{READ_AGAIN} and check the screenshot before trying again"
                         ) from None
                     # An uncertain failure is told in Operon's own words, never the backend's: scrubbing
@@ -342,6 +343,32 @@ class StructureRunner:
             self._views.pop(run_id, None)
             return f"Window changed: yes. {len(snapshot.controls)} controls now; the old ids are stale, {READ_AGAIN}."
         return f"Window changed: no. {len(snapshot.controls)} controls now; the ids from your last read still apply."
+
+
+def requested_items(args: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The actions an ``act_on_controls`` call asked for."""
+    requested = (args or {}).get("actions")
+    return [item for item in requested if isinstance(item, dict)] if isinstance(requested, list) else []
+
+
+def failed_item_index(items: list[dict[str, Any]], output: str) -> int | None:
+    """The item of a failed controls call that the runner answered FAILED, or None when it names none.
+
+    It answers ``<id> <op>: ok`` or ``<id> <op>: FAILED - ...`` per item, in order, and stops at the first
+    failure. Only lines that match the items from the start count, so page text further down cannot."""
+    for index, (item, line) in enumerate(zip(items, output.split("\n"))):
+        head = f"{str(item.get('id', '')).strip()} {item.get('op')}: "
+        if line.startswith(head + "FAILED - "):
+            return index
+        if not line.startswith(head + "ok"):
+            break
+    return None
+
+
+def failed_item_uncertain(output: str, index: int) -> bool:
+    """Whether the FAILED line of item ``index`` says the control may have been acted on all the same."""
+    line = output.split("\n")[index]
+    return UNCERTAIN_ACT_NOTE in line or _TIMED_OUT_UNCERTAIN in line
 
 
 def _scrub(note: str, value: str | None) -> str:

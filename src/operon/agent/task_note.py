@@ -16,7 +16,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from operon.agent.done_proof import ran_leaves, sent_chars
+from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
+from operon.agent.structure import ACT_ON_CONTROLS
+from operon.agent.structure.runner import (
+    failed_item_index,
+    failed_item_uncertain,
+    requested_items,
+)
 from operon.core.held_keys import holding_phrase
 from operon.core.secret_text import REDACTED, WITHHELD, cut_without_fragment
 from operon.models.common import FailureCategory
@@ -64,14 +70,30 @@ def enter_failed(executed: object) -> bool:
 
 def _sent_of(executed: ExecutedAction, typing: AgentAction, its: str = "") -> str:
     """"typed at least 400 of 600 chars" for a type that stopped part-way, or "" when none is confirmed,
-    so the model does not type it all again. A masked saved copy has no true total (KAN-433)."""
+    so the model does not type it all again. A masked saved copy has no true total (KAN-433), and a
+    text with a secret gives no count at all."""
     sent = sent_chars(executed)
     if not sent:
-        return ""
+        return "typed part of the text" if typed_part_uncounted(executed) else ""
     text = (typing.text or "").replace("\r\n", "\n")
     if not text or REDACTED in text or WITHHELD in text:
         return f"typed at least {sent} chars"
     return f"typed at least {sent} of {its}{len(text)} chars"
+
+
+def _controls_done(action: AgentAction, output: object) -> str:
+    """"used tool act_on_controls: 1 of 3 controls done, then failed" for a controls call that stopped after
+    some had worked, so the model does not repeat them; "" when none is known to have (KAN-453)."""
+    if action.tool != ACT_ON_CONTROLS:
+        return ""
+    items = requested_items(action.tool_args)
+    text = str(getattr(output, "output", ""))
+    at = failed_item_index(items, text)
+    if not at:
+        return ""
+    # The one that failed may have been acted on too: the count is then only a floor.
+    floor = "at least " if failed_item_uncertain(text, at) else ""
+    return f"used tool {action.tool}: {floor}{at} of {len(items)} controls done, then failed"
 
 
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
@@ -113,6 +135,8 @@ def describe_action(executed: ExecutedAction) -> str:
             return f"{part}{f' into field at {where}' if where else ''}, then failed{held}"
         if action.press_enter:
             text += " and press Enter"
+    if action.action_type is ActionType.TOOL and (part := _controls_done(action, next(iter(executed.tool_outputs or []), None))):
+        return part + held
     text = tried_to(text) + held
     return text if got.ran else f"{text}; nothing was done"
 
@@ -133,6 +157,11 @@ def _describe_batch(executed: ExecutedAction) -> str:
         how = "typed its text but Enter failed" if enter_failed(executed) else "did not finish"
         if got.unfinished.action_type is ActionType.TYPE and (part := _sent_of(executed, got.unfinished, "its ")):
             how = f"{part}, then failed"
+        if got.unfinished.action_type is ActionType.TOOL:
+            # Outputs are saved in the order the tool calls ran, so the failed one follows those that ran.
+            before = sum(leaf.action_type is ActionType.TOOL for leaf in got.ran)
+            output = next(iter((executed.tool_outputs or [])[before:]), None)
+            how = _controls_done(got.unfinished, output) or how
         text += f"; the next one ({name}) {how}"
     return text
 

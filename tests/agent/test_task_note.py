@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 
 import pytest
@@ -9,10 +10,14 @@ import pytest
 from evals.harness import run_scenario
 from evals.scenarios import cu_click_then_done
 from operon.agent.resume_hint import build_resume_hint
+from operon.agent.structure.backend import ActResult, RawControl
+from operon.agent.structure.fake import FakeStructureBackend
+from operon.agent.structure.runner import StructureRunner
 from operon.agent.task_note import MAX_NOTE_CHARS, build_task_note, describe_action
 from operon.core.secret_text import REDACTED
+from operon.environments.osworld import _typed_failed, _typed_phrase
 from operon.models.common import FailureCategory, RunStatus
-from operon.models.execution import ExecutedAction
+from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
 from operon.models.verification import (
@@ -302,3 +307,66 @@ def test_a_new_task_note_replaces_the_queued_one_in_every_hint_store() -> None:
         backend.add_advisory_hints(["new note"], source="task_note", run_id="r")
         texts = [h for h, _ in getattr(backend, attr)["r"]]
         assert texts == ["plan", "new note"], cls.__name__
+
+
+def _controls_call(backend: FakeStructureBackend, count: int = 3) -> ExecutedAction:
+    """A failed ``act_on_controls`` call, its output written by the real runner."""
+    runner = StructureRunner(lambda: backend)
+
+    async def allow(_ref: object) -> None:
+        return None
+
+    async def go() -> tuple[dict, ToolOutput]:
+        await runner.run("read_controls", {}, "r")
+        args = {"actions": [{"id": f"a{i}", "op": "click"} for i in range(1, count + 1)]}
+        return args, await runner.run("act_on_controls", args, "r", allow)
+
+    args, out = asyncio.run(go())
+    action = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args=args)
+    return ExecutedAction(action=action, success=out.ok, detail=out.output[:500], tool_outputs=[out])
+
+
+def _three_buttons(fail: str | None) -> FakeStructureBackend:
+    backend = FakeStructureBackend([RawControl(f"h{i}", "button", f"B{i}") for i in range(1, 4)])
+    if fail:
+        backend.fail(fail)
+    return backend
+
+
+@pytest.mark.parametrize(("fail", "done"), [("h2", "1 of 3"), ("h3", "2 of 3")])
+def test_a_part_done_controls_call_says_how_many_worked(fail: str, done: str) -> None:
+    executed = _controls_call(_three_buttons(fail))
+    said = f"used tool act_on_controls: {done} controls done, then failed"
+
+    assert describe_action(executed) == said
+    pair = batch(_click(1, 1), executed.action)
+    in_batch = failed_batch(pair, 1, executed).model_copy(update={"tool_outputs": executed.tool_outputs})
+    assert describe_action(in_batch) == f"ran 1 of 2 actions in a row; the next one (tool) {said}"
+
+
+def test_a_controls_call_with_nothing_done_is_still_only_tried() -> None:
+    assert describe_action(_controls_call(_three_buttons("h1"))) == "tried to use tool act_on_controls"
+    refused = _controls_call(_three_buttons(None), count=4)  # a4 was never listed: nothing ran
+    assert describe_action(refused) == "tried to use tool act_on_controls"
+
+
+def test_an_uncertain_control_after_a_done_one_gives_only_a_floor() -> None:
+    class Unsure(FakeStructureBackend):
+        async def act(self, control: RawControl, op: str, value: str | None) -> ActResult:
+            return ActResult(control.handle == "h1", "no answer", uncertain=control.handle != "h1")
+
+    executed = _controls_call(Unsure(_three_buttons(None).controls))
+
+    assert describe_action(executed) == "used tool act_on_controls: at least 1 of 3 controls done, then failed"
+
+
+def test_a_part_typed_secret_says_so_with_no_count() -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="{{secret:NAME}} and more", x=4, y=5)
+    # As environments/osworld.py builds it: a count of 0 and the phrase with no numbers.
+    alone = _typed_failed(typing, f"Stopped {_typed_phrase(9, 30, True)}: the run was stopped", 9, True)
+    pair = batch(_click(1, 1), typing)
+
+    assert describe_action(alone) == "typed part of the text into field at (4,5), then failed"
+    assert describe_action(failed_batch(pair, 1, alone)) == (
+        "ran 1 of 2 actions in a row; the next one (type) typed part of the text, then failed"
+    )

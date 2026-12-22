@@ -1349,6 +1349,14 @@ def sent_chars(executed: Any) -> int:
     return int(match.group(1)) if match else 0
 
 
+def typed_part_uncounted(executed: Any) -> bool:
+    """Whether the detail says part of a type's text went in but gives no count (OSWorld, a secret in the text).
+
+    Takes an ``ExecutedAction`` or its ``run.jsonl`` dict.
+    """
+    return "after typing part of the text" in str(_read(executed, "detail") or "").lower()
+
+
 def _countable(text: str) -> str:
     """The part of a type's text that a count of sent characters applies to.
 
@@ -1384,7 +1392,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return None
     # A secret has no character count: the phrase says only that part was sent.
     # The requested text, including anything after the secret, is not confirmed.
-    if "after typing part of the text" in detail.lower():
+    if typed_part_uncounted(executed):
         return ""
     match = _TYPED_PREFIX.search(detail)
     if match is None:

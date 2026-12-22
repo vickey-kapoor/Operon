@@ -14,6 +14,7 @@ from operon.api.runtime import loops
 from operon.api.server import app
 from operon.core import vault
 from operon.core.secret_text import Needles
+from operon.environments.osworld import _typed_failed, _typed_phrase
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import ModelDebugArtifacts, StepLog
@@ -572,3 +573,13 @@ def test_a_type_with_nothing_confirmed_is_still_only_tried(run: Path) -> None:
     alone = ExecutedAction(action=typing, success=False, detail="boom", typed_prefix_chars=0)
 
     assert _label(run, alone) == "Tried to type text"
+
+
+def test_a_part_typed_secret_is_labelled_as_partly_typed(run: Path) -> None:
+    typing = _act(action_type=ActionType.TYPE, text="{{secret:NAME}} and more", x=4, y=5)
+    alone = _typed_failed(typing, f"Stopped {_typed_phrase(9, 30, True)}: the run was stopped", 9, True)
+
+    assert _label(run, alone) == "Typed part of the text, then failed"
+    assert _label(run, failed_batch(batch(_act(**_CLICK), typing), 1, alone)) == (
+        "Clicked (10, 20), then typed part of the text, then failed"
+    )

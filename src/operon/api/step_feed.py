@@ -22,9 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent import channels
-from operon.agent.done_proof import ran_leaves, sent_chars
+from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
+from operon.agent.structure.runner import failed_item_index, requested_items
 from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
@@ -166,20 +167,6 @@ def _control_label(op: str, role: str, name: str) -> str:
     return f"Clicked {target}"
 
 
-def _failed_at(items: list[dict[str, Any]], output: str) -> int | None:
-    """The item of a failed controls call that the runner answered FAILED, or None when it names none.
-
-    It answers ``<id> <op>: ok`` or ``<id> <op>: FAILED - ...`` per item, in order, and stops at the first
-    failure. Only lines that match the items from the start count, so page text further down cannot."""
-    for index, (item, line) in enumerate(zip(items, output.split("\n"))):
-        head = f"{str(item.get('id', '')).strip()} {item.get('op')}: "
-        if line.startswith(head + "FAILED - "):
-            return index
-        if not line.startswith(head + "ok"):
-            break
-    return None
-
-
 def _listed(parts: list[str]) -> str:
     if len(parts) <= 2:
         return " and ".join(parts)
@@ -190,15 +177,14 @@ def _listed(parts: list[str]) -> str:
 def _act_on_controls_label(
     args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str, failed: bool
 ) -> str:
-    requested = args.get("actions")
-    items = [item for item in requested if isinstance(item, dict)] if isinstance(requested, list) else []
+    items = requested_items(args)
     parts: list[str] = []
     for item in items:
         role, name = controls.get(str(item.get("id", "")).strip(), ("control", ""))
         parts.append(_control_label(str(item.get("op", "click")), role, name))
     if not failed:
         return _listed(parts) or "Used the screen controls"
-    at = _failed_at(items, output)
+    at = failed_item_index(items, output)
     if at is None:
         return tried_to("Used the screen controls")  # refused or broke: which control, if any, is unknown
     text = tried_to(parts[at])
@@ -251,7 +237,8 @@ def _typed_then_failed(executed: Any) -> str:
     """What a failed type did get in, or "" when nothing is confirmed. Never the text itself."""
     if enter_failed(executed):
         return "typed text, then tried to press Enter"
-    return "typed part of the text, then failed" if sent_chars(executed) else ""
+    part = sent_chars(executed) or typed_part_uncounted(executed)
+    return "typed part of the text, then failed" if part else ""
 
 
 def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None) -> str:

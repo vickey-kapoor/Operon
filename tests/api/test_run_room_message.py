@@ -191,6 +191,49 @@ def test_a_message_and_a_correction_both_reach_the_model_and_the_log_holds_no_wo
     assert "characters" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        (
+            [("message", "first"), ("correction", "second"), ("message", "third")],
+            [("user_note", "first"), ("user_override", "second"), ("user_note", "third")],
+        ),
+        (
+            [("correction", "first"), ("message", "second"), ("message", "third")],
+            [("user_override", "first"), ("user_note", "second\nthird")],
+        ),
+        (
+            [("message", "first"), ("correction", "second")],
+            [("user_note", "first"), ("user_override", "second")],
+        ),
+    ],
+)
+def test_the_model_gets_messages_and_corrections_in_arrival_order(sent, expected) -> None:
+    loop, given, consume = _loop_with_hint_recorder()
+    say = {"message": control.queue_note, "correction": control.set_override_hint}
+    for kind, words in sent:
+        say[kind]("r4", words)
+    consume(loop, _ctx("r4"))
+    assert [source for _hints, source in given] == [source for source, _words in expected]
+    for (hints, _source), (_expected_source, words) in zip(given, expected, strict=True):
+        assert f"'{words}'" in hints[0]
+    assert control.peek_person_note("r4") is None and control.peek_override_hint("r4") is None
+
+
+def test_the_text_the_gemini_backend_sends_keeps_arrival_order() -> None:
+    from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
+    from operon.agent.loop import AgentLoop
+
+    backend = BrowserComputerUseBackend.__new__(BrowserComputerUseBackend)
+    backend._advisory_hints = {}
+    control.queue_note("r5", "open the red one")
+    control.set_override_hint("r5", "not red, green")
+    control.queue_note("r5", "green is gone, take blue")
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), _ctx("r5"))
+    text = backend._hint_text(backend._take_hints(SimpleNamespace(run_id="r5")))
+    assert text.index("open the red one") < text.index("not red, green") < text.index("green is gone, take blue")
+
+
 async def test_the_openai_native_backend_keeps_the_held_action_when_only_a_message_arrives() -> None:
     from operon.agent.backends.model_adapter.openai_native import (
         OpenAIComputerUseBackend,

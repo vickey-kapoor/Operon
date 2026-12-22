@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import bench_batch, osworld
+from evals import bench_batch, bench_runner
 from evals.bench_batch import (
     BatchError,
     matrices,
@@ -356,7 +356,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     # The expected lists come from the catalog (models.yaml, KAN-377), whose values tests/models/test_catalog.py pins to
     # main's literals. A model added there needs this workflow edited by Vickey.
     fix = "models.yaml lists a model this workflow does not: edit .github/workflows/osworld-bench.yml (Vickey must)"
-    profiles = list(osworld.MODEL_LABELS)
+    profiles = list(bench_runner.MODEL_LABELS)
     assert dispatch["type"] == "choice" and dispatch["options"] == ["", *profiles], fix
     assert wf[True]["workflow_call"]["inputs"]["model"] == {"type": "string", "default": ""}
     assert set(wf[True]["workflow_call"]["secrets"]) == {
@@ -382,16 +382,16 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
         envs.extend(step.get("env", {}) for step in job["steps"])
     assert all("GEMINI_MODEL" not in e for e in envs)
     gem = wf[True]["workflow_dispatch"]["inputs"]["gemini_model"]
-    assert gem["type"] == "choice" and gem["default"] == osworld.DEFAULT_GEMINI_MODEL, fix
-    assert gem["options"] == list(osworld.GEMINI_MODELS), fix
+    assert gem["type"] == "choice" and gem["default"] == bench_runner.DEFAULT_GEMINI_MODEL, fix
+    assert gem["options"] == list(bench_runner.GEMINI_MODELS), fix
     text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml").read_text(encoding="utf-8")
-    allowed = "(" + " | ".join(['""', *osworld.GEMINI_MODELS]) + ")"
+    allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS]) + ")"
     assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 3, fix  # start-vm, the bench job and the WAA job
-    assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": osworld.DEFAULT_GEMINI_MODEL}
+    assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": bench_runner.DEFAULT_GEMINI_MODEL}
     jobs = _workflow("benchmark.yml")["jobs"]
     assert jobs["batch-osworld"]["with"]["model"] == "${{ matrix.model }}"
     # An empty matrix value must not override the called workflow's default.
-    assert jobs["batch-osworld"]["with"]["gemini_model"] == f"${{{{ matrix.gemini_model || '{osworld.DEFAULT_GEMINI_MODEL}' }}}}"
+    assert jobs["batch-osworld"]["with"]["gemini_model"] == f"${{{{ matrix.gemini_model || '{bench_runner.DEFAULT_GEMINI_MODEL}' }}}}"
     assert set(jobs["batch-osworld"]["secrets"]) == {
         "GEMINI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -638,7 +638,7 @@ def test_an_openai_profile_needs_the_openai_key_before_the_vm_starts(model) -> N
 
 def test_the_bench_workflow_passes_the_gemini_model_to_the_osworld_workflow() -> None:
     assert _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]["gemini_model"] == (
-        f"${{{{ matrix.gemini_model || '{osworld.DEFAULT_GEMINI_MODEL}' }}}}")
+        f"${{{{ matrix.gemini_model || '{bench_runner.DEFAULT_GEMINI_MODEL}' }}}}")
 
 
 # ---------- KAN-263: the mind2web cell ----------

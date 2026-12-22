@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evals import osworld
+from evals import bench_runner, osworld
 
 RID = "abc12345-0000-0000-0000-000000000000"
 TASK = {"domain": "os", "id": "t", "instruction": "i"}
@@ -16,8 +16,8 @@ TASK = {"domain": "os", "id": "t", "instruction": "i"}
 
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch):
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
 
 
 def _env(evaluate=lambda: 1.0, reset=lambda task_config: None):
@@ -92,17 +92,17 @@ def test_error_text_is_truncated():
 
 
 def test_run_state_is_tolerant(tmp_path):
-    assert osworld.run_state(None, tmp_path) == (None, None)
-    assert osworld.run_state("nope", tmp_path) == (None, None)
-    assert osworld.run_state("nope", None) == (None, None)
+    assert bench_runner.run_state(None, tmp_path) == (None, None)
+    assert bench_runner.run_state("nope", tmp_path) == (None, None)
+    assert bench_runner.run_state("nope", None) == (None, None)
     d = tmp_path / "r"
     d.mkdir()
     (d / "state.json").write_text("{not json")
-    assert osworld.run_state("r", tmp_path) == (None, None)
+    assert bench_runner.run_state("r", tmp_path) == (None, None)
     (d / "state.json").write_text("[1]")
-    assert osworld.run_state("r", tmp_path) == (None, None)
+    assert bench_runner.run_state("r", tmp_path) == (None, None)
     (d / "state.json").write_text('{"status": "failed"}')
-    assert osworld.run_state("r", tmp_path) == ("failed", None)
+    assert bench_runner.run_state("r", tmp_path) == ("failed", None)
 
 
 def _main(tmp_path, monkeypatch, tasks, env, task_config=lambda repo, task: {}):
@@ -183,11 +183,11 @@ def test_keyboard_interrupt_still_stops_and_saves(tmp_path, monkeypatch):
 
 
 def test_job_minutes_values():
-    assert osworld.job_minutes(25, 1500) == 905
-    assert osworld.job_minutes(5, 1500) == 205
-    assert osworld.job_minutes(1, 1500) == 65
-    assert osworld.job_minutes(0, 1500) == 30
-    assert osworld.job_minutes(1, 61) == 30 + 12  # rounds a task up to whole minutes
+    assert bench_runner.job_minutes(25, 1500) == 905
+    assert bench_runner.job_minutes(5, 1500) == 205
+    assert bench_runner.job_minutes(1, 1500) == 65
+    assert bench_runner.job_minutes(0, 1500) == 30
+    assert bench_runner.job_minutes(1, 61) == 30 + 12  # rounds a task up to whole minutes
 
 
 def test_job_minutes_cli(capsys):

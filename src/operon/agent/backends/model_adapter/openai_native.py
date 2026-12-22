@@ -592,15 +592,21 @@ class OpenAIComputerUseBackend(AgentBackend):
 
 
 def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction]) -> str:
-    """What the person is asked. A reply of several actions also names all it runs, on one line."""
+    """What the person is asked. A reply of several actions also names all it runs."""
     reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
     # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
     prefix = "OpenAI safety check: "
     asked = prefix + mask_then_cut(reason, 500 - len(prefix))
     if len(actions) < 2:
         return asked
-    named = (mask_then_cut(describe_call(a.name, a.args, a.held), 200) for a in actions)
-    return f"{asked} A yes runs, in order: {'; '.join(' '.join(line.split()) for line in named)}"
+    return f"{asked} A yes runs, in order: {'; '.join(_named_for_person(a) for a in actions)}"
+
+
+def _named_for_person(action: NeutralAction) -> str:
+    """An action as the pause names it: arguments masked, then as JSON, so typed text is quoted and stays on one line."""
+    args = json.dumps(json.loads(saved_json(action.args or {})), ensure_ascii=False)
+    shown = args if len(args) <= 500 else f"{args[:500]}... ({len(args) - 500} more characters)"
+    return f"{action.name} {shown}{holding_phrase(list(action.held))}"
 
 
 def _function_action(call: dict[str, Any]) -> NeutralAction:

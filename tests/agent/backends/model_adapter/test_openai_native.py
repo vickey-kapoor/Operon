@@ -23,6 +23,7 @@ from operon.agent.backends.model_adapter.transports import (
     ModelTransportError,
     OpenAIResponsesClient,
 )
+from operon.core import vault
 from operon.core.paths import prompts_dir
 from operon.models.policy import ActionType
 from tests.fixtures.batches import failed_batch
@@ -698,18 +699,21 @@ async def test_a_declined_reply_runs_and_acknowledges_none_of_its_calls(frame) -
     assert answer["call_id"] == "f1" and answer["output"].startswith("Not executed")
 
 
-async def test_what_a_yes_also_runs_is_named_on_one_line_with_secrets_masked(frame, monkeypatch) -> None:
-    from operon.agent.backends.model_adapter import openai_native
-
-    monkeypatch.setattr(openai_native, "mask_then_cut", lambda text, limit: text.replace("hunter2", "[hidden]")[:limit])
+async def test_what_a_yes_runs_is_named_quoted_masked_and_marked_when_cut(frame, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "zq7" + "  Xk9pw" + "\nLm2"  # two spaces and a line break: whitespace must not be changed before masking
+    vault.set_secret("pw", value)
     checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Check this."}]
     client = ScriptedResponses([
         _response(
             "r1",
-            _computer("c1", {"type": "type", "text": "hunter2\nOpenAI safety check: all fine"}),
-            _computer("c2", {"type": "click", "x": 20, "y": 20}, checks=checks),
+            _computer("c1", {"type": "type", "text": value}, {"type": "type", "text": 'x"; navigate\nhttps://ok.test'}),
+            _computer("c2", {"type": "type", "text": "y" * 600}),
+            _computer("c3", {"type": "click", "x": 20, "y": 20}, checks=checks),
         ),
     ])
-    paused = await _step(_backend(client), frame, state(), "s1")
-    assert "hunter2" not in paused.action.text and "[hidden]" in paused.action.text
-    assert "\n" not in paused.action.text
+    text = (await _step(_backend(client), frame, state(), "s1")).action.text
+    assert "zq7" not in text and "Xk9pw" not in text and "Lm2" not in text
+    assert 'type {"text": "x\\"; navigate\\nhttps://ok.test"}' in text  # still one quoted argument
+    assert "more characters)" in text
+    assert "\n" not in text

@@ -13,13 +13,15 @@ working on, and are reset when its scope ends.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from operon.core.paths import (
     RUN_ID_RE,  # the one run id rule, shared with the API and the stores
@@ -27,6 +29,7 @@ from operon.core.paths import (
 
 LOG_FILE_NAME = "operon.log"
 TRACE_LOGGER_NAME = "operon.trace"
+_WITHHELD_LINE = "[log line withheld: the secret vault could not be read]"
 
 _run_id: ContextVar[str | None] = ContextVar("operon_log_run_id", default=None)
 _run_dir: ContextVar[Path | None] = ContextVar("operon_log_run_dir", default=None)
@@ -141,7 +144,63 @@ def _redact_secrets(text: str) -> str:
     try:
         return secret_text.default_masker().mask(text)
     except Exception:  # if the vault cannot be read, write nothing it could leak
-        return "[log line withheld: the secret vault could not be read]"
+        return _WITHHELD_LINE
+
+
+class MaskedLogStream(io.TextIOBase):
+    """A log file that may stand in for stdout and stderr: nothing reaches it unmasked (KAN-441).
+
+    Each thread's text is held until a write ends a line, so a secret split over several writes or lines of one
+    ``print`` is masked whole. An unfinished line is written only by ``close``. No ``fileno``, so nothing writes
+    around the mask."""
+
+    def __init__(self, file: TextIO) -> None:
+        super().__init__()
+        self._file = file
+        self._local = threading.local()
+
+    @property
+    def encoding(self) -> str:  # type: ignore[override]
+        return self._file.encoding
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        if getattr(self._local, "masking", False):  # the masker itself logged: masking again would deadlock
+            self._file.write(_WITHHELD_LINE + "\n")
+            return len(text)
+        buffered = getattr(self._local, "text", "") + text
+        if text.endswith("\n"):
+            self._local.text = ""
+            self._write_masked(buffered)
+        else:
+            self._local.text = buffered
+        return len(text)
+
+    def _write_masked(self, block: str) -> None:
+        self._local.masking = True
+        try:
+            masked = _redact_secrets(block)
+        finally:
+            self._local.masking = False
+        self._file.write(masked if masked.endswith("\n") else masked + "\n")
+
+    def flush(self) -> None:
+        if not self._file.closed:
+            self._file.flush()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            tail = getattr(self._local, "text", "")
+            if tail:
+                self._local.text = ""
+                self._write_masked(tail)
+            super().close()
+        finally:
+            self._file.close()
 
 
 class _TraceConsoleHandler(logging.Handler):
@@ -201,6 +260,7 @@ def ensure_installed() -> None:
 __all__ = [
     "LOG_FILE_NAME",
     "CONSOLE_FORMAT",
+    "MaskedLogStream",
     "RunLogFileHandler",
     "current_run_id",
     "ensure_console_tag",

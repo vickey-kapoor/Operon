@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
@@ -324,3 +325,63 @@ def test_a_persistently_unreadable_secret_file_withholds_every_line(
     masker._key = None
     for _ in range(3):
         assert "withheld" in run_logging._redact_secrets("x zq7Xk9pw mm4Tr8vb")
+
+
+def test_saved_json_keeps_a_placeholder_when_a_stored_value_is_the_word_secret(vault_dir: Path) -> None:
+    word = "sec" + "ret"
+    vault.set_secret("BANK", word)
+    action = {"action_type": "type", "text": "{{secret:BANK}} " + word}
+    saved = json.loads(secret_text.saved_json(action))
+    assert saved["text"] == "{{secret:BANK}} [secret]"
+    assert vault.action_uses_secret(saved)
+
+
+def _log_stream(path: Path) -> run_logging.MaskedLogStream:
+    return run_logging.MaskedLogStream(path.open("w", encoding="utf-8", buffering=1))
+
+
+def test_the_log_stream_masks_a_secret_split_over_writes_and_lines(vault_dir: Path) -> None:
+    vault.set_secret("a", "zq7Xk9pw")
+    vault.set_secret("b", "mm4Tr8\nvbQ2ws")
+    path = vault_dir / "out.log"
+    stream = _log_stream(path)
+    assert stream.write("one zq7X") == 8
+    stream.flush()
+    assert path.read_text(encoding="utf-8") == ""  # an unfinished line is never flushed out
+    stream.write("k9pw\n")
+    stream.write("two mm4Tr8\nvbQ2ws\n")
+    stream.write("last zq7Xk9pw")
+    stream.close()
+    stream.close()
+    assert path.read_text(encoding="utf-8") == "one [secret]\ntwo [secret]\nlast [secret]\n"
+    with pytest.raises(OSError):
+        stream.fileno()
+
+
+def test_the_log_stream_keeps_two_threads_unfinished_lines_apart(vault_dir: Path) -> None:
+    path = vault_dir / "out.log"
+    stream = _log_stream(path)
+    stream.write("first ")
+    other = threading.Thread(target=lambda: (stream.write("second "), stream.write("thread\n")))
+    other.start()
+    other.join()
+    stream.write("thread\n")
+    stream.close()
+    assert path.read_text(encoding="utf-8") == "second thread\nfirst thread\n"
+
+
+def test_a_write_made_while_the_log_stream_is_masking_does_not_hang(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = vault_dir / "out.log"
+    stream = _log_stream(path)
+    real = run_logging._redact_secrets
+
+    def logs_while_masking(text: str) -> str:
+        stream.write("from inside the masker\n")
+        return real(text)
+
+    monkeypatch.setattr(run_logging, "_redact_secrets", logs_while_masking)
+    stream.write("outer\n")
+    stream.close()
+    assert path.read_text(encoding="utf-8") == "[log line withheld: the secret vault could not be read]\nouter\n"

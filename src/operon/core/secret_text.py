@@ -12,7 +12,7 @@ import json
 import re
 import threading
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
@@ -412,14 +412,20 @@ def _float_in(value: float, numbers: set[float]) -> bool:
         return False
 
 
-def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbers: set[float] | None = None) -> object:
+def _clean_json_value(
+    value: object,
+    needles: list[str],
+    wanted: set[str],
+    numbers: set[float] | None = None,
+    clean: Callable[[str, Iterable[str]], str] = clean_text,
+) -> object:
     """Walk parsed JSON and mask text inside string values and keys only.
 
     A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
     stays valid and the value is hidden). The whole value of a key named in ``SENSITIVE_HEADERS`` (any letter case) is masked.
     """
     if isinstance(value, str):
-        return clean_text(value, needles)
+        return clean(value, needles)
     if isinstance(value, bool) or value is None:
         return value
     if numbers is None:
@@ -432,7 +438,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
         if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
             # a header stored as a [name, value] pair
             return [clean_text(value[0], needles), REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
-        return [_clean_json_value(item, needles, wanted, numbers) for item in value]
+        return [_clean_json_value(item, needles, wanted, numbers, clean) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
         lowered = {str(k).lower(): k for k in value}
@@ -445,7 +451,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
             if sensitive and item is not None and not isinstance(item, bool):
                 out[clean_key] = REDACTED
             else:
-                out[clean_key] = _clean_json_value(item, needles, wanted, numbers)
+                out[clean_key] = _clean_json_value(item, needles, wanted, numbers, clean)
         return out
     return value
 
@@ -537,8 +543,13 @@ class Masker:
         return clean_text(text, self.needles())
 
     def mask_json(self, value: object) -> object:
+        from operon.core import vault
+
+        def clean(text: str, known: Iterable[str]) -> str:  # a {{secret:NAME}} placeholder stays readable (KAN-441)
+            return vault.mask_outside_placeholders(text, lambda part: clean_text(part, known))
+
         needles = self.needles()
-        return _clean_json_value(value, needles, {n for n in needles if n})
+        return _clean_json_value(value, needles, {n for n in needles if n}, clean=clean)
 
 
 _MASKER = Masker()

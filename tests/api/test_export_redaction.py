@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from operon.api.run_export import effective_secret_steps
 from operon.api.server import app
 from operon.core import vault
+from operon.core.secret_text import saved_json
 from operon.models.common import RunStatus
 from operon.models.state import AgentState
 
@@ -264,3 +266,17 @@ def test_start_and_end_rows_of_the_real_shape_do_not_hide_or_log_a_step(run: Pat
     assert f"runs/{RUN_ID}/step_1/after.png" in archive.namelist()
     for line in archive.read(f"runs/{RUN_ID}/run.jsonl").decode().splitlines():
         json.loads(line)
+
+
+def test_a_crashed_step_saved_with_a_word_like_secret_stored_is_still_a_secret_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    word = "sec" + "ret"
+    vault.set_secret("BANK", word)
+    step = tmp_path / "run" / "step_2"
+    step.mkdir(parents=True)
+    saved = saved_json({"action": {"action_type": "type", "text": "{{secret:BANK}}"}})
+    (step / "policy_decision.json").write_text(saved, encoding="utf-8")
+    vault.delete_secret("BANK")  # only the saved placeholder can say what the step typed
+    assert effective_secret_steps(tmp_path / "run") == {2}

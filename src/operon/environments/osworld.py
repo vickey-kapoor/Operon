@@ -832,7 +832,9 @@ class OSWorldExecutor:
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
                     shown = mask_then_cut(json.dumps(redact(reply, masks)), 300)  # any stored value, not only the typed ones
                     # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
-                    refused = redact(f"VM refused {t.value}{so_far}: {shown}", masks)
+                    # KAN-457: the done check reads the prefix "VM refused type: ", so the note goes after it.
+                    half = "the field may hold part of the text: " if t is ActionType.TYPE and not index else ""
+                    refused = redact(f"VM refused {t.value}{so_far}: {half}{shown}", masks)
                     # KAN-432: a TYPE refused on its first command confirms none of its text (typed is 0).
                     return (_typed_failed(action, refused, typed, bool(secret_values)) if t is ActionType.TYPE
                             else _failed(action, refused)), index > 0 or t is ActionType.TYPE

@@ -563,3 +563,37 @@ async def test_a_dialog_stopped_act_on_controls_call_is_never_replayed(monkeypat
     policy.discard_held_actions.assert_called_once()  # nothing replays: the first control is never run twice
     policy.drop_held_calls_before.assert_not_called()
     assert any("Repeat the action" in h for h in _hints(hints, "dialog_answer"))
+
+
+PLAIN_TOOL = AgentAction(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": "a.txt"})
+
+
+async def test_a_mixed_turn_replays_from_the_click_that_raised_the_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    act = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"actions": []})
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[act, CLICK])
+    loop, executor, state, hints, policy = _loop(monkeypatch, [batch])
+    executor.dialog_for = lambda action: ("confirm", ASKED, 1) if action.action_type is ActionType.BATCH else None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.drop_held_calls_before.assert_called_once_with("run-1", 1, 2)  # the controls ran: skipped
+    policy.discard_held_actions.assert_not_called()
+
+
+@pytest.mark.parametrize("batched", [True, False], ids=["child", "lone"])
+async def test_a_dialog_during_a_tool_call_is_never_replayed(monkeypatch: pytest.MonkeyPatch, batched: bool) -> None:
+    action = AgentAction(action_type=ActionType.BATCH, actions=[CLICK, PLAIN_TOOL, CLICK]) if batched else PLAIN_TOOL
+    loop, executor, state, hints, policy = _loop(monkeypatch, [action])
+    state.intent = "Read a.txt and close my account"  # names the file, so the file guard lets it run
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1 if batched else None)  # e.g. a page timer
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.discard_held_actions.assert_called_once()
+    policy.drop_held_calls_before.assert_not_called()
+    reason = policy.discard_held_actions.call_args.args[1]
+    assert "the tool call may already have run" in reason and ".;" not in reason
+    assert ("first 1 action(s) of the turn DID run" in reason) is batched
+    assert any("may already have run" in h for h in _hints(hints, "dialog_answer"))

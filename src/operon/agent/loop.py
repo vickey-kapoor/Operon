@@ -268,6 +268,13 @@ def _acts_on_controls(action: AgentAction) -> bool:
     return any(_acts_on_controls(child) for child in (action.actions or []))
 
 
+def _holds_tool(action: AgentAction) -> bool:
+    """Whether the action is, or holds at any depth, a tool call."""
+    if action.action_type is ActionType.TOOL:
+        return True
+    return any(_holds_tool(child) for child in (action.actions or []))
+
+
 _FINGERPRINT_DIGEST = "sha256:"
 
 
@@ -657,7 +664,8 @@ class _DialogPause(NamedTuple):
     held: bool  # the backend holds the calls that raised it
     child_index: int | None  # top-level batch child that raised it
     action_count: int  # actions in the turn (1 for a single action)
-    partial: bool = False  # an act_on_controls call: its earlier controls may have run, so it is never replayed
+    partial: bool = False  # a tool call raised it: it may already have run, so it is never replayed
+    controls: bool = False  # that call is or holds act_on_controls
 
 
 class _CreatedRuns:
@@ -1526,19 +1534,22 @@ class AgentLoop:
         calls it holds from the one that raised the dialog on (the same path a gate approval
         takes); without held calls the model is told to repeat the action. No: the held
         calls are dropped and the model is told the person declined."""
-        kind, message, held, child_index, action_count, partial = pause
+        kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if approved:
             self._approve_dialog(run_id, (kind, message))
             if held and partial:
-                # The controls before the one that raised the dialog already ran, and the loop cannot
-                # tell which one it was: replaying the whole call could repeat them. The model re-decides.
+                # A tool call may already have run (some controls of one call, a shell command, a
+                # file write): replaying it could run it twice. The model re-decides.
                 held = False
-                self._discard_held_actions(
-                    run_id,
-                    "Not executed again: the call acts on several controls and some of them may already have run, "
-                    "so the model reads the controls again and repeats only what is still needed.",
+                why = (
+                    "the call acts on several controls and some of them may already have run, "
+                    "so the model reads the controls again and repeats only what is still needed"
+                    if controls
+                    else "the tool call may already have run, "
+                    "so the model checks its result and repeats only what is still needed"
                 )
+                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(child_index))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
@@ -1549,10 +1560,13 @@ class AgentLoop:
                         + self._ran_before_text(child_index),
                     )
             if not held and callable(add_hints):
+                again = (
+                    "The tool call may already have run: check, and repeat only what is still needed; "
+                    if partial and not controls
+                    else "Repeat the action that opened it (only that action, not the ones before it); "
+                )
                 add_hints(
-                    [f"The person approved the page's {kind} dialog: {message!r}. "
-                     "Repeat the action that opened it (only that action, not the ones before it); "
-                     "the dialog will be accepted."],
+                    [f"The person approved the page's {kind} dialog: {message!r}. {again}the dialog will be accepted."],
                     source="dialog_answer",
                     run_id=run_id,
                 )
@@ -2746,13 +2760,17 @@ class AgentLoop:
             ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
         )
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
+        raised = ctx.decision.action
+        if children and child_index is not None and 0 <= child_index < len(children):
+            raised = children[child_index]
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
             self._has_held_actions(ctx.run_id),
             child_index,
             len(children) if children else 1,
-            _acts_on_controls(ctx.decision.action),
+            _holds_tool(raised),
+            _acts_on_controls(raised),
         )
         pause = ctx.decision.model_copy(
             update={"action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)}

@@ -276,6 +276,20 @@ def test_a_dialog_in_the_middle_of_a_multi_call_turn_types_each_text_once_after_
     assert len(result.pauses) == 1 and "Save changes?" in result.pauses[0]
 
 
+# 16b
+def test_a_dialog_in_a_turn_with_a_tool_call_types_each_text_once_after_approval(tmp_path, site, app):
+    note = tmp_path / "note.txt"
+    note.write_text("save both fields\n", encoding="utf-8")
+    turn = calls(call("read_file", path=str(note)), *multi_turn()["function_calls"])
+    result = run(tmp_path, site, f"Read {note}, then fill both fields and save", [turn, DONE], "/t/multi",
+                 tools=True, permission_mode="risky", on_pause="approve", max_steps=8)
+    assert result.status is RunStatus.SUCCEEDED, result.stop_reason
+    assert typed(app, "a") == ["A", "AB"]
+    assert typed(app, "confirm") == ["cancelled", "accepted"]
+    assert typed(app, "b") == ["X", "XY"]
+    assert len(result.pauses) == 1 and "Save changes?" in result.pauses[0]
+
+
 # 17
 def test_a_declined_dialog_in_the_middle_of_a_multi_call_turn_runs_nothing_more(tmp_path, site, app):
     result = run(tmp_path, site, "Fill both fields and save", [multi_turn(), DONE], "/t/multi",

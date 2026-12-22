@@ -365,7 +365,6 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     before.png  after.png
     computer_use_prompt.txt  computer_use_raw.json  computer_use_parsed.json
     computer_use_answers.json  computer_use_usage.json
-    policy_decision.json  verification_result.json  perception_parsed.json
     execution_trace.json  progress_trace.json  step_timing.json
     task_note.txt   (when that feature is on)
     intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json

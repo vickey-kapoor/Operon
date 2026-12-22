@@ -15,6 +15,7 @@ from operon.agent import tools
 from operon.agent.actions.translation import build_policy_decision
 from operon.api import ws_stream
 from operon.api.runtime import events as runtime_events
+from operon.api.runtime import tasks
 from operon.core import vault
 from operon.models.common import RunResponse, RunStatus, StepRequest
 from operon.models.execution import ExecutedAction
@@ -144,7 +145,7 @@ async def test_a_desktop_point_is_sent_in_the_frame_of_the_screenshot(tmp_path: 
     Image.new("RGB", (1600, 900)).save(row["before_artifact_path"])
     (tmp_path / "run-1" / "run.jsonl").write_text(json.dumps(row), encoding="utf-8")
 
-    await runtime_events.publish_step_outcome(_loop(tmp_path), _response())
+    await runtime_events.publish_step_outcome(_loop(tmp_path), _response(), steps_before=0)
 
     [intent] = [e for e in published if e["type"] == "action_intent"]
     assert (intent["x"], intent["y"], intent["viewport_w"], intent["viewport_h"]) == (10, 40, 1600, 900)
@@ -209,7 +210,7 @@ async def _publish_waiting_step(root: Path) -> None:
 
     loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=root, get_run=get_run), executor=SimpleNamespace())
     response = RunResponse(run_id="run-1", status=RunStatus.WAITING_FOR_USER, intent="x", step_count=1)
-    await runtime_events.publish_step_outcome(loop, response)
+    await runtime_events.publish_step_outcome(loop, response, steps_before=0)
 
 
 async def test_every_step_event_masks_a_stored_secret(tmp_path: Path, monkeypatch, published) -> None:
@@ -272,7 +273,7 @@ def _ran(action: AgentAction, success: bool = True, **fields) -> ExecutedAction:
 
 
 async def _published_outcome(root: Path, published: list[dict]) -> dict:
-    await runtime_events.publish_step_outcome(_loop(root), _response())
+    await runtime_events.publish_step_outcome(_loop(root), _response(), steps_before=0)
     [event] = [e for e in published if e["type"] == "step"]
     return {key: event[key] for key in _OUTCOME_KEYS if key in event}
 
@@ -306,7 +307,7 @@ async def test_a_real_loop_step_publishes_how_far_it_got(monkeypatch, tmp_path: 
     run_id = loop.run_store.create_run("Save the form").run_id
     response = await loop.step_run(StepRequest(run_id=run_id))
 
-    await runtime_events.publish_step_outcome(loop, response)
+    await runtime_events.publish_step_outcome(loop, response, steps_before=0)
 
     [event] = [e for e in published if e["type"] == "step"]
     assert (event["action_ok"], event["actions_ran"]) == (True, 1)
@@ -317,7 +318,7 @@ async def test_a_real_loop_step_publishes_the_decision(monkeypatch, tmp_path: Pa
     loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
     run_id = loop.run_store.create_run("Save the form").run_id
 
-    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)))
+    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), steps_before=0)
 
     intent, step = published
     assert (intent["type"], step["type"]) == ("action_intent", "step")
@@ -326,11 +327,23 @@ async def test_a_real_loop_step_publishes_the_decision(monkeypatch, tmp_path: Pa
     assert (intent["action_type"], intent["x"], intent["y"], intent["viewport_w"]) == ("click", 10, 20, 100)
 
 
+async def test_a_real_step_that_fails_early_does_not_repeat_the_last_action(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = loop.run_store.create_run("Save the form").run_id
+    perceive = loop.perception_service.perceive
+    perceive.side_effect = [perceive.return_value, RuntimeError("no screen")]
+
+    await tasks.auto_run_loop(loop, run_id, 5)
+
+    assert [e["type"] for e in published] == ["action_intent", "step", "step", "run_completed"]
+    assert published[2] == {"type": "step", "run_id": run_id, "step": 1, "status": "failed"}
+
+
 async def test_a_real_loop_pause_tells_the_client_why(monkeypatch, tmp_path: Path, published) -> None:
     loop, executor = build_loop(monkeypatch, tmp_path, [PURCHASE])
     run_id = loop.run_store.create_run("Look at the form").run_id
 
-    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)))
+    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), steps_before=0)
 
     assert executor.executed == []
     [hitl] = [e for e in published if e["type"] == "hitl_required"]
@@ -344,7 +357,7 @@ async def test_a_real_loop_step_never_publishes_a_stored_secret(monkeypatch, tmp
     loop, _ = build_loop(monkeypatch, tmp_path / "runs", [action])
     run_id = loop.run_store.create_run("Fill the box").run_id
 
-    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)))
+    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), steps_before=0)
 
     [step] = [e for e in published if e["type"] == "step"]
     assert step["action_value"] == "my [secret]"

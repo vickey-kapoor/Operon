@@ -202,9 +202,19 @@ def publish_run_completed(run_id: str, run_status: RunStatus) -> None:
     })
 
 
-async def publish_step_outcome(loop: AgentLoop, response: RunResponse) -> None:
-    """Publish the step event, plus HITL or completion events when the run paused or ended."""
-    step_event = _build_step_event(response, *await _saved_step(loop, response))
+async def step_count_of(loop: AgentLoop, run_id: str) -> int:
+    """The run's step count, taken before a step for ``publish_step_outcome``."""
+    record = await loop.run_store.get_run(run_id)
+    return record.step_count if record is not None else 0
+
+
+async def publish_step_outcome(loop: AgentLoop, response: RunResponse, *, steps_before: int) -> None:
+    """Publish the step event, plus HITL or completion events when the run paused or ended.
+
+    ``steps_before`` is the run's step count before this step. A step that ended early (a perception failure, a stop,
+    the step limit) leaves the count as it was: its event is bare, never the earlier step's action again."""
+    saved = await _saved_step(loop, response) if response.step_count > steps_before else (None, None)
+    step_event = _build_step_event(response, *saved)
     _ws_stream.publish_event(step_event)
 
     if response.status is RunStatus.WAITING_FOR_USER:

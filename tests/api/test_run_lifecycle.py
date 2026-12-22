@@ -179,7 +179,8 @@ async def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> 
         executor=SimpleNamespace(viewport_size=(1280, 720)),
     )
 
-    await publish_step_outcome(loop, RunResponse(run_id="run-1", status=RunStatus.RUNNING, intent="x", step_count=1))
+    response = RunResponse(run_id="run-1", status=RunStatus.RUNNING, intent="x", step_count=1)
+    await publish_step_outcome(loop, response, steps_before=0)
 
     intent = next(e for e in events if e["type"] == "action_intent")
     assert (intent["viewport_w"], intent["viewport_h"]) == (1280, 720)

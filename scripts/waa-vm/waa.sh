@@ -40,6 +40,16 @@ LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/2
 # While the image builds, a screenshot of the Windows VM every SHOT_EVERY seconds (at most 30), so a build that
 # hangs shows where. Tests set SHOT_EVERY small.
 SHOT_EVERY="${SHOT_EVERY:-600}"
+# A build still running after DIAG_AFTER seconds (120 minutes; Windows and the apps install in about 45) and whose
+# server does not answer once asks Windows itself for WAA's setup log (windows_diag). Tests set these small.
+DIAG_AFTER="${DIAG_AFTER:-7200}"
+DIAG_SETTLE="${DIAG_SETTLE:-2}"          # wait after the receiver starts, before the first key
+DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait for Windows to post its files, before the last screenshot
+# Pause after each typed key, on top of a floor the snippet adds itself: QEMU holds every press and release for 30 ms
+# and drops key events once 1024 are queued (qmp_send_key), so each send-key is followed by at least
+# keys x 2 x 0.03 s + DIAG_KEY_DELAY.
+DIAG_KEY_DELAY="${DIAG_KEY_DELAY:-0.05}"
+DIAG_RUN_WAIT="${DIAG_RUN_WAIT:-8}"      # how long Win+R gets to open the Run box before the first character
 # start(): how long WAA's server gets to answer, and how often it is asked (tests set both small).
 START_WAIT="${START_WAIT:-1200}"
 START_POLL="${START_POLL:-10}"
@@ -102,7 +112,7 @@ prepare() {
 read -r -d '' QMP_SHOT <<'PY' || true
 import json, socket, sys
 base = sys.argv[1]
-log = open("/shots/qmp.log", "a")
+log = open("/shots/qmp.log", "a", encoding="utf-8")
 def note(line):
     log.write(line if line else "(no reply)\n")
     log.flush()
@@ -127,6 +137,119 @@ except Exception as exc:
     note("error: " + repr(exc) + "\n")
 PY
 
+# The python run inside WAA's container to type one command into Windows' Run box (Esc, then Win+R) through QMP send-key, one
+# key at a time on a US layout. argv: the command, then the pause between keys and the wait for the Run box (seconds).
+# A character with no key in the table stops it before any key is sent. Every QMP reply goes to /shots/qmp.log.
+# Python 3.9 compatible.
+read -r -d '' QMP_TYPE <<'PY' || true
+import json, socket, sys, time
+command = sys.argv[1]
+key_delay = float(sys.argv[2]) if len(sys.argv) > 2 else 0.05
+run_wait = float(sys.argv[3]) if len(sys.argv) > 3 else 8.0
+log = open("/shots/qmp.log", "a", encoding="utf-8")
+def note(line):
+    log.write(line if line else "(no reply)\n")
+    log.flush()
+PLAIN = {" ": "spc", "-": "minus", "=": "equal", ";": "semicolon", "'": "apostrophe", "\\": "backslash",
+         "/": "slash", ".": "dot", ",": "comma", "[": "bracket_left", "]": "bracket_right"}
+SHIFTED = {"_": "minus", "+": "equal", ":": "semicolon", '"': "apostrophe", "|": "backslash", "$": "4", "(": "9",
+           ")": "0", "?": "slash", "{": "bracket_left", "}": "bracket_right", "*": "8"}
+def keys_for(ch):
+    if "a" <= ch <= "z" or "0" <= ch <= "9":
+        return [ch]
+    if "A" <= ch <= "Z":
+        return ["shift", ch.lower()]
+    if ch in PLAIN:
+        return [PLAIN[ch]]
+    if ch in SHIFTED:
+        return ["shift", SHIFTED[ch]]
+    return None
+plan = [keys_for(ch) for ch in command]
+for ch, keys in zip(command, plan):
+    if keys is None:
+        note("error: no key for " + repr(ch) + ": nothing was typed\n")
+        sys.exit(0)
+try:
+    s = socket.create_connection(("127.0.0.1", 7200), 20)
+    s.settimeout(20)
+    f = s.makefile("rw")
+    note(f.readline())
+    def ask(cmd):
+        f.write(json.dumps(cmd) + "\n")
+        f.flush()
+        while True:
+            line = f.readline()
+            note(line)
+            if not line or '"return"' in line or '"error"' in line:
+                return line
+    def press(keys):
+        ask({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in keys], "hold-time": 30}})
+    ask({"execute": "qmp_capabilities"})
+    press(["esc"])  # closes a Run box or an error dialog an earlier try left open, which would swallow the text
+    time.sleep(1.0)
+    press(["meta_l", "r"])
+    time.sleep(run_wait)
+    for keys in plan:
+        press(keys)
+        time.sleep(len(keys) * 2 * 0.03 + key_delay)  # the queue holds each key 60 ms (press and release)
+    press(["ret"])
+except Exception as exc:
+    note("error: " + repr(exc) + "\n")
+PY
+
+# The command typed into Windows' Run box (limit 259 characters; irm, not iwr, so it needs no -UseBasicParsing). The log is read with gc, not sent with -InFile:
+# install.bat still has it open for writing while setup.ps1 hangs, and -InFile refuses a file that is open for writing. It posts WAA's own setup log, the open ports and
+# the logon task that starts WAA's server to the receiver below, which the guest reaches at the container's address.
+read -r -d '' DIAG_COMMAND <<'CMD' || true
+powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body (gc C:\oem\ps_script_log.txt -Raw) ($u+'log');irm -Me Post -Body (netstat -ano|Out-String) ($u+'net');irm -Me Post -Body (Get-ScheduledTaskInfo WindowsArena_OnLogon|fl|Out-String) ($u+'task')"
+CMD
+
+# The python run inside WAA's container (docker exec -d): a tiny HTTP receiver for what the command above posts.
+# POST /log, /net and /task only (anything else is 404), a body of at most 5 MB with a Content-Length (413 above
+# that, 411 without), written to <folder>/diag-<name>.txt. Stops by itself after 900 s. Optional argv: port, folder,
+# seconds. Python 3.9 compatible, standard library only.
+read -r -d '' DIAG_RECEIVER <<'PY' || true
+import http.server, os, sys, threading
+port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
+folder = sys.argv[2] if len(sys.argv) > 2 else "/shots"
+lifetime = float(sys.argv[3]) if len(sys.argv) > 3 else 900.0
+NAMES = {"/log": "diag-log.txt", "/net": "diag-net.txt", "/task": "diag-task.txt"}
+LIMIT = 5 * 1024 * 1024
+class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 30
+    def reply(self, code):
+        print("%s %s content-length=%s -> %d" % (self.command, repr(self.path[:200]), self.headers.get("Content-Length"), code),
+              flush=True)
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def do_POST(self):
+        name = NAMES.get(self.path)
+        if name is None:
+            return self.reply(404)
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.reply(411)
+        if size < 0:
+            return self.reply(400)
+        if size > LIMIT:
+            return self.reply(413)
+        body = self.rfile.read(size)
+        with open(os.path.join(folder, name), "wb") as out:
+            out.write(body)
+        self.reply(200)
+    def do_GET(self):
+        self.reply(404)
+    do_PUT = do_DELETE = do_HEAD = do_PATCH = do_GET
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("0.0.0.0", port), Handler)
+print("diag receiver listening on 0.0.0.0:%d, writing to %s" % (port, folder), flush=True)
+threading.Timer(lifetime, server.shutdown).start()
+server.serve_forever()
+PY
+
 # qmp_shot CONTAINER LOGFILE: one screenshot (/shots/<UTC time>.png in the container). Never fails. The docker exec's own
 # output and a dated line with its exit status are appended to LOGFILE (on the host), so a shot that never got as far
 # as QMP (container gone, python3 missing) still leaves a trace.
@@ -134,6 +257,30 @@ qmp_shot() {
   local status=0
   docker exec "$1" python3 -c "$QMP_SHOT" "/shots/$(date -u +%H%M%S)" >>"$2" 2>&1 || status=$?
   echo "$(date -u +%FT%TZ) screenshot in $1: exit $status" >>"$2" 2>&1 || true
+}
+
+# probe_server CONTAINER LOGFILE: asks WAA's server on the Windows VM for /probe from inside CONTAINER and appends one
+# line to LOGFILE: curl's exit status (7 refused, 28 timed out) and the http code. Sets PROBE_CODE to the code (empty
+# when docker exec printed none). Never fails.
+probe_server() {
+  local status=0
+  PROBE_CODE="$(docker exec "$1" curl -s -m 10 -o /dev/null -w '%{http_code}' "http://$SERVER/probe" 2>/dev/null)" || status=$?
+  echo "$(date -u +%FT%TZ) probe $SERVER from $1: curl exit $status, http ${PROBE_CODE:-none}" >>"$2" 2>&1 || true
+}
+
+# windows_diag CONTAINER SHOTSDIR: a build that is far past its install time but whose server never answers: start the
+# receiver in the container, type DIAG_COMMAND into Windows' Run box through QMP, wait, take a last screenshot and list
+# which diag-*.txt files arrived (in SHOTSDIR, the host side of /shots). Never fails.
+windows_diag() {
+  local log="$2/shots.log"
+  echo "$(date -u +%FT%TZ) windows diagnostics: starting the receiver and typing the command" >>"$log" 2>&1 || true
+  # Its own output (the listening line, or why it could not start) goes to /shots/diag-receiver.log.
+  docker exec -d "$1" sh -c 'exec python3 -c "$1" >>/shots/diag-receiver.log 2>&1' sh "$DIAG_RECEIVER" >>"$log" 2>&1 || true
+  sleep "$DIAG_SETTLE" || true
+  docker exec "$1" python3 -c "$QMP_TYPE" "$DIAG_COMMAND" "$DIAG_KEY_DELAY" "$DIAG_RUN_WAIT" >>"$log" 2>&1 || true
+  sleep "$DIAG_REPLY_WAIT" || true
+  qmp_shot "$1" "$log"
+  { echo "$(date -u +%FT%TZ) diag files in $1:"; docker exec "$1" sh -c 'ls -la /shots/diag-* 2>&1'; } >>"$log" 2>&1 || true
 }
 
 # Empty one screenshot folder under $DATA (its files are root-owned), so an upload never holds an earlier run's shots.
@@ -155,17 +302,33 @@ fresh_shots() {  # fresh_shots NAME
 # never stops the build or the loop. Its own output is dropped (see the call), so a sleep left behind never holds the
 # step's output open; qmp_shot writes to shots.log itself.
 take_shots() {
-  local n=0
+  local n=0 begun=$SECONDS diagnosed=no log="$DATA/build-shots/shots.log"
   while [ "$n" -lt 30 ]; do
     sleep "$SHOT_EVERY"
-    qmp_shot "$BUILD_CONTAINER" "$DATA/build-shots/shots.log"
+    qmp_shot "$BUILD_CONTAINER" "$log"
+    probe_server "$BUILD_CONTAINER" "$log"
+    if [ "$n" -eq 0 ]; then  # once: how the container is wired, to compare with where Windows is
+      { docker exec "$BUILD_CONTAINER" ip -br addr; docker exec "$BUILD_CONTAINER" ip route; } >>"$log" 2>&1 || true
+    fi
+    if [ "$diagnosed" = no ] && [ $((SECONDS - begun)) -ge "$DIAG_AFTER" ] && [ "$PROBE_CODE" != 200 ]; then
+      diagnosed=yes
+      windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
+    elif [ "$diagnosed" = yes ] && [ "$PROBE_CODE" != 200 ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
+      # The command was typed but its last file never arrived (a slow Run box, a typo): one more try, once. The first
+      # receiver may still be listening (then the new one fails to bind, and says so in diag-receiver.log).
+      diagnosed=retried
+      windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
+    fi
     n=$((n + 1))
   done
 }
 
 # start(): one last screenshot before giving up, only if the container is still up, readable for the upload step.
 keep_start_shot() {
-  if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then qmp_shot "$CONTAINER" "$DATA/run-shots/shots.log"; fi
+  if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then
+    qmp_shot "$CONTAINER" "$DATA/run-shots/shots.log"
+    probe_server "$CONTAINER" "$DATA/run-shots/shots.log"
+  fi
   as_root "$DATA:/data" chmod -R a+rX /data/run-shots || true
 }
 
@@ -324,6 +487,8 @@ start() {
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       docker logs --tail 80 "$CONTAINER" || true
+      # Past the wait with the container still up: the guest's own setup log, before the last screenshot (never fails).
+      if docker ps -q --filter "name=^$CONTAINER\$" | grep -q .; then windows_diag "$CONTAINER" "$DATA/run-shots" || true; fi
       keep_start_shot
       die "WAA's server did not answer within $(( (START_WAIT + 59) / 60 )) minutes"
     fi

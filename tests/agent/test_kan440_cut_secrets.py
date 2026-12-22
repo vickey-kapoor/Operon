@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -248,6 +249,70 @@ def test_osworld_launch_refusal_leaves_no_fragment(monkeypatch: pytest.MonkeyPat
 
     assert result.detail.startswith("VM refused launch_app: ")
     assert FRAGMENT not in result.detail
+
+
+# -- refusal reasons and page control errors -----------------------------------------------
+
+
+@pytest.mark.parametrize("backend", ["claude", "gpt", "model adapter"])
+def test_a_refusal_reason_cut_leaves_no_fragment(backend: str) -> None:
+    from operon.agent.backends.browser_claude_computer_use import (
+        BrowserClaudeComputerUseBackend,
+    )
+    from operon.agent.backends.model_adapter.backend import ModelAdapterBackend
+    from operon.agent.backends.model_adapter.openai_native import (
+        OpenAIComputerUseBackend,
+    )
+
+    cls, runs, state = {
+        "claude": (BrowserClaudeComputerUseBackend, "_conversations", SimpleNamespace(pending_calls=[1])),
+        "gpt": (OpenAIComputerUseBackend, "_runs", SimpleNamespace(pending=[1])),
+        "model adapter": (ModelAdapterBackend, "_runs", SimpleNamespace(turns=[1])),
+    }[backend]
+    instance = cls.__new__(cls)  # note_not_executed reads only the run table
+    setattr(instance, runs, {"run-1": state})
+
+    instance.note_not_executed("run-1", _across(300, "r"))
+
+    assert state.not_executed_reason.startswith("r" * 290)
+    assert FRAGMENT not in state.not_executed_reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["the act", "the wait after it"])
+@pytest.mark.parametrize("typed", [VALUE, "Vb3" + "Nt8rk" + "Hd5"], ids=["stored secret", "typed value"])
+async def test_a_page_control_error_cut_leaves_no_fragment(fails: str, typed: str) -> None:
+    from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+    from operon.agent.structure.runner import StructureRunner
+    from operon.executor.browser_structure import BrowserStructureBackend
+
+    error = RuntimeError("e" * 114 + typed + " was refused\nCall log:")
+    element = SimpleNamespace(as_element=lambda: object())
+    find = AsyncMock(side_effect=error) if fails == "the act" else AsyncMock(return_value=element)
+    executor = SimpleNamespace(
+        _current_page=AsyncMock(return_value=SimpleNamespace(evaluate_handle=find)),
+        settle_now=AsyncMock(side_effect=error),
+    )
+
+    class Backend(BrowserStructureBackend):
+        async def read(self) -> StructureSnapshot:
+            return StructureSnapshot(window="w", controls=(RawControl("h", "textbox", "Name"),))
+
+        async def _do(self, *args) -> ActResult:
+            return ActResult(True, "typed")
+
+    async def allow(_ref) -> None:
+        return None
+
+    backend = Backend(executor)
+    runner = StructureRunner(lambda: backend)
+    await runner.run("read_controls", {})
+
+    out = await runner.run("act_on_controls", {"actions": [{"id": "a1", "op": "type", "value": typed}]}, gate=allow)
+
+    line = out.output.splitlines()[0]
+    assert "failed" in line
+    assert typed[:4] not in line
 
 
 # -- memory.jsonl --------------------------------------------------------------------------

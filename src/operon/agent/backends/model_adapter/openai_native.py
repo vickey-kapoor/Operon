@@ -61,7 +61,7 @@ from operon.agent.short_context import (
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.secret_text import mask_then_cut, saved_json
+from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -502,7 +502,7 @@ class OpenAIComputerUseBackend(AgentBackend):
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
         conv = self._runs.get(run_id)
         if conv is not None and conv.pending:
-            conv.not_executed_reason = reason.strip()[:300] or "blocked by a gate"
+            conv.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conv.not_executed_ran = ran
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:

@@ -234,7 +234,7 @@ class BrowserStructureBackend:
                 return ActResult(False, "control is gone from the page")
             note = await self._do(page, element, control, op, value)
         except Exception as exc:  # Playwright errors become a short failed note
-            return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
+            return ActResult(False, f"{op} failed: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}")
         if note.ok:
             clicked = op == "click"
             deadline = time.monotonic() + _LOAD_TIMEOUT_MS / 1000
@@ -248,7 +248,7 @@ class BrowserStructureBackend:
                     if opened is not page:
                         await self._wait_for_load(opened, deadline)
             except Exception as exc:  # KAN-400: the control was acted on; only the wait after it failed
-                first = str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
+                first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
                 return ActResult(True, f"{note.note}; the wait after it failed: {first}")
             if clicked:
                 return self._after_dialog_check(note.note)  # the page it opened may ask a question while loading

@@ -37,6 +37,7 @@ from operon.agent.short_context import (
     condensed_turns,
     describe_call,
     kept_advice,
+    ran_first,
     render_summary,
 )
 from operon.agent.task_suffix import task_suffix
@@ -270,7 +271,9 @@ class ModelAdapterBackend(AgentBackend):
             run.not_executed_ran = 0
         elif len(state.action_history) > run.acknowledged_actions:
             executed = state.action_history[-1]
-            last.outcome = "OK" if executed.success else f"Error: {executed.detail or 'the action failed'}"
+            last.outcome = "OK" if executed.success else ran_first(
+                executed.batch_failed_index or 0, f"Error: {executed.detail or 'the action failed'}"
+            )
         else:
             # A re-look before the action was recorded (a mid-step retry).
             last.outcome = "OK"

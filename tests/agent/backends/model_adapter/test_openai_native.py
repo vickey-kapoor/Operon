@@ -25,6 +25,7 @@ from operon.agent.backends.model_adapter.transports import (
 )
 from operon.core.paths import prompts_dir
 from operon.models.policy import ActionType
+from tests.fixtures.batches import failed_batch
 
 from .conftest import sample, state
 
@@ -605,3 +606,21 @@ async def test_a_safety_check_pause_with_no_text_has_an_empty_rationale(frame) -
     decision = await _step(_backend(client), frame, state(), "s1")
     assert decision.action.action_type is ActionType.WAIT_FOR_USER
     assert decision.rationale == ""
+
+
+@pytest.mark.parametrize("index", [1, 0])
+async def test_a_batch_that_failed_part_way_says_how_many_ran(frame, index: int) -> None:
+    client = ScriptedResponses([
+        _response("r1", _computer("c1", {"type": "click", "x": 10, "y": 10}, {"type": "click", "x": 20, "y": 20})),
+        _response("r2", _message("Retrying.")),
+    ])
+    backend = _backend(client)
+    st = state()
+    decision = await _step(backend, frame, st, "s1")
+    executed = failed_batch(decision.action, index)
+    st.action_history.append(executed)
+    await _step(backend, frame, st, "s2")
+
+    note = client.requests[1]["input_items"][-1]["content"][0]["text"]
+    ran = "Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. " if index else ""
+    assert note.startswith(f"{ran}Error: {executed.detail}")

@@ -63,3 +63,28 @@ def test_a_cost_under_half_a_cent_is_never_shown_as_zero() -> None:
     script = body + "console.log(JSON.stringify([0.001, 0.0049, 0.005, 0, 0.5, null].map(costText)));"
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=True, encoding="utf-8")
     assert json.loads(out.stdout) == ["<$0.01", "<$0.01", "$0.01", "$0.00", "$0.50", "cost not recorded"]
+
+
+def test_a_failed_tool_card_says_tried_not_ran() -> None:
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    body = _JS[_JS.index("function toolCard"):_JS.index("function buildRow")]
+    stub = """
+    var RESULT_SHORT = 300, lines = [];
+    function el(tag, cls, text) {
+      if (cls === "tool-ran") lines.push(text);
+      return { appendChild: function () {}, setAttribute: function () {}, addEventListener: function () {} };
+    }
+    """
+    calls = '[false, true, null].forEach(function (ok) { toolCard({ name: "run_shell", ran: "ls", ok: ok }); });'
+    script = stub + body + calls + "console.log(JSON.stringify(lines));"
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=True, encoding="utf-8")
+    assert json.loads(out.stdout) == ["run_shell tried: ls", "run_shell ran: ls", "run_shell ran: ls"]
+    assert "s.tools" in _JS[_JS.index("function rowSig"):_JS.index("function loadThumb")]  # a changed ok redraws

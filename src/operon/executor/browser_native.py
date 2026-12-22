@@ -48,6 +48,7 @@ from operon.core.held_keys import (
 from operon.core.key_names import history_direction
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir, safe_run_dir
+from operon.core.secret_text import cut_without_fragment
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
@@ -782,12 +783,13 @@ class NativeBrowserExecutor(Executor):
                         _os.makedirs(parent, exist_ok=True)
                     with open(output_path, "w", encoding="utf-8") as fh:
                         fh.write(extracted)
+                shown = cut_without_fragment(extracted, 500)  # KAN-440: never half a stored secret
                 try:
                     after_path = await self._capture_after()
                 except Exception as exc:  # the text was read (and written): keep it, say the screenshot failed
                     logger.debug("screenshot after read_text failed: %s", exc)
-                    return self._ok(action, extracted[:500], None)
-                return self._ok(action, extracted[:500], after_path)
+                    return self._ok(action, shown, None)
+                return self._ok(action, shown, after_path)
             elif at is ActionType.UPLOAD_FILE_NATIVE:
                 file_path = action.text
                 if not file_path:

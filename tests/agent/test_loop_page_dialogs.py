@@ -615,3 +615,71 @@ async def test_the_pause_says_whether_a_yes_runs_the_action_again(
     await loop.step_run(StepRequest(run_id="run-1"))
 
     assert says in state.pause_reason
+
+
+SECOND = "Leave without saving?"
+TYPE_CALL = {"name": "type_text_at", "args": {"x": 1, "y": 1, "text": "hello", "press_enter": False}}
+FIRST_CLICK = {"name": "click_at", "args": {"x": 50, "y": 60}}
+SECOND_CLICK = {"name": "click_at", "args": {"x": 70, "y": 80}}
+
+
+def _real_backend_loop(monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict]):
+    """The loop with the real Gemini backend and a scripted model that makes ``calls`` in one turn."""
+    from operon.agent.backends.desktop_computer_use import DesktopComputerUseBackend
+    from operon.core.paths import prompts_dir
+    from tests.agent.test_tools import ScriptedClient, _frame
+
+    loop, executor, state, _hints_mock, _policy = _loop(monkeypatch, [])
+    client = ScriptedClient(calls)
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=()
+    )
+    loop.perception_service = loop.policy_service = backend
+    loop.capture_service.capture = AsyncMock(return_value=_frame(tmp_path, "f.png"))
+    return loop, executor, state, client
+
+
+async def _told(loop: AgentLoop, client) -> str:
+    """What the model hears about its first turn: the error on the next turn's answers."""
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert len(client.turns) == 2
+    answers = [p["function_response"]["response"] for p in client.turns[1][-1]["parts"] if "function_response" in p]
+    return answers[0]["error"]
+
+
+@pytest.mark.parametrize(
+    ("calls", "second_child", "ran"),
+    [([TYPE_CALL, FIRST_CLICK, SECOND_CLICK], 1, 2), ([TYPE_CALL, FIRST_CLICK], None, 1)],
+    ids=["later-call", "last-call-alone"],
+)
+async def test_a_second_dialog_in_one_turn_counts_every_action_that_ran(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict], second_child: int | None, ran: int
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, calls)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, second_child)
+    replay = await loop.step_run(StepRequest(run_id="run-1"))
+    assert replay.status is RunStatus.WAITING_FOR_USER and SECOND in (state.pause_reason or "")
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+
+    assert f"the first {ran} action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+async def test_a_declined_gate_on_a_replay_says_what_ran_before_the_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    state.permission_mode = "ask"  # the replay is gate-paused
+    gated = await loop.step_run(StepRequest(run_id="run-1"))
+    assert gated.status is RunStatus.WAITING_FOR_USER and len(executor.executed) == 1
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+
+    state.permission_mode = None
+    assert "the first 1 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)

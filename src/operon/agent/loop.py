@@ -263,6 +263,9 @@ def _acts_on_controls(action: AgentAction) -> bool:
     return any(_acts_on_controls(child) for child in (action.actions or []))
 
 
+_FINGERPRINT_DIGEST = "sha256:"
+
+
 def _masked_or_withheld(text: str) -> str:
     """``text`` as it may be saved: secrets masked, or the fixed withheld line when they cannot be read."""
     masked = AgentLoop._masked_checker_text(text)
@@ -276,6 +279,15 @@ def _masked_fields(action: AgentAction) -> AgentAction:
         name: _masked_or_withheld(value) for name in ("text", "url") if (value := getattr(action, name))
     }
     return action.model_copy(update=updates) if updates else action
+
+
+def _saved_fingerprint(fingerprint: str) -> str:
+    """A gate fingerprint as ``state.json`` holds it: a digest, since the fingerprint names the typed text
+    (KAN-425). A digest stays as it is, so an approval compares equal before and after a restart, and one
+    saved raw by an older version still counts. It is unsalted: it keeps the text out of the file, no more."""
+    if fingerprint.startswith(_FINGERPRINT_DIGEST):
+        return fingerprint
+    return _FINGERPRINT_DIGEST + hashlib.sha256(fingerprint.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _approval_text(
@@ -943,11 +955,12 @@ class AgentLoop:
             self._gate_fingerprint(probe), "trust", check.category, check.verdict.value
         )
         self._scratch(run_id).pending_start_url = url
+        shown = _masked_or_withheld(url)
         if check.reason.startswith("ask mode"):
-            reason = f"Approval needed (ask mode): open the start page {url}. Approve to open it, or correct/stop."
+            reason = f"Approval needed (ask mode): open the start page {shown}. Approve to open it, or correct/stop."
         else:
             reason = (
-                f"Approve opening the start page {url}? (matched '{check.matched}'). "
+                f"Approve opening the start page {shown}? (matched '{check.matched}'). "
                 "Resume to approve, or correct/stop."
             )
         _trace("START_RUN -> TRUST_GATE", f"{check.verdict.value} (matched {check.matched!r})")
@@ -975,8 +988,9 @@ class AgentLoop:
         dialog = self._peek(run_id).dialog_pause
         record.pending_approval = PendingApproval(
             dialog_kind=dialog.kind if dialog is not None else None,
-            dialog_message=dialog.message if dialog is not None else None,
-            fingerprint=pending[0] if pending else None,
+            # Masked: after a restart a message that held a secret matches no dialog, so the person is asked again.
+            dialog_message=_masked_or_withheld(dialog.message) if dialog is not None else None,
+            fingerprint=_saved_fingerprint(pending[0]) if pending else None,
             gate=pending[1] if pending else None,
             category=pending[2] if pending else "",
             verdict=pending[3] if pending else "",
@@ -1371,7 +1385,7 @@ class AgentLoop:
         elif approve_gated_action and pending is not None:
             fingerprint, gate, _category, _verdict = pending
             prior = self._peek(run_id).approved_gate_action
-            gates = prior[1] if prior is not None and prior[0] == fingerprint else frozenset()
+            gates = prior[1] if prior is not None and _saved_fingerprint(prior[0]) == _saved_fingerprint(fingerprint) else frozenset()
             self._scratch(run_id).approved_gate_action = (fingerprint, gates | {gate})
             if hasattr(record, "approval_count"):
                 record.approval_count += 1
@@ -2589,7 +2603,8 @@ class AgentLoop:
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
-        shown = message if len(message) <= 300 else message[:300] + "..."
+        shown = _masked_or_withheld(message)  # a page can echo what was typed; masked before the cut
+        shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
         gate_text = f"{question} Resume to accept it and run the action again, or correct/stop."
         self._note_not_executed(
@@ -3039,7 +3054,7 @@ class AgentLoop:
             self._scratch(run_id).pending_gate = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {_describe_for_approval(action)}{_held_in_batch(action)}. "
+                f"Planned action: {_describe_for_approval(_masked_fields(action))}{_held_in_batch(action)}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -3133,7 +3148,7 @@ class AgentLoop:
             self._scratch(run_id).secret_site_approved = site_of(current_url)
             self._scratch(run_id).pending_gate = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
             return (
-                f"Account: approve {_describe_for_approval(leaves[0])}"
+                f"Account: approve {_describe_for_approval(_masked_fields(leaves[0]))}"
                 f"{self._secret_site_suffix(leaves[0], current_url)}? "
                 "(the page changed since you approved). Resume to approve, or correct/stop."
             )
@@ -3147,7 +3162,7 @@ class AgentLoop:
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
                 return (
-                    f"Blocked {leaf.action_type.value}: the path {blocked_path!r} is not "
+                    f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "
                     "Restart with the path in the task, allow its folder, or stop the run."
                 )
@@ -3165,7 +3180,7 @@ class AgentLoop:
         prior = self._peek(run_id).approved_gate_action
         if prior is None:
             return frozenset()
-        if prior[0] != self._gate_fingerprint(action):
+        if _saved_fingerprint(prior[0]) != _saved_fingerprint(self._gate_fingerprint(action)):
             if drop:
                 self._peek(run_id).approved_gate_action = None  # the policy moved on
             return frozenset()
@@ -3199,7 +3214,7 @@ class AgentLoop:
         if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
             # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
             # digest of them: a re-decided call with other values is another call (KAN-270). The digest is an
-            # unsalted SHA-256 kept in pending_approval (like a TYPE's text in its fingerprint), not a secret store.
+            # unsalted SHA-256, not a secret store.
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()
@@ -3679,10 +3694,16 @@ class AgentLoop:
             visible_element_names=element_names,
             gemini_client=self.gemini_client,
         )
+        # Written by a model from what is on the screen, so it may quote a secret (KAN-425).
+        hitl_message = _masked_or_withheld(hitl_message)
         state.hitl_message = hitl_message
         if hasattr(state, "pause_reason"):
-            # What the person is asked to approve or fix, in the loop's own words.
-            state.pause_reason = getattr(decision.action, "text", None) or hitl_message
+            # What the person is asked to approve or fix, in the loop's own words. A gate's text masked its
+            # fields already; the model's own question is masked whole.
+            reason = getattr(decision.action, "text", None)
+            if reason and (step_ctx is None or decision is step_ctx.decision):
+                reason = _masked_or_withheld(reason)
+            state.pause_reason = reason or hitl_message
 
         if log_step:
             executed_action = ExecutedAction(

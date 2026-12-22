@@ -44,8 +44,12 @@ SHOT_EVERY="${SHOT_EVERY:-600}"
 # and whose server does not answer once asks Windows itself for its logs (windows_diag). If the server is still silent
 # GIVE_UP_AFTER_DIAG seconds after that time, the build is stopped: about 85 minutes (about $0.30 of VM time at about
 # $0.20 an hour) instead of the 170-minute limit (about $0.60). Tests set these small.
+# What this costs a good build: one whose server first answers later than about 85 minutes is now stopped (setup had
+# finished at about 43, so the margin is about 2x). Keys are typed into Windows at 60 minutes, so a setup that is still
+# installing could be disturbed. And a build where the diagnostics ran is never installed as the golden image.
 DIAG_AFTER="${DIAG_AFTER:-3600}"
 GIVE_UP_AFTER_DIAG="${GIVE_UP_AFTER_DIAG:-1500}"
+REMOVE_RECHECK="${REMOVE_RECHECK:-10}"   # giving up: how long before asking again whether the container is gone
 DIAG_SETTLE="${DIAG_SETTLE:-2}"          # wait after the receiver starts, before the first key
 DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait after each typed command for Windows to post its files
 # Pause after each typed key, on top of a floor the snippet adds itself: QEMU holds every press and release for 30 ms
@@ -216,14 +220,17 @@ CMD
 
 # The third command: which python a PowerShell with the profile loaded runs, the python processes, and then one start of
 # the logon task (a second one if the retry types the commands again). That restart is deliberate: if another start
-# of the server answers, the cause is the first start's timing, and the build can still finish. The following screenshots and probes show which it is.
+# of the server answers, the cause is the first start's timing. The following screenshots and probes show which it is;
+# the build may then finish, but its image is not installed (build_image). -ep Bypass, as WAA's logon task runs: a
+# client's default execution policy refuses to load the profile, where WAA's `Set-Alias python` is.
 read -r -d '' DIAG_COMMAND3 <<'CMD' || true
-powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body ('['+(Get-Command python -ea 0|fl|Out-String)+(Get-Process python -ea 0|fl Id,Path|Out-String)+']') ($u+'py');Start-ScheduledTask WindowsArena_OnLogon"
+powershell -ep Bypass -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body ('['+(Get-Command python -ea 0|fl|Out-String)+(Get-Process python -ea 0|fl Id,Path|Out-String)+']') ($u+'py');Start-ScheduledTask WindowsArena_OnLogon"
 CMD
 
 # The python run inside WAA's container (docker exec -d): a tiny HTTP receiver for what the commands above post.
 # POST /log, /net, /task, /srv, /tasklog and /py only (anything else is 404), a body of at most 5 MB with a Content-Length (413 above
-# that, 411 without), written to <folder>/diag-<name>.txt. Stops by itself after 600 s: longer than typing the three
+# that, 411 without), written to <folder>/diag-<name>.txt. A path posted again (the retry's commands) goes to
+# diag-<name>-2.txt and keeps the first; a third time is refused (409). Stops by itself after 600 s: longer than typing the three
 # commands takes (about 5 minutes) and gone before the retry's receiver starts (at least one SHOT_EVERY later).
 # Optional argv: port, folder, seconds. Python 3.9 compatible, standard library only.
 read -r -d '' DIAG_RECEIVER <<'PY' || true
@@ -255,9 +262,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if size > LIMIT:
             return self.reply(413)
         body = self.rfile.read(size)
-        with open(os.path.join(folder, name), "wb") as out:
-            out.write(body)
-        self.reply(200)
+        for target in (name, name.replace(".txt", "-2.txt")):
+            try:
+                with open(os.path.join(folder, target), "xb") as out:
+                    out.write(body)
+            except FileExistsError:
+                continue
+            return self.reply(200)
+        self.reply(409)
     def do_GET(self):
         self.reply(404)
     do_PUT = do_DELETE = do_HEAD = do_PATCH = do_GET
@@ -346,10 +358,15 @@ take_shots() {
       echo "$reason" >"$DATA/build-shots/gave-up" || true
       echo "$(date -u +%FT%TZ) $reason: removing $BUILD_CONTAINER" >>"$log" 2>&1 || true
       # The marker goes first, so it is there when docker run returns. If the container cannot be removed, the build runs
-      # on to its 170-minute limit, so the marker is taken back and that limit's own message stays true.
-      if ! docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1; then
-        rm -f "$DATA/build-shots/gave-up" || true
-        echo "$(date -u +%FT%TZ) could not remove $BUILD_CONTAINER; the 170-minute limit will stop it" >>"$log" 2>&1 || true
+      # on to its 170-minute limit, so the marker is taken back and that limit's own message stays true. Whether it is
+      # still there decides, not rm's exit status: rm can fail ("removal already in progress") while it is being killed.
+      docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1 || true
+      if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
+        sleep "$REMOVE_RECHECK" || true
+        if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
+          rm -f "$DATA/build-shots/gave-up" || true
+          echo "$(date -u +%FT%TZ) could not remove $BUILD_CONTAINER; the 170-minute limit will stop it" >>"$log" 2>&1 || true
+        fi
       fi
       return 0
     elif [ "$answered" = no ] && [ "$diagnosed" = yes ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
@@ -359,6 +376,17 @@ take_shots() {
       windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
     fi
     n=$((n + 1))
+  done
+}
+
+# print_diag SHOTSDIR: shots.log and every diag-*.txt, into the job log. Each line gets a prefix and "##[" is broken up,
+# so text from inside Windows is never read as a GitHub workflow command. Never fails.
+print_diag() {
+  local file
+  for file in "$1/shots.log" "$1"/diag-*.txt; do
+    [ -f "$file" ] || continue
+    echo "----- ${file##*/}"
+    awk '{ gsub(/##\[/, "## ["); print "| " $0 }' "$file" || true
   done
 }
 
@@ -478,8 +506,17 @@ PY
   # even a good build exits 127, and it also carries on when the shutdown request fails. So 0 and 127 are allowed,
   # a time-limit stop (124 or 137) and every other status fail, and what the build leaves decides: windows.boot,
   # which upstream names as the sign that the install was saved.
-  # First: a build take_shots gave up on also ends with 137 (its container was removed).
-  if [ -e "$DATA/build-shots/gave-up" ]; then
+  # Where the diagnostics ran, their evidence goes to the job log before anything can stop this: the screenshots
+  # artifact is uploaded only when the job fails.
+  local diagnosed=no
+  if grep -q 'windows diagnostics' "$DATA/build-shots/shots.log" 2>/dev/null \
+      || compgen -G "$DATA/build-shots/diag-*.txt" >/dev/null; then
+    diagnosed=yes
+    print_diag "$DATA/build-shots"
+  fi
+  # First: a build take_shots gave up on also ends with 137 (its container was removed). A build that finished anyway
+  # (0 or 127) while the give-up was racing it was not given up on.
+  if [ -e "$DATA/build-shots/gave-up" ] && [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
     die "gave up: WAA's server stayed silent $(( (GIVE_UP_AFTER_DIAG + 59) / 60 )) minutes after the diagnostics; see the diag files; the old golden image, if any, is untouched"
   fi
   if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
@@ -487,6 +524,10 @@ PY
   fi
   if [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
     die "the image build did not finish (status $status); the old golden image, if any, is untouched"
+  fi
+  # Keys were typed into Windows and its server's logon task may have been started again: never install that silently.
+  if [ "$diagnosed" = yes ]; then
+    die "the build ended (status $status) only after the diagnostics were run in Windows (they type into it and restart its logon task); this image is not installed, see the diag files above; the old golden image, if any, is untouched"
   fi
   [ -f "$DATA/golden.new/windows.boot" ] || die "the build (status $status) left no windows.boot: not a finished WAA image; the old golden image, if any, is untouched"
   as_root "$DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'

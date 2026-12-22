@@ -223,12 +223,19 @@ a file of its own.
   them arrived. The second posts the server's log `C:\oem\server.log` and the logon task's
   `WindowsArena_OnLogon_Log.txt` (`diag-srv.txt`, `diag-tasklog.txt`; `[]` when the file is missing). The third posts which
   `python` a PowerShell with the profile runs and the python processes (`diag-py.txt`), then starts the
-  `WindowsArena_OnLogon` task again, so the next screenshots and probes show whether a second start answers. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
+  `WindowsArena_OnLogon` task again, so the next screenshots and probes show whether a second start answers. That
+  PowerShell is started with `-ep Bypass`, as the logon task is, so the profile loads. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
   past 1024) never fills. If `diag-task.txt` is still missing at the next shot, the commands are typed once more (once only).
   If the server is still silent `GIVE_UP_AFTER_DIAG` seconds (default 1500) after `DIAG_AFTER`, `waa.sh`
   writes `build-shots/gave-up`, removes the build container and fails the job: a failed build ends at about 85 minutes (about 90 if the commands are typed twice)
   instead of 170, about $0.30 of VM time instead of about $0.60 (at about $0.20 an hour; estimated, not measured). It never
   gives up once the server has answered (an http 200 probe, or the "Server is ready to use" line in the container's log).
+  Where the diagnostics ran, `shots.log` and every `diag-*.txt` are also printed in the job log, and the build is
+  never installed: even if it then finishes, the job fails, `golden.new` is not swapped in and an earlier golden image
+  stays. A path posted again by the second try is kept as `diag-<name>-2.txt`.
+  What this costs: a good build whose server first answers later than about 85 minutes is now stopped (setup had finished
+  at about 43 minutes in run 51085641610, so the margin is about 2x), and keys are typed into Windows at 60 minutes, so a
+  setup that is still installing could be disturbed.
   Not checked on a real build yet. `waa.sh start` runs the same diagnostics when
   its wait runs out with the container still up, so `waa-start-screens` also holds the `diag-*.txt` files.
 - WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks

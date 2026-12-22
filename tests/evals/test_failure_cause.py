@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import httpx
 
-from evals import live_bench, osworld
+from evals import bench_runner, live_bench, osworld
 from evals.failure_cause import (
     bench_cause,
     by_cause,
@@ -101,15 +101,15 @@ def test_osworld_run_one_labels_a_max_steps_run(tmp_path, monkeypatch):
     rid = "abc12345-0000-0000-0000-000000000000"
     (tmp_path / rid).mkdir()
     (tmp_path / rid / "state.json").write_text(json.dumps({"status": "failed", "stop_reason": "max_step_limit_reached"}))
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
     env = SimpleNamespace(vm_ip="v", server_port=1, reset=lambda task_config: None, evaluate=lambda: 0.0)
     ran = SimpleNamespace(stdout=f"Run {rid} started", stderr="", returncode=0)
     task = {"domain": "os", "id": "t", "instruction": "i"}
     r = osworld.run_one(env, task, {}, max_steps=1, timeout_s=9, settle_s=0, runs_root=str(tmp_path), run=lambda *a, **k: ran)
     assert r["failure_cause"] == "max_steps"
-    assert osworld.summarize([r])["by_cause"] == {"max_steps": 1}
-    assert osworld.error_result(task, "n", "boom")["failure_cause"] == "bench_error"
+    assert bench_runner.summarize([r])["by_cause"] == {"max_steps": 1}
+    assert bench_runner.error_result(task, "n", "boom")["failure_cause"] == "bench_error"
 
 
 async def test_a_runaway_scenario_records_max_steps(tmp_path):
@@ -157,7 +157,7 @@ def test_the_bench_helpers_import_without_operon() -> None:
         "        if name == 'operon' or name.startswith('operon.'):\n"
         "            raise ImportError(name)\n"
         "sys.meta_path.insert(0, Block())\n"
-        "import evals.osworld as o\n"
+        "import evals.bench_runner as o\n"
         "assert o.failure_cause(passed=False, bench_error=False, timed_out=False, run_status='succeeded',"
         " stop_reason='task_completed', state_cause=None) == 'wrong_result'\n"
         "assert o.failure_cause(passed=False, bench_error=False, timed_out=False, run_status='cancelled',"

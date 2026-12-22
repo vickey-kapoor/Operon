@@ -9,7 +9,7 @@ videos): the model's actions, step by step, plus the task's id and score. A free
 actions again on a real OSWorld desktop, with no model call, and score the end state with OSWorld's own evaluator. If
 the score moves, Operon's executor changed, and it shows up for $0.
 
-`evals/osworld_free.py` runs in OSWorld's own Python (it imports only the standard library and `evals.osworld`). For each
+`evals/osworld_free.py` runs in OSWorld's own Python (it imports only the standard library, `evals.osworld` and `evals.bench_runner`). For each
 `evals/recordings/osw_*.json` it resets a fresh desktop, waits until it is drawn, runs `python -m evals.replay play`
 under the Operon venv, waits the evaluator's settle time and scores. Each row says `same`, `better`, `worse` or
 `diverged` (a step no longer matched but the score did), with the steps matched and what the model would see. A task whose

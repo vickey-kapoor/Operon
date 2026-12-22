@@ -295,7 +295,7 @@ class FileBackedMemoryStore(MemoryStore):
         # Defensive: a recovery/stalled-state path that didn't go through
         # wrap_subgoal could have grown current_subgoal past the 200-char cap.
         safe_subgoal = truncate_subgoal(state.current_subgoal)
-        # A step a page question stopped verifies as SUCCESS, but is nothing to learn from (KAN-455).
+        # A step that ran only in part can still verify as SUCCESS; it is no pattern to learn from (KAN-455).
         finished = not ran_leaves(executed_action).cut_short
 
         if (

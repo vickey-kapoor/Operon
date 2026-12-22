@@ -441,7 +441,7 @@ class ProgressTracker:
 
     def _mark_completed_progress(self, state, decision, executed_action, verification) -> None:
         if ran_leaves(executed_action).cut_short:
-            return  # a page question stopped it: nothing was completed (KAN-455)
+            return  # part of it never ran: nothing was completed (KAN-455)
         progress_state = state.progress_state
         target_sig = target_signature(executed_action.action)
         subgoal_sig = subgoal_signature(decision.active_subgoal)

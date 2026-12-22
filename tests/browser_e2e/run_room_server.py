@@ -30,6 +30,7 @@ from operon.core.contracts.perception import Environment
 from operon.core.paths import prompts_dir
 from operon.core.runtime import current_runtime
 from operon.executor.browser_native import NativeBrowserExecutor
+from operon.executor.tools import ToolExecutor
 from operon.store.memory import FileBackedMemoryStore
 from operon.store.run_store import FileBackedRunStore
 
@@ -40,31 +41,39 @@ KEY = "run-room-e2e-key-0123456789abcdef"
 
 
 class RecordingClient(ScriptedClient):
-    """A ScriptedClient that keeps every request the model was sent, to see what reached it."""
+    """A ScriptedClient that keeps every request the model was sent, to see what reached it.
 
-    def __init__(self, script: list[dict]) -> None:
-        super().__init__(script)
+    A script entry may be a function: it is given the request's contents and returns the reply, for a call
+    that needs something only known at run time (a path the prompt names)."""
+
+    def __init__(self, script: list, *, tools: tuple[str, ...] = ()) -> None:
+        super().__init__(script, tools=tools)
         self.requests: list[str] = []
 
     async def generate_turn(self, *, contents: list[dict]) -> dict:
         self.requests.append(repr(contents))
+        if self._script and callable(self._script[0]):
+            self._script[0] = self._script[0](contents)
         return await super().generate_turn(contents=contents)
 
 
-def scripted_loop(tmp_path: Path, client: ScriptedClient) -> tuple[AgentLoop, NativeBrowserExecutor]:
+def scripted_loop(
+    tmp_path: Path, client: ScriptedClient, tools: tuple[str, ...] = ()
+) -> tuple[AgentLoop, NativeBrowserExecutor]:
     executor = NativeBrowserExecutor(
         artifact_dir=tmp_path / "artifacts", viewport_width=VIEWPORT[0], viewport_height=VIEWPORT[1],
         headless=True, record_video=False,
     )
     backend = BrowserComputerUseBackend(
         client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt",
-        browser_runtime=executor, tools=(),
+        browser_runtime=executor, tools=tools,
     )
     run_store = FileBackedRunStore(tmp_path / "runs")
     layers = _loop_layers(services=RuntimeServices(perception_service=backend, policy_delegate=backend))
     loop = AgentLoop(
         capture_service=ScreenCaptureService(executor=executor, root_dir=run_store.root_dir),
-        perception_service=backend, run_store=run_store, executor=executor,
+        perception_service=backend, run_store=run_store,
+        executor=ToolExecutor(executor, tools) if tools else executor,
         memory_store=FileBackedMemoryStore(tmp_path / "memory"), environment=Environment.BROWSER, **layers,
     )
     return loop, executor
@@ -72,7 +81,7 @@ def scripted_loop(tmp_path: Path, client: ScriptedClient) -> tuple[AgentLoop, Na
 
 @contextmanager
 def serve_run_room(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list[dict]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list, tools: tuple[str, ...] = ()
 ) -> Iterator[tuple[str, RecordingClient]]:
     """Serve the API on a free loopback port; yield its URL and the scripted model client."""
     monkeypatch.setenv("API_KEYS", KEY)
@@ -80,8 +89,8 @@ def serve_run_room(
     monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")  # the run is stepped in the background
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
     monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
-    client = RecordingClient(script)
-    loop, executor = scripted_loop(tmp_path, client)
+    client = RecordingClient(script, tools=tools)
+    loop, executor = scripted_loop(tmp_path, client, tools)
     runtime = current_runtime()
     previous = runtime.browser_loop
     runtime.browser_loop = loop

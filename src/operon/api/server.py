@@ -4,14 +4,14 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from dotenv import find_dotenv, load_dotenv
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from operon import __version__
-from operon.core.paths import browser_artifacts_dir, runs_dir
+from operon.core.paths import browser_artifacts_dir, dotenv_file, runs_dir
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import check_startup_settings, get_settings
@@ -130,7 +130,7 @@ def create_app() -> FastAPI:
 
     ensure_console_tag()  # KAN-257: console lines carry the run tag under plain `python -m uvicorn` too
     real = real_environment()  # the first snapshot of this process when `operon serve` already loaded
-    load_dotenv(find_dotenv(usecwd=True), override=True)
+    load_dotenv(dotenv_file(), override=True)
     from operon.core.paths import load_stored_keys, load_user_env
 
     load_user_env()  # the optional per-user key file (~/.operon/operon.env); never overrides .env or the environment

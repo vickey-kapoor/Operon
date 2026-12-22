@@ -36,6 +36,7 @@ const ctx = {
   document: { querySelector: () => ({ value: "browser" }) },
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
   refreshRuns() {}, navigate() {},
+  given: { files: [], folder: null }, renderGiven() {},
   inControl() { return false; }, toggleControl() {},
   encodeURIComponent,
 };

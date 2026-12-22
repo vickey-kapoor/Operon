@@ -1321,7 +1321,11 @@ def _type_broke_off(executed: dict[str, Any]) -> bool:
 
 
 def _collect_broken_type(action: dict[str, Any], found: list[LoggedAction]) -> None:
-    """Keep the focus click and none of the text. The text may already be on the clipboard."""
+    """Keep the focus click and none of the text. The text may already be on the clipboard.
+
+    Also used for any other type with none of its text confirmed (KAN-438): an empty type action
+    would let an unquoted "I typed the text" pass.
+    """
     _focus_click(action, found)
     found.append(LoggedAction("clipboard_lost", replaces_clipboard=True))
 
@@ -1347,6 +1351,9 @@ def _countable(text: str) -> str:
 def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> str | None:
     """The prefix OSWorld confirms it sent, when a type stopped between chunks.
 
+    ``""`` means no text can be shown (``_nothing_confirmed`` says whether any was sent). None
+    means the run file says nothing about a prefix.
+
     The count is of the text OSWorld types, which folds ``\\r\\n`` to ``\\n`` before it
     chunks. Slicing the original text stops short of what that count covers.
     """
@@ -1357,7 +1364,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return None
     count = _typed_prefix_count(executed)
     if count is not None:
-        # A secret is recorded as 0: no part of that text is confirmed.
+        # A secret is recorded as 0, even if part of it was sent: no part of that text is confirmed.
         return _countable(text)[:count]
     # Fallback for run files from before the typed field: read the count out of the text.
     detail = executed.get("detail")
@@ -1373,6 +1380,21 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         body = _failure_of(detail, "type") or detail
         return "" if body.startswith("VM refused type: ") else None
     return _countable(text)[: int(match.group(1))]
+
+
+def _nothing_confirmed(action: dict[str, Any], executed: dict[str, Any]) -> bool:
+    """A type with none of its text confirmed, so the log shows no typing (KAN-438).
+
+    A count above 0 is typing even when no text is left to show: a saved copy masked from its
+    first character has none (KAN-433).
+    """
+    if _confirmed_type_text(action, executed) != "":
+        return False
+    count = _typed_prefix_count(executed)
+    if count is None:
+        match = _TYPED_PREFIX.search(str(executed.get("detail") or ""))
+        count = int(match.group(1)) if match else 0
+    return count == 0
 
 
 def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
@@ -1539,7 +1561,8 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
     """Keep input a failed batch child may already have sent.
 
     The same pre-input refusals as a standalone action still drop it. A type that names how
-    many characters were sent keeps only that prefix, and not Enter, which comes last.
+    many characters were sent keeps only that prefix, and not Enter, which comes last. With
+    none confirmed it keeps the focus click and no type (KAN-438).
     A failed ``write_clipboard`` did not copy, so it does not become known clipboard text.
     """
     action_type = child.get("action_type")
@@ -1547,6 +1570,9 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
         return
     detail = executed.get("detail")
     if action_type == "type":
+        if _nothing_confirmed(child, executed):
+            _collect_broken_type(child, found)
+            return
         prefix = _confirmed_type_text(child, executed)
         if prefix is not None:
             found.append(LoggedAction("type", text=prefix, replaces_clipboard=True))
@@ -1612,7 +1638,11 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
             _focus_click(action, found)
         elif action.get("action_type") == "type" and _type_broke_off(executed):
             _collect_broken_type(action, found)
-        elif not _refused_before_running(executed):
+        elif _refused_before_running(executed):
+            pass
+        elif _nothing_confirmed(action, executed):
+            _collect_broken_type(action, found)
+        else:
             # A failed copy did not put this text on the clipboard.
             if action.get("action_type") != "write_clipboard" or executed.get("success") is True:
                 _collect_action(action, found)

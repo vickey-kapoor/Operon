@@ -23,6 +23,7 @@ from operon.agent.backends.model_adapter.transports import (
     ModelTransportError,
     OpenAIResponsesClient,
 )
+from operon.core import vault
 from operon.core.paths import prompts_dir
 from operon.models.policy import ActionType
 from tests.fixtures.batches import failed_batch
@@ -682,3 +683,98 @@ async def test_a_failure_on_the_first_action_after_a_screenshot_says_no_count(fr
 
     note = client.requests[1]["input_items"][-1]["content"][0]["text"]
     assert note.startswith(f"Error: {executed.detail}")
+
+
+def _navigate(call_id: str, url: str) -> dict:
+    return {"type": "function_call", "call_id": call_id, "name": "navigate", "arguments": json.dumps({"url": url})}
+
+
+@pytest.mark.parametrize("checked_first", [True, False])
+async def test_a_confirmed_reply_runs_every_call_in_order(frame, checked_first: bool) -> None:
+    # KAN-462: only the checked call ran, and the call next to it was still answered "OK".
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Check this."}]
+    calls = [_computer("c1", {"type": "click", "x": 10, "y": 10}, checks=checks), _navigate("f1", "https://shop.test")]
+    kinds = [ActionType.CLICK, ActionType.NAVIGATE]
+    if not checked_first:
+        calls.reverse()
+        kinds.reverse()
+    client = ScriptedResponses([_response("r1", *calls), _response("r2", _message("Done."))])
+    backend = _backend(client)
+    paused = await _step(backend, frame, state(), "s1")
+    assert paused.action.action_type is ActionType.WAIT_FOR_USER
+    assert "Check this." in paused.action.text
+    # The yes runs both, so the person sees both, in the order they run.
+    named = paused.action.text.split("A yes runs, in order: ")[1].split("; ")
+    assert [item.split()[0] for item in named] == [kind.value for kind in kinds]
+    assert named[kinds.index(ActionType.NAVIGATE)] == 'navigate {"url": "https://shop.test"}'
+
+    resumed = await _step(backend, frame, state((ActionType.WAIT, True)), "s2")
+    assert resumed.action.action_type is ActionType.BATCH
+    assert [child.action_type for child in resumed.action.actions] == kinds
+    assert len(client.requests) == 1
+
+    await _step(backend, frame, state((ActionType.WAIT, True), (ActionType.CLICK, True)), "s3")
+    outputs = {item["call_id"]: item for item in client.requests[1]["input_items"] if "call_id" in item}
+    assert outputs["f1"]["output"] == "OK"
+    assert outputs["c1"]["acknowledged_safety_checks"] == checks
+
+
+async def test_two_checked_calls_are_both_asked_about_run_and_acknowledged(frame) -> None:
+    first = [{"id": "sc_1", "code": "malicious_instructions", "message": "First concern."}]
+    second = [{"id": "sc_2", "code": "irrelevant_domain", "message": "Second concern."}]
+    client = ScriptedResponses([
+        _response(
+            "r1",
+            _computer("c1", {"type": "click", "x": 10, "y": 10}, checks=first),
+            _computer("c2", {"type": "click", "x": 20, "y": 20}, checks=second),
+        ),
+        _response("r2", _message("Done.")),
+    ])
+    backend = _backend(client)
+    paused = await _step(backend, frame, state(), "s1")
+    assert "First concern.; Second concern." in paused.action.text
+
+    resumed = await _step(backend, frame, state((ActionType.WAIT, True)), "s2")
+    assert [(child.x, child.y) for child in resumed.action.actions] == [(15, 15), (30, 30)]  # scaled to the screen
+
+    await _step(backend, frame, state((ActionType.WAIT, True), (ActionType.CLICK, True)), "s3")
+    items = client.requests[1]["input_items"]
+    assert [item["acknowledged_safety_checks"] for item in items[:2]] == [first, second]
+
+
+async def test_a_declined_reply_runs_and_acknowledges_none_of_its_calls(frame) -> None:
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Check this."}]
+    client = ScriptedResponses([
+        _response(
+            "r1", _computer("c1", {"type": "click", "x": 10, "y": 10}, checks=checks), _navigate("f1", "https://shop.test")
+        ),
+        _response("r2", _message("Done.")),
+    ])
+    backend = _backend(client)
+    await _step(backend, frame, state(), "s1")
+    backend.discard_held_actions("run-1", "Not executed: the user declined.")
+    await _step(backend, frame, state((ActionType.WAIT, True)), "s2")
+
+    output, answer = client.requests[1]["input_items"][:2]
+    assert "acknowledged_safety_checks" not in output
+    assert answer["call_id"] == "f1" and answer["output"].startswith("Not executed")
+
+
+async def test_what_a_yes_runs_is_named_quoted_masked_and_marked_when_cut(frame, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "zq7" + "  Xk9pw" + "\nLm2"  # two spaces and a line break: whitespace must not be changed before masking
+    vault.set_secret("pw", value)
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Check this."}]
+    client = ScriptedResponses([
+        _response(
+            "r1",
+            _computer("c1", {"type": "type", "text": value}, {"type": "type", "text": 'x"; navigate\nhttps://ok.test'}),
+            _computer("c2", {"type": "type", "text": "y" * 600}),
+            _computer("c3", {"type": "click", "x": 20, "y": 20}, checks=checks),
+        ),
+    ])
+    text = (await _step(_backend(client), frame, state(), "s1")).action.text
+    assert "zq7" not in text and "Xk9pw" not in text and "Lm2" not in text
+    assert 'type {"text": "x\\"; navigate\\nhttps://ok.test"}' in text  # still one quoted argument
+    assert "more characters)" in text
+    assert "\n" not in text

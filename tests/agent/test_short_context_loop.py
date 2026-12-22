@@ -226,6 +226,26 @@ async def test_an_answer_at_a_second_pause_keeps_the_unread_decline(
     assert backend.person_notes_for(run_id) == [PersonNote(DECLINED, 2, decision=True), PersonNote(words, 2)]
 
 
+async def test_a_hand_back_at_a_gate_is_not_kept_as_a_decline(backend_and_client, monkeypatch, tmp_path: Path) -> None:
+    backend, _client = backend_and_client
+    loop, _ = build_loop(monkeypatch, tmp_path, [PURCHASE])
+    run_id = loop.run_store.create_run("Pay the bill").run_id
+    assert (await loop.step_run(StepRequest(run_id=run_id))).status is RunStatus.WAITING_FOR_USER
+    await loop.take_over(run_id)
+    await loop.hand_back(run_id)
+    # Paused again before any step ran, then answered in words: nobody said no to the waiting action.
+    assert (await loop.pause_run(run_id)).status is RunStatus.WAITING_FOR_USER
+    words = "use the blue account"
+    control.set_override_hint(run_id, control.DECLINE_HINT + control.DECLINE_INSTEAD + words)
+    await loop.resume_run(run_id, approve_gated_action=False)
+    ctx = SimpleNamespace(
+        run_id=run_id, step_index=2, record=SimpleNamespace(words_only_streak=0), override_text=None, override_sent=False
+    )
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
+
+    assert backend.person_notes_for(run_id) == [PersonNote(words, 2)]
+
+
 def test_an_unknown_dialog_kind_is_not_named() -> None:
     said: list[str] = []
     loop = SimpleNamespace(

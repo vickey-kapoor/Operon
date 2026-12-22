@@ -1327,7 +1327,9 @@ class AgentLoop:
             force_fresh_perception=True,
         ):
             self._set_person_driving(run_id, False)
-            return await self.resume_run(run_id, approve_gated_action=False)
+            resumed = await self.resume_run(run_id, approve_gated_action=False)
+            run_control.mark_decline(run_id, "noted")  # handing back is not a no to the waiting action (KAN-395)
+            return resumed
 
     @_in_run_log_scope
     async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:

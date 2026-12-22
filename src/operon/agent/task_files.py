@@ -11,6 +11,7 @@ import base64
 import binascii
 import json
 import os
+import re
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,6 +27,10 @@ MAX_NAME_CHARS = 120
 # A file system limits a name in bytes (255 on Linux), and one character can take four.
 MAX_NAME_BYTES = 200
 MAX_FOLDERS_LISTED = 500
+# The operating system's own folders on POSIX: a file in them can show this server's keys (/proc/self/environ).
+_SYSTEM_FOLDERS = ("/proc", "/sys", "/dev")
+_PSEUDO_FILE_SYSTEMS = frozenset({"proc", "sysfs", "devtmpfs"})
+_MOUNTS = Path("/proc/self/mounts")  # Linux; names every mount and its file system type
 
 _FORBIDDEN = '<>:"|?*'
 _RESERVED = frozenset(
@@ -192,6 +197,23 @@ def _holds_env_file(folder: Path) -> bool:
     return _inside(env.parent.resolve(), folder) or _inside(env.resolve(), folder)
 
 
+def _system_folders() -> list[Path]:
+    """The pseudo folders, and any other place one of their file systems is mounted."""
+    if os.name != "posix":
+        return []
+    found = list(_SYSTEM_FOLDERS)
+    try:
+        mounts = os.fsdecode(_MOUNTS.read_bytes()).splitlines()
+    except OSError:  # not Linux
+        mounts = []
+    for line in mounts:
+        fields = line.split()
+        if len(fields) > 2 and fields[2] in _PSEUDO_FILE_SYSTEMS:
+            # A space in a mount point is written as \040.
+            found.append(re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), fields[1]))
+    return [Path(folder).resolve() for folder in found]
+
+
 def _refusal(folder: Path) -> str | None:
     """Why ``folder`` (resolved) may not be a work folder, or None."""
     if folder.parent == folder:
@@ -202,6 +224,8 @@ def _refusal(folder: Path) -> str | None:
         return "That folder holds Operon's own files (keys and past runs), so it cannot be used."
     if _holds_env_file(folder):
         return "That folder holds Operon's .env file (keys and settings), so it cannot be used."
+    if any(_inside(folder, system) or _inside(system, folder) for system in _system_folders()):
+        return "That is a system folder of this computer (it can show keys), so it cannot be used."
     return None
 
 
@@ -235,6 +259,7 @@ def list_folders(raw: str | None) -> dict[str, Any]:
     return {
         "path": str(folder),
         "parent": None if folder.parent == folder else str(folder.parent),
+        "sep": os.sep,
         "folders": names[:MAX_FOLDERS_LISTED],
         "usable": _refusal(folder) is None,
     }

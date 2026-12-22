@@ -64,6 +64,7 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
             auto_run=not test_safe_mode_enabled(),
             loop_factory=get_agent_loop,
             close_apps_when_done=False,
+            files_checked=True,
         )
     except StartUrlBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc

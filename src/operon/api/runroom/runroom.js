@@ -313,8 +313,9 @@
     });
   }
 
-  function childPath(parent, name) {
-    var sep = parent.indexOf("\\") >= 0 ? "\\" : "/";
+  // The server says its separator: a backslash can be part of a folder's name.
+  function childPath(listing, name) {
+    var parent = listing.path, sep = listing.sep;
     return parent.charAt(parent.length - 1) === sep ? parent + name : parent + sep + name;
   }
 
@@ -329,7 +330,7 @@
       var li = el("li");
       var b = el("button", "folder-item", name);
       b.type = "button";
-      b.addEventListener("click", function () { openFolder(childPath(listing.path, name)); });
+      b.addEventListener("click", function () { openFolder(childPath(listing, name)); });
       li.appendChild(b);
       list.appendChild(li);
     });

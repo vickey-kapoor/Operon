@@ -138,6 +138,30 @@ def test_too_big_is_413(runs, nothing_starts, monkeypatch) -> None:
     assert _no_runs(runs)
 
 
+@pytest.mark.parametrize("route", ["/app/api/runs", "/run-task", "/desktop/run-task"])
+def test_a_started_upload_is_decoded_twice_at_most(runs, monkeypatch, route: str) -> None:
+    """Once to refuse a bad one before anything starts, once to save it."""
+    loop = _loop(runs)
+    decoded: list[str] = []
+    decode = base64.b64decode
+
+    def counting(data, *args, **kwargs):
+        if data == _DATA:
+            decoded.append(data)
+        return decode(data, *args, **kwargs)
+
+    monkeypatch.setattr(base64, "b64decode", counting)
+    with (
+        patch.object(frontdoor, "_loop_for_environment", return_value=loop),
+        patch("operon.api.routes.browser.get_agent_loop", return_value=loop),
+        patch("operon.api.routes.desktop.get_desktop_agent_loop", return_value=loop),
+        patch("operon.api.runtime.loops.ensure_desktop_provider", AsyncMock()),
+    ):
+        response = TestClient(create_app()).post(route, json={"intent": "x", "files": _FILES})
+    assert response.status_code == 202, response.text
+    assert len(decoded) == 2
+
+
 async def test_files_are_saved_before_the_planner(runs) -> None:
     loop = _loop(runs)
     seen: list[list[str]] = []

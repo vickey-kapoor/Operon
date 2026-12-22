@@ -62,7 +62,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
 
         await ensure_cdp_ready(mode="observable")
     try:
-        return await frontdoor.start_task(task, auto_run=not test_safe_mode_enabled())
+        return await frontdoor.start_task(task, auto_run=not test_safe_mode_enabled(), files_checked=True)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends

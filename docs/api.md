@@ -126,7 +126,7 @@ GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the 
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless}
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, files, work_folder}
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC

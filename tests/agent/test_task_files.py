@@ -137,6 +137,36 @@ def test_a_filesystem_root_is_refused(places: Path) -> None:
         task_files.resolve_work_folder(places.anchor)
 
 
+posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX system folders")
+
+
+@posix_only
+@pytest.mark.parametrize("folder", ["/proc", "/proc/self", "/sys", "/dev", "/dev/shm", "link to proc"])
+def test_the_systems_own_folders_are_refused(places: Path, folder: str) -> None:
+    if folder == "link to proc":
+        (places / "link").symlink_to("/proc/self")
+        folder = str(places / "link")
+    if not Path(folder).is_dir():
+        pytest.skip("this system has no such folder")
+    with pytest.raises(task_files.TaskFilesError, match="system folder"):
+        task_files.resolve_work_folder(folder)
+    assert task_files.list_folders(folder)["usable"] is False
+
+
+@posix_only
+def test_another_mount_of_a_pseudo_file_system_is_refused(places: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    jail = places / "home" / "jail"
+    (jail / "odd proc" / "1").mkdir(parents=True)
+    (jail / "data").mkdir()
+    mount_point = str((jail / "odd proc").resolve()).replace(" ", "\\040")
+    mounts = places / "mounts"
+    mounts.write_text(f"proc {mount_point} proc rw 0 0\ndisk / ext4 rw 0 0\n", encoding="utf-8")
+    monkeypatch.setattr(task_files, "_MOUNTS", mounts)
+    for folder in (jail / "odd proc", jail / "odd proc" / "1", jail):
+        assert task_files.list_folders(str(folder))["usable"] is False, folder
+    assert task_files.resolve_work_folder(str(jail / "data"))
+
+
 def test_listing_folders(places: Path) -> None:
     home = places / "home"
     (home / "b").mkdir()
@@ -146,6 +176,7 @@ def test_listing_folders(places: Path) -> None:
     listing = task_files.list_folders(None)
     assert listing["path"] == str(home.resolve())
     assert listing["folders"] == ["A", "b", "docs"]
+    assert listing["sep"] == os.sep
     assert listing["usable"] is False  # home may be browsed, not used
     assert listing["parent"] == str(places.resolve())
     assert task_files.list_folders(str(home / "docs"))["usable"] is True

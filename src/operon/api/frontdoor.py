@@ -173,7 +173,9 @@ async def _require_run(
     return loop, record
 
 
-async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: bool = True) -> dict[str, Any]:
+async def start_task(
+    task: FrontDoorTask, *, auto_run: bool = True, live_view: bool = True, files_checked: bool = False
+) -> dict[str, Any]:
     """Create the run and, unless ``auto_run`` is False (offline tests), start stepping it.
 
     A browser run with ``live_view`` runs in observable mode: one headless Chromium on
@@ -190,14 +192,14 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         work_folder=task.work_folder,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
-    response = await begin_run(request, task.environment, auto_run=auto_run)
+    response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
     return await run_status(response.run_id)
 
 
 async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
     """Refuse files or a folder a run cannot use (KAN-397), before anything is started or saved.
 
-    ``begin_run`` calls it for every start; a route calls it too, before it brings up a browser."""
+    ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``)."""
     if not (task.files or task.work_folder):
         return
     if task.files and task.work_folder:
@@ -228,6 +230,7 @@ async def begin_run(
     auto_run: bool = True,
     loop_factory: Callable[[], AgentLoop] | None = None,
     close_apps_when_done: bool = True,
+    files_checked: bool = False,
 ) -> RunResponse:
     """The one place a run is created and started (KAN-200). ``start_task`` (the front door's routes and
     ``operon run``) and the two older routes (``/run-task``, ``/desktop/run-task``) all come here, so they
@@ -236,9 +239,11 @@ async def begin_run(
     ``loop_factory`` builds the shared loop to start on (called after a billed desktop is up); None picks the
     environment's own. ``close_apps_when_done`` (default on) makes a desktop run close the apps it opened
     when it ends; the older routes pass False because their caller grades the screen first and then calls
-    ``/desktop/cleanup``. Returns the RunResponse.
+    ``/desktop/cleanup``. ``files_checked`` says the route already ran ``check_task_files``, which decodes the
+    uploads, so it is not run twice. Returns the RunResponse.
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
-    await check_task_files(request, environment)
+    if not files_checked:
+        await check_task_files(request, environment)
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):

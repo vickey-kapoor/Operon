@@ -28,6 +28,7 @@ from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopRea
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.usage import ModelUsage
+from operon.models.verification import VerificationStatus
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 DONE = AgentAction(action_type=ActionType.STOP)
@@ -155,7 +156,30 @@ def test_the_notes_ask_for_the_done_action_before_words_alone() -> None:
     for note in (subtask_note("Click Save"), done_note()):
         assert "your done action if you have one, otherwise by replying in words" in note
     for note in (subtask_note("Click Save"), impossible_note("no such page")):
-        assert "your fail or give-up action if you have one, otherwise in words" in note
+        assert "your fail or give-up action if you have one, otherwise by replying in words only" in note
+
+
+@pytest.mark.parametrize("native", ["claude", "gpt"])
+async def test_a_native_backend_that_follows_the_note_is_read_as_giving_up(tmp_path: Path, native: str) -> None:
+    # Claude and GPT have no fail action, and any other words from them after an action are a done.
+    from tests.agent.backends import test_browser_claude_computer_use as claude
+    from tests.agent.backends.model_adapter import test_openai_native as gpt
+
+    for note in (subtask_note("Click Save"), impossible_note("no such page")):
+        opening = note.split('your reply starting with "')[1].split('"')[0]
+        words = f"{opening}the page is gone."
+        state = claude._state((ActionType.CLICK, True))
+        if native == "claude":
+            backend = claude._backend(claude.ScriptedClient([
+                claude._reply({"type": "text", "text": words}, stop_reason="end_turn")]))
+        else:
+            backend = gpt._backend(gpt.ScriptedResponses([gpt._response("r1", gpt._message(words))]))
+        decision = await backend.choose_action(state, await backend.perceive(claude._frame(tmp_path), state))
+        assert decision.action.action_type is ActionType.STOP
+        verdict = await OwnDoneVerifier().verify(
+            state, decision, ExecutedAction(action=decision.action, success=True, detail="stop"))
+        assert verdict.status is VerificationStatus.FAILURE
+        assert verdict.stop_reason is StopReason.COMPLETION_UNVERIFIED
 
 
 async def test_one_call_per_subtask_and_the_note_on_every_step(monkeypatch, tmp_path: Path) -> None:

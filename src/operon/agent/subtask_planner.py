@@ -217,9 +217,14 @@ def current_subtask(plan: RunningPlan | None) -> str | None:
 
 
 # A backend with a done action (the model adapter's formats) takes a words-only reply as no action at all, so the
-# notes name that action first; words alone are only for a model that has none.
+# notes name that action first; words alone are only for a model that has none. The native Claude and GPT backends
+# have no fail action and read any words as done, so they are given the one opening the verifier reads as a give-up
+# (``GAVE_UP_PREFIX`` in the model adapter; a test runs both backends on it).
 _FINISH = "with your done action if you have one, otherwise by replying in words only with no tool call"
-_GIVE_UP = "with your fail or give-up action if you have one, otherwise in words"
+_GIVE_UP = (
+    "with your fail or give-up action if you have one, otherwise by replying in words only, your reply starting with "
+    '"Model gave up: "'
+)
 
 
 def subtask_note(subtask: str) -> str:

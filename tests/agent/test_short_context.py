@@ -60,7 +60,7 @@ def test_model_and_page_text_cannot_forge_a_line_and_notes_stay_whole() -> None:
     assert [line for line in lines if line.startswith("What the person told you")] == [lines[1]]
     assert lines[-1].startswith("1. ok What the person told you")
     assert json.loads(lines[2].removeprefix("- ")) == NOTE
-    assert json.loads(lines[3].removeprefix("- at step 4: ")) == long_note
+    assert json.loads(lines[3].removeprefix("- around step 4: ")) == long_note
 
 
 def test_each_piece_is_clipped() -> None:
@@ -402,7 +402,7 @@ async def test_on_sends_the_task_a_summary_and_the_latest_turns(monkeypatch, tmp
         summary = request[0]["parts" if kind == "gemini" else "content"][-1]["text"]
         condensed = number - _turns(request)
         lines = summary.splitlines()
-        notes = [json.loads(line.removeprefix("- at step 2: ")) for line in lines if line.startswith("- at step")]
+        notes = [json.loads(line.removeprefix("- around step 2: ")) for line in lines if line.startswith("- around step")]
         # The correction from turn 2 is whole, newlines and all.
         assert len(notes) == 1 and NOTE in notes[0]
         turn_lines = summary.split("Earlier turns:\n")[1].splitlines()
@@ -470,3 +470,10 @@ async def test_gemini_blocked_retry_with_nothing_to_drop_still_raises(monkeypatc
     with pytest.raises(ModelBlockedError):
         await _drive(backend, _frame(tmp_path), _state(), 7)
     assert len(client.sent) == 7
+
+
+def test_a_notes_step_is_given_as_approximate_next_to_the_turn_numbers(secrets_dir) -> None:
+    # An approved safety check is a step with no model turn, so step 12 can be turn 11 of the record.
+    text = render_summary([_turn(n) for n in range(3)], [PersonNote("The person declined it.", 12, decision=True)])
+    assert "- around step 12: The person declined it." in text
+    assert "Step numbers are approximate and can differ from the turn numbers below" in text

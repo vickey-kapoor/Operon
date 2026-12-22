@@ -49,7 +49,7 @@ async def test_the_persons_own_words_reach_a_condensed_request(backend_and_clien
     summary = await _condensed_summary(backend, client, tmp_path)
     notes = summary.split(NOTES_HEADING + "\n")[1].split("\nEarlier turns:")[0]
     # Their words and the step, never the wording Operon wraps a hint in.
-    assert notes == '- at step 3: "press the GREEN one"\n- at step 3: "then close the tab"'
+    assert notes == '- around step 3: "press the GREEN one"\n- around step 3: "then close the tab"'
 
 
 DECLINED = "The person declined the action you proposed just before this step; it did not run."
@@ -66,7 +66,7 @@ async def test_a_decline_is_remembered_before_the_persons_words(
 
     summary = await _condensed_summary(backend, client, tmp_path)
     notes = summary.split(NOTES_HEADING + "\n")[1].split("\nEarlier turns:")[0]
-    assert notes == f"- at step 3: {DECLINED}" + (f'\n- at step 3: "{words}"' if words else "")
+    assert notes == f"- around step 3: {DECLINED}" + (f'\n- around step 3: "{words}"' if words else "")
 
 
 @pytest.mark.parametrize("bare", [control.HAND_BACK_HINT, control.PLAN_DECLINE_HINT])

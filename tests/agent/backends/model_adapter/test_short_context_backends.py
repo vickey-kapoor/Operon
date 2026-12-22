@@ -100,7 +100,7 @@ async def test_adapter_on_replays_the_latest_turns_after_a_summary(monkeypatch, 
         kept = _assistants(messages)
         assert 3 <= kept <= 5 and _images(messages) <= kept + 1
         summary = _summary(messages)
-        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- at step 2: "))
+        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- around step 2: "))
         lines = summary.split("Earlier turns:\n")[1].splitlines()
         assert [int(line.split(".")[0]) for line in lines] == list(range(1, number - kept + 1))
         assert all("did: click " in line and "result: " in line for line in lines), lines
@@ -187,7 +187,7 @@ async def test_native_on_starts_a_new_chain_with_the_task_and_the_summary(monkey
         text, image = items[0]["content"]
         assert image["type"] == "input_image" and "FIRST-TASK" in text["text"]
         summary = text["text"][text["text"].index(HEADING):]
-        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- at step 2: "))
+        assert NOTE in json.loads(summary.splitlines()[2].removeprefix("- around step 2: "))
         lines = summary.split("Earlier turns:\n")[1].split("\n\n")[0].splitlines()
         assert [int(line.split(".")[0]) for line in lines] == list(range(1, index + 1))
         assert all("did: click x=" in line and "result: OK" in line for line in lines)

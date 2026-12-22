@@ -29,7 +29,12 @@ _MAX_WORDS = 200
 _MAX_ACTION = 120
 _MAX_RESULT = 200
 WITHHELD = "(withheld: a stored secret could not be read)"
-NOTES_HEADING = "What the person told you or decided during the run, oldest first (a later one wins over an earlier one):"
+# The run counts steps, the record counts model turns: a step that calls no model (an approved safety check) makes the
+# two drift, so a note's step is given as approximate.
+NOTES_HEADING = (
+    "What the person told you or decided during the run, oldest first (a later one wins over an earlier one). "
+    "Step numbers are approximate and can differ from the turn numbers below:"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +97,7 @@ def _one_line(text: str, limit: int) -> str:
 
 
 def _note_line(note: PersonNote) -> str:
-    when = "" if note.step is None else f"at step {note.step}: "
+    when = "" if note.step is None else f"around step {note.step}: "
     return f"- {when}{note.text if note.decision else _quoted(note.text)}"
 
 

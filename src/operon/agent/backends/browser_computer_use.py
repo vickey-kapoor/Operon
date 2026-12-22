@@ -93,6 +93,8 @@ class _ConversationState:
     held_calls: list[dict] = field(default_factory=list)
     # Calls of the open turn that ran before the held or replayed ones (KAN-452).
     turn_ran: int = 0
+    # The person confirmed a call of the open turn: its answer says so, also when a later question
+    # leaves only the rest of the turn to replay, or is declined (KAN-459).
     acknowledge_safety: bool = False
     # Set when the user declined the held calls: the next answer to the model's
     # open calls reports this instead of an outcome, since they never ran.
@@ -163,6 +165,24 @@ def _requires_confirmation(call: dict) -> bool:
 def _without_safety_decision(call: dict) -> dict:
     args = {key: value for key, value in (call.get("args") or {}).items() if key != "safety_decision"}
     return {**call, "args": args}
+
+
+def _after_actions(calls: list[dict], actions_ran: int, hold: KeyHold) -> tuple[int, KeyHold]:
+    """How many of ``calls`` the first ``actions_ran`` actions stand for, and the keys held after them (``hold``
+    is what was held before).
+
+    A click and the type after it can run as one action, so calls and actions are lined up by
+    translating the calls again, one more each time."""
+    count, held = 0, hold
+    plain = [_without_safety_decision(call) for call in calls]
+    for end in range(1, len(plain) + 1):
+        after = hold.copy()
+        # Only the number of actions and the keys are read, so the screen size does not matter.
+        action = normalize_computer_use_actions(plain[:end], screen_width=1000, screen_height=1000, key_hold=after)
+        if len(action.get("actions") or [action]) > actions_ran:
+            break
+        count, held = end, KeyHold(keys=after.keys)
+    return count, held
 
 
 class BrowserComputerUseBackend(AgentBackend):
@@ -249,7 +269,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_rationale = None
             # The API rejects the answer to a require_confirmation call unless it
             # acknowledges the decision, and only those calls carry one.
-            conversation.acknowledge_safety = any(_requires_confirmation(call) for call in held)
+            conversation.acknowledge_safety |= any(_requires_confirmation(call) for call in held)
             response_payload = {
                 "function_call": function_calls[0],
                 "function_calls": function_calls,
@@ -413,7 +433,6 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation.held_calls = []
         conversation.held_rationale = None
         conversation.last_calls = []
-        conversation.acknowledge_safety = False
         conversation.declined_reason = reason
 
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
@@ -427,6 +446,9 @@ class BrowserComputerUseBackend(AgentBackend):
         if conversation.held_calls:
             return  # Already held for the model's own confirmation request.
         if conversation.last_calls and conversation.not_run_reason is None:
+            if ran:
+                # Whatever the person answers, the keys the first actions left held (or let go) stay so (KAN-459).
+                _, conversation.key_hold = _after_actions(conversation.last_calls, ran, conversation.key_hold)
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             return
@@ -590,9 +612,13 @@ class BrowserComputerUseBackend(AgentBackend):
             recorded = state.action_history[conversation.acknowledged_actions:]
             tool_outputs = [output for done in recorded for output in done.tool_outputs or []]
             if not declined and not_run is None and recorded and not recorded[-1].success:
-                # A batch failing part-way ran its children before the failed one, on top of any earlier stop's.
-                ran_before = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
-                error = ran_first(ran_before, recorded[-1].detail)
+                # A batch failing part-way ran its children before the failed one, on top of any earlier stop's:
+                # their keys stay as they left them (KAN-459). Counted in the model's own calls, because a click
+                # and its type may have run as one action.
+                calls_ran, conversation.key_hold = _after_actions(
+                    conversation.last_calls, recorded[-1].batch_failed_index or 0, conversation.key_hold
+                )
+                error = ran_first(conversation.turn_ran + calls_ran, recorded[-1].detail)
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:

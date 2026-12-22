@@ -167,9 +167,6 @@ class MaskedLogStream(io.TextIOBase):
         return True
 
     def write(self, text: str) -> int:
-        if getattr(self._local, "masking", False):  # the masker itself logged: masking again would deadlock
-            self._file.write(_WITHHELD_LINE + "\n")
-            return len(text)
         buffered = getattr(self._local, "text", "") + text
         if text.endswith("\n"):
             self._local.text = ""
@@ -179,11 +176,7 @@ class MaskedLogStream(io.TextIOBase):
         return len(text)
 
     def _write_masked(self, block: str) -> None:
-        self._local.masking = True
-        try:
-            masked = _redact_secrets(block)
-        finally:
-            self._local.masking = False
+        masked = _redact_secrets(block)
         self._file.write(masked if masked.endswith("\n") else masked + "\n")
 
     def flush(self) -> None:

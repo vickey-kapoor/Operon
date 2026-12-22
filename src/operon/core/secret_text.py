@@ -506,6 +506,7 @@ class Masker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._local = threading.local()  # set while this thread is inside needles()
         self._key: object = None
         self._needles = Needles()
 
@@ -517,11 +518,25 @@ class Masker:
         (nothing is read or cached), so one export reads the vault once.
 
         An unreadable stored value raises ``SecretError`` (``strict``, the default: a caller that writes a file must
-        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do."""
+        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do.
+
+        A call made while this thread is already reading the needles (something logged or printed from in there)
+        raises ``SecretError`` whatever ``strict`` is, so the caller withholds instead of deadlocking."""
         from operon.core import vault
 
         if stored is not None:
             return secret_needles(stored)
+        if getattr(self._local, "reading", False):
+            raise vault.SecretError("the secrets are already being read on this thread")
+        self._local.reading = True
+        try:
+            return self._current(strict)
+        finally:
+            self._local.reading = False
+
+    def _current(self, strict: bool) -> Needles:
+        from operon.core import vault
+
         signature = vault.signature()
         key = (signature, tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
         readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read

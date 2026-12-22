@@ -370,18 +370,48 @@ def test_the_log_stream_keeps_two_threads_unfinished_lines_apart(vault_dir: Path
     assert path.read_text(encoding="utf-8") == "second thread\nfirst thread\n"
 
 
-def test_a_write_made_while_the_log_stream_is_masking_does_not_hang(
-    vault_dir: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("through", ["saved_json", "stream"])
+@pytest.mark.parametrize("inside", ["secret_needles", "signature"])
+def test_a_line_logged_while_the_needles_are_read_does_not_hang(
+    vault_dir: Path, monkeypatch: pytest.MonkeyPatch, inside: str, through: str
 ) -> None:
+    vault.set_secret("a", "zq7Xk9pw")
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())  # nothing cached; a hang keeps its own lock
     path = vault_dir / "out.log"
     stream = _log_stream(path)
-    real = run_logging._redact_secrets
+    module = secret_text if inside == "secret_needles" else vault
+    real = getattr(module, inside)
 
-    def logs_while_masking(text: str) -> str:
+    def logs_first(*args, **kwargs):
         stream.write("from inside the masker\n")
-        return real(text)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(run_logging, "_redact_secrets", logs_while_masking)
-    stream.write("outer\n")
+    monkeypatch.setattr(module, inside, logs_first)
+    saved: list[str] = []
+
+    def outer() -> None:
+        if through == "saved_json":
+            saved.append(json.loads(secret_text.saved_json({"text": "outer zq7Xk9pw"}))["text"])
+        else:
+            stream.write("outer zq7Xk9pw\n")
+
+    thread = threading.Thread(target=outer, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive()
     stream.close()
-    assert path.read_text(encoding="utf-8") == "[log line withheld: the secret vault could not be read]\nouter\n"
+    withheld = "[log line withheld: the secret vault could not be read]\n"
+    if through == "saved_json":
+        assert saved == ["outer [secret]"]
+        assert path.read_text(encoding="utf-8") == withheld
+    else:
+        assert path.read_text(encoding="utf-8") == withheld + "outer [secret]\n"
+
+
+def test_a_secret_written_where_a_placeholder_name_goes_is_masked(vault_dir: Path) -> None:
+    value = "hunter" + "2x"
+    vault.set_secret("BANK", value)
+    action = {"action_type": "type", "text": "{{secret:" + value + "}} {{ secret:BANK }} {{secret:}}"}
+    saved = json.loads(secret_text.saved_json(action))
+    assert saved["text"] == "{{secret:[secret]}} {{ secret:BANK }} {{secret:}}"
+    assert vault.action_uses_secret(saved)

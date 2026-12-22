@@ -115,7 +115,12 @@ from operon.core.running_plan_switch import running_plan_on, running_plan_scope
 from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
-from operon.core.vault import action_uses_secret, available_names, secrets_hint
+from operon.core.vault import (
+    action_uses_secret,
+    available_names,
+    mask_outside_placeholders,
+    secrets_hint,
+)
 from operon.executor.browser import Executor
 from operon.executor.browser_adapter import BrowserExecutor as UnifiedBrowserExecutor
 from operon.executor.desktop_adapter import DesktopExecutor as UnifiedDesktopExecutor
@@ -1138,13 +1143,13 @@ class AgentLoop:
             if callable(add_hints):
                 add_hints([plan_hint(steps)], source="planner", run_id=record.run_id)
             self._scratch(record.run_id).plan_steps = list(steps)
-            shown = [saved_text(step) for step in steps]
+            shown = [mask_outside_placeholders(step, saved_text) for step in steps]
             saved: dict[str, Any] = {
                 "model": settings.planner_model,
                 "steps": shown,
                 "usage": usage.model_dump(mode="json") if usage is not None else None,
             }
-            if WITHHELD in shown:
+            if any(WITHHELD in step for step in shown):
                 # No steps at all: a withheld line must never reach the model as a plan step (KAN-426).
                 saved.update(steps=[], withheld=WITHHELD)
             run_dir.mkdir(parents=True, exist_ok=True)

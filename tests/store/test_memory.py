@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from operon.models.common import FailureCategory, LoopStage, RunStatus
 from operon.models.execution import ExecutedAction
 from operon.models.perception import (
@@ -21,6 +23,7 @@ from operon.models.verification import (
     VerificationStatus,
 )
 from operon.store.memory import FileBackedMemoryStore
+from tests.fixtures.batches import batch, stopped_batch, untyped
 from tests.fixtures.paths import unique_artifact_dir
 
 
@@ -302,3 +305,62 @@ def test_memory_get_hints_prunes_buckets_below_threshold(tmp_path: Path) -> None
         recent_failure_category=FailureCategory.EXECUTION_TARGET_NOT_FOUND,
     )
     assert "custom_live_hint" in {h.key for h in hints}
+
+
+# -- a step that was cut short is not a success to learn from (KAN-455) --
+
+_TYPE = AgentAction(action_type=ActionType.TYPE, target_element_id="name-input", text="Alice")
+_CLICK = AgentAction(action_type=ActionType.CLICK, target_element_id="name-input")
+_FLAT = batch(_CLICK, _TYPE, _CLICK)
+_INNER = batch(_TYPE, _CLICK)
+_NESTED = batch(_CLICK, _INNER)
+
+
+def _record_success(tmp_path: Path, executed: ExecutedAction):
+    """One step that verified as SUCCESS: the records it saved and the success hints it left."""
+    store = FileBackedMemoryStore(root_dir=tmp_path / "runs")
+    state = AgentState(run_id="run-1", intent="Fill the form", status=RunStatus.RUNNING, current_subgoal="fill_name")
+    records = store.record_step(
+        state=state,
+        perception=_perception(),
+        decision=PolicyDecision(action=executed.action, rationale="r", confidence=0.8, active_subgoal="fill_name"),
+        executed_action=executed,
+        verification=VerificationResult(
+            status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"
+        ),
+        recovery=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="go on"),
+    )
+    hints = store.get_hints(
+        benchmark="generic_task", page_hint=_perception().page_hint, subgoal="fill_name", recent_failure_category=None
+    )
+    return (
+        {r.key for r in records if r.success},
+        [h.hint for h in hints if "successful" in h.hint.lower()],
+    )
+
+
+@pytest.mark.parametrize(
+    "executed",
+    [
+        untyped(_TYPE),
+        stopped_batch(_FLAT, 0),
+        stopped_batch(_NESTED, 1, stopped_batch(_INNER, 0, untyped(_TYPE))),
+        ExecutedAction(
+            action=_CLICK, success=True, detail="skipped", failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION
+        ),
+    ],
+    ids=["untyped_type", "stopped_batch", "nested_untyped", "stale_skip"],
+)
+def test_a_step_that_was_cut_short_saves_no_success(tmp_path: Path, executed: ExecutedAction) -> None:
+    assert _record_success(tmp_path, executed) == (set(), [])
+
+
+@pytest.mark.parametrize(
+    "executed",
+    [ExecutedAction(action=_TYPE, success=True, detail="ok"), stopped_batch(_FLAT, 2)],
+    ids=["finished_type", "dialog_after_the_last_child"],
+)
+def test_a_step_that_finished_still_saves_its_pattern(tmp_path: Path, executed: ExecutedAction) -> None:
+    keys, hints = _record_success(tmp_path, executed)
+    assert keys == {"successful_action_pattern"}
+    assert hints

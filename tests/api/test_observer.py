@@ -34,8 +34,10 @@ from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.run_logger import append_step_log
+from tests.fixtures.batches import batch, failed_batch, untyped
 from tests.fixtures.links import link_dir_or_skip
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.step_rows import step_row
 
 
 def _local_test_dir(name: str) -> Path:
@@ -1215,3 +1217,23 @@ def test_a_file_the_run_log_names_outside_the_artifact_roots_is_never_read(monke
     assert step["before_dimensions"] is None
     assert step["execution"]["trace"] is None
     assert step["progress"]["trace"] == {"progress_made": True}
+
+
+def test_the_observer_step_says_how_far_it_got(monkeypatch) -> None:
+    """KAN-454: the saved action is what was asked for, so the step also says what ran."""
+    root_dir = _local_test_dir("test-observer-step-outcome") / "runs"
+    run_id = "run-outcome"
+    typed = AgentAction(action_type=ActionType.TYPE, text="ada", x=1, y=2)
+    click = AgentAction(action_type=ActionType.CLICK, x=3, y=4)
+    _write_state(root_dir / run_id, AgentState(run_id=run_id, intent="x", status=RunStatus.RUNNING, step_count=2))
+    log = root_dir / run_id / "run.jsonl"
+    append_step_log(log, step_row(untyped(typed), run_id=run_id))
+    append_step_log(log, step_row(failed_batch(batch(click, typed, click), 1), run_id=run_id, step_index=2))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(root_dir))
+
+    response = TestClient(app).get(f"/observer/api/run/{run_id}")
+
+    assert response.status_code == 200
+    stopped, failed = (step["execution"] for step in response.json()["steps"])
+    assert (stopped["stopped_before_typing"], stopped["action_ok"]) == (True, True)
+    assert (failed["failed_on"], failed["action_ok"], failed["actions_ran"], failed["actions_total"]) == ("type", False, 1, 3)

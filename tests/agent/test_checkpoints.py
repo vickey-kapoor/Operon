@@ -529,6 +529,17 @@ def test_the_scan_skips_a_folder_whose_state_names_another_run(tmp_path: Path) -
     assert _on_disk(tmp_path, "run-copy").status is RunStatus.RUNNING  # the copy is left alone
 
 
+def test_the_resume_hint_does_not_call_a_failed_click_clicked() -> None:
+    from operon.agent.resume_hint import build_resume_hint
+
+    state = AgentState(run_id="r", intent="Save the form", status=RunStatus.RUNNING, step_count=1)
+    state.action_history = [ExecutedAction(action=CLICK_SAVE, success=False, detail="nope")]
+
+    line = build_resume_hint(state).splitlines()[-1]
+
+    assert line.startswith("- tried to click (") and line.endswith(" -> failed")
+
+
 def test_the_resume_hint_does_not_call_a_stopped_type_typed() -> None:
     from operon.agent.resume_hint import build_resume_hint
 

@@ -1736,6 +1736,22 @@ def test_kan_432_a_type_refused_on_the_first_command_confirms_no_text(tmp_path, 
     assert [f.kind for f in check_done(f'I typed "{text[:5]}".', logged)] == ["unlogged_action"]
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_kan_457_a_type_refused_on_the_first_command_says_the_field_may_be_half_filled(tmp_path, batch):
+    action = AgentAction(action_type=ActionType.TYPE, text="hello", x=3, y=4)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(action))
+    assert "VM refused type: the field may hold part of the text: " in result.detail
+    assert result.typed_prefix_chars == 0
+
+
+def test_kan_457_a_refused_click_does_not_speak_of_a_half_filled_field(tmp_path):
+    action = AgentAction(action_type=ActionType.CLICK, x=3, y=4)
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(action))
+    assert not result.success and "may hold part of the text" not in result.detail
+
+
 def test_kan_432_a_refused_key_press_has_no_typed_count(tmp_path):
     result = asyncio.run(_vm_refusal_executor(tmp_path).execute(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
     assert not result.success and result.typed_prefix_chars is None

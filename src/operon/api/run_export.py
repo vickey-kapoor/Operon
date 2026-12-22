@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from operon.agent.task_files import FILES_DIR
 from operon.core import vault
 from operon.core.secret_text import (
     clean_json_text,
@@ -118,10 +119,18 @@ def run_holds_secret(run_dir: Path) -> bool:
         return True
 
 
+def _is_task_file(relative: Path | None) -> bool:
+    """A file the person gave the task (KAN-397): anything under the run's ``files/`` folder."""
+    return relative is not None and bool(relative.parts) and relative.parts[0].casefold() == FILES_DIR
+
+
 def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
     """True when the cleaned export would drop this run file as a possible secret (KAN-409): an image
     ``image_is_secret`` refuses, or a recording in a run that holds a secret. Reads the same rules as
-    ``clean_entries`` and fails closed: a file that cannot be judged is withheld."""
+    ``clean_entries`` and fails closed: a file that cannot be judged is withheld. A file the person gave the
+    task is always withheld (KAN-397)."""
+    if _is_task_file(relative):
+        return True
     suffix = relative.suffix.lower()
     if suffix not in _IMAGE_SUFFIXES and suffix not in _MEDIA_SUFFIXES:
         return False
@@ -150,6 +159,9 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     kept: list[tuple[str, bytes]] = []
     dropped: list[dict[str, str]] = []
     for arcname, source, relative in entries:
+        if _is_task_file(relative):
+            dropped.append({"file": arcname, "reason": "a file you gave this task; it may hold private data"})
+            continue
         suffix = source.suffix.lower()
         step = _step_of(relative) if relative is not None else None
         if suffix in _MEDIA_SUFFIXES or relative is None:

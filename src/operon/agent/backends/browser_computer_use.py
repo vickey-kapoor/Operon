@@ -35,6 +35,7 @@ from operon.agent.running_plan import (
 )
 from operon.agent.short_context import gemini_contents_for_model, ran_first
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
+from operon.agent.task_files import task_files_note
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
     GeminiComputerUseClient,
@@ -764,7 +765,7 @@ class BrowserComputerUseBackend(AgentBackend):
             advisory_hints=hint_block,
         ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
             running_plan_on(), state
-        )
+        ) + task_files_note(state)
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:

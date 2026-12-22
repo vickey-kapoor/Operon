@@ -22,10 +22,12 @@ from operon.agent.tools import (
     RUN_SHELL,
     TOOL_NAMES,
     WRITE_FILE,
+    pdf_text,
     tool_path,
 )
 from operon.core.launch_env import launch_env
 from operon.core.secret_text import masked_for_model
+from operon.core.settings import get_settings
 from operon.core.urls import parse_web_url
 from operon.models.execution import ToolOutput
 
@@ -36,6 +38,14 @@ SHELL_TIMEOUT_MAX = 120
 HTTP_TIMEOUT = 20.0
 # How far past the limit ``_cut`` masks: masking a whole huge file would stall the event loop.
 _MASK_MARGIN = 100_000
+PDF_TIMEOUT = 30
+# Run by path, not imported: a child process that can be killed (KAN-397).
+PDF_SCRIPT = Path(pdf_text.__file__)
+_PDF_PROBLEMS = {
+    pdf_text.EXIT_PASSWORD: "the PDF is password-protected",
+    pdf_text.EXIT_NO_TEXT: "the PDF has no text (likely a scan): open it and read it on the screen",
+    pdf_text.EXIT_UNREADABLE: "the PDF could not be read",
+}
 
 
 class ToolError(Exception):
@@ -62,6 +72,12 @@ def _decode(data: bytes) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", errors="replace")
     return data.decode("utf-8-sig", errors="replace")
+
+
+def _is_pdf(path: Path) -> bool:
+    with path.open("rb") as handle:
+        head = handle.read(5)
+    return head == b"%PDF-" or path.suffix.lower() == ".pdf"
 
 
 def _string_arg(args: dict[str, Any], key: str) -> str:
@@ -168,7 +184,7 @@ class ToolRunner:
         if name not in self.tools:
             return ToolOutput(tool=name, ok=False, output=f"The {name} tool is not turned on for this run.")
         handler = {
-            READ_FILE: self._read_file,
+            READ_FILE: lambda a: self._read_file(a, run_id),
             LIST_DIR: self._list_dir,
             WRITE_FILE: self._write_file,
             RUN_SHELL: lambda a: self._run_shell(a, run_id),
@@ -181,11 +197,68 @@ class ToolRunner:
         except OSError as exc:
             return ToolOutput(tool=name, ok=False, output=f"{name} failed: {exc}")
 
-    async def _read_file(self, args: dict[str, Any]) -> str:
+    async def _read_file(self, args: dict[str, Any], run_id: str | None = None) -> str:
         path = tool_path(_string_arg(args, "path"))
         if not path.is_file():
             raise ToolError(f"failed: {path} is not a file")
+        if get_settings().task_files and _is_pdf(path):
+            return _cut(await self._pdf_text(path, run_id), TEXT_LIMIT)
         return _cut(_decode(path.read_bytes()), TEXT_LIMIT)
+
+    async def _pdf_text(self, path: Path, run_id: str | None) -> str:
+        argv = [sys.executable, "-I", str(PDF_SCRIPT), str(path)]
+        with tempfile.TemporaryFile() as out_file:
+            try:
+                code, stopped = await self._run_child(
+                    argv, run_id, PDF_TIMEOUT, out_file, asyncio.subprocess.DEVNULL, cwd=None, no_window=True
+                )
+            except TimeoutError:
+                raise ToolError(f"failed: reading the PDF took over {PDF_TIMEOUT} seconds and was stopped") from None
+            if stopped:
+                raise ToolError("was stopped (the run was stopped)")
+            if code != 0:
+                raise ToolError(f"failed: {_PDF_PROBLEMS.get(code or 0, _PDF_PROBLEMS[pdf_text.EXIT_UNREADABLE])}")
+            out_file.seek(0)
+            return out_file.read().decode("utf-8", errors="replace")
+
+    async def _run_child(
+        self, argv: list[str], run_id: str | None, timeout: float, stdout: Any, stderr: Any,
+        *, cwd: str | None, no_window: bool = False,
+    ) -> tuple[int | None, bool]:
+        """Run one child process that a stop, a cancel or ``timeout`` kills with everything it started.
+        Returns ``(exit code, whether a run stop killed it)``; raises ``TimeoutError``."""
+        # Own process group / session, so a stop or timeout can kill the whole tree.
+        group: dict[str, Any]
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+            if no_window:
+                flags |= subprocess.CREATE_NO_WINDOW
+            group = {"creationflags": flags}
+        else:
+            group = {"start_new_session": True}
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            env=launch_env(),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            **group,
+        )
+        self._shells[process] = run_id
+        try:
+            await asyncio.wait_for(process.wait(), timeout)
+        except TimeoutError:
+            await _kill_tree(process)
+            raise
+        except BaseException:
+            await asyncio.shield(_kill_tree(process))
+            raise
+        finally:
+            self._shells.pop(process, None)
+            stopped = process in self._stopped
+            self._stopped.discard(process)
+        return process.returncode, stopped
 
     async def _list_dir(self, args: dict[str, Any]) -> str:
         path = tool_path(_string_arg(args, "path"))
@@ -224,41 +297,19 @@ class ToolRunner:
         # (``start file.svg`` opens a viewer) inherits the shell's output handles, and
         # reading a pipe would then wait for that program to close, not for the shell.
         with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
-            # Own process group / session, so a stop or timeout can kill the whole tree.
-            group: dict[str, Any]
-            if sys.platform == "win32":
-                group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-            else:
-                group = {"start_new_session": True}
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                cwd=str(Path.home()),
-                env=launch_env(),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=out_file,
-                stderr=err_file,
-                **group,
-            )
-            self._shells[process] = run_id
             try:
-                await asyncio.wait_for(process.wait(), timeout)
+                code, stopped = await self._run_child(
+                    argv, run_id, timeout, out_file, err_file, cwd=str(Path.home())
+                )
             except TimeoutError:
-                await _kill_tree(process)
                 raise ToolError(f"timed out after {timeout} seconds and was stopped") from None
-            except BaseException:
-                await asyncio.shield(_kill_tree(process))
-                raise
-            finally:
-                self._shells.pop(process, None)
-                stopped = process in self._stopped
-                self._stopped.discard(process)
             if stopped:
                 raise ToolError("was stopped (the run was stopped)")
             out_file.seek(0)
             err_file.seek(0)
             out = _cut(out_file.read().decode("utf-8", errors="replace"), STREAM_LIMIT)
             err = _cut(err_file.read().decode("utf-8", errors="replace"), STREAM_LIMIT)
-        return f"exit code: {process.returncode}\nstdout:\n{out}\nstderr:\n{err}"
+        return f"exit code: {code}\nstdout:\n{out}\nstderr:\n{err}"
 
     async def _http_get(self, args: dict[str, Any]) -> str:
         url = _string_arg(args, "url").strip()

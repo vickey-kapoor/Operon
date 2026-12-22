@@ -310,12 +310,29 @@ def _build_browser_executor():
     return NativeBrowserExecutor()
 
 
+def model_tools(config) -> tuple[str, ...]:
+    """The tools the model is offered: ``OPERON_TOOLS``, and only the Gemini computer-use backend declares them."""
+    return enabled_tools() if config.backend == "computer_use" else ()
+
+
+def desktop_runs_on_host() -> bool:
+    """Whether desktop runs act on this machine. Never starts the environment."""
+    provider = current_runtime().desktop_provider
+    if provider is None:
+        try:
+            provider = get_provider()
+        except ValueError:  # an unknown name is reported when the environment starts
+            return True
+    return provider.runs_on_host
+
+
 def _with_tools(executor, config):
     """The executor plus Operon's tools when ``OPERON_TOOLS`` or ``OPERON_STRUCTURE`` turns them on (RFC 0002).
     Only the Gemini computer-use backend declares tools, so only its runs get them."""
-    tools = enabled_tools()
-    with_structure = structure_enabled()  # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE)
-    if not (tools or with_structure) or config.backend != "computer_use":
+    tools = model_tools(config)
+    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE)
+    with_structure = structure_enabled() and config.backend == "computer_use"
+    if not (tools or with_structure):
         return executor
     from operon.executor.tools import ToolExecutor
 

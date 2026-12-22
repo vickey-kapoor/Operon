@@ -51,6 +51,10 @@ def _loop_of_run(run_id: str):
 @router.post("/run-task", response_model=RunResponse, status_code=status.HTTP_202_ACCEPTED)
 async def run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new run and immediately kick off the agent loop in the background."""
+    try:
+        await _frontdoor.check_task_files(request, "browser")
+    except _frontdoor.FrontDoorError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     if not test_safe_mode_enabled():
         await ensure_cdp_ready(mode=request.mode)
     try:

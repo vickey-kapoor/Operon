@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -704,3 +706,94 @@ def test_open_refuses_an_address_that_is_not_loopback(monkeypatch, capsys, url) 
     assert opened == [] and asked == []
     err = capsys.readouterr().err
     assert "loopback" in err and _OPEN_KEY not in err
+
+
+# ── KAN-393: the plan before the start ───────────────────────────────────────
+
+
+class _PlanClient:
+    """A run that waits on its plan until it is approved."""
+
+    def __init__(self, *refusals: Exception) -> None:
+        self.calls: list[tuple] = []
+        self.refusals = list(refusals)
+        self.done = False
+
+    def _status(self) -> dict:
+        return {
+            "run_id": "r1", "environment": "browser", "permission_mode": "risky", "in_takeover": False,
+            "done": self.done, "recent_steps": [], "status": "waiting_for_user",
+            "plan": {"steps": [{"text": "Open the page", "status": "now"}, {"text": "Place the order", "status": "todo"}]},
+            "waiting": None if self.done else {"kind": "plan", "reason": "Check the plan before Operon starts."},
+        }
+
+    async def start(self, payload):
+        return self._status()
+
+    async def status(self, run_id):
+        return self._status()
+
+    async def approve(self, run_id, plan=None):
+        self.calls.append(("approve", plan))
+        if self.refusals:
+            raise self.refusals.pop(0)
+        self.done = True
+        return self._status()
+
+    async def decline(self, run_id, note):
+        self.calls.append(("decline", note))
+        self.done = True
+        return self._status()
+
+    async def report(self, run_id):
+        return {"status": "succeeded"}
+
+    def format_report(self, report):
+        return "report"
+
+
+async def _drive_plan(client, *replies: str) -> list[str]:
+    answers = iter(replies)
+    lines: list[str] = []
+    await cli.drive(client, {"intent": "x"}, ask=lambda _: next(answers), out=lines.append, poll_s=0.01)
+    return lines
+
+
+async def test_the_plan_is_printed_and_y_starts_it() -> None:
+    client = _PlanClient()
+    lines = await _drive_plan(client, "y")
+    assert client.calls == [("approve", None)]
+    assert "  1. Open the page" in lines and "  2. Place the order" in lines
+
+
+async def test_editing_the_plan_sends_the_persons_lines() -> None:
+    client = _PlanClient()
+    await _drive_plan(client, "e", "", "-", "Add it to the cart", "")
+    assert client.calls == [("approve", ["Open the page", "Add it to the cart"])]
+
+
+async def test_a_refused_edit_asks_again() -> None:
+    client = _PlanClient(cli.ApiRefused("POST /approve -> 422: Write at least one step", 422))
+    lines = await _drive_plan(client, "e", "-", "-", "", "y")
+    assert client.calls == [("approve", []), ("approve", None)]
+    assert any("not accepted" in line for line in lines)
+
+
+async def test_free_text_at_the_plan_asks_for_a_new_one() -> None:
+    client = _PlanClient()
+    await _drive_plan(client, "search first")
+    assert client.calls == [("decline", "search first")]
+
+
+def test_review_plan_is_sent_only_when_asked() -> None:
+    parser = cli.build_parser()
+    assert cli._payload(parser.parse_args(["run", "x", "--review-plan"]))["review_plan"] is True
+    assert "review_plan" not in cli._payload(parser.parse_args(["run", "x"]))
+
+
+def test_review_plan_without_a_terminal_is_refused_before_anything_starts(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(cli, "LocalClient", lambda: pytest.fail("a run was started"))
+    args = cli.build_parser().parse_args(["run", "x", "--review-plan"])
+    assert asyncio.run(cli._run(args)) == 2
+    assert "--request" in capsys.readouterr().err

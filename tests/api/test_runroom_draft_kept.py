@@ -25,7 +25,7 @@ const code = between("  function sendTask(ev)", "  function stopRunWork")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
-["task-input", "message-input", "send", "message-send", "message-note", "home-error", "mode-select"]
+["task-input", "message-input", "send", "message-send", "message-note", "home-error", "mode-select", "review-plan"]
   .forEach((id) => { els[id] = mk({}); });
 els["mode-select"].value = "";
 const pending = [];

@@ -53,6 +53,7 @@ from operon.agent.running_plan import (
 )
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
+from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -472,13 +473,13 @@ class OpenAIComputerUseBackend(AgentBackend):
     async def _input(self, conv: _Conversation, state: AgentState, image: SentImage) -> list[dict[str, Any]]:
         screenshot_part = {"type": "input_image", "image_url": image.data_url}
         notes = await self._notes(state.run_id)
-        if conv.previous_response_id is not None and get_settings().running_plan:
+        if conv.previous_response_id is not None and running_plan_on():
             # KAN-388: later turns carry the last saved plan, as the Claude backend does.
             notes = "\n\n".join(p for p in (notes, plan_reminder(state.running_plan).strip()) if p)
         if conv.previous_response_id is None:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
             text = "\n\n".join(p for p in (task, notes) if p)
             return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
         if not conv.pending:

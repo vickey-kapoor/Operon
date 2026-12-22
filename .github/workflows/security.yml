@@ -91,8 +91,11 @@ jobs:
       - name: Export the locked requirements
         run: uv export --locked --all-extras --no-hashes --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
 
+      # One temporary exception, allowed by Vickey on 2026-12-21 until a fix is out: CVE-2026-137940 crashes
+      # Pillow's ImageMath divide and modulo. No fixed Pillow release exists yet, and Operon's code does not
+      # use ImageMath. KAN-436 updates Pillow and removes this once a fixed release is on PyPI.
       - name: Audit
-        run: uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip
+        run: uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip --ignore-vuln CVE-2026-137940
 
   npm-audit:
     name: Dashboard dependencies (npm audit)

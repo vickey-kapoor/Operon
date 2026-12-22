@@ -38,6 +38,7 @@ from operon.clients.gemini_computer_use import (
     GeminiComputerUseError,
     GeminiPromptBlockedError,
 )
+from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -711,7 +712,7 @@ class BrowserComputerUseBackend(AgentBackend):
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
         ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
-            get_settings().running_plan, state
+            running_plan_on(), state
         )
 
     @staticmethod
@@ -767,7 +768,7 @@ class BrowserComputerUseBackend(AgentBackend):
         PLAN block is not read as done (KAN-388)."""
         if not BrowserComputerUseBackend._is_clean_text_only(response_payload):
             return False
-        if get_settings().running_plan:
+        if running_plan_on():
             # KAN-388: a reply that is only the model's PLAN block says nothing about being done.
             words = BrowserComputerUseBackend._all_words_of(response_payload)
             if words and not strip_plan_block(words):

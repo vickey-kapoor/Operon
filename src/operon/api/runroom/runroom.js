@@ -254,7 +254,9 @@
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
+    if ($("review-plan").checked) body.review_plan = true;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+      $("review-plan").checked = false;
       // Keep a draft typed while this request was in flight (KAN-391).
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
       send.disabled = false;
@@ -673,11 +675,74 @@
     return card;
   }
 
+  // KAN-393: the plan before the start. One step per line; only textContent and value are ever set.
+  function buildPlanReview(run) {
+    var steps = (run.plan && run.plan.steps) || [];
+    var withheld = steps.length > 0 && steps.every(function (item) { return !item.text; });
+    var card = el("section", "approve-card plan-review");
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", "Plan review");
+    card.appendChild(el("h3", "approve-title", "Check the plan before Operon starts"));
+    card.appendChild(el("p", "approve-why", run.waiting.reason || "Paused."));
+    var box = null;
+    if (withheld) {
+      card.appendChild(el("p", "approve-why", "The plan cannot be shown, so it cannot be edited."));
+    } else {
+      var label = el("label", "plan-edit-label", "The plan, one step per line");
+      label.htmlFor = "plan-edit";
+      box = el("textarea", "text-input plan-edit");
+      box.id = "plan-edit";
+      box.rows = Math.max(4, steps.length + 1);
+      box.value = steps.map(function (item) { return String(item.text); }).join("\n");
+      card.appendChild(label);
+      card.appendChild(box);
+    }
+    var actions = el("div", "approve-actions");
+    var start = el("button", "btn-approve", "Start with this plan");
+    start.type = "button";
+    var again = el("button", "btn-decline", "Ask for a new plan");
+    again.type = "button";
+    actions.appendChild(start);
+    actions.appendChild(again);
+    card.appendChild(actions);
+    var form = el("form", "decline-form");
+    form.hidden = true;
+    var note = el("input", "text-input");
+    note.type = "text";
+    note.maxLength = 900;
+    note.setAttribute("aria-label", "What to change in the plan (optional)");
+    note.placeholder = "Optional note: what to change";
+    var send = el("button", "btn-decline", "Send");
+    send.type = "submit";
+    form.appendChild(note);
+    form.appendChild(send);
+    card.appendChild(form);
+    var all = [start, again, send];
+    start.addEventListener("click", function () {
+      var lines = box ? box.value.split("\n").map(function (l) { return l.trim(); }).filter(Boolean) : [];
+      // With no plan and nothing written (or nothing shown), this is a plain OK.
+      var body = box && (steps.length || lines.length) ? { plan: lines } : null;
+      answer(run, "approve", body, "You started with the plan. Continuing\u2026", all);
+    });
+    again.addEventListener("click", function () {
+      form.hidden = false;
+      note.focus();
+    });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var text = note.value.trim();
+      answer(run, "decline", text ? { note: text } : {}, "You asked for a new plan.", all);
+    });
+    return card;
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
     var w = run.waiting;
-    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you");
-    var sig = asks ? [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|") : "";
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan");
+    // A plan card holds typed text, so only a new pause (a later step) may redraw it.
+    var sig = !asks ? "" : w.kind === "plan" ? [run.run_id, w.kind, run.step_count].join("|")
+      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|");
     // A poll that was already in flight when the person answered still reports the old pause. Until the run
     // moves past that step, that is the card they just answered, not a new one: never draw it again.
     var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step;
@@ -685,7 +750,7 @@
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
-        tail.appendChild(buildApproval(run));
+        tail.appendChild(w.kind === "plan" ? buildPlanReview(run) : buildApproval(run));
         stepLog.approvalSig = sig;
       }
       return;

@@ -191,6 +191,10 @@ if args[:2] == ["exec", "-d"] and os.environ.get("FAKE_DIAG_FILE"):
 if args[:1] == ["exec"] and "curl" in args and os.environ.get("FAKE_PROBE_CODE"):
     print(os.environ["FAKE_PROBE_CODE"], end="")  # WAA's server answering the probe with this http code
     sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
+if args[:1] == ["logs"]:
+    print(os.environ.get("FAKE_LOGS", ""))
+if args[:2] == ["rm", "-f"] and "operon-waa-build" in args:
+    open(log + ".removed", "w").close()
 if args[:1] == ["ps"] and os.environ.get("FAKE_CONTAINER_UP"):
     print("abc123")  # the start container is up
     sys.exit(0)
@@ -227,6 +231,15 @@ if name == "operon-waa-build":
     until = json.loads(os.environ.get("FAKE_BUILD_UNTIL", "[]"))
     shots_log = os.path.join(dict(mounts)["/shots"], "shots.log")
     deadline = time.time() + 40
+    if os.environ.get("FAKE_BUILD_UNTIL_REMOVED"):
+        # Ends only when something removes the running container (waa.sh's own rm -f before the run does not count).
+        if os.path.exists(log + ".removed"):
+            os.remove(log + ".removed")
+        while time.time() < deadline and not os.path.exists(log + ".removed"):
+            time.sleep(0.05)
+        if os.path.exists(log + ".removed"):
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("removed while running\n")
     while until and time.time() < deadline:
         try:
             text = open(shots_log, encoding="utf-8").read()
@@ -1055,3 +1068,99 @@ def test_the_command_is_not_typed_again_when_the_task_file_arrived(tmp_path: Pat
     assert done.returncode == 0, done.stdout + done.stderr
     assert len(_diag_runs(tmp_path)) == 1
     assert (data / "build-shots" / "shots.log").read_text(encoding="utf-8").count("windows diagnostics") == 1
+
+
+# --- KAN-184: collect WAA's server log too, and give up a silent build soon after the diagnostics ---
+
+
+def _commands() -> list[str]:
+    return [_snippet(name) for name in ("DIAG_COMMAND", "DIAG_COMMAND2", "DIAG_COMMAND3")]
+
+
+def test_every_typed_command_fits_the_run_box_and_every_character_has_a_key() -> None:
+    code = _snippet("QMP_TYPE")
+    namespace: dict = {}
+    exec(code[code.index("PLAIN = "):code.index("plan = ")], namespace)
+    for command in _commands():
+        assert 0 < len(command) <= 259, len(command)
+        assert command.startswith("powershell -c ") and "\n" not in command and "-InFile" not in command
+        assert [ch for ch in command if namespace["keys_for"](ch) is None] == []
+        assert command.count('"') == 2  # an inner double quote would be lost on the way into PowerShell
+    second, third = _commands()[1:]
+    assert r"'['+(gc C:\oem\server.log -Raw -ea 0)+']'" in second and "($u+'srv')" in second
+    assert r"'['+(gc C:\oem\WindowsArena_OnLogon_Log.txt -Raw -ea 0)+']'" in second and "($u+'tasklog')" in second
+    assert "Get-Command python" in third and "Get-Process python" in third and "($u+'py')" in third
+    assert third.endswith('Start-ScheduledTask WindowsArena_OnLogon"') and "-NoProfile" not in third
+
+
+def test_the_diag_receiver_also_writes_the_server_log_task_log_and_python_paths(tmp_path: Path) -> None:
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, port = _start_receiver(tmp_path, folder)
+    try:
+        for path in ("/srv", "/tasklog", "/py"):
+            assert _post(port, path, b"[]", "2") == 200
+            assert (folder / f"diag-{path[1:]}.txt").read_bytes() == b"[]"
+        assert _post(port, "/other", b"x", "1") == 404
+        assert len(list(folder.iterdir())) == 3
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_windows_diag_types_all_three_commands_in_order(tmp_path: Path) -> None:
+    _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0",
+                   DIAG_REPLY_WAIT="0")
+    assert done.returncode != 0
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    places = [docker.index(f"{command} 0.05 8\n") for command in _commands()]
+    assert places == sorted(places) and places[-1] < docker.rindex('"screendump"')
+
+
+def test_a_silent_server_after_the_diagnostics_ends_the_build_early(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "golden").mkdir()
+    (data / "golden" / ".operon-golden").write_text("old", encoding="utf-8")
+    # 137 is what `docker run` returns when its container is removed, the same status as the 170-minute limit's kill.
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", FAKE_BUILD_UNTIL_REMOVED="1",
+                                                    FAKE_BUILD_STATUS="137", FAKE_BUILD_BOOT="0"))
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "gave up: WAA's server stayed silent 1 minutes after the diagnostics" in out, out
+    assert "170-minute" not in out
+    assert "removed while running" in (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert (data / "build-shots" / "gave-up").read_text(encoding="utf-8").startswith("gave up: ")
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert log.index("windows diagnostics") < log.index("gave up: ")
+    assert (data / "golden" / ".operon-golden").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize("env", [
+    {"FAKE_PROBE_CODE": "200", "FAKE_PROBE_EXIT": "0"},
+    # Answered between two shots: Windows is already shutting down, only entry_setup.sh's line tells.
+    {"FAKE_LOGS": "VM is up and running, and the Windows Arena Server is ready to use!"},
+])
+def test_a_server_that_answered_is_never_given_up_on(tmp_path: Path, env: dict[str, str]) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 4]], GIVE_UP_AFTER_DIAG="0", **env))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (data / "golden" / "windows.boot").exists()
+    assert not (data / "build-shots" / "gave-up").exists() and _diag_runs(tmp_path) == []
+
+
+def test_an_earlier_runs_gave_up_marker_is_cleared(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "build-shots").mkdir()
+    (data / "build-shots" / "gave-up").write_text("gave up: earlier", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (data / "build-shots" / "gave-up").exists()
+
+
+def test_the_defaults_give_up_inside_the_shot_loop_and_well_before_the_limit() -> None:
+    text = _script()
+    after, give_up = (int(re.search(rf'^{name}="\$\{{{name}:-(\d+)\}}"$', text, re.M).group(1))
+                      for name in ("DIAG_AFTER", "GIVE_UP_AFTER_DIAG"))
+    assert (after, give_up) == (3600, 1500)
+    assert after + give_up < 30 * 600 and after + give_up < 170 * 60
+    assert "timeout -k 2m 170m " in text

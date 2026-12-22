@@ -96,6 +96,7 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
+from operon.agent.short_context import ran_first
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
@@ -112,7 +113,7 @@ from operon.core.run_logging import (
     trace_logger,
 )
 from operon.core.running_plan_switch import running_plan_on, running_plan_scope
-from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
+from operon.core.secret_text import WITHHELD, intent_for_api, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
@@ -985,7 +986,7 @@ class AgentLoop:
         return RunResponse(
             run_id=record.run_id,
             status=record.status,
-            intent=record.intent,
+            intent=intent_for_api(record.intent),
             step_count=record.step_count,
         )
 
@@ -1182,7 +1183,7 @@ class AgentLoop:
         return RunResponse(
             run_id=record.run_id,
             status=RunStatus.CANCELLED,
-            intent=record.intent,
+            intent=intent_for_api(record.intent),
             step_count=record.step_count,
         )
 
@@ -1416,9 +1417,8 @@ class AgentLoop:
             # A correction is not an approval: a backend holding the calls it paused
             # on (Gemini's require_confirmation) must not run them on the next step.
             ran = self._ran_before_held_calls(run_id)
-            also = f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
             self._discard_held_actions(
-                run_id, f"Not executed: the user declined this action and sent a correction{also}."
+                run_id, ran_first(ran, "Not executed: the user declined this action and sent a correction.")
             )
         if (
             approve_gated_action
@@ -1507,7 +1507,7 @@ class AgentLoop:
                 final.pending_approval = None
                 await self.run_store.save_state(final)
                 return RunResponse(
-                    run_id=final.run_id, status=final.status, intent=final.intent, step_count=final.step_count
+                    run_id=final.run_id, status=final.status, intent=intent_for_api(final.intent), step_count=final.step_count
                 )
         updated = await self.run_store.set_status(run_id, RunStatus.RUNNING)
         if updated.status is RunStatus.RUNNING:
@@ -1526,7 +1526,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -1562,15 +1562,16 @@ class AgentLoop:
                     else "the tool call may already have run, "
                     "so the model checks its result and repeats only what is still needed"
                 )
-                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(ran))
+                self._discard_held_actions(run_id, self._ran_before_text(ran, f"Not executed again: {why}"))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
                     held = False
                     self._discard_held_actions(
                         run_id,
-                        "Not executed again: part of the turn already ran, so the model repeats the action"
-                        + self._ran_before_text(ran),
+                        self._ran_before_text(
+                            ran, "Not executed again: part of the turn already ran, so the model repeats the action"
+                        ),
                     )
             if not held and callable(add_hints):
                 again = (
@@ -1586,8 +1587,9 @@ class AgentLoop:
             return
         self._discard_held_actions(
             run_id,
-            f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
-            + self._ran_before_text(ran),
+            self._ran_before_text(
+                ran, f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
+            ),
         )
         # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
         shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
@@ -1605,14 +1607,11 @@ class AgentLoop:
             )
 
     @staticmethod
-    def _ran_before_text(ran: int) -> str:
-        """What ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
+    def _ran_before_text(ran: int, why: str) -> str:
+        """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
         if not ran:
-            return "."
-        return (
-            f"; the first {ran} action(s) of the turn DID run and must not be repeated, the next one ran "
-            "but its dialog was cancelled, and the rest did not run."
-        )
+            return f"{why}."
+        return ran_first(ran, f"{why}; the next one ran but its dialog was cancelled, and the rest did not run.")
 
     def _ran_before_held_calls(self, run_id: str) -> int:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
@@ -1736,7 +1735,7 @@ class AgentLoop:
                 record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
             await self.run_store.save_state(record)
             return RunResponse(
-                run_id=run_id, status=record.status, intent=record.intent, step_count=record.step_count
+                run_id=run_id, status=record.status, intent=intent_for_api(record.intent), step_count=record.step_count
             )
         if record.plan_review == "waiting":
             record.plan_review = "wanted"  # nobody answered it: continuing is not an OK (KAN-393)
@@ -1846,7 +1845,7 @@ class AgentLoop:
             return RunResponse(
                 run_id=record.run_id,
                 status=record.status,
-                intent=record.intent,
+                intent=intent_for_api(record.intent),
                 step_count=record.step_count,
             )
         # A run loaded from disk may have started in another environment provider: refuse
@@ -1862,7 +1861,7 @@ class AgentLoop:
             return RunResponse(
                 run_id=updated.run_id,
                 status=updated.status,
-                intent=updated.intent,
+                intent=intent_for_api(updated.intent),
                 step_count=updated.step_count,
             )
 
@@ -3051,7 +3050,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -3966,7 +3965,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -4097,7 +4096,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 

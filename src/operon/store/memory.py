@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
+from operon.agent.done_proof import ran_leaves
 from operon.core.paths import runs_dir
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import ExecutedAction
@@ -294,6 +295,8 @@ class FileBackedMemoryStore(MemoryStore):
         # Defensive: a recovery/stalled-state path that didn't go through
         # wrap_subgoal could have grown current_subgoal past the 200-char cap.
         safe_subgoal = truncate_subgoal(state.current_subgoal)
+        # A step that ran only in part can still verify as SUCCESS; it is no pattern to learn from (KAN-455).
+        finished = not ran_leaves(executed_action).cut_short
 
         if (
             action.action_type is ActionType.TYPE
@@ -334,7 +337,8 @@ class FileBackedMemoryStore(MemoryStore):
             )
 
         if (
-            action.action_type is ActionType.CLICK
+            finished
+            and action.action_type is ActionType.CLICK
             and action.target_element_id is not None
             and verification.status is VerificationStatus.SUCCESS
             and self._target_is_input_like(perception, action.target_element_id)
@@ -354,7 +358,7 @@ class FileBackedMemoryStore(MemoryStore):
                 )
             )
 
-        if verification.status is VerificationStatus.SUCCESS and action.action_type is not ActionType.STOP:
+        if finished and verification.status is VerificationStatus.SUCCESS and action.action_type is not ActionType.STOP:
             records.append(
                 MemoryRecord(
                     key="successful_action_pattern",

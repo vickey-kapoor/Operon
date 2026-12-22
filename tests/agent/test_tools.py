@@ -628,8 +628,10 @@ async def test_a_tool_call_after_a_failed_click_is_answered_as_not_run(tmp_path:
     )
     _, (_, responses) = await _answers(tmp_path, executed)
     assert responses[0]["response"] == {"output": "a,b"}
-    ran = "the first 1 action(s) of the turn DID run before this and must not be repeated"
-    assert responses[2]["response"] == {"error": f"Not run: Batch failed on click: missed; {ran}"}
+    assert responses[2]["response"] == {
+        "error": "Not run: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. "
+        "Batch failed on click: missed"
+    }
 
 
 def test_services_declare_the_tools_and_the_loop_wraps_the_executor(monkeypatch) -> None:

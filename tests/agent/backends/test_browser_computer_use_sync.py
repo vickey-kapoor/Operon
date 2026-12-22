@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.core.paths import prompts_dir
 from operon.models.capture import CaptureFrame
@@ -12,6 +14,8 @@ from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
+from tests.fixtures.batches import failed_batch
+from tests.fixtures.part_done import record_line
 
 
 def _click_reply(x: int = 500) -> dict:
@@ -181,7 +185,7 @@ async def test_a_declined_dialog_tells_the_model_how_many_actions_of_the_turn_ra
     await _step(backend, _frame(tmp_path, "a.png"), _state())
 
     backend.note_not_executed("run-1", "the page's confirm dialog was cancelled", ran=1)
-    backend.discard_held_actions("run-1", "Not executed: the person declined" + AgentLoop._ran_before_text(1))
+    backend.discard_held_actions("run-1", AgentLoop._ran_before_text(1, "Not executed: the person declined"))
     await _step(backend, _frame(tmp_path, "b.png"), _state())
 
     error = _last_answer(client)["parts"][0]["function_response"]["response"]["error"]
@@ -241,7 +245,7 @@ async def test_a_failed_turn_after_a_declined_dialog_still_reports_the_decline_o
     backend = _backend(client)
     await _step(backend, _frame(tmp_path, "a.png"), _state())
     backend.note_not_executed("run-1", "the page's confirm dialog was cancelled", ran=1)
-    backend.discard_held_actions("run-1", "Not executed: the person declined" + AgentLoop._ran_before_text(1))
+    backend.discard_held_actions("run-1", AgentLoop._ran_before_text(1, "Not executed: the person declined"))
 
     client.fail_next = True
     with pytest.raises(BackendCompatibilityError):
@@ -280,3 +284,32 @@ async def test_replaying_approved_calls_records_no_usage(tmp_path: Path) -> None
     assert debug.usage is None and debug.usage_artifact_path is None
     assert not (tmp_path / "step_2" / "computer_use_usage.json").exists()
     assert (tmp_path / "step_1" / "computer_use_usage.json").exists()
+
+
+async def test_a_long_gate_reason_does_not_cut_off_what_ran(tmp_path: Path) -> None:
+    client = ScriptedClient([_two_click_reply(), _click_reply(700)])
+    backend = _backend(client)
+    await _step(backend, _frame(tmp_path, "a.png"), _state())
+    backend._conversations["run-1"].last_calls = []  # calls already set aside: nothing is held for a replay
+    backend.note_not_executed("run-1", "the trust gate paused " + "a risky action " * 30, ran=2)
+    await _step(backend, _frame(tmp_path, "b.png"), _state())
+
+    error = _last_answer(client)["parts"][0]["function_response"]["response"]["error"]
+    assert "the first 2 action(s) of the turn DID run" in record_line(error)
+
+
+@pytest.mark.parametrize(("index", "ran"), [(1, 1), (0, 0), (None, 0)])
+async def test_a_batch_that_failed_part_way_says_how_many_ran(tmp_path: Path, index: int | None, ran: int) -> None:
+    client = ScriptedClient([_two_click_reply(), _click_reply(700)])
+    backend = _backend(client)
+    state = _state()
+    decision = await _step(backend, _frame(tmp_path, "a.png"), state)
+    executed = failed_batch(decision.action, index or 0)
+    if index is None:
+        executed = executed.model_copy(update={"batch_failed_index": None})
+    state.action_history.append(executed)
+    await _step(backend, _frame(tmp_path, "b.png"), state)
+
+    error = _last_answer(client)["parts"][0]["function_response"]["response"]["error"]
+    said = f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. "
+    assert error == (said if ran else "") + executed.detail

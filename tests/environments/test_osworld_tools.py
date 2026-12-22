@@ -18,6 +18,7 @@ import pytest
 
 from operon.agent.tools import DEFAULT_TOOLS, TOOL_NAMES
 from operon.agent.tools.runner import ToolRunner
+from operon.core import vault
 from operon.environments import osworld_tools
 from operon.environments.osworld import OSWorldExecutor, OSWorldProvider
 from operon.environments.osworld_tools import OSWorldToolRunner
@@ -379,3 +380,16 @@ def test_a_failed_http_get_says_nothing_about_the_vm(vm, monkeypatch):
     monkeypatch.setattr(ToolRunner, "_http_get", fake)
     out = run(vm, "http_get", {"url": "http://example.com"})
     assert not out.ok and out.output == "http_get failed: slow site"
+
+
+@pytest.mark.parametrize("status", ["error", "success"], ids=["an_error", "unreadable"])
+def test_a_stored_secret_across_the_cut_of_a_vm_reply_leaves_no_fragment(monkeypatch, tmp_path, status):
+    """KAN-433: the reply is cut to 300 characters; the masker no longer knows a value the cut has split."""
+    stored = "Zq7-" + "hunter-gather-" * 4
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", stored)
+    reply = {"status": status, "returncode": 0, "output": "x" * 245 + stored}
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("run_shell", {"command": "true"}))
+    assert not out.ok and "the call may have partly run" in out.output
+    assert "Zq7-" not in out.output and "xxx" in out.output

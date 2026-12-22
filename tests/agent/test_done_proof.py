@@ -1404,6 +1404,22 @@ def test_a_type_with_no_text_confirmed_is_not_a_type(tmp_path: Path, shape: str,
         assert _read_claim(tmp_path / "sent", sent, "I typed the text.").findings == ()
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["standalone", "batch"])
+@pytest.mark.parametrize("count", [5, None], ids=["count", "old_row"])
+def test_a_part_sent_type_masked_from_its_start_is_still_typing(tmp_path: Path, count: int | None, batch: bool) -> None:
+    # KAN-438 with KAN-433: the saved copy shows none of the text, but 5 characters were confirmed.
+    detail = "Stopped after typing at least 5 of 12 characters: the run was stopped"
+    action: dict[str, Any] = {"action_type": "type", "text": "[secret]-more"}
+    executed: dict[str, Any] = {"action": action, "success": False, "detail": detail, "typed_prefix_chars": count}
+    if batch:
+        executed["action"] = {"action_type": "batch", "actions": [action]}
+        executed["detail"] = f"Batch failed on type: {detail}"
+        executed["batch_failed_index"] = 0
+    assert _read_claim(tmp_path / "typed", executed, "I typed the text.").findings == ()
+    quoted = _read_claim(tmp_path / "quoted", executed, 'I typed "more".')
+    assert quoted.findings == (DoneFinding("unlogged_action", 'claimed typed "more"'),)
+
+
 def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -> None:
     executed = {
         "action": {"action_type": "tool", "tool": "act_on_controls"},

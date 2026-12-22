@@ -15,6 +15,7 @@ from operon.agent.structure.runner import (
     control_action,
     is_control_action,
 )
+from operon.core import vault
 from operon.models.policy import ActionType, AgentAction
 
 SAVE = RawControl("h-save", "button", "Save", states=("focused",), bounds=(10, 20, 30, 40))
@@ -485,3 +486,21 @@ async def test_a_note_that_echoes_the_typed_text_in_another_case_is_scrubbed() -
     await runner.run("read_controls", {})
     out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": "s3cr3t-value"}))
     assert "s3cr3t" not in out.output.lower()
+
+
+def test_clean_masks_a_bounded_window_and_never_shows_its_end(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    window = runner_mod._MASK_WINDOW
+    long_secret = "Qm4" + "v" * (window // 2)  # its mask shrinks the head to less than half a window
+    across = "Zq7" + "Xk9pw" + "Lm2"
+    vault.set_secret("long", long_secret)
+    vault.set_secret("across", across)
+    seen: list[int] = []
+    real = runner_mod.masked_for_model
+    monkeypatch.setattr(runner_mod, "masked_for_model", lambda t: seen.append(len(t)) or real(t))
+
+    text = long_secret + "a" * (window - len(long_secret) - 6) + across + "b" * 1_000_000
+    shown = runner_mod._clean(text, window)
+
+    assert seen == [window]
+    assert shown.endswith("…") and "Zq7" not in shown and "Qm4" not in shown

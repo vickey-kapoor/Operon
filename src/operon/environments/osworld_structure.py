@@ -36,7 +36,6 @@ TYPE_LIMIT_S = ACT_TIMEOUT_S / 2
 MAX_XML_BYTES = 8_000_000
 # The tree walk on the VM can take seconds; this is its own bound, apart from the 120 s action limit (KAN-266).
 READ_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
-_VALUE_LIMIT = 200
 
 _INTERACTIVE = {
     "push-button": "button", "toggle-button": "button", "button": "button",
@@ -68,8 +67,8 @@ def _pair(text: str | None) -> tuple[int, int] | None:
     return (int(found[0]), int(found[1])) if len(found) >= 2 else None
 
 
-def _clip(text: str | None, limit: int | None) -> str:
-    return " ".join((text or "").split())[:limit]
+def _clip(text: str | None) -> str:
+    return " ".join((text or "").split())
 
 
 def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureSnapshot:
@@ -100,7 +99,7 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
                 continue  # nothing below a hidden node is on screen
             child_path = f"{path}/{tag}[{index}]"
             child_app = app
-            name = _clip(attrs.get("name"), None)  # the FULL name: the trust gates match phrases anywhere in it
+            name = _clip(attrs.get("name"))  # the FULL name: the trust gates match phrases anywhere in it
             if depth == 0 and tag == "application":
                 child_app = name
             child_win = win
@@ -180,9 +179,8 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
     role = _INTERACTIVE.get(tag) or _STATIC.get(tag)
     if role is None:
         return None
-    text = _clip(node.text, _VALUE_LIMIT)
     if not name and tag in _STATIC:
-        name = _clip(node.text, None)
+        name = _clip(node.text)
     if tag in _STATIC and not name:
         return None  # a static item counts only when it carries a label
     at, size = _pair(attrs.get("screencoord")), _pair(attrs.get("size"))
@@ -207,7 +205,9 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
         states.append("disabled")
     value = None
     if tag in _INTERACTIVE and tag != "password-text":  # a password's content is never read out
-        value = _clip(attrs.get("value") or (text if role in ("textbox", "combobox") else ""), _VALUE_LIMIT) or None
+        # Uncut and un-joined: the runner masks stored secrets before it joins and cuts.
+        raw = attrs.get("value") or (node.text if role in ("textbox", "combobox") else "") or ""
+        value = raw if raw.strip() else None
     return RawControl(handle="|".join((role, name[:60], path, *ancestors)), role=role, name=name, value=value,
                       states=tuple(states), bounds=(x, y, w, h))
 

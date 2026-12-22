@@ -15,6 +15,7 @@ from operon.agent.actions import zoom as _zoom
 from operon.agent.actions.translation import (
     KeyHold,
     build_policy_decision,
+    calls_run,
     normalize_computer_use_actions,
 )
 from operon.agent.backends.base import (
@@ -93,6 +94,8 @@ class _ConversationState:
     held_calls: list[dict] = field(default_factory=list)
     # Calls of the open turn that ran before the held or replayed ones (KAN-452).
     turn_ran: int = 0
+    # Per translated call, the turn's action count after it (``calls_run``).
+    action_ends: list[int] = field(default_factory=list)
     acknowledge_safety: bool = False
     # Set when the user declined the held calls: the next answer to the model's
     # open calls reports this instead of an outcome, since they never ran.
@@ -305,6 +308,7 @@ class BrowserComputerUseBackend(AgentBackend):
             function_calls = response_payload.get("function_calls") or [response_payload["function_call"]]
             conversation = self._conversations.get(state.run_id)
             hold = conversation.key_hold.copy() if conversation is not None else KeyHold()
+            ends: list[int] = []
             response_payload = {
                 **response_payload,
                 "action": normalize_computer_use_actions(
@@ -312,11 +316,13 @@ class BrowserComputerUseBackend(AgentBackend):
                     screen_width=screenshot.width,
                     screen_height=screenshot.height,
                     key_hold=hold,
+                    action_ends=ends,
                 ),
                 "active_subgoal": self._subgoal_for_calls(function_calls),
             }
             if conversation is not None:
                 conversation.pending_hold = hold
+                conversation.action_ends = ends
         elif self._is_completion_text(response_payload, state):
             # A text-only reply after the model has acted is how Computer Use says
             # the task is done. Surface it as STOP so the verifier judges the claim.
@@ -402,9 +408,11 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation.turn_ran += index
         return True
 
-    def ran_before_held_calls(self, run_id: str) -> int:
+    def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         conversation = self._conversations.get(run_id)
-        return conversation.turn_ran if conversation is not None else 0
+        if conversation is None:
+            return actions_ran
+        return conversation.turn_ran + calls_run(conversation.action_ends, actions_ran)
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         conversation = self._conversations.get(run_id)
@@ -430,7 +438,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             return
-        ran += conversation.turn_ran
+        ran = conversation.turn_ran + calls_run(conversation.action_ends, ran)
         conversation.not_run_reason = ran_first(ran, f"Not executed: {reason}")
 
     def _reset_advisory_hints_for_test(self, hints: list[str]) -> None:
@@ -591,7 +599,7 @@ class BrowserComputerUseBackend(AgentBackend):
             tool_outputs = [output for done in recorded for output in done.tool_outputs or []]
             if not declined and not_run is None and recorded and not recorded[-1].success:
                 # A batch failing part-way ran its children before the failed one, on top of any earlier stop's.
-                ran_before = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
+                ran_before = conversation.turn_ran + calls_run(conversation.action_ends, recorded[-1].batch_failed_index or 0)
                 error = ran_first(ran_before, recorded[-1].detail)
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None

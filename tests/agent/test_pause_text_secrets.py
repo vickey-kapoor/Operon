@@ -142,7 +142,8 @@ async def test_a_start_page_pause_masks_the_page_it_names(
     assert state.pending_approval is not None
     for text in (state.pause_reason, state.hitl_message, state.pending_approval.reason, state.pending_approval.fingerprint):
         assert text and VALUE not in text
-    assert "shop.example.com" in (state.pause_reason or "")
+    masked = url.replace(VALUE, "[secret]")
+    assert f"the start page {masked}" in (state.pause_reason or "")  # the person still sees which page
 
     await loop.resume_run(response.run_id)
     assert [a.url for a in executor.executed] == [url]  # the page itself still opens as asked

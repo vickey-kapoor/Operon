@@ -4,6 +4,7 @@ real file tools and a scripted model ($0)."""
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -101,14 +102,13 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
     (work / "notes.txt").write_text("the launch code word is heron", encoding="utf-8")
     outside = home / "outside.txt"
     outside.write_text("the outside word is walrus", encoding="utf-8")
+    # Playwright finds its browsers from the home folder, so look before moving it.
+    if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+        with sync_playwright() as p:
+            executable = p.chromium.executable_path
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path(executable).parents[2]))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    # Playwright finds its browser from the home folder, so keep it where it is.
-    from playwright.sync_api import sync_playwright as _probe
-
-    with _probe() as p:
-        executable = p.chromium.executable_path
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path(executable).parents[2]))
 
     script = [
         call("list_dir", path=str(work)),

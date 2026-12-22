@@ -11,8 +11,9 @@ total_steps          step records in the run log (completed steps and pre-step f
 model_calls          steps decided by the model: ``decision_source`` is set and is not a
                      ``[RULE]`` decision. None if no step has a ``decision_source``.
 actions_per_model_call
-                     actions executed (a batch counts as its children) / model_calls:
-                     above 1.0 means batching saved model calls.
+                     actions that ran / model_calls: above 1.0 means batching saved model
+                     calls. A batch counts the single actions in it that ran, at any depth
+                     (``done_proof.ran_leaves``), and its tool calls from ``tool_outputs``.
 wall_seconds         sum of the per-step ``total_ms`` in ``step_timing.json``; None if absent.
 seconds_per_step     wall_seconds / total_steps.
 wasted_steps         steps counted once if ANY of these signals holds:
@@ -50,6 +51,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from operon.agent.done_proof import ran_leaves
 from operon.core.paths import (
     browser_artifacts_dir,
     desktop_artifacts_dir,
@@ -73,11 +75,13 @@ def _get(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else None
 
 
-def _leaf_count(action: Any) -> int:
-    children = _get(action, "actions")
-    if _get(action, "action_type") == "batch" and isinstance(children, list) and children:
-        return len(children)
-    return 1
+def _ran_count(executed: Any) -> int:
+    """How many actions ran, with the same tool rule as ``channels.count_channels``."""
+    ran = ran_leaves(executed).ran
+    outputs = _get(executed, "tool_outputs")
+    if _get(_get(executed, "action"), "action_type") == "batch" and isinstance(outputs, list):
+        return sum(_get(leaf, "action_type") != "tool" for leaf in ran) + len(outputs)
+    return len(ran)
 
 
 def _indeterminate(action: Any) -> bool:
@@ -122,8 +126,7 @@ def compute_efficiency(
         source = entry.get("decision_source")
         if isinstance(source, str):
             model_calls = (model_calls or 0) + (0 if source.startswith("[RULE]") else 1)
-        if action is not None:
-            executed += _leaf_count(action)
+        executed += _ran_count(executed_action)
 
     timings = [ms for ms in (step_ms or []) if isinstance(ms, (int, float))]
     wall = round(sum(timings) / 1000, 3) if timings else None

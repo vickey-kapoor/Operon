@@ -35,17 +35,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from evals.failure_cause import bench_cause, by_cause
-from evals.osworld import (
-    ANTHROPIC_API_BASE_URL,
+from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
-    DONE_CHECK_MODEL,
-    GEMINI_API_BASE_URL,
     GEMINI_LABELS,
     GEMINI_MODELS,
-    INTENT_CHECK_MODEL,
     MODEL_LABELS,
-    PLANNER_MODEL,
+    benchmark_env,
     checkout_commit,
     checkout_version,
     find_run_since,
@@ -56,6 +51,7 @@ from evals.osworld import (
     run_usage_gaps,
     write_task_log,
 )
+from evals.failure_cause import bench_cause, by_cause
 from operon.core.urls import transport_host
 
 TASKS_FILE = Path(__file__).with_name("mind2web_tasks.json")
@@ -151,34 +147,12 @@ def operon_command(task: dict[str, Any], max_steps: int, python: str | None = No
 
 def operon_env(runs_root: str | None = None, model: str = "", gemini_model: str = "",
                gemini_base_url: str = "") -> dict[str, str]:
-    """The environment of one ``operon run``. Every model setting is set, never inherited (KAN-361, KAN-373): a
-    Gemini run forces computer_use and an empty profile; a profile run selects the model backend. The Gemini
-    endpoint is passed in as ``gemini_base_url`` (empty = Google's), never taken from the shell (KAN-401)."""
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-    if runs_root:
-        env["OPERON_RUNS_ROOT"] = runs_root
-    chosen = gemini_model or DEFAULT_GEMINI_MODEL
-    env["OPERON_BROWSER_BACKEND"] = "model" if model else "computer_use"
-    env["OPERON_MODEL_PROFILE"] = model
-    # Which registry file and which endpoints the model keys go to are model settings too (Fable on #521).
-    env["OPERON_MODEL_REGISTRY"] = ""
-    # The Gemini endpoint is an explicit runner setting (--gemini-base-url), empty = Google, never the shell's.
-    env["GEMINI_API_BASE_URL"] = gemini_base_url or GEMINI_API_BASE_URL
-    env["ANTHROPIC_API_BASE_URL"] = ANTHROPIC_API_BASE_URL
-    env["OPENAI_API_BASE_URL"] = ""
-    env["OPERON_BROWSER_MODEL"] = chosen
-    env["GEMINI_MODEL"] = chosen
-    env["OPERON_DONE_CHECK_MODEL"] = DONE_CHECK_MODEL
-    env["OPERON_PLANNER_MODEL"] = PLANNER_MODEL
-    env["OPERON_INTENT_CHECK"] = "off"  # KAN-407: set either way, never inherited
-    env["OPERON_INTENT_CHECK_MODEL"] = INTENT_CHECK_MODEL
-    env["OPERON_DONE_CHECK"] = "off"
-    env["OPERON_PLANNER"] = "off"
-    env["OPERON_TOOLS"] = "off"
-    env["OPERON_STRUCTURE"] = "off"
-    env["OPERON_AUTO_CONFIRM"] = "on"
-    env["OPERON_BENCHMARK"] = "on"
-    return env
+    """The environment of one ``operon run`` (``bench_runner.benchmark_env``, which sets every model setting, never
+    inherits one: KAN-361, KAN-373). The Gemini endpoint is passed in as ``gemini_base_url`` (empty = Google's),
+    never taken from the shell (KAN-401)."""
+    return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=False,
+                         gemini_base_url=gemini_base_url,
+                         extra={"OPERON_PLANNER": "off", "OPERON_BENCHMARK": "on"})
 
 
 def _flatten(action: dict[str, Any], failed: int | None, inner: list[int] | None) -> list[dict[str, Any]]:

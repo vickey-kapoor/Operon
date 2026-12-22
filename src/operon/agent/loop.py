@@ -1803,30 +1803,31 @@ class AgentLoop:
         override_hint = run_control.consume_override_hint(ctx.run_id)
         note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
-        if override_hint:
-            ctx.override_text = (
-                f"[USER OVERRIDE HINT] The user provided this correction at step {ctx.step_index}: "
-                f"'{override_hint}'. Incorporate it into your next action decision."
-            )
-            if callable(add_hints):
-                add_hints([ctx.override_text], source="user_override", run_id=ctx.run_id)
-                ctx.override_sent = True
-            # Lengths only: the person's words stay out of the log.
-            logger.info("Consumed user override hint for step %d (%d characters)", ctx.step_index, len(override_hint))
-        if note:
-            # Its own source: a message steers, it never marks the run corrected (KAN-391).
-            if callable(add_hints):
-                add_hints(
-                    [
-                        f"[USER MESSAGE] The user sent you this message at step {ctx.step_index}: "
-                        f"'{note}'. Take it into account in your next action decision."
-                    ],
-                    source="user_note",
-                    run_id=ctx.run_id,
+        for is_correction, text in arrived:  # one hint each, in the order the person sent them (KAN-427)
+            if is_correction:
+                ctx.override_text = (
+                    f"[USER OVERRIDE HINT] The user provided this correction at step {ctx.step_index}: "
+                    f"'{text}'. Incorporate it into your next action decision."
                 )
-            logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(note))
+                if callable(add_hints):
+                    add_hints([ctx.override_text], source="user_override", run_id=ctx.run_id)
+                    ctx.override_sent = True
+                # Lengths only: the person's words stay out of the log.
+                logger.info("Consumed user override hint for step %d (%d characters)", ctx.step_index, len(text))
+            else:
+                # Its own source: a message steers, it never marks the run corrected (KAN-391).
+                if callable(add_hints):
+                    add_hints(
+                        [
+                            f"[USER MESSAGE] The user sent you this message at step {ctx.step_index}: "
+                            f"'{text}'. Take it into account in your next action decision."
+                        ],
+                        source="user_note",
+                        run_id=ctx.run_id,
+                    )
+                logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(text))
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
-            for said in arrived:  # oldest first: the checker treats the newest as the one that wins
+            for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins
                 _remember_person_instruction(ctx.record, run_control.person_words(said))
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).

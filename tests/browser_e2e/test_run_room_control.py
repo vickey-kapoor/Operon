@@ -20,11 +20,15 @@ from .site import BOX, VIEWPORT, grid_point
 
 
 def _box_center_on_image(page, name: str) -> tuple[float, float]:
-    """The page position of a fixture box, found from the displayed (letterboxed) live image."""
-    geo = page.evaluate(
+    """The page position of a fixture box, found from the displayed (letterboxed) live image.
+
+    A frame that is still loading reports size 0, so this reads the size in the same look that finds one loaded.
+    """
+    geo = page.wait_for_function(
         """() => { const i = document.getElementById('live-img'); const r = i.getBoundingClientRect();
-        return {l: r.left, t: r.top, w: r.width, h: r.height, nw: i.naturalWidth, nh: i.naturalHeight}; }"""
-    )
+        return i.naturalWidth && i.naturalHeight && r.width && r.height &&
+          {l: r.left, t: r.top, w: r.width, h: r.height, nw: i.naturalWidth, nh: i.naturalHeight}; }"""
+    ).json_value()
     scale = min(geo["w"] / geo["nw"], geo["h"] / geo["nh"])
     off_x = (geo["w"] - geo["nw"] * scale) / 2
     off_y = (geo["h"] - geo["nh"] * scale) / 2
@@ -179,6 +183,37 @@ def _control_session(tmp_path, site, monkeypatch, patch, body):
             body(page, url, model, inputs)
         finally:
             browser.close()
+
+
+def test_a_click_and_a_scroll_made_while_the_next_frame_loads_are_sent(
+        tmp_path: Path, site, app, monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-431: Chromium reports size 0 for a frame that is still loading; the page dropped input made then."""
+    def body(page, url, model, inputs):
+        x, y = _box_center_on_image(page, "btn_charlie")
+        for kind, made in (("click", "new MouseEvent('click', {detail: 1, ...at})"),
+                           ("scroll", "new WheelEvent('wheel', {deltaY: 200, ...at})")):
+            size = page.evaluate(
+                """async ([x, y]) => {
+                const i = document.getElementById('live-img');
+                const c = document.createElement('canvas'); c.width = i.naturalWidth || 1000; c.height = i.naturalHeight || 800;
+                const blob = await new Promise((done) => c.toBlob(done, 'image/jpeg'));
+                i.src = URL.createObjectURL(blob);  // what the page does for each live frame
+                await null;  // the image drops the old frame's size here, before the new one has loaded
+                const size = i.naturalWidth;
+                const at = {clientX: x, clientY: y, bubbles: true, cancelable: true};
+                i.dispatchEvent(MADE);
+                return size; }""".replace("MADE", made), [x, y])
+            assert size == 0  # the moment this test is about
+            deadline = time.monotonic() + 15
+            while f'"input_type":"{kind}"' not in " ".join(inputs) and time.monotonic() < deadline:
+                page.wait_for_timeout(100)
+            assert f'"input_type":"{kind}"' in " ".join(inputs)
+        deadline = time.monotonic() + 15
+        while app.state()["picks"] != ["C"] and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert app.state()["picks"] == ["C"]
+
+    _control_session(tmp_path, site, monkeypatch, None, body)
 
 
 def test_a_desktop_run_with_a_live_view_takes_input(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:

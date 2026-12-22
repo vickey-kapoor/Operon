@@ -21,7 +21,7 @@ from operon.agent.running_plan import saved_words
 from operon.api import ws_stream as _ws_stream
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import intent_for_api
+from operon.core.secret_text import intent_for_api, mask_for_api
 from operon.models.common import (
     FailureCategory,
     RunFailureCause,
@@ -32,6 +32,17 @@ from operon.models.common import (
 logger = logging.getLogger(__name__)
 
 _TERMINAL = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+
+
+def _masked(value):
+    """A saved text as a viewer may see it (KAN-420): through the one masker, and empty when a stored secret cannot be
+    read. Called before a text is shortened. Anything that is not text stays as it was."""
+    return mask_for_api(value) if isinstance(value, str) else value
+
+
+def _masked_action(action: dict) -> dict:
+    """``action`` with its free-text fields masked; the action type is one of Operon's own names."""
+    return {key: value if key == "action_type" else _masked(value) for key, value in action.items()}
 
 
 def _action_target(action: dict) -> tuple[str, str | None]:
@@ -62,7 +73,7 @@ def _read_perception_summary(perception_path: Path) -> str | None:
         return None
     if isinstance(perception.get("perception"), dict):
         perception = perception["perception"]  # {"perception": ..., "decision": ...}
-    page_hint = perception.get("page_hint", "")
+    page_hint = _masked(perception.get("page_hint", ""))
     # ScreenPerception's keys (visible_elements, focused_element_id), or the older
     # elements / focused_element shape.
     elements = perception.get("visible_elements") or perception.get("elements") or []
@@ -71,7 +82,7 @@ def _read_perception_summary(perception_path: Path) -> str | None:
     if not isinstance(focused, dict):
         focused_id = perception.get("focused_element_id")
         focused = next((e for e in elements if isinstance(e, dict) and focused_id and e.get("element_id") == focused_id), None)
-    focused_text = str(focused.get("text") or focused.get("primary_name") or "")[:40] if focused else ""
+    focused_text = _masked(str(focused.get("text") or focused.get("primary_name") or ""))[:40] if focused else ""
     parts: list[str] = []
     if page_hint:
         parts.append(page_hint)
@@ -83,9 +94,9 @@ def _read_perception_summary(perception_path: Path) -> str | None:
 
 
 def _shown(rationale):
-    """A saved rationale without its PLAN block (whatever the flag is now: the run may have been saved with it on);
+    """A saved rationale, masked, without its PLAN block (whatever the flag is now: the run may have been saved with it on);
     anything that is not text (a stored None) as it was."""
-    return saved_words(rationale) if isinstance(rationale, str) else rationale
+    return saved_words(_masked(rationale)) if isinstance(rationale, str) else rationale
 
 
 def _build_step_event(loop, response: RunResponse) -> dict:
@@ -108,17 +119,18 @@ def _build_step_event(loop, response: RunResponse) -> dict:
     except Exception:
         return event
 
-    action = policy_decision.get("action", {})
+    action = _masked_action(policy_decision.get("action", {}))
+    subgoal = _masked(policy_decision.get("active_subgoal"))
     target, value = _action_target(action)
     event.update({
         "confidence": policy_decision.get("confidence"),
-        "subgoal": policy_decision.get("active_subgoal"),
+        "subgoal": subgoal,
         "action_type": action.get("action_type"),
         "rule_name": policy_decision.get("rule_name"),
         # KAN-388: the file is the backend's own saved reply; with the running plan on, the PLAN block stays off the
         # ws step, action_intent and hitl_required events (the plan itself is shown by the observer).
         "rationale": _shown(policy_decision.get("rationale")),
-        "action_expected_change": policy_decision.get("expected_change"),
+        "action_expected_change": _masked(policy_decision.get("expected_change")),
         "action_target": target,
     })
     if value is not None:
@@ -149,7 +161,7 @@ def _build_step_event(loop, response: RunResponse) -> dict:
             "viewport_h": viewport_h,
             "confidence": policy_decision.get("confidence", 0.0),
             "rule_name": policy_decision.get("rule_name"),
-            "subgoal": policy_decision.get("active_subgoal"),
+            "subgoal": subgoal,
             "rationale": _shown(policy_decision.get("rationale", "")),
         })
     return event
@@ -174,7 +186,7 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse) -> None:
         _ws_stream.publish_event({
             "type": "hitl_required",
             "run_id": response.run_id,
-            "message": hitl_state.hitl_message if hitl_state else None,
+            "message": _masked(hitl_state.hitl_message) if hitl_state else None,
             "confidence": step_event.get("confidence"),
             "threshold": _ws_stream.get_confidence_threshold(),
             "pending_action": step_event.get("action_type"),

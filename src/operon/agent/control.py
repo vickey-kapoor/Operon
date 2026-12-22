@@ -70,23 +70,6 @@ def person_words(hint: str) -> str:
     return hint
 
 
-def mark_decline(run_id: str, kind: str) -> None:
-    """What the no being given now is to: "action", "answer" or "noted" (KAN-395). "answer" never replaces
-    an "action" the next step has not read yet."""
-    context = current_runtime().run(run_id)
-    if kind != "answer" or context.decline_kind != "action":
-        context.decline_kind = kind
-
-
-def take_decline_kind(run_id: str) -> str | None:
-    """The marked kind, clearing it so a later decline is judged on its own."""
-    context = current_runtime().peek_run(run_id)
-    if context is None:
-        return None
-    kind, context.decline_kind = context.decline_kind, None
-    return kind
-
-
 def get_confidence_threshold() -> float:
     return current_runtime().control.confidence_threshold
 
@@ -116,6 +99,23 @@ def _arrival(context: Any) -> int:
     """The next arrival number of this run: hints and messages share it (KAN-407)."""
     context.arrivals += 1
     return context.arrivals
+
+
+def queue_decision(run_id: str, sentence: str) -> None:
+    """Keep ``sentence``, a decision of the person's, for the next step (KAN-395). With an override hint
+    still unread it takes that hint's arrival number: the no and its words came together."""
+    context = current_runtime().run(run_id)
+    seq = context.override_hint_seq if context.override_hint else _arrival(context)
+    context.decisions.append((seq, sentence))
+
+
+def take_decisions(run_id: str) -> list[tuple[int, str]]:
+    """Return and clear the unread decisions, as (arrival number, sentence)."""
+    context = current_runtime().peek_run(run_id)
+    if context is None:
+        return []
+    decisions, context.decisions = context.decisions, []
+    return decisions
 
 
 def _joined(notes: list[tuple[int, str]]) -> str | None:
@@ -157,18 +157,23 @@ def consume_person_note(run_id: str) -> str | None:
     return _joined(notes)
 
 
-def pending_in_arrival_order(run_id: str) -> list[tuple[bool, str]]:
-    """What the next step will consume, oldest first, as (is_correction, text): the override hint in its
-    place among the messages, with messages that arrived together joined (KAN-407, KAN-427).
-    Reads only; nothing is popped."""
+def pending_items(run_id: str) -> list[tuple[int, bool, str]]:
+    """What the next step will consume, oldest first, as (arrival number, is_correction, text), each
+    message apart. Reads only; nothing is popped."""
     context = current_runtime().peek_run(run_id)
     if context is None:
         return []
     items = [(seq, False, text) for seq, text in context.person_notes]
     if context.override_hint:
         items.append((context.override_hint_seq, True, context.override_hint))
+    return sorted(items)
+
+
+def pending_in_arrival_order(run_id: str) -> list[tuple[bool, str]]:
+    """``pending_items`` as (is_correction, text): the override hint in its place among the messages, with
+    messages that arrived together joined (KAN-407, KAN-427)."""
     said: list[tuple[bool, str]] = []
-    for _seq, is_correction, text in sorted(items):
+    for _seq, is_correction, text in pending_items(run_id):
         if said and not is_correction and not said[-1][0]:
             said[-1] = (False, said[-1][1] + "\n" + text)
         else:

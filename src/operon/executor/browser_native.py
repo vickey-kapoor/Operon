@@ -563,7 +563,7 @@ class NativeBrowserExecutor(Executor):
         input_sent = False
         # KAN-444: set once a type may have sent input (its focus click ran, or its first key is next). A
         # failure from there until the text is in is "Type failed:", as on the desktop; "type failed:" means
-        # nothing was sent, and the done check then counts no focus click.
+        # it was refused or its focus click failed, and the done check then counts no focus click.
         type_began = False
         try:
             if at is ActionType.NAVIGATE:

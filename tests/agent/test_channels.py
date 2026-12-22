@@ -21,6 +21,7 @@ from operon.agent.channels import (
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import StepLog
 from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.batches import batch, failed_batch, stopped_batch
 
 _OTHER = {ActionType.WAIT, ActionType.WAIT_FOR_USER, ActionType.STOP}
 
@@ -133,3 +134,15 @@ def test_a_populated_control_list_is_not_an_empty_screen():
     listing = 'a1 textbox "no_tree" value "no controls found here"'
     out = ToolOutput(tool="read_controls", ok=True, output=listing)
     assert structure_problems(_executed(_tool("read_controls"), tool_outputs=[out])) == {}
+
+
+def test_a_nested_batch_that_stopped_or_failed_counts_only_what_ran():
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
+    inner = batch(click, click, click)
+    outer = batch(_wait(), inner, click)
+
+    stopped = stopped_batch(outer, 1, stopped_batch(inner, 0))
+    failed = failed_batch(outer, 1, failed_batch(inner, 2))
+
+    assert count_channels(stopped) == {OTHER: 1, PIXELS: 1}
+    assert count_channels(failed) == {OTHER: 1, PIXELS: 2}

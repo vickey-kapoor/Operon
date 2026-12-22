@@ -20,6 +20,7 @@ from operon.agent.short_context import (
     claude_messages_short,
     condensed_turns,
     gemini_contents_for_model,
+    kept_advice,
     render_summary,
 )
 from operon.clients.gemini_computer_use import (
@@ -98,14 +99,68 @@ def test_zoom_turns_are_not_numbered() -> None:
         [("left_click", "OK"), ("zoom", zoomed), ("zoom", "NOT RUN"), ("type", "OK"), ("key", "OK"), ("key", "OK")]
     ):
         messages += turn(i, name, result)
-    messages += turn(6, "key", "OK") + turn(7, "key", "OK") + turn(8, "key", "OK")
+    messages += turn(6, "key", "OK") + turn(7, "key", "OK") + turn(8, "key", "OK") + turn(9, "key", "OK")
     summary = claude_messages_short(messages, [], zoom_not_run=("NOT RUN",))[0]["content"][-1]["text"]
     lines = summary.split("Earlier turns:\n")[1].splitlines()
-    # 9 turns, 6 condensed: the answered zoom is not one, the refused zoom is.
+    # 9 real turns, 6 condensed: the answered zoom is not one, the refused zoom is.
     assert [line.split(" | ")[0] for line in lines] == [
         "1. did: left_click n=0", "2. did: zoom n=2", "3. did: type n=3", "4. did: key n=4", "5. did: key n=5",
+        "6. did: key n=6",
     ]
-    assert "first 5 turns" in summary
+    assert "first 6 turns" in summary
+
+
+def _claude_run(real: int, earlier_zooms: int, current_zooms: int) -> list[dict]:
+    """``real`` finished steps, each after ``earlier_zooms`` zooms, then the current step's zooms."""
+    shot = {"type": "image", "source": {}}
+    messages: list[dict] = [{"role": "user", "content": [{"type": "text", "text": "task"}, {**shot, "step": 1}]}]
+
+    def turn(ident: str, name: str, *after: dict) -> None:
+        messages.append({"role": "assistant", "content": [{"type": "tool_use", "id": ident, "name": name, "input": {}}]})
+        result = {"type": "tool_result", "tool_use_id": ident, "content": "OK" if name != "zoom" else [shot]}
+        messages.append({"role": "user", "content": [result, *after]})
+
+    for step in range(1, real + 1):
+        for z in range(earlier_zooms):
+            turn(f"z{step}-{z}", "zoom")
+        turn(f"a{step}", "key", {**shot, "step": step + 1})
+    for z in range(current_zooms):
+        turn(f"now-{z}", "zoom")
+    return messages
+
+
+@pytest.mark.parametrize("earlier_zooms", range(4))
+@pytest.mark.parametrize("real", range(3, 13))
+def test_zooms_never_push_out_the_current_screen(real: int, earlier_zooms: int) -> None:
+    previous = None
+    for current_zooms in range(4):
+        messages = _claude_run(real, earlier_zooms, current_zooms)
+        sent = claude_messages_short(messages, [])
+        _assert_calls_answered("claude", sent)
+        current = [b for m in sent for b in m["content"] if b.get("step") == real + 1]
+        assert len(current) == 1
+        if previous is not None:  # the zoom loop only appends
+            assert sent[: len(previous)] == previous
+        previous = sent
+        condensed = condensed_turns(real)
+        if not condensed:
+            assert sent is messages
+            continue
+        # Every kept step is whole, its own zooms included.
+        kept = (real - condensed) * (1 + earlier_zooms) + current_zooms
+        assert sent[1:] == messages[len(messages) - 2 * kept :]
+        summary = sent[0]["content"][-1]["text"]
+        lines = summary.split("Earlier turns:\n")[1].splitlines()
+        assert [int(line.split(".")[0]) for line in lines] == list(range(1, condensed + 1))
+        assert f"the next one after them is turn {condensed + 1}." in summary
+
+
+def test_the_first_turns_notes_leave_out_what_is_kept_elsewhere_or_was_one_time() -> None:
+    hints = [
+        ("MEMORY", "memory"), ("WORDS", "user_override"), ("MESSAGE", "user_note"),
+        ("YES-ONCE", "model_confirmation_answer"), ("STALE", "task_note"),
+    ]
+    assert kept_advice(hints) == "Notes given with the first turn of this run:\n- MEMORY"
 
 
 # ── backends ────────────────────────────────────────────────────────────

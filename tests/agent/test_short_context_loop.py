@@ -13,8 +13,11 @@ from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.loop import AgentLoop
 from operon.agent.short_context import NOTES_HEADING, PersonNote
 from operon.models.common import StepRequest
+from operon.models.policy import ActionType, AgentAction
+from operon.store.background_writer import bg_writer
 
 from .test_loop_page_dialogs import ASKED, CLICK, _loop
+from .test_pending_approval_restart import _paused_on_start_url, _restart, build_loop
 from .test_short_context import _backend, _drive, _frame, _Gemini, _state
 
 
@@ -49,8 +52,25 @@ async def test_the_persons_own_words_reach_a_condensed_request(backend_and_clien
     assert notes == '- at step 3: "press the GREEN one"\n- at step 3: "then close the tab"'
 
 
-@pytest.mark.parametrize("bare", [control.DECLINE_HINT, control.HAND_BACK_HINT])
-async def test_a_bare_decline_or_hand_back_adds_nothing(backend_and_client, tmp_path: Path, bare: str) -> None:
+DECLINED = "The person declined the action you proposed just before this step; it did not run."
+
+
+@pytest.mark.parametrize("words", ["", "use the other one"])
+async def test_a_decline_is_remembered_before_the_persons_words(
+    backend_and_client, tmp_path: Path, words: str
+) -> None:
+    backend, client = backend_and_client
+    hint = control.DECLINE_HINT + (control.DECLINE_INSTEAD + words if words else "")
+    control.set_override_hint("run-1", hint)
+    _consume(backend)
+
+    summary = await _condensed_summary(backend, client, tmp_path)
+    notes = summary.split(NOTES_HEADING + "\n")[1].split("\nEarlier turns:")[0]
+    assert notes == f"- at step 3: {DECLINED}" + (f'\n- at step 3: "{words}"' if words else "")
+
+
+@pytest.mark.parametrize("bare", [control.HAND_BACK_HINT, control.PLAN_DECLINE_HINT])
+async def test_a_bare_hand_back_or_plan_decline_adds_nothing(backend_and_client, tmp_path: Path, bare: str) -> None:
     backend, client = backend_and_client
     control.set_override_hint("run-1", bare)
     _consume(backend)
@@ -90,12 +110,61 @@ async def test_a_declined_page_dialog_is_kept_without_the_pages_words(
     loop, _executor, _run, _hints, _policy = _loop(monkeypatch, [CLICK])
     loop.perception_service.note_person_decision = backend.note_person_decision
     await loop.step_run(StepRequest(run_id="run-1"))
+    if not approved:
+        control.set_override_hint("run-1", control.DECLINE_HINT)  # what the front door's decline queues
     await loop.resume_run("run-1", approve_gated_action=approved)
+    _consume(backend)
 
     summary = await _condensed_summary(backend, client, tmp_path)
     sentence = "The person declined a page's confirm dialog; do not repeat the action that opened it unless they ask."
     assert (f"- {sentence}" in summary.splitlines()) is (not approved)
     assert ASKED not in json.dumps(client.sent)
+    assert DECLINED not in summary  # one note for one decline
+    control.set_override_hint("run-1", control.DECLINE_HINT)  # a later decline is its own
+    _consume(backend, step=9)
+    assert backend.person_notes_for("run-1")[-1] == PersonNote(DECLINED, 9, decision=True)
+
+
+@pytest.mark.parametrize("approved", [False, True])
+async def test_the_answer_to_a_lost_confirmation(
+    backend_and_client, monkeypatch, tmp_path: Path, approved: bool
+) -> None:
+    backend, _client = backend_and_client
+    ask = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Saves the file.")
+    loop, _ = build_loop(monkeypatch, tmp_path, [ask])
+    loop.policy_service.has_held_actions = lambda run_id: True
+    run_id = loop.run_store.create_run("Save").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    await bg_writer.flush()
+
+    restarted, _, _ = _restart(monkeypatch, tmp_path, [ask])
+    restarted.perception_service.note_person_decision = backend.note_person_decision
+    if not approved:
+        control.set_override_hint(run_id, control.DECLINE_HINT)
+    await restarted.resume_run(run_id, approve_gated_action=approved)
+    ctx = SimpleNamespace(
+        run_id=run_id, step_index=2, record=SimpleNamespace(words_only_streak=0), override_text=None, override_sent=False
+    )
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
+
+    said = "The person declined the action you asked to confirm; do not repeat it unless they ask."
+    assert backend.person_notes_for(run_id) == ([] if approved else [PersonNote(said, decision=True)])
+
+
+async def test_declining_the_start_page_is_not_called_the_models_action(
+    backend_and_client, monkeypatch, tmp_path: Path
+) -> None:
+    backend, _client = backend_and_client
+    run_id = await _paused_on_start_url(monkeypatch, tmp_path)
+    loop, _, _ = _restart(monkeypatch, tmp_path)
+    control.set_override_hint(run_id, control.DECLINE_HINT)
+    await loop.resume_run(run_id, approve_gated_action=False)
+    ctx = SimpleNamespace(
+        run_id=run_id, step_index=1, record=SimpleNamespace(words_only_streak=0), override_text=None, override_sent=False
+    )
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
+
+    assert backend.person_notes_for(run_id) == []
 
 
 def test_an_unknown_dialog_kind_is_not_named() -> None:

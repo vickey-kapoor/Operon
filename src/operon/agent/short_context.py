@@ -40,10 +40,15 @@ class PersonNote:
     decision: bool = False
 
 
+# First-turn notes never repeated: the person's own words are in their section already, and the answer to a
+# confirmation is one-time when it is a yes (a no is kept as a decision).
+_NOT_KEPT_ADVICE = frozenset({"task_note", "user_override", "user_note", "model_confirmation_answer"})
+
+
 def kept_advice(hints: Sequence[tuple[str, str]]) -> str:
     """The first turn's advisory notes, to repeat once that turn is condensed (backends that put them in a
-    turn, not in the first message). Not the running note, which is stale a step later."""
-    lines = "\n".join(f"- {hint}" for hint, source in hints if source != "task_note")
+    turn, not in the first message). Not the running note, which is stale a step later, nor ``_NOT_KEPT_ADVICE``."""
+    lines = "\n".join(f"- {hint}" for hint, source in hints if source not in _NOT_KEPT_ADVICE)
     return f"Notes given with the first turn of this run:\n{lines}" if lines else ""
 
 
@@ -236,19 +241,24 @@ def _zoom_only(message: dict, answer: dict | None, not_run: Sequence[str]) -> bo
 def claude_messages_short(
     messages: list[dict], person_notes: Sequence[PersonNote], *, zoom_not_run: Sequence[str] = ()
 ) -> list[dict]:
-    """What to send for a Claude conversation: ``messages`` itself when nothing is condensed."""
+    """What to send for a Claude conversation: ``messages`` itself when nothing is condensed.
+
+    Only real turns are counted: a zoom answered inside the step is not one. The kept part starts after the
+    answer to the last condensed turn, so a kept turn keeps its zooms, and the zooms of the step being decided
+    never push out the message with the current screenshot."""
     turns = [i for i, message in enumerate(messages) if message.get("role") == "assistant"]
-    count = condensed_turns(len(turns))
+    real = [
+        i for i in turns
+        if not _zoom_only(messages[i], messages[i + 1] if i + 1 < len(messages) else None, zoom_not_run)
+    ]
+    count = condensed_turns(len(real))
     if not count or messages[0].get("role") != "user":
         return messages
-    earlier = []
-    for i in turns[:count]:
-        answer = messages[i + 1] if i + 1 < len(messages) else None
-        if not _zoom_only(messages[i], answer, zoom_not_run):
-            earlier.append(_claude_turn(messages[i], answer))
+    earlier = [_claude_turn(messages[i], messages[i + 1] if i + 1 < len(messages) else None) for i in real[:count]]
+    start = next(i for i in turns if i > real[count - 1])
     first = messages[0]
     content = first.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content or [])
     blocks = [{"type": "text", "text": PLACEHOLDER} if b.get("type") == "image" else b for b in blocks]
     blocks.append({"type": "text", "text": render_summary(earlier, person_notes)})
-    return [{**first, "content": blocks}, *messages[turns[count]:]]
+    return [{**first, "content": blocks}, *messages[start:]]

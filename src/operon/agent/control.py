@@ -70,6 +70,20 @@ def person_words(hint: str) -> str:
     return hint
 
 
+def mark_decline_noted(run_id: str) -> None:
+    """The decline being answered now is already recorded in its own words (KAN-395)."""
+    current_runtime().run(run_id).decline_noted = True
+
+
+def take_decline_noted(run_id: str) -> bool:
+    """Whether it was, clearing the mark so a later decline is recorded again."""
+    context = current_runtime().peek_run(run_id)
+    if context is None:
+        return False
+    noted, context.decline_noted = context.decline_noted, False
+    return noted
+
+
 def get_confidence_threshold() -> float:
     return current_runtime().control.confidence_threshold
 

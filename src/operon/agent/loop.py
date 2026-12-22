@@ -1380,6 +1380,7 @@ class AgentLoop:
                 if hasattr(record, "approval_count"):
                     record.approval_count += 1
             else:
+                run_control.mark_decline_noted(run_id)  # no action of the model's was declined
                 add_hints = getattr(self.perception_service, "add_advisory_hints", None)
                 if callable(add_hints):
                     add_hints(
@@ -1406,6 +1407,13 @@ class AgentLoop:
                     else "The person declined the action you asked to confirm. Do not repeat it unless asked."
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
+            note_decision = getattr(self.perception_service, "note_person_decision", None)
+            if not approve_gated_action and callable(note_decision):
+                run_control.mark_decline_noted(run_id)
+                note_decision(
+                    "The person declined the action you asked to confirm; do not repeat it unless they ask.",
+                    run_id=run_id,
+                )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         if reviewing:
@@ -1514,6 +1522,7 @@ class AgentLoop:
         )
         note_decision = getattr(self.perception_service, "note_person_decision", None)
         if callable(note_decision):
+            run_control.mark_decline_noted(run_id)
             # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
             shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
             note_decision(
@@ -1867,9 +1876,22 @@ class AgentLoop:
                 logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(text))
         # Their own words, apart from the hints' wording, for a condensed request (KAN-395). Memory only, and
         # here rather than with a model call, so a failed call neither loses nor repeats them.
+        # A decline's fixed wording is not their words, so the refusal itself is kept as a decision, in a
+        # fixed sentence that names no action and bans nothing later.
         note_words = getattr(self.perception_service, "note_person_words", None)
-        if callable(note_words):
-            for _, said in arrived:
+        note_decision = getattr(self.perception_service, "note_person_decision", None)
+        already_noted = run_control.take_decline_noted(ctx.run_id)
+        for is_correction, said in arrived:
+            if (
+                is_correction and not already_noted and callable(note_decision)
+                and said.startswith(run_control.DECLINE_HINT)
+            ):
+                note_decision(
+                    "The person declined the action you proposed just before this step; it did not run.",
+                    run_id=ctx.run_id,
+                    step=ctx.step_index,
+                )
+            if callable(note_words):
                 note_words(run_control.person_words(said), run_id=ctx.run_id, step=ctx.step_index)
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
             for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins

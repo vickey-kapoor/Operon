@@ -15,6 +15,7 @@ from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
 from operon.agent.tools import summary
 from operon.agent.tools.runner import ToolRunner
+from operon.core.secret_text import cut_without_fragment
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import ExecutedAction, ToolOutput
@@ -122,12 +123,12 @@ class ToolExecutor:
         detail = f"{name}: " + ("ran" if result.ok else result.output)
         if result.ok:
             return ExecutedAction(
-                action=action, success=True, detail=detail[:500], artifact_path=artifact_path, tool_outputs=[result]
+                action=action, success=True, detail=cut_without_fragment(detail, 500), artifact_path=artifact_path, tool_outputs=[result]
             )
         return ExecutedAction(
             action=action,
             success=False,
-            detail=detail[:500],
+            detail=cut_without_fragment(detail, 500),
             artifact_path=artifact_path,
             failure_category=FailureCategory.EXECUTION_ERROR,
             failure_stage=LoopStage.EXECUTE,

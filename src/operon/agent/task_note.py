@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from operon.core.held_keys import holding_phrase
+from operon.core.secret_text import cut_without_fragment
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.verification import VerificationResult, VerificationStatus
@@ -36,7 +37,7 @@ _VERBS = {
 
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+    return text if len(text) <= limit else cut_without_fragment(text, limit - 3) + "..."
 
 
 def _where(action: AgentAction) -> str:
@@ -139,4 +140,4 @@ def build_task_note(
         note = render(plan, lines)
     if len(note) > max_chars and plan:
         note = render("", lines)
-    return note if len(note) <= max_chars else note[: max_chars - 3] + "..."
+    return note if len(note) <= max_chars else cut_without_fragment(note, max_chars - 3) + "..."

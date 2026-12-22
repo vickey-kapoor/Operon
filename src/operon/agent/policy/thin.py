@@ -24,6 +24,7 @@ stop) stay in the loop.
 from __future__ import annotations
 
 from operon.agent.backends.base import AgentBackend
+from operon.core.secret_text import mask_then_cut
 from operon.models.common import FailureCategory, LoopStage, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.logs import ModelDebugArtifacts
@@ -147,7 +148,7 @@ class ThinRecovery(RecoveryManager):
             )
         if decision.words_only is not None and state.words_only_streak >= WORDS_ONLY_LIMIT:
             words = decision.words_only.strip()
-            shown = words if len(words) <= _WORDS_SHOWN else words[:_WORDS_SHOWN].rstrip() + "..."
+            shown = words if len(words) <= _WORDS_SHOWN else mask_then_cut(words, _WORDS_SHOWN).rstrip() + "..."
             return RecoveryDecision(
                 strategy=RecoveryStrategy.STOP,
                 message=(

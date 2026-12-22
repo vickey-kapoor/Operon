@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from evals import waa
-from evals.osworld import job_minutes
+from evals.bench_runner import job_minutes
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "osworld-bench.yml"

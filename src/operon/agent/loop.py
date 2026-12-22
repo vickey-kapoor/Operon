@@ -2773,6 +2773,8 @@ class AgentLoop:
             return response
         if response.status is not RunStatus.RUNNING:
             self._hint_cancelled_dialog(ctx, asked=False)  # ended or paused for another reason
+            if response.status is RunStatus.WAITING_FOR_USER:
+                self._note_part_done_turn(ctx)
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
@@ -2814,6 +2816,23 @@ class AgentLoop:
             log_step=False,
             step_ctx=ctx,
         )
+
+    def _note_part_done_turn(self, ctx: StepContext) -> None:
+        """The person paused the run during a step that a page dialog stopped: tell the model which actions ran (KAN-461).
+
+        They were not asked about the dialog, so resuming is not a yes to it: the calls a backend holds
+        are dropped at once, and nothing runs again unless the model asks for it."""
+        if ctx.cancelled_dialog is None:
+            return
+        kind, _message, child_index = ctx.cancelled_dialog
+        children = ctx.decision.action.actions or []
+        raised = children[child_index] if child_index is not None and child_index < len(children) else ctx.decision.action
+        ran = (child_index or 0) + self._ran_before_held_calls(ctx.run_id)
+        why = f"the page's {kind} dialog was cancelled while the person paused the run"
+        self._note_not_executed(ctx.run_id, why, ran=child_index or 0)
+        if _holds_tool(raised):
+            why += " (the tool call may already have run: check, and repeat only what is still needed)"
+        self._discard_held_actions(ctx.run_id, self._ran_before_text(ran, f"Not executed: {why}"))
 
     def _absorb_dialog_message(self, ctx: StepContext) -> None:
         """Fold a JS dialog message the executor accepted into this step's perception summary.

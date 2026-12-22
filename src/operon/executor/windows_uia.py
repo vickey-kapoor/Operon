@@ -21,7 +21,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from operon.agent.structure.backend import OPS, ActResult, RawControl, StructureSnapshot
+from operon.agent.structure.backend import (
+    OPS,
+    UNCERTAIN_ACT_NOTE,
+    ActResult,
+    RawControl,
+    StructureSnapshot,
+)
 
 MAX_CONTROLS = 200
 MAX_WALK_NODES = 2000
@@ -206,10 +212,7 @@ class WindowsUiaBackend:
             return ActResult(True, f"selected {value}")
         except MayHaveActed:
             # Not "click it by pixels": that would click a second time (KAN-435).
-            return ActResult(False, (
-                "the control did not confirm the action and may have been acted on. "
-                "Read the controls again and check the screenshot before trying again"
-            ))
+            return ActResult(False, UNCERTAIN_ACT_NOTE, uncertain=True)
         except Exception as exc:  # any driver error becomes a failed result, never raised
             if op == "click":
                 return ActResult(False, f"cannot invoke ({exc}); click it by pixels")

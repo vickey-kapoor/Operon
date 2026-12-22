@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from operon.agent.structure.backend import RawControl
+from operon.agent.structure.backend import UNCERTAIN_ACT_NOTE, RawControl
 from operon.executor import atspi_backend, atspi_helper
 from operon.executor.atspi_backend import LinuxAtspiBackend
 from operon.executor.linux_desktop import LinuxDesktopExecutor
@@ -360,7 +360,13 @@ def test_a_helper_that_never_started_sent_nothing():
 )
 def test_a_helper_that_ran_and_gave_no_answer_may_have_acted(tmp_path, body):
     res = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, body)).act(_CTL, "click", None))
-    assert not res.ok and _may_have_acted(res.note)
+    assert not res.ok and res.uncertain and res.note == UNCERTAIN_ACT_NOTE and _may_have_acted(res.note)
+
+
+def test_the_helpers_uncertain_answer_reaches_the_backend_result(tmp_path):
+    body = "import json; print(json.dumps({'ok': False, 'uncertain': True, 'note': 'typed M'}))"
+    res = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, body)).act(_CTL, "type", "M"))
+    assert not res.ok and res.uncertain and res.note == UNCERTAIN_ACT_NOTE
 
 
 def test_an_uncertain_act_is_not_read_as_refused(tmp_path):
@@ -402,7 +408,7 @@ def _lossy_atspi():
 def test_an_acting_call_that_fails_may_have_acted(op, value):
     node = _RaisingNode("push-button", "Save")
     res = atspi_helper.perform(_root(_window(node)), f"{node.ident()}|button|Save", op, value)
-    assert res["ok"] is False and _may_have_acted(res["note"])
+    assert res["ok"] is False and res["uncertain"] is True and _may_have_acted(res["note"])
 
 
 @pytest.mark.parametrize(("method", "args"), [("click", ()), ("type_text", ("hi",)), ("select", ("M",))])

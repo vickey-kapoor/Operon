@@ -167,7 +167,7 @@ def perform(root: Any, handle: str, op: str, value: str | None) -> dict[str, Any
             return {"ok": ok, "note": "selected" if ok else "no such option"}
     except MayHaveActed:
         # None of the words agent/channels.py reads as "did not run" (KAN-435).
-        return {"ok": False, "note": (
+        return {"ok": False, "uncertain": True, "note": (
             "the accessibility call failed after it was sent and the control may have been acted on. "
             "Read the controls again and check the screenshot before trying again"
         )}

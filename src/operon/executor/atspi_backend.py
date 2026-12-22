@@ -13,7 +13,12 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+from operon.agent.structure.backend import (
+    UNCERTAIN_ACT_NOTE,
+    ActResult,
+    RawControl,
+    StructureSnapshot,
+)
 from operon.core.launch_env import launch_env
 
 logger = logging.getLogger(__name__)
@@ -111,11 +116,7 @@ class LinuxAtspiBackend:
             data = await self._run(*args, raise_timeout=True)
         except _NotStarted:
             return ActResult(False, "the accessibility helper did not start; nothing was sent")
-        if data is None or "ok" not in data:
-            # It ran, so it may have acted before it failed. The words must not read as "did not run"
-            # to agent/channels.py and agent/done_proof.py (KAN-435).
-            return ActResult(False, (
-                "the accessibility helper gave no good answer; the control may have been acted on. "
-                "Read the controls again and check the screenshot before trying again"
-            ))
+        if data is None or "ok" not in data or data.get("uncertain"):
+            # It ran, so it may have acted before it failed (KAN-435).
+            return ActResult(False, UNCERTAIN_ACT_NOTE, uncertain=True)
         return ActResult(bool(data.get("ok")), str(data.get("note") or ""))

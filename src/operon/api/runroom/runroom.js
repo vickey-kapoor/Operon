@@ -1062,7 +1062,7 @@
   // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
   // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
-  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false };
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false, inputErrors: 0 };
 
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
@@ -1133,13 +1133,16 @@
 
   function sendInput(body) {
     var id = currentRunId;
+    // An input made before an error was on screen must not clear it: the person has not seen it yet (KAN-435).
+    var errorsSeen = control.inputErrors;
     // One at a time, in the order the person made them.
     control.queue = control.queue.then(function () {
       if (!drivesLive() || currentRunId !== id) return null;
       return api("/app/api/runs/" + encodeURIComponent(id) + "/input", { method: "POST", body: body }).then(function () {
-        controlError("");
+        if (control.inputErrors === errorsSeen) controlError("");
       }).catch(function (e) {
         if (e && e.status === 401) return;
+        control.inputErrors += 1;
         // No answer at all, or a 500 from a call that crashed part-way: the input may have run (KAN-435).
         if (!(e && e.status) || e.status === 500) {
           controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");

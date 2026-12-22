@@ -217,7 +217,7 @@ def test_a_failed_acting_call_is_answered_as_may_have_acted(op: str, name: str, 
     backend = WindowsUiaBackend(Real(nodes))
     by = {c.name: c for c in _read(backend).controls}
     res = asyncio.run(backend.act(by[name], op, value))
-    assert not res.ok
+    assert not res.ok and res.uncertain
     assert res.note == (
         "the control did not confirm the action and may have been acted on. "
         "Read the controls again and check the screenshot before trying again"

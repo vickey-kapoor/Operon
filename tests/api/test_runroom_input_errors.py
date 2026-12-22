@@ -27,7 +27,7 @@ let reply = null;
 let shown = "";
 const ctx = {
   currentRunId: "run-a",
-  control: { queue: Promise.resolve() },
+  control: { queue: Promise.resolve(), inputErrors: 0 },
   drivesLive: () => true,
   controlError: (text) => { shown = text; },
   getKey: () => "k",
@@ -60,6 +60,19 @@ const cases = {
     await ctx.control.queue;
     out[name] = shown;
   }
+  // Two inputs queued together: the second one's success must not clear the first one's warning.
+  const replies = [cases.noAnswer, cases.fine];
+  reply = () => replies.shift()();
+  shown = "untouched";
+  ctx.sendInput({ input_type: "click" });
+  ctx.sendInput({ input_type: "click" });
+  await ctx.control.queue;
+  out.queuedBehindFailure = shown;
+  // An input made after the warning was shown does clear it.
+  reply = cases.fine;
+  ctx.sendInput({ input_type: "click" });
+  await ctx.control.queue;
+  out.madeAfter = shown;
   console.log(JSON.stringify(out));
 })();
 """
@@ -81,4 +94,6 @@ def test_takeover_input_with_no_good_answer_says_it_may_have_run(tmp_path: Path)
         "badInput": "bad input",
         "signedOut": "untouched",
         "fine": "",
+        "queuedBehindFailure": may,
+        "madeAfter": "",
     }

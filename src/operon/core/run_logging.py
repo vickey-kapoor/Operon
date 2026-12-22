@@ -154,14 +154,13 @@ class MaskedLogStream(io.TextIOBase):
     ``print`` is masked whole. An unfinished line is written only by ``close``. No ``fileno``, so nothing writes
     around the mask."""
 
+    encoding: str = "utf-8"  # the file's own, set below; TextIOBase's is read-only
+
     def __init__(self, file: TextIO) -> None:
         super().__init__()
         self._file = file
+        self.encoding = file.encoding
         self._local = threading.local()
-
-    @property
-    def encoding(self) -> str:  # type: ignore[override]
-        return self._file.encoding
 
     def writable(self) -> bool:
         return True

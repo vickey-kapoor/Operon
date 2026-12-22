@@ -1151,7 +1151,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     Desktop's ``Launch failed:`` and Linux's ``launch failed:`` mean no app was started.
     The visual servo refuses a blank click target before the pointer moves.
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
-    ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
+    ``Run environment unreachable:`` means, since KAN-429, that the request never ran on the guest.
+    ``unreachable after typing`` and ``gave no good answer`` may already have sent input and still count.
     ``is blocked for safety`` is alt+F4 refused before any key goes down.
     ``outside all monitor bounds`` is a click the desktop refused before the pointer moved.
     A held key that is not a modifier is refused before the pointer moves.
@@ -1173,6 +1174,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "launch_app:",
         "launch_app requires",
         "osworld vm unreachable:",
+        "run environment unreachable:",
     )) or "only supports launch_app" in lowered or "is blocked for safety" in lowered or (
         "only shift, ctrl, alt or the windows/command key can be held" in lowered
     ) or "is not supported on an osworld machine" in lowered:

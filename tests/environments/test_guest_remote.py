@@ -469,7 +469,7 @@ def test_a_guest_500_on_execute_is_still_a_failed_action(tmp_path):
     result = asyncio.run(_server_error_remote(tmp_path).execute(AgentAction(action_type=ActionType.WAIT, wait_ms=100)))
     assert not result.success
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
-    assert "unreachable" in result.detail
+    assert "may have partly run" in result.detail
 
 
 def test_a_guest_500_on_the_live_frame_is_none(tmp_path):
@@ -693,3 +693,96 @@ def test_a_batch_keeps_no_older_screenshot_than_its_last_child(remote, guest):
     guest.execute = second_without_screenshot
     result = asyncio.run(remote.execute(_batch(_click(1), _click(2))))
     assert result.success and result.artifact_path is None
+
+
+# --- KAN-429: a lost reply or a failed save keeps an action that ran -----------------------------------------------
+
+
+def _replying_remote(tmp_path, handler):
+    return RemoteDesktopExecutor("http://guest", TOKEN, artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+
+
+def _raising(error):
+    def handler(request):
+        raise error("simulated", request=request)
+
+    return handler
+
+
+def _ok_reply(**files):
+    result = ExecutedAction(action=_click(1), success=True, detail="clicked").model_dump(mode="json")
+    result["artifact_path"] = "/guest/after.png"
+    return {"result": result, "files": files}
+
+
+@pytest.mark.parametrize(
+    ("handler", "may_have_run"),
+    [
+        (_raising(httpx.ReadTimeout), True),
+        (_raising(httpx.RemoteProtocolError), True),
+        (lambda request: httpx.Response(503), True),
+        (_raising(httpx.ConnectError), False),
+        (_raising(httpx.ConnectTimeout), False),
+        (lambda request: httpx.Response(422), False),
+    ],
+    ids=["read_timeout", "dropped", "5xx", "connect_error", "connect_timeout", "4xx"],
+)
+def test_only_a_request_that_never_ran_is_called_unreachable(tmp_path, handler, may_have_run):
+    result = asyncio.run(_replying_remote(tmp_path, handler).execute(_click(1)))
+    assert not result.success and result.failure_category is FailureCategory.EXECUTION_ERROR
+    expected = ("Run environment gave no good answer, the click may have partly run: " if may_have_run
+                else "Run environment unreachable: ")
+    assert result.detail.startswith(expected)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"text": "<html>proxy error</html>"},
+        {"json": {"files": {}}},
+        {"json": ["not", "an", "object"]},
+        {"json": {"result": None}},
+        {"json": {"result": {"success": "sk-secret-value", "detail": "x"}}},
+    ],
+    ids=["not_json", "no_result", "a_list", "null_result", "invalid_result"],
+)
+def test_an_unreadable_reply_may_have_run_and_never_crashes(tmp_path, reply):
+    remote = _replying_remote(tmp_path, lambda request: httpx.Response(200, **reply))
+    result = asyncio.run(remote.execute(_click(1)))
+    assert not result.success and result.failure_category is FailureCategory.EXECUTION_ERROR
+    assert result.detail.startswith("Run environment gave no good answer, the click may have partly run: ")
+    assert "sk-secret-value" not in result.detail
+
+
+@pytest.mark.parametrize("failure", ["bad_base64", "write"])
+def test_a_screenshot_that_cannot_be_saved_keeps_the_action_that_ran(tmp_path, monkeypatch, failure):
+    good = base64.b64encode(b"{}").decode()
+    png = "abc" if failure == "bad_base64" else base64.b64encode(PNG).decode()
+    real_write = Path.write_bytes
+
+    def write(path, data):
+        if failure == "write" and path.suffix == ".png":
+            raise OSError("disk full")
+        return real_write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write)
+    reply = _ok_reply(artifact_path=png, execution_trace_artifact_path=good)
+    result = asyncio.run(_replying_remote(tmp_path, lambda request: httpx.Response(200, json=reply)).execute(_click(1)))
+    error = "Error" if failure == "bad_base64" else "OSError"
+    assert result.success and result.artifact_path is None
+    assert result.detail == f"clicked; its after screenshot could not be saved: {error}"
+    assert Path(result.execution_trace_artifact_path).read_bytes() == b"{}"
+
+
+def test_a_batch_child_whose_reply_times_out_may_have_run(tmp_path):
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        if len(sent) == 2:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, json=_ok_reply())
+
+    result = asyncio.run(_replying_remote(tmp_path, handler).execute(_batch(_click(1), _click(2), _click(3))))
+    assert not result.success and result.batch_failed_index == 1 and len(sent) == 2
+    assert "may have partly run" in result.detail

@@ -316,11 +316,12 @@ async def test_the_inject_input_failure_log_names_only_the_error_type(caplog: py
 
 
 async def test_the_unknown_input_type_log_holds_no_client_text(caplog: pytest.LogCaptureFixture) -> None:
+    sent = "not-a-known-type-Q"
     manager = BrowserManager()
     manager._page = SimpleNamespace()
 
     with caplog.at_level(logging.WARNING, logger="operon.browser.manager"):
-        await manager.inject_input(0.5, 0.5, SECRET)
+        await manager.inject_input(0.5, 0.5, sent)
 
     assert "inject_input: unknown input type" in caplog.text
-    assert SECRET not in caplog.text
+    assert sent not in caplog.text

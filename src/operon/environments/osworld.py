@@ -391,6 +391,26 @@ def _type_snippets(action: AgentAction, pieces: list[str], guest: GuestOS = LINU
     return snippets
 
 
+# Pause between two wheel clicks, the value DesktopExecutor uses: sent back to back over a window that is not active
+# yet, a click can be lost while the window manager activates it (KAN-451, KAN-463).
+_NOTCH_GAP_S = 0.03
+
+
+def _linux_wheel(fn: str, clicks: int, at: str) -> str:
+    """The statements that send ``clicks`` wheel clicks one at a time. ``_pause=False`` leaves out pyautogui's own
+    0.1 s pause between two clicks; the last click keeps it, so a held key is released as long after it as before."""
+    if abs(clicks) <= 1:
+        return f"pyautogui.{fn}({clicks}{at})"
+    notch = 1 if clicks > 0 else -1
+    return (
+        "import time\n"
+        f"for _ in range({abs(clicks) - 1}):\n"
+        f"    pyautogui.{fn}({notch}{at}, _pause=False)\n"
+        f"    time.sleep({_NOTCH_GAP_S})\n"
+        f"pyautogui.{fn}({notch}{at})"
+    )
+
+
 def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | None:
     t = action.action_type
     x, y = action.x, action.y
@@ -430,7 +450,7 @@ def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | N
             if not action.horizontal:
                 return f"{move}pyautogui.scroll({units})"
             return f"import ctypes\n{move}ctypes.windll.user32.mouse_event({_MOUSEEVENTF_HWHEEL}, 0, 0, {units}, 0)"
-        return f"pyautogui.{fn}({clicks}{at})"
+        return _linux_wheel(fn, clicks, at)
     if t is ActionType.DRAG:
         return (
             "import time\n"

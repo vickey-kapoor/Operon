@@ -75,11 +75,13 @@ def test_setting_read(monkeypatch):
          "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
          "pyautogui.press('enter')"),
-        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
-        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-800), "pyautogui.scroll(-8, x=5, y=6)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300),
+         "import time\nfor _ in range(2):\n    pyautogui.scroll(-1, x=5, y=6, _pause=False)\n    time.sleep(0.03)\n"
+         "pyautogui.scroll(-1, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=30), "pyautogui.scroll(1, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=200, horizontal=True),
-         "pyautogui.hscroll(2, x=5, y=6)"),
+         "import time\nfor _ in range(1):\n    pyautogui.hscroll(1, x=5, y=6, _pause=False)\n    time.sleep(0.03)\n"
+         "pyautogui.hscroll(1, x=5, y=6)"),
     ],
 )
 def test_snippets(action, expected):
@@ -134,7 +136,26 @@ def test_a_ctrl_scroll_snippet_runs_the_wheel_with_ctrl_held():
     snippet = _snippet(
         AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300, modifiers=["Control"]))
 
-    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", "scroll(-3,)", "keyUp('ctrl',)"]
+    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", *["scroll(-1,)"] * 3, "keyUp('ctrl',)"]
+
+
+@pytest.mark.parametrize("pixels, notch", [(800, 1), (-800, -1)])
+@pytest.mark.parametrize("name", ["scroll", "hscroll"])
+def test_linux_wheel_clicks_are_sent_one_at_a_time_with_a_pause(monkeypatch, name, pixels, notch):
+    """KAN-463: wheel clicks sent back to back can lose one while the window manager activates the window."""
+    import time
+    from unittest.mock import MagicMock, call
+
+    from operon.executor import desktop
+
+    log = MagicMock()
+    monkeypatch.setattr(time, "sleep", log.sleep)
+    exec(_snippet(AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=pixels,
+                              horizontal=name == "hscroll")), {"pyautogui": log})
+
+    pause = call.sleep(desktop._NOTCH_GAP_S)  # the same pause as on the desktop (KAN-451)
+    turn = getattr(call, name)
+    assert log.mock_calls == [*[turn(notch, x=5, y=6, _pause=False), pause] * 7, turn(notch, x=5, y=6)]
 
 
 def test_a_failed_click_snippet_still_releases_its_keys():

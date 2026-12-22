@@ -413,7 +413,8 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation.held_calls = []
         conversation.held_rationale = None
         conversation.last_calls = []
-        conversation.acknowledge_safety = False
+        # ``acknowledge_safety`` stays: it is set only once the person confirmed the calls and they were
+        # replayed, and the API rejects the turn's answer without it (KAN-461).
         conversation.declined_reason = reason
 
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:

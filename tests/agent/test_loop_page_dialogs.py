@@ -823,6 +823,26 @@ async def test_a_pause_during_a_dialog_on_a_replay_counts_every_action_that_ran(
     assert "the first 2 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
 
 
+async def test_a_pause_during_a_dialog_on_a_confirmed_replay_keeps_the_persons_confirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The API rejects the answer to a confirmed call without the acknowledgement."""
+    confirm = {**FIRST_CLICK, "args": {**FIRST_CLICK["args"], "safety_decision": {"decision": "require_confirmation"}}}
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [confirm])
+    asked = await loop.step_run(StepRequest(run_id="run-1"))
+    assert asked.status is RunStatus.WAITING_FOR_USER and not executor.executed
+    await loop.resume_run("run-1")
+    takeovers = _pause_during_the_step(loop, executor, "pause")
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert len(executor.executed) == 1
+
+    await _go_on(loop, takeovers)
+
+    assert "dialog was cancelled" in await _told(loop, client)
+    answer = next(p["function_response"] for p in client.turns[1][-1]["parts"] if "function_response" in p)
+    assert answer["response"]["safety_acknowledgement"] == "true"
+
+
 async def test_a_pause_during_a_dialog_a_tool_raised_says_the_tool_may_have_run(monkeypatch: pytest.MonkeyPatch) -> None:
     loop, executor, state, _hints_mock, policy = _loop(monkeypatch, [PLAIN_TOOL])
     state.intent = "Read a.txt and close my account"

@@ -21,7 +21,8 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  function sendTask(ev)", "  function stopRunWork")
+const code = between("  function ApiError", "  function detailText")  // the failure path asks noGoodAnswer
+  + between("  function sendTask(ev)", "  function stopRunWork")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);

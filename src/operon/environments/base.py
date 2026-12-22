@@ -11,8 +11,9 @@ import httpx
 # Errors that mean an action's request may already have run on the machine: no answer in time, the reply
 # dropped or unreadable, or a server error status (a machine's server answers 500 on its own exceptions;
 # OSWorld's does on its command timeout). A 4xx (say, no /execute endpoint) means the command never ran.
+# A write that broke off counts too: part of the request, or all of it, may have arrived (KAN-439).
 _REACHED_MACHINE_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
-                           httpx.DecodingError)
+                           httpx.WriteError, httpx.CloseError, httpx.DecodingError)
 
 
 def request_may_have_run(exc: BaseException) -> bool:

@@ -179,6 +179,8 @@ class Settings(BaseModel):
     batch_hint: bool = _env_field("OPERON_BATCH_HINT", False)
     # Send the model only its most recent screenshots (KAN-85); 0 keeps them all.
     keep_screenshots: int = _env_field("OPERON_KEEP_SCREENSHOTS", 0)
+    # Send the model the task, a short record of older turns and only the last few turns whole (KAN-395).
+    short_context: bool = _env_field("OPERON_SHORT_CONTEXT", False)
     trust_gate: bool = _env_field("OPERON_TRUST_GATE", True)
     # The trust gate reads the text under a click from the screenshot (KAN-163; needs [ocr]).
     # Unset: REAL_PC_CLICK_SAFETY_DEFAULT on a real-PC run, off on a benchmark run (KAN-235); an explicit value wins.
@@ -520,6 +522,7 @@ class _Parser:
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
+            short_context=self.flag("OPERON_SHORT_CONTEXT", "off"),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},
             click_text=self.flag_or_default("OPERON_CLICK_TEXT", click_safety_default),
             trust_deny=_split(self.text("OPERON_TRUST_DENY"), lower=True),

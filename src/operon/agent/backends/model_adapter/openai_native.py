@@ -8,7 +8,8 @@ carry one ``action``); they map to neutral actions and run as one batch.
 
 The model says it is done by replying with a message and no call. After it has
 acted, that is a STOP (its own "done"); before, it is nudged to go on. A call with
-pending safety checks pauses the run for a human; on resume they are acknowledged.
+pending safety checks pauses the run for a human; on resume every call of that reply
+runs, in order, and the checks are acknowledged.
 Experimental: used only through a registry profile with ``adapter: openai_native``.
 """
 
@@ -228,9 +229,9 @@ class _Conversation:
     invalid: str | None = None
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
-    # Safety checks of a held call, acknowledged when its output is sent.
+    # Every safety check of the held reply; each call's own are acknowledged with its output.
     held_checks: list[dict[str, Any]] = field(default_factory=list)
-    # The held call's actions, run without a new request once the human resumes the run.
+    # The whole held reply's actions, run without a new request once the human resumes the run.
     held_payload: dict[str, Any] | None = None
     invalid_replies: int = 0
     replies: int = 0
@@ -366,28 +367,25 @@ class OpenAIComputerUseBackend(AgentBackend):
         )
         conv.pending, conv.invalid = calls, None
         actions: list[NeutralAction] = []
+        checks: list[dict[str, Any]] = []
         decision: PolicyDecision | None = None
         try:
             for call in calls:
                 if call.get("type") == "computer_call":
-                    checks = call.get("pending_safety_checks") or []
-                    if checks:
-                        conv.held_checks = checks
-                        conv.held_payload = to_payload(computer_actions(call), mapper)
-                        reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
-                        # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
-                        prefix = "OpenAI safety check: "
-                        asked = prefix + mask_then_cut(reason, 500 - len(prefix))
-                        decision = build_policy_decision({
-                            "action": {"action_type": "wait_for_user", "text": asked},
-                            "rationale": text or "",
-                            "confidence": 0.5,
-                            "active_subgoal": "confirm a sensitive action",
-                        })
+                    checks.extend(call.get("pending_safety_checks") or [])
                     actions.extend(computer_actions(call))
                 else:
                     actions.append(_function_action(call))
-            if decision is None and actions:
+            if checks:
+                # The yes runs the whole reply, since every call of it is answered as run (KAN-462).
+                conv.held_payload, conv.held_checks = to_payload(actions, mapper), checks
+                decision = build_policy_decision({
+                    "action": {"action_type": "wait_for_user", "text": _safety_question(checks, actions)},
+                    "rationale": text or "",
+                    "confidence": 0.5,
+                    "active_subgoal": "confirm a sensitive action",
+                })
+            elif actions:
                 decision = build_policy_decision({
                     "action": to_payload(actions, mapper),
                     "rationale": text,
@@ -548,8 +546,8 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "call_id": call.get("call_id"),
                     "output": {"type": "computer_screenshot", "image_url": image.data_url},
                 }
-                if conv.held_checks and call.get("pending_safety_checks"):
-                    item["acknowledged_safety_checks"] = conv.held_checks
+                if conv.held_checks and (own := call.get("pending_safety_checks")):
+                    item["acknowledged_safety_checks"] = own
                 items.append(item)
             else:
                 items.append({"type": "function_call_output", "call_id": call.get("call_id"), "output": outcome})
@@ -591,6 +589,18 @@ class OpenAIComputerUseBackend(AgentBackend):
         if hints:
             parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
         return "\n".join(parts), kept_advice(hints)
+
+
+def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction]) -> str:
+    """What the person is asked. A reply of several actions also names all it runs, on one line."""
+    reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
+    # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
+    prefix = "OpenAI safety check: "
+    asked = prefix + mask_then_cut(reason, 500 - len(prefix))
+    if len(actions) < 2:
+        return asked
+    named = (mask_then_cut(describe_call(a.name, a.args, a.held), 200) for a in actions)
+    return f"{asked} A yes runs, in order: {'; '.join(' '.join(line.split()) for line in named)}"
 
 
 def _function_action(call: dict[str, Any]) -> NeutralAction:

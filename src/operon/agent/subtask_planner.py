@@ -216,26 +216,32 @@ def current_subtask(plan: RunningPlan | None) -> str | None:
     return next((s.text for s in plan.steps if s.status == "now"), None) if plan else None
 
 
+# A backend with a done action (the model adapter's formats) takes a words-only reply as no action at all, so the
+# notes name that action first; words alone are only for a model that has none.
+_FINISH = "with your done action if you have one, otherwise by replying in words only with no tool call"
+_GIVE_UP = "with your fail or give-up action if you have one, otherwise in words"
+
+
 def subtask_note(subtask: str) -> str:
     """The note the screen model gets with every model turn."""
     return (
         f"Your current subtask from the planner (it replaces any earlier one): {one_line(subtask)}\n"
-        "Do only this subtask. When it is finished, say so the way you normally finish a task (a reply in words "
-        "only with no tool call, or your done action), saying what was done and what the screen shows. If it "
-        "cannot be done, say so and why. Do not start other parts of the task; the planner picks the next one."
+        f"Do only this subtask. When it is finished, report it {_FINISH}, saying what was done and what the "
+        f"screen shows. If it cannot be done, say so and why, {_GIVE_UP}. Do not start other parts of the task; "
+        "the planner picks the next one."
     )
 
 
 def done_note() -> str:
     return (
-        "The planner thinks the whole task is finished. Check the screen; if it is, say so in words, with what "
-        "the screen shows."
+        f"The planner thinks the whole task is finished. Check the screen; if it is, finish {_FINISH}, saying "
+        "what the screen shows."
     )
 
 
 def impossible_note(reason: str) -> str:
     why = one_line(reason).rstrip(".") or "no reason given"
-    return f"The planner judges the task cannot be done: {why}. If you agree, give up and say why."
+    return f"The planner judges the task cannot be done: {why}. If you agree, give up and say why, {_GIVE_UP}."
 
 
 def solo_note(plan: RunningPlan | None) -> str:

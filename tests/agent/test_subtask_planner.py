@@ -15,7 +15,10 @@ from operon.agent.subtask_planner import (
     MAX_PLANNER_CALLS,
     PlannerConfigError,
     check_planner_config,
+    done_note,
+    impossible_note,
     parse_reply,
+    subtask_note,
 )
 from operon.api.run_usage import summarize_run_usage
 from operon.core.running_plan_switch import running_plan_on
@@ -144,6 +147,14 @@ async def test_start_run_refuses_before_any_run_is_created(monkeypatch, tmp_path
 
 
 # ── subtasks and reports ──────────────────────────────────────────────────────
+
+
+def test_the_notes_ask_for_the_done_action_before_words_alone() -> None:
+    # A format with a done action reads a words-only reply as no action, so such a report would never end the run.
+    for note in (subtask_note("Click Save"), done_note()):
+        assert "your done action if you have one, otherwise by replying in words" in note
+    for note in (subtask_note("Click Save"), impossible_note("no such page")):
+        assert "your fail or give-up action if you have one, otherwise in words" in note
 
 
 async def test_one_call_per_subtask_and_the_note_on_every_step(monkeypatch, tmp_path: Path) -> None:

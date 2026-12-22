@@ -22,7 +22,12 @@ from operon.agent import control as run_control
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
-from operon.agent.running_plan import MAX_ANSWER_CHARS, clip_plan_text
+from operon.agent.running_plan import (
+    MAX_ANSWER_CHARS,
+    MAX_STEPS,
+    clip_plan_text,
+    render_plan,
+)
 from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
@@ -47,6 +52,7 @@ from operon.models.common import (
     StrictModel,
 )
 from operon.models.logs import StepLog
+from operon.models.plan import PlanStep, RunningPlan
 from operon.models.policy import ActionType
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
@@ -70,6 +76,7 @@ class FrontDoorTask(StrictModel):
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
     max_steps: int = Field(default=25, ge=1, le=200)
     headless: bool | None = None
+    review_plan: bool = False  # KAN-393: show the plan and wait for an OK before the first action
 
 
 class FrontDoorError(Exception):
@@ -164,6 +171,7 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         headless=task.headless,
         max_steps=task.max_steps,
         permission_mode=task.permission_mode,
+        review_plan=task.review_plan,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run)
@@ -392,6 +400,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return None
     if getattr(record, "in_takeover", False):
         return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+    if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
+        reason = getattr(record, "pause_reason", None) or "Check the plan."
+        return {"kind": "plan", "gate": None, "reason": mask_for_api(reason)}
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
@@ -487,15 +498,85 @@ async def _resume(loop, record, *, approve: bool) -> None:
         raise FrontDoorError(str(exc)) from exc
 
 
-async def approve(run_id: str) -> dict[str, Any]:
+MAX_PLAN_LINE_CHARS = 500
+
+
+def _one_spaced(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _edited_plan(record, lines: list[str]) -> tuple[RunningPlan, str] | None:
+    """The plan the person sent and the model's note about it, or None when they changed nothing (KAN-393).
+
+    They only ever saw ``plan_field``'s masked and shortened lines, so a line equal to a shown one stands for
+    the model's full line, which is kept with its status."""
+    sent = [line for line in (_one_spaced(line) for line in lines) if line]
+    if not sent:
+        raise FrontDoorError("Write at least one step, or ask for a new plan", 422)
+    if len(sent) > MAX_STEPS:
+        raise FrontDoorError(f"A plan has at most {MAX_STEPS} steps", 422)
+    if any(len(line) > MAX_PLAN_LINE_CHARS for line in sent):
+        raise FrontDoorError(f"A step is at most {MAX_PLAN_LINE_CHARS} characters", 422)
+    original = list(record.running_plan.steps) if record.running_plan is not None else []
+    view = plan_field(record)
+    shown = [_one_spaced(step["text"]) for step in view["steps"]] if view else []
+    if not all(shown):
+        raise FrontDoorError("The plan cannot be shown, so it cannot be edited: a stored secret is unreadable. "
+                             "Start without changes, or ask for a new plan.")
+    unused = list(range(len(shown)))
+    kept: list[int | None] = []
+    for line in sent:
+        match = next((i for i in unused if shown[i] == line), None)
+        if match is not None:
+            unused.remove(match)
+        kept.append(match)
+    if kept == list(range(len(original))):
+        return None
+    steps = [
+        original[i] if i is not None else PlanStep(text=line, status="todo")
+        for i, line in zip(kept, sent, strict=True)
+    ]
+    now = next((i for i, step in enumerate(steps) if step.status == "now"), None)
+    if now is None:
+        now = next((i for i, step in enumerate(steps) if step.status != "done"), None)
+    steps = [
+        step.model_copy(update={"status": "now" if i == now else "todo" if step.status == "now" else step.status})
+        for i, step in enumerate(steps)
+    ]
+    plan = RunningPlan(steps=steps, answer=None)
+    hint = run_control.plan_edit_hint(
+        render_plan(plan),
+        [line for i, line in zip(kept, sent, strict=True) if i is None],
+        [original[i].text for i in unused],
+    )
+    return plan, hint
+
+
+async def approve(run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
     """Approve what the run paused on (a gate's action, or 'continue' after the model
-    asked for help) and keep it going."""
+    asked for help) and keep it going.
+
+    At a plan pause (KAN-393) this OKs the plan, never an action. ``plan`` is the person's version of it:
+    when it differs, the held action is dropped and the model decides again from the new plan."""
     loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
-    await _resume(loop, record, approve=True)
+    edited = None
+    if plan is not None:
+        if getattr(record, "plan_review", None) != "waiting":
+            raise FrontDoorError("Run is not waiting on a plan; approve without one")
+        edited = _edited_plan(record, plan)
+    if edited is None:
+        await _resume(loop, record, approve=True)
+    else:
+        new_plan, hint = edited
+        _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
+        async with run_control.attempt_while_waiting(
+            loop.run_store, run_id, record, hint, running_plan=new_plan, plan_review="done"
+        ):
+            await _resume(loop, record, approve=False)
     _ws_stream.publish_event({"type": "control_ack", "action": "approve", "run_id": run_id})
     return await run_status(run_id)
 
@@ -550,7 +631,8 @@ async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
-    text = run_control.DECLINE_HINT
+    planning = getattr(record, "plan_review", None) == "waiting"
+    text = run_control.PLAN_DECLINE_HINT if planning else run_control.DECLINE_HINT
     if hint and hint.strip():
         text += f"{run_control.DECLINE_INSTEAD}{hint.strip()}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind

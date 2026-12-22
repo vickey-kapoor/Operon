@@ -36,6 +36,7 @@ from operon.clients.anthropic_computer_use import (
     TOOLSET_NAME,
     AnthropicComputerUseHttpClient,
 )
+from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -383,7 +384,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
                 retry_counts=json.dumps(state.retry_counts, sort_keys=True),
                 advisory_hints="\n".join(f"- {h}" for h in hints) if hints else "none",
-            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
             return {"role": "user", "content": [{"type": "text", "text": prompt}, image_block]}
 
         if not conversation.pending_calls:
@@ -487,7 +488,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     @staticmethod
     def _plan_reminder(state: AgentState) -> str:
         """The last saved running plan (KAN-388) for a later turn; empty with the flag off."""
-        if not get_settings().running_plan:
+        if not running_plan_on():
             return ""
         return plan_reminder(getattr(state, "running_plan", None))
 

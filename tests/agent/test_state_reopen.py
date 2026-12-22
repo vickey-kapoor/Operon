@@ -138,6 +138,7 @@ async def test_set_status_ends_an_interrupted_run_again_with_its_own_row(
 # `json_schema_extra={"ending": True}` (so AgentState.reopen() clears it) or be added here.
 NOT_ENDING = {
     # What the run is and how it was started.
+    "plan_review",
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
     "max_steps", "started_at",
     "person_instructions", "person_instruction_ids",

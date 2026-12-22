@@ -24,6 +24,11 @@ class NoteRequest(StrictModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+class ApproveRequest(StrictModel):
+    # KAN-393: the person's version of the plan, only at a plan pause. The front door checks the lines.
+    plan: list[str] | None = Field(default=None, max_length=100)
+
+
 class StreamTokenRequest(StrictModel):
     scope: str = Field(default="control", pattern=r"^(view|control)$")
 
@@ -105,8 +110,8 @@ async def _call(fn, run_id: str, *args) -> dict[str, Any]:
 
 
 @router.post("/runs/{run_id}/approve")
-async def approve(run_id: str) -> dict[str, Any]:
-    return await _call(frontdoor.approve, run_id)
+async def approve(run_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
+    return await _call(frontdoor.approve, run_id, body.plan if body else None)
 
 
 @router.post("/runs/{run_id}/decline")

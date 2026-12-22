@@ -166,22 +166,21 @@ async def test_empty_override_clears_a_pending_hint(monkeypatch: pytest.MonkeyPa
     assert ws_stream.consume_override_hint("run-a") is None
 
 
-def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> None:
+async def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> None:
     import json
 
-    from operon.api.runtime.events import _build_step_event
+    from operon.api.runtime.events import publish_step_outcome
 
-    step_dir = tmp_path / "run-1" / "step_1"
-    step_dir.mkdir(parents=True)
-    (step_dir / "policy_decision.json").write_text(
-        json.dumps({"action": {"action_type": "click", "x": 100, "y": 50}, "confidence": 0.9}), encoding="utf-8"
-    )
+    (tmp_path / "run-1").mkdir()
+    row = {"step_index": 1, "policy_decision": {"action": {"action_type": "click", "x": 100, "y": 50}, "confidence": 0.9}}
+    (tmp_path / "run-1" / "run.jsonl").write_text(json.dumps(row), encoding="utf-8")
     loop = SimpleNamespace(
         run_store=SimpleNamespace(root_dir=tmp_path),
         executor=SimpleNamespace(viewport_size=(1280, 720)),
     )
 
-    _build_step_event(loop, RunResponse(run_id="run-1", status=RunStatus.RUNNING, intent="x", step_count=1))
+    response = RunResponse(run_id="run-1", status=RunStatus.RUNNING, intent="x", step_count=1)
+    await publish_step_outcome(loop, response, steps_before=0)
 
     intent = next(e for e in events if e["type"] == "action_intent")
     assert (intent["viewport_w"], intent["viewport_h"]) == (1280, 720)

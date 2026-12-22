@@ -65,6 +65,7 @@ from operon.environments.base import (
     EnvironmentProvider,
     EnvironmentUnavailableError,
     ProviderCheck,
+    request_may_have_run,
 )
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
@@ -280,22 +281,6 @@ _COMMAND_FIXED_S = 2.0
 _ASCII_RUN_S = 0.1
 _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
-
-
-# Errors that mean an action's first command may already have run on the VM: no answer in time, the reply
-# dropped or unreadable, or a server error status (OSWorld's server answers 500 on its own exceptions,
-# its command timeout included). A 4xx (say, no /execute endpoint) means the command never ran.
-_REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
-                      httpx.DecodingError)
-
-
-def _may_have_run(exc: Exception) -> bool:
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code >= 500
-    # A reply that is not JSON came back after the command ran. This holds only because nothing before
-    # the send can raise ValueError: the script is built from repr() of the text and int coordinates,
-    # so encoding the request never fails. Keep it that way, or check before the send instead.
-    return isinstance(exc, (*_REACHED_VM_ERRORS, ValueError))
 
 
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -752,7 +737,7 @@ class OSWorldExecutor:
                 try:
                     launch_reply = await self._shell(self._guest.launch(command))
                 except (httpx.HTTPError, ValueError) as exc:
-                    if not _may_have_run(exc):
+                    if not request_may_have_run(exc):
                         raise  # nothing ran: the outer handler reports it as no input
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
@@ -825,7 +810,7 @@ class OSWorldExecutor:
                     reply = await self._shell([self._guest.interpreter, "-c", script])
                 except (httpx.HTTPError, ValueError) as exc:
                     if index == 0:
-                        if _may_have_run(exc):
+                        if request_may_have_run(exc):
                             # The request may have reached the VM (no answer in time, the reply dropped or
                             # unreadable, or a server error): whatever the action, it may have clicked, pressed,
                             # selected the field or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx

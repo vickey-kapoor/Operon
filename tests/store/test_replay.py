@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from operon.models.common import FailureCategory, LoopStage, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.logs import (
@@ -19,7 +21,9 @@ from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.replay import load_run_replay, render_run_replay
 from operon.store.run_logger import append_step_log
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 from tests.fixtures.paths import unique_artifact_dir
+from tests.fixtures.step_rows import step_row
 
 
 def _local_test_dir(name: str) -> Path:
@@ -267,3 +271,32 @@ def test_a_run_id_that_leaves_the_root_is_never_read(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         load_run_replay("../x", root)
     assert stored_environment("../x", root) is None
+
+
+_TYPE = AgentAction(action_type=ActionType.TYPE, text="ada", x=1, y=2)
+_CLICK = AgentAction(action_type=ActionType.CLICK, x=3, y=4)
+_NESTED = batch(_CLICK, batch(_TYPE, _CLICK), _CLICK)
+
+
+@pytest.mark.parametrize(
+    ("executed", "line"),
+    [
+        (ExecutedAction(action=_CLICK, success=True, detail="ok"), "ok"),
+        (ExecutedAction(action=_CLICK, success=False, detail="nope"), "failed"),
+        (untyped(_TYPE), "ok | stopped before typing"),
+        (stopped_batch(_NESTED, 1, stopped_batch(_NESTED.actions[1], 0)), "ok | ran 2 of 4"),
+        (failed_batch(batch(_CLICK, _TYPE, _CLICK), 1), "failed | ran 1 of 3 | failed on type"),
+        (
+            ExecutedAction(action=_CLICK, success=True, detail="Paused for user: sign in", handed_over=True),
+            "waiting for the person",
+        ),
+    ],
+    ids=["ok", "failed", "stopped-type", "stopped-nested-batch", "failed-batch", "hand-over"],
+)
+def test_replay_renderer_says_how_far_each_step_got(tmp_path: Path, executed: ExecutedAction, line: str) -> None:
+    append_step_log(tmp_path / "run-1" / "run.jsonl", step_row(executed))
+
+    lines = render_run_replay("run-1", root_dir=tmp_path).splitlines()
+
+    assert f"  action: {executed.action.action_type.value}" in lines
+    assert [row for row in lines if row.startswith("  outcome: ")] == [f"  outcome: {line}"]

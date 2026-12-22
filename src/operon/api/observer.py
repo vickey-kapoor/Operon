@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from operon.agent.done_proof import step_outcome
 from operon.agent.failure_cause import note_failure
 from operon.agent.loop_flag import loop_flag_text
 from operon.api.legacy_rationale import said_summary, shown_rationale
@@ -43,6 +44,7 @@ from operon.models.progress import ProgressState
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.store.approval_audit import read_events
+from operon.store.masked import state_json
 from operon.store.replay import load_run_replay
 from operon.store.run_lifecycle import record_run_end
 
@@ -344,7 +346,7 @@ def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> Ag
         state.stop_reason = StopReason.EXECUTION_NO_PROGRESS
     note_failure(state, cause=RunFailureCause.INTERRUPTED, detail="the run's browser session is gone (server restarted or browser closed)")
     record_run_end(state_path.parent / "run.jsonl", state, "interrupted", status=RunStatus.FAILED, critical=True)  # KAN-257
-    state_path.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+    state_path.write_text(state_json(state, indent=2), encoding="utf-8")
     return state
 
 
@@ -400,6 +402,8 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
             "detail": entry.executed_action.detail,
             "failure_category": entry.executed_action.failure_category.value if entry.executed_action.failure_category is not None else None,
             "trace": _load_json(entry.executed_action.execution_trace_artifact_path),
+            # KAN-454: ``action`` is what was asked for; this is how far it got.
+            **step_outcome(entry.executed_action),
         },
         "verification": entry.verification_result.model_dump(mode="json"),
         "usage": {

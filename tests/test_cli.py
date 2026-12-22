@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -704,3 +706,291 @@ def test_open_refuses_an_address_that_is_not_loopback(monkeypatch, capsys, url) 
     assert opened == [] and asked == []
     err = capsys.readouterr().err
     assert "loopback" in err and _OPEN_KEY not in err
+
+
+# ── KAN-393: the plan before the start ───────────────────────────────────────
+
+
+class _PlanClient:
+    """A run that waits on its plan until it is approved."""
+
+    def __init__(self, *refusals: Exception) -> None:
+        self.calls: list[tuple] = []
+        self.refusals = list(refusals)
+        self.done = False
+
+    def _status(self) -> dict:
+        return {
+            "run_id": "r1", "environment": "browser", "permission_mode": "risky", "in_takeover": False,
+            "done": self.done, "recent_steps": [], "status": "waiting_for_user",
+            "plan": {"steps": [{"text": "Open the page", "status": "now"}, {"text": "Place the order", "status": "todo"}]},
+            "waiting": None if self.done else {"kind": "plan", "reason": "Check the plan before Operon starts."},
+        }
+
+    async def start(self, payload):
+        return self._status()
+
+    async def status(self, run_id):
+        return self._status()
+
+    async def approve(self, run_id, plan=None):
+        self.calls.append(("approve", plan))
+        if self.refusals:
+            raise self.refusals.pop(0)
+        self.done = True
+        return self._status()
+
+    async def decline(self, run_id, note):
+        self.calls.append(("decline", note))
+        self.done = True
+        return self._status()
+
+    async def report(self, run_id):
+        return {"status": "succeeded"}
+
+    def format_report(self, report):
+        return "report"
+
+
+async def _drive_plan(client, *replies: str) -> list[str]:
+    answers = iter(replies)
+    lines: list[str] = []
+    await cli.drive(client, {"intent": "x"}, ask=lambda _: next(answers), out=lines.append, poll_s=0.01)
+    return lines
+
+
+async def test_the_plan_is_printed_and_y_starts_it() -> None:
+    client = _PlanClient()
+    lines = await _drive_plan(client, "y")
+    assert client.calls == [("approve", None)]
+    assert "  1. Open the page" in lines and "  2. Place the order" in lines
+
+
+async def test_editing_the_plan_sends_the_persons_lines() -> None:
+    client = _PlanClient()
+    await _drive_plan(client, "e", "", "-", "Add it to the cart", "")
+    assert client.calls == [("approve", ["Open the page", "Add it to the cart"])]
+
+
+async def test_a_refused_edit_asks_again() -> None:
+    client = _PlanClient(cli.ApiRefused("POST /approve -> 422: Write at least one step", 422))
+    lines = await _drive_plan(client, "e", "-", "-", "", "y")
+    assert client.calls == [("approve", []), ("approve", None)]
+    assert any("not accepted" in line for line in lines)
+
+
+async def test_free_text_at_the_plan_asks_for_a_new_one() -> None:
+    client = _PlanClient()
+    await _drive_plan(client, "search first")
+    assert client.calls == [("decline", "search first")]
+
+
+def test_review_plan_is_sent_only_when_asked() -> None:
+    parser = cli.build_parser()
+    assert cli._payload(parser.parse_args(["run", "x", "--review-plan"]))["review_plan"] is True
+    assert "review_plan" not in cli._payload(parser.parse_args(["run", "x"]))
+
+
+def test_review_plan_without_a_terminal_is_refused_before_anything_starts(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(cli, "LocalClient", lambda: pytest.fail("a run was started"))
+    args = cli.build_parser().parse_args(["run", "x", "--review-plan"])
+    assert asyncio.run(cli._run(args)) == 2
+    assert "--request" in capsys.readouterr().err
+
+
+# ── KAN-439: a changing call with no good answer says it may have gone through ──
+
+_BASE = "http://127.0.0.1:8080"
+
+
+def _replying(reply, sent: list) -> cli.RemoteClient:
+    """A client whose server answers every call but /health with ``reply`` (an error to raise, or a response)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 0})
+        sent.append((request.method, request.url.path))
+        if isinstance(reply, type):
+            raise reply("lost", request=request)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
+
+
+async def _error_of(call) -> Exception:
+    try:
+        await call
+    except (RuntimeError, httpx.HTTPError, ValueError, AttributeError) as exc:
+        return exc
+    pytest.fail("the call did not fail")
+
+
+_NO_GOOD_ANSWERS = [
+    httpx.ReadTimeout,
+    httpx.WriteError,
+    httpx.RemoteProtocolError,
+    httpx.Response(500, text="Internal Server Error"),
+    httpx.Response(500, json=["not", "an", "object"]),
+    httpx.Response(502, json={"detail": None}),
+    httpx.Response(202, text="<html>not json</html>"),
+]
+
+
+@pytest.mark.parametrize("reply", _NO_GOOD_ANSWERS)
+async def test_a_start_with_no_good_answer_says_the_run_may_have_started(reply) -> None:
+    sent: list = []
+    client = _replying(reply, sent)
+    error = await _error_of(client.start({"intent": "x"}))
+    await client.close()
+    assert str(error) == (
+        "Operon gave no good answer; the run may have started. "
+        f"Check the run list at {_BASE}/app before you start it again."
+    )
+    assert sent == [("POST", "/app/api/runs")]  # never sent again
+
+
+@pytest.mark.parametrize("lost", [httpx.ReadTimeout, httpx.WriteError])
+@pytest.mark.parametrize("call", [
+    lambda c: c.approve("r1"),
+    lambda c: c.decline("r1", None),
+    lambda c: c.hand_back("r1", "done"),
+])
+async def test_an_answer_with_a_lost_reply_says_it_may_have_arrived(call, lost) -> None:
+    sent: list = []
+    client = _replying(lost, sent)
+    error = await _error_of(call(client))
+    await client.close()
+    assert str(error) == (
+        "Operon gave no good answer; what you sent may have arrived. "
+        f"Check the run at {_BASE}/app/runs/r1 before you send it again."
+    )
+    assert len(sent) == 1
+
+
+async def test_only_a_changing_call_or_a_run_check_gets_the_new_words() -> None:
+    async def said(reply, method: str = "start") -> str:
+        client = _replying(reply, [])
+        call = client.start({"intent": "x"}) if method == "start" else client.status("r1")
+        error = await _error_of(call)
+        await client.close()
+        return str(error)
+
+    assert "may have started" in await said(httpx.ReadError)
+    # surely never sent, or Operon said what happened: its own words
+    assert await said(httpx.ConnectError) == "lost"
+    cleaned_up = httpx.Response(500, json={"detail": "the start failed and was cleaned up"})
+    assert await said(cleaned_up) == "POST /app/api/runs -> 500: the start failed and was cleaned up"
+    assert await said(httpx.Response(409, json={"detail": "busy"})) == "POST /app/api/runs -> 409: busy"
+    assert await said(httpx.Response(409, json=["busy"])) == 'POST /app/api/runs -> 409: ["busy"]'
+    # a success that is not an object is no answer either
+    assert "may have started" in await said(httpx.Response(202, json=None))
+    # a lost status check says the run may still be going, however it was lost
+    lost = (f"Lost contact with Operon; run r1 may still be going. Check it at {_BASE}/app/runs/r1 "
+            "before you start it again.")
+    for reply in (*_NO_GOOD_ANSWERS, httpx.ConnectError, httpx.Response(200, json=None)):
+        assert await said(reply, "status") == lost
+    assert await said(cleaned_up, "status") == "GET /app/api/runs/r1 -> 500: the start failed and was cleaned up"
+    assert await said(httpx.Response(404, json={"detail": "no run"}), "status") == (
+        "GET /app/api/runs/r1 -> 404: no run")
+
+
+async def test_another_read_keeps_its_own_error() -> None:
+    client = _replying(httpx.ReadTimeout, [])
+    error = await _error_of(client.interrupted())
+    await client.close()
+    assert str(error) == "lost"
+
+
+_ANSWERS = {
+    "approve": lambda c: c.approve("r1"),
+    "decline": lambda c: c.decline("r1", None),
+    "takeover": lambda c: c.take_over("r1"),
+    "handback": lambda c: c.hand_back("r1", None),
+    "stop": lambda c: c.stop("r1"),
+    "resume-interrupted": lambda c: c.resume_interrupted("r1"),
+}
+
+
+@pytest.mark.parametrize("call", _ANSWERS.values(), ids=list(_ANSWERS))
+@pytest.mark.parametrize("never_sent", [httpx.ConnectTimeout(""), httpx.ConnectError("refused")])
+async def test_what_was_sent_for_a_run_and_never_left_says_it_did_not_arrive(call, never_sent) -> None:
+    sent: list = []
+    client = _replying(never_sent, sent)
+    error = await _error_of(call(client))
+    await client.close()
+    assert str(error) == ("Could not reach Operon; what you sent did not arrive. Run r1 may still be going. "
+                          f"Check it at {_BASE}/app/runs/r1.")
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("call", [lambda c: c.start({"intent": "x"}), lambda c: c.interrupted()],
+                         ids=["start", "interrupted"])
+async def test_a_blank_error_of_a_start_or_another_read_is_not_printed_as_nothing(call) -> None:
+    client = _replying(httpx.ConnectTimeout(""), [])
+    error = await _error_of(call(client))
+    await client.close()
+    assert str(error) == "Could not reach Operon (ConnectTimeout)."
+    assert isinstance(error.__cause__, httpx.ConnectTimeout)
+
+
+@pytest.mark.parametrize("action", ["stop", "takeover"])
+async def test_a_stop_or_takeover_that_never_left_is_sent_once_and_says_so(action) -> None:
+    sent: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 0})
+        sent.append((request.method, request.url.path))
+        if request.url.path == "/app/api/runs":
+            return httpx.Response(202, json={
+                "run_id": "r1", "environment": "browser", "permission_mode": "ask", "done": False,
+                "in_takeover": False, "waiting": {"kind": "approval", "reason": "Approval needed"}})
+        raise httpx.ConnectTimeout("", request=request)
+
+    client = cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
+    interrupts = cli._Interrupts()
+    interrupts.count = 1 if action == "takeover" else 0
+    error = await _error_of(cli.drive(client, {"intent": "x"}, ask=lambda _: "s", out=lambda _: None,
+                                      interrupts=interrupts))
+    await client.close()
+    assert str(error).startswith("Could not reach Operon; what you sent did not arrive. Run r1 ")
+    assert sent == [("POST", "/app/api/runs"), ("POST", f"/app/api/runs/r1/{action}")]
+
+
+@pytest.mark.parametrize("lost", ["status", "report"])
+def test_run_says_the_run_may_still_be_going_when_a_check_is_lost(monkeypatch, capsys, lost) -> None:
+    sent: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 0})
+        sent.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": "r1", "environment": "browser", "permission_mode": "ask",
+                                             "done": lost == "report", "in_takeover": False})
+        raise httpx.ReadTimeout("", request=request)
+
+    client = cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: client)
+    args = cli.build_parser().parse_args(["run", "x", "--request"])
+    assert asyncio.run(cli._run(args)) == 1
+    words = {
+        "status": (f"Lost contact with Operon; run r1 may still be going. Check it at {_BASE}/app/runs/r1 "
+                   "before you start it again."),
+        "report": f"Run r1 has finished, but its report did not arrive. See it at {_BASE}/app/runs/r1.",
+    }
+    assert f"operon run: {words[lost]}" in capsys.readouterr().err
+    assert sent == ["POST", "GET"]
+
+
+def test_run_prints_that_a_lost_start_may_have_started_and_exits_1(monkeypatch, capsys) -> None:
+    sent: list = []
+    client = _replying(httpx.ReadTimeout, sent)
+    monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: client)
+    args = cli.build_parser().parse_args(["run", "x", "--request"])
+    assert asyncio.run(cli._run(args)) == 1
+    assert "operon run: Operon gave no good answer; the run may have started." in capsys.readouterr().err
+    assert len(sent) == 1

@@ -30,6 +30,11 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   when their executor can, and otherwise each step's screenshot.
 - **Approvals.** When the run pauses, its status says why. `approve` runs the paused action
   once. `decline` refuses it, and an optional note tells the model what to do instead.
+- **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
+  with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
+  with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
+  decides again from it. `decline` asks for another plan. OKing a plan approves no action: gates and
+  permission modes work as usual. Without the option nothing changes.
 - **Take over.** `takeover` pauses the run. While you are in control, Operon takes no
   screenshots and makes no model calls. A step already in flight finishes its action first.
   For a browser run, `input` sends clicks, scrolls and keys to the browser. For a desktop run,
@@ -65,6 +70,7 @@ From a terminal:
 operon run "Search Wikipedia for Alan Turing" --url https://www.wikipedia.org --mode ask
 operon run --desktop "Open Notepad and type hello"
 operon run --request "Search Wikipedia for Alan Turing"   # send to a running API (OPERON_API_URL)
+operon run --review-plan "Search Wikipedia for Alan Turing"   # check and edit the plan before it starts
 ```
 
 `operon run` prints each step and asks in the terminal when the run waits for you: `y`
@@ -139,6 +145,11 @@ resume or stop it between steps. `/run-task` with `"mode": "observable"` attache
 over CDP and streams JPEG frames on `/ws/stream`. Both `run-task` routes start the run through the
 front door (`operon.api.frontdoor.begin_run`), the same code as `POST /app/api/runs` and `operon run`
 (KAN-200); new clients should prefer `/app/api/runs`.
+
+A `step` event on `/ws/stream` says what the model asked for and, once the step is logged, how far it got:
+`action_ok` (null when the step was handed to a person), `actions_ran`, `actions_total`,
+`stopped_before_typing` and `failed_on` (the action type a failed batch stopped on, which may have sent
+input). A scroll's `action_target` is `up` for a positive amount, or `right` when the scroll is horizontal.
 
 ## Examples
 

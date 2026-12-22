@@ -52,6 +52,7 @@ NO_MODEL_CALL = "No model call"
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
 # label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
+# KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
@@ -65,6 +66,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPENAI_API_BASE_URL": "",
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
+    "OPERON_SHORT_CONTEXT": "off",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}

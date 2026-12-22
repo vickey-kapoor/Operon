@@ -19,6 +19,7 @@ from operon.models.common import StepRequest, StopReason
 from operon.models.policy import ActionType, AgentAction
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.background_writer import bg_writer
+from tests.fixtures.batches import untyped
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 SECRET = "hunter2-vault-value-XYZ"
@@ -93,6 +94,21 @@ def test_a_type_that_stopped_before_typing_is_not_shown_as_a_value() -> None:
     assert _card(steps)["values"] == []
     steps[0]["detail"] = "ok"
     assert _card(steps)["values"] == [{"step": 1, "value": "hello"}]
+
+
+def test_a_stopped_type_is_not_listed_as_typed_text() -> None:
+    steps = []
+    for n, action in enumerate(
+        [
+            AgentAction(action_type=ActionType.TYPE, text="hello", x=10, y=20),
+            AgentAction(action_type=ActionType.TYPE, text="hello"),
+        ],
+        1,
+    ):
+        executed = untyped(action)
+        label = step_feed.step_label(action, {}, executed)
+        steps.append(_step(n, "type", label, text="hello", detail=executed.detail))
+    assert _card(steps)["done"] == ["Clicked (10, 20); stopped before typing"]
 
 
 def test_a_secret_step_shows_no_value_and_unknown_secret_steps_show_none() -> None:

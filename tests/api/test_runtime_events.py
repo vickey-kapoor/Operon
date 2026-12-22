@@ -12,6 +12,7 @@ from operon.agent import tools
 from operon.agent.actions.translation import build_policy_decision
 from operon.api import ws_stream
 from operon.api.runtime import events as runtime_events
+from operon.core import vault
 from operon.models.common import RunResponse, RunStatus
 
 
@@ -170,3 +171,79 @@ async def test_mark_run_failed_fails_a_live_run_and_announces_it(published) -> N
 
     assert response is not None and response.status is RunStatus.FAILED and response.step_count == 3
     assert published == [{"type": "run_completed", "run_id": "run-1", "status": "failed"}]
+
+
+SECRET = "p@ss!word-4821"
+
+
+def _secret_decision() -> dict:
+    return {
+        "action": {"action_type": "type", "target_element_id": f"box {SECRET}", "text": f"my {SECRET}", "x": 10, "y": 20},
+        "confidence": 0.9,
+        "active_subgoal": f"type {SECRET}",
+        "rationale": f"I will use {SECRET}",
+        "expected_change": f"the box shows {SECRET}",
+    }
+
+
+_SECRET_PERCEPTION = {"page_hint": f"form {SECRET}", "elements": [], "focused_element": {"text": "x" * 32 + SECRET}}
+
+
+async def _publish_waiting_step(root: Path) -> None:
+    async def get_run(run_id: str):
+        return SimpleNamespace(hitl_message=f"Type {SECRET}?")
+
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=root, get_run=get_run), executor=SimpleNamespace())
+    response = RunResponse(run_id="run-1", status=RunStatus.WAITING_FOR_USER, intent="x", step_count=1)
+    await runtime_events.publish_step_outcome(loop, response)
+
+
+async def test_every_step_event_masks_a_stored_secret(tmp_path: Path, monkeypatch, published) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", SECRET)
+    _write_step(tmp_path, _secret_decision(), _SECRET_PERCEPTION)
+
+    await _publish_waiting_step(tmp_path)
+
+    intent, step, hitl = published
+    assert [e["type"] for e in published] == ["action_intent", "step", "hitl_required"]
+    assert SECRET[:6] not in json.dumps(published)  # the focused text is cut at 40, inside the value
+    assert step["rationale"] == intent["rationale"] == hitl["rationale"] == "I will use [secret]"
+    assert step["subgoal"] == intent["subgoal"] == hitl["subgoal"] == "type [secret]"
+    assert (step["action_target"], step["action_value"]) == ("box [secret]", "my [secret]")
+    assert step["action_expected_change"] == "the box shows [secret]"
+    assert step["perception"] == f"form [secret] . focus: {'x' * 32}[secret]"
+    assert hitl["message"] == "Type [secret]?"
+    assert (intent["x"], intent["y"], step["action_type"], step["confidence"]) == (10, 20, "type", 0.9)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [{"action_type": "navigate", "url": "https://example.com/" + "a" * 52 + SECRET}, {"action_type": "launch_app", "text": SECRET}],
+    ids=["a-url-cut-inside-the-value", "an-app-name"],
+)
+def test_the_action_target_is_masked_before_it_is_shortened(tmp_path: Path, monkeypatch, published, action: dict) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", SECRET)
+    _write_step(tmp_path, {"action": action})
+
+    assert SECRET[:4] not in runtime_events._build_step_event(_loop(tmp_path), _response())["action_target"]
+
+
+async def test_step_events_withhold_every_text_when_a_stored_secret_is_unreadable(tmp_path: Path, monkeypatch, published) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.vault_dir().mkdir(parents=True)
+    (vault.vault_dir() / "broken.secret").write_bytes(b"\xff\xfe\x80")  # a real entry that is not valid UTF-8
+    _write_step(tmp_path, _secret_decision(), _SECRET_PERCEPTION)
+
+    await _publish_waiting_step(tmp_path)
+
+    intent, step, hitl = published
+    for event, keys in (
+        (step, ("rationale", "subgoal", "action_target", "action_value", "action_expected_change")),
+        (intent, ("rationale", "subgoal")),
+        (hitl, ("rationale", "subgoal", "message")),
+    ):
+        assert [event[key] for key in keys] == [""] * len(keys)
+    assert "perception" not in step
+    assert (step["action_type"], step["status"], intent["x"]) == ("type", "waiting_for_user", 10)

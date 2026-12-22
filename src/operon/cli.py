@@ -127,7 +127,20 @@ class ApiRefused(RuntimeError):
 
 
 class NoGoodAnswer(RuntimeError):
-    """A call that changes something got no good answer: it may have gone through (KAN-439)."""
+    """No good answer (KAN-439): a call that changes something may have gone through, and a run whose status
+    or report was lost may still be going."""
+
+
+def _refusal(response: Any) -> tuple[Any, bool]:
+    """The detail of an error response, and whether it is Operon's own words."""
+    try:
+        reply = response.json()
+    except ValueError:
+        return response.text, False
+    if not isinstance(reply, dict):
+        return response.text, False
+    detail = reply.get("detail")
+    return detail, isinstance(detail, str) and bool(detail)
 
 
 class RemoteClient:
@@ -144,8 +157,10 @@ class RemoteClient:
     async def _call(
         self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float | None = None
     ) -> dict[str, Any]:
-        # KAN-439: a call that changes something is never retried here; a person decides, after looking.
+        # KAN-439: nothing is retried here; a person decides, after looking.
         changes = method != "GET"
+        # A run's status or report: losing one, however it was lost, says nothing about the run.
+        watches = not changes and path.startswith("/app/api/runs/")
         try:
             if timeout is None:
                 response = await self._http.request(method, path, json=body)
@@ -154,29 +169,30 @@ class RemoteClient:
         except self._http_error as exc:
             from operon.environments.base import request_may_have_run
 
-            if changes and request_may_have_run(exc):
-                raise NoGoodAnswer(self._no_good_answer(path)) from exc
+            if watches or (changes and request_may_have_run(exc)):
+                raise NoGoodAnswer(self._no_good_answer(method, path)) from exc
             raise
         if response.status_code >= 400:
-            try:
-                reply = response.json()
-                detail = reply.get("detail") if isinstance(reply, dict) else response.text
-                said = isinstance(reply, dict) and isinstance(detail, str) and bool(detail)
-            except ValueError:
-                detail, said = response.text, False
-            if changes and response.status_code >= 500 and not said:
-                raise NoGoodAnswer(self._no_good_answer(path))
+            detail, said = _refusal(response)
+            if (changes or watches) and response.status_code >= 500 and not said:
+                raise NoGoodAnswer(self._no_good_answer(method, path))
             raise ApiRefused(f"{method} {path} -> {response.status_code}: {detail}", response.status_code)
         try:
-            return response.json()
+            reply = response.json()
         except ValueError as exc:
-            if changes:
-                raise NoGoodAnswer(self._no_good_answer(path)) from exc
+            if changes or watches:
+                raise NoGoodAnswer(self._no_good_answer(method, path)) from exc
             raise
+        if (changes or watches) and not isinstance(reply, dict):
+            raise NoGoodAnswer(self._no_good_answer(method, path))
+        return reply
 
-    def _no_good_answer(self, path: str) -> str:
-        """What to tell the person, and where to look, when a changing call got no good answer."""
+    def _no_good_answer(self, method: str, path: str) -> str:
+        """What to tell the person, and where to look, when a call got no good answer."""
         run_id = path.removeprefix("/app/api/runs").strip("/").split("/")[0]
+        if method == "GET":
+            return (f"Lost contact with Operon; run {run_id} may still be going. Check it at "
+                    f"{self.base_url}/app/runs/{run_id} before you start it again.")
         if not run_id:
             return (f"Operon gave no good answer; the run may have started. Check the run list at {self.base_url}/app "
                     "before you start it again.")

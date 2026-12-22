@@ -866,7 +866,7 @@ async def test_an_answer_with_a_lost_reply_says_it_may_have_arrived(call) -> Non
     assert len(sent) == 1
 
 
-async def test_only_a_changing_call_that_may_have_arrived_gets_the_new_words() -> None:
+async def test_only_a_changing_call_or_a_run_check_gets_the_new_words() -> None:
     async def said(reply, method: str = "start") -> str:
         client = _replying(reply, [])
         call = client.start({"intent": "x"}) if method == "start" else client.status("r1")
@@ -881,9 +881,45 @@ async def test_only_a_changing_call_that_may_have_arrived_gets_the_new_words() -
     assert await said(cleaned_up) == "POST /app/api/runs -> 500: the start failed and was cleaned up"
     assert await said(httpx.Response(409, json={"detail": "busy"})) == "POST /app/api/runs -> 409: busy"
     assert await said(httpx.Response(409, json=["busy"])) == 'POST /app/api/runs -> 409: ["busy"]'
-    # a read changes nothing
-    assert await said(httpx.ReadTimeout, "status") == "lost"
-    assert await said(httpx.Response(500, text="boom"), "status") == "GET /app/api/runs/r1 -> 500: boom"
+    # a success that is not an object is no answer either
+    assert "may have started" in await said(httpx.Response(202, json=None))
+    # a lost status check says the run may still be going, however it was lost
+    lost = (f"Lost contact with Operon; run r1 may still be going. Check it at {_BASE}/app/runs/r1 "
+            "before you start it again.")
+    for reply in (*_NO_GOOD_ANSWERS, httpx.ConnectError, httpx.Response(200, json=None)):
+        assert await said(reply, "status") == lost
+    assert await said(cleaned_up, "status") == "GET /app/api/runs/r1 -> 500: the start failed and was cleaned up"
+    assert await said(httpx.Response(404, json={"detail": "no run"}), "status") == (
+        "GET /app/api/runs/r1 -> 404: no run")
+
+
+async def test_another_read_keeps_its_own_error() -> None:
+    client = _replying(httpx.ReadTimeout, [])
+    error = await _error_of(client.interrupted())
+    await client.close()
+    assert str(error) == "lost"
+
+
+@pytest.mark.parametrize("lost", ["status", "report"])
+def test_run_says_the_run_may_still_be_going_when_a_check_is_lost(monkeypatch, capsys, lost) -> None:
+    sent: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 0})
+        sent.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": "r1", "environment": "browser", "permission_mode": "ask",
+                                             "done": lost == "report", "in_takeover": False})
+        raise httpx.ReadTimeout("", request=request)
+
+    client = cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: client)
+    args = cli.build_parser().parse_args(["run", "x", "--request"])
+    assert asyncio.run(cli._run(args)) == 1
+    assert (f"operon run: Lost contact with Operon; run r1 may still be going. Check it at {_BASE}/app/runs/r1 "
+            "before you start it again.") in capsys.readouterr().err
+    assert sent == ["POST", "GET"]
 
 
 def test_run_prints_that_a_lost_start_may_have_started_and_exits_1(monkeypatch, capsys) -> None:

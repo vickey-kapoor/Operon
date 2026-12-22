@@ -1177,7 +1177,8 @@
       }).catch(function (e) {
         if (e && e.status === 401) return;
         control.inputErrors += 1;
-        // No answer at all, or a 500 from a call that crashed part-way: the input may have run (KAN-435).
+        // No answer at all, or any 5xx without Operon's own words (a call that crashed part-way): the input may
+        // have run (KAN-435).
         if (noGoodAnswer(e)) {
           controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");
           return;

@@ -1162,8 +1162,10 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     """A standalone action the executor recorded but did not perform.
 
     A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
-    before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
-    is not one of these: ``_type_broke_off`` keeps its focus click and none of its text.
+    before any key is sent (lowercase ``type failed:``, also a type whose focus click failed
+    and, on the desktop, one whose screen look before the click failed). ``Type failed:``,
+    which the desktop and the browser write once the focus click ran, is not one of these:
+    ``_type_broke_off`` keeps its focus click and none of its text.
     Desktop's ``Launch failed:`` and Linux's ``launch failed:`` mean no app was started.
     The visual servo refuses a blank click target before the pointer moves.
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
@@ -1311,10 +1313,11 @@ def _stopped_before_typing(executed: dict[str, Any]) -> bool:
 
 
 def _type_broke_off(executed: dict[str, Any]) -> bool:
-    """A desktop type that failed before its text was sent, or part-way through it (KAN-428).
+    """A desktop or browser type that failed after its focus click and before all its text was in.
 
     Since KAN-416 a failure after the text says ``type ran``, so ``Type failed:`` never confirms
-    the text. The secret check, before any input, is the lowercase ``type failed:``.
+    the text (KAN-428). Lowercase ``type failed:`` is a type refused or whose focus click failed
+    (or, on the desktop, whose screen look before the click failed).
     """
     detail = executed.get("detail")
     return executed.get("success") is not True and isinstance(detail, str) and detail.startswith("Type failed:")

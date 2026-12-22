@@ -446,6 +446,8 @@ _INTENT_ARG_CAP = 8000
 _INTENT_WITHHELD = WITHHELD
 _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
+# The page dialog kinds Operon names to the model in its own words (KAN-395).
+_DIALOG_KINDS = frozenset({"alert", "confirm", "prompt", "beforeunload"})
 
 
 def _intent_args_cut(leaf: AgentAction) -> bool:
@@ -1365,6 +1367,19 @@ class AgentLoop:
             and self._peek(run_id).dialog_pause is None
             and not self._has_held_actions(run_id)  # a restart dropped the calls it asked about
         )
+        hint = run_control.peek_override_hint(run_id)
+        if not approve_gated_action and hint and hint.startswith(run_control.DECLINE_HINT):
+            # KAN-395: kept as a fixed sentence that names no action. A page dialog, the start page and a
+            # lost confirmation each have their own message.
+            waiting = self._peek(run_id)
+            if waiting.dialog_pause is None and waiting.pending_start_url is None:
+                if waiting.pending_gate is not None or self._has_held_actions(run_id):
+                    run_control.queue_decision(
+                        run_id, "The person declined the action you proposed just before this step; it did not run."
+                    )
+                elif not confirmation_lost and not run_control.person_words(hint):
+                    # A question answered in words has its words; a bare no has none.
+                    run_control.queue_decision(run_id, "The run was waiting for the person, and they said no.")
         scratch = self._peek(run_id)
         dialog_pause, scratch.dialog_pause = scratch.dialog_pause, None
         approved_dialog, scratch.dialog_approved = scratch.dialog_approved, None
@@ -1437,6 +1452,10 @@ class AgentLoop:
                     else "The person declined the action you asked to confirm. Do not repeat it unless asked."
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
+            if not approve_gated_action and not run_control.hand_back_unread(run_id):
+                run_control.queue_decision(
+                    run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
+                )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         if reviewing:
@@ -1543,6 +1562,13 @@ class AgentLoop:
             f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
             + self._ran_before_text(child_index),
         )
+        # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
+        shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
+        if not run_control.hand_back_unread(run_id):  # a hand back is not a no
+            run_control.queue_decision(
+                run_id,
+                f"The person declined a page's {shown}; do not repeat the action that opened it unless they ask.",
+            )
         if callable(add_hints):
             add_hints(
                 [f"The person declined the page's {kind} dialog {message!r}; it was cancelled. "
@@ -1861,7 +1887,9 @@ class AgentLoop:
         Runs before perceive(): combined backends (Gemini) choose the action inside
         perceive(), so a hint added after it would only reach the model a step late.
         """
-        arrived = run_control.pending_in_arrival_order(ctx.run_id)  # read before both are consumed
+        pending = run_control.pending_items(ctx.run_id)  # both read before anything is consumed
+        arrived = run_control.pending_in_arrival_order(ctx.run_id)
+        decisions = run_control.take_decisions(ctx.run_id)
         override_hint = run_control.consume_override_hint(ctx.run_id)
         note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -1888,6 +1916,16 @@ class AgentLoop:
                         run_id=ctx.run_id,
                     )
                 logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(text))
+        # Their decisions and their own words, apart from the hints' wording, for a condensed request (KAN-395),
+        # in the order they arrived; a decision goes before the words that came with it. Memory only, and here
+        # rather than with a model call, so a failed call neither loses nor repeats them.
+        note_words = getattr(self.perception_service, "note_person_words", None)
+        note_decision = getattr(self.perception_service, "note_person_decision", None)
+        noted = [(seq, 0, sentence, note_decision) for seq, sentence in decisions]
+        noted += [(seq, 1, run_control.person_words(text), note_words) for seq, _, text in pending]
+        for _seq, _rank, said, note_it in sorted(noted, key=lambda item: item[:2]):
+            if callable(note_it):
+                note_it(said, run_id=ctx.run_id, step=ctx.step_index)
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
             for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins
                 _remember_person_instruction(ctx.record, run_control.person_words(said))

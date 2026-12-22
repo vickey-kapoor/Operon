@@ -34,6 +34,7 @@ from operon.api.runtime.tasks import (
     schedule_auto_run,
 )
 from operon.core.run_logging import run_scope_for_store
+from operon.core.secret_text import error_for_api
 from operon.models.common import RunResponse
 
 T = TypeVar("T")
@@ -60,7 +61,7 @@ async def step_or_fail(
         return await call()
     except ValueError as exc:
         if not isinstance(exc, ValidationError):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
         crash: Exception = exc
     except Exception as exc:
         crash = exc
@@ -71,7 +72,7 @@ async def step_or_fail(
         await on_fail()
     if failed is not None:
         return failed
-    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(crash)) from crash
+    raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=error_for_api(crash)) from crash
 
 
 __all__ = [

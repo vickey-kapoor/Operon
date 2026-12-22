@@ -816,8 +816,10 @@ class OSWorldExecutor:
                             # unreadable, or a server error): whatever the action, it may have clicked, pressed,
                             # selected the field or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
                             # (nothing ran) still goes to the outer handler as no input.
-                            return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
-                                                          f"have partly run: {exc}", masks)), True
+                            no_answer = redact(f"OSWorld VM gave no good answer, the {t.value} may have partly run: {exc}", masks)
+                            # KAN-432: the rest of a long text was never sent, so none of it is confirmed.
+                            return (_typed_failed(action, no_answer, 0, bool(secret_values))
+                                    if pieces is not None and len(pieces) > 1 else _failed(action, no_answer)), True
                         raise
                     return _typed_failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
                                                         masks), typed, bool(secret_values)), True
@@ -826,7 +828,8 @@ class OSWorldExecutor:
                     shown = mask_then_cut(json.dumps(redact(reply, masks)), 300)  # any stored value, not only the typed ones
                     # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
                     refused = redact(f"VM refused {t.value}{so_far}: {shown}", masks)
-                    return (_typed_failed(action, refused, typed, bool(secret_values)) if index
+                    # KAN-432: a TYPE refused on its first command confirms none of its text (typed is 0).
+                    return (_typed_failed(action, refused, typed, bool(secret_values)) if t is ActionType.TYPE
                             else _failed(action, refused)), index > 0 or t is ActionType.TYPE
                 if pieces is not None:
                     typed += len(pieces[index])

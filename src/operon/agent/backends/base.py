@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from operon.agent.short_context import PersonNote, SummaryCache
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import ScreenPerception
@@ -37,6 +38,40 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
 
 
 class AgentBackend(ABC):
+    # What the person told or decided for each run, oldest first. Kept in memory only, so OPERON_SHORT_CONTEXT
+    # (KAN-395) can repeat it after it condenses the turns that held it.
+    _person_notes: dict[str, list[PersonNote]]
+
+    def note_person_words(self, words: str, run_id: str, step: int | None = None) -> None:
+        """The person said ``words`` to this run (a correction, a message): their words only, without the
+        wording Operon wraps a hint in. Optional hook; blank words add nothing."""
+        self._keep_person_note(run_id, PersonNote(words.strip(), step))
+
+    def note_person_decision(self, decision: str, run_id: str, step: int | None = None) -> None:
+        """The person decided something, told as ``decision``, a sentence of Operon's own that holds no page
+        or model text. Optional hook."""
+        self._keep_person_note(run_id, PersonNote(decision.strip(), step, decision=True))
+
+    def _keep_person_note(self, run_id: str, note: PersonNote) -> None:
+        if not note.text:
+            return
+        notes = getattr(self, "_person_notes", None)
+        if notes is None:
+            notes = self._person_notes = {}
+        notes.setdefault(run_id, []).append(note)
+
+    def person_notes_for(self, run_id: str) -> list[PersonNote]:
+        return list(getattr(self, "_person_notes", {}).get(run_id, []))
+
+    # Each run's finished short-context lines (KAN-395), so a request masks only the newly condensed turns.
+    _summary_caches: dict[str, SummaryCache]
+
+    def summary_cache_for(self, run_id: str) -> SummaryCache:
+        caches = getattr(self, "_summary_caches", None)
+        if caches is None:
+            caches = self._summary_caches = {}
+        return caches.setdefault(run_id, SummaryCache())
+
     @property
     def model_label(self) -> str | None:
         """The model this backend talks to, for the step log. None when it does not know."""
@@ -77,7 +112,7 @@ class AgentBackend(ABC):
         return None
 
     # Per-run caches the backends keep, keyed by run_id.
-    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions")
+    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches")
 
     def release_run(self, run_id: str) -> None:
         """The run finished: drop everything kept for it (conversation, last frame,

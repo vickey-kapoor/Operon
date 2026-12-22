@@ -15,6 +15,7 @@ from pydantic import Field
 
 from operon.api import frontdoor, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
+from operon.core.secret_text import error_for_api
 from operon.models.common import StrictModel
 
 router = APIRouter(prefix="/app/api")
@@ -59,7 +60,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
 
 
 @router.get("/runs")

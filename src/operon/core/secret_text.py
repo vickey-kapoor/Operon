@@ -549,6 +549,15 @@ def default_masker() -> Masker:
     return _MASKER
 
 
+_ERROR_NOT_SHOWN = "The request failed. The error text is not shown."
+
+
+def error_for_api(error: BaseException | str) -> str:
+    """An error text as an API answer or event may show it (KAN-430): masked, and never empty, since a client
+    that tests ``if error`` would take an empty one for a success."""
+    return mask_for_api(str(error)) or _ERROR_NOT_SHOWN
+
+
 def mask_for_api(text: str | None) -> str | None:
     """A saved text as an API view may show it (KAN-409): masked whole, ``None`` stays ``None``, and withheld
     (empty) when a stored secret cannot be read."""

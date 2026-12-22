@@ -32,6 +32,13 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
+from operon.agent.short_context import (
+    EarlierTurn,
+    condensed_turns,
+    describe_call,
+    kept_advice,
+    render_summary,
+)
 from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import mask_then_cut, saved_json
@@ -61,6 +68,8 @@ class _Run:
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     invalid_replies: int = 0
     replies: int = 0
+    # The first turn's advisory notes, repeated once that turn is condensed (KAN-395).
+    first_advice: str = ""
 
 
 class ModelAdapterBackend(AgentBackend):
@@ -113,8 +122,8 @@ class ModelAdapterBackend(AgentBackend):
         image = prepare_image(Path(screenshot.artifact_path), self.profile.image)
         ctx = self._context(state, image, screenshot)
         saved_hints = snapshot_hints(self._hints, state.run_id)
-        note = await self._note(state.run_id)
-        messages = self._messages(run, ctx, image, note)
+        note, advice = await self._note(state.run_id)
+        messages = self._messages(run, ctx, image, note, state.run_id)
         tools = self.format.tools(ctx)
         bg_writer.enqueue(prompt_path, saved_json({"messages": _without_images(messages), "tools": tools}, indent=2))
 
@@ -134,6 +143,8 @@ class ModelAdapterBackend(AgentBackend):
         if parsed.invalid:
             run.invalid_replies += 1
             logger.info("run %s: invalid reply from %s: %s", state.run_id[:8], self.profile.name, parsed.invalid)
+        if not run.turns:
+            run.first_advice = advice
         run.turns.append(Turn(image=image, assistant=message, parsed=parsed, note=note))
         # Only the last history_screens images are ever sent again; free the older ones.
         for old_turn in run.turns[: max(0, len(run.turns) - self.profile.history_screens)]:
@@ -265,7 +276,9 @@ class ModelAdapterBackend(AgentBackend):
             last.outcome = "OK"
         run.acknowledged_actions = len(state.action_history)
 
-    def _messages(self, run: _Run, ctx: PromptContext, image: SentImage, note: str) -> list[dict[str, Any]]:
+    def _messages(
+        self, run: _Run, ctx: PromptContext, image: SentImage, note: str, run_id: str
+    ) -> list[dict[str, Any]]:
         keep_images_from = len(run.turns) - (self.profile.history_screens - 1)
         if self.format.system_as_user:
             # The format's prompt already carries the task.
@@ -276,7 +289,13 @@ class ModelAdapterBackend(AgentBackend):
                 {"role": "user", "content": ctx.task_prompt},
             ]
         carry = ""
-        for index, turn in enumerate(run.turns):
+        # KAN-395: replay only the latest turns; the summary of the older ones joins the first of them.
+        first = condensed_turns(len(run.turns)) if get_settings().short_context else 0
+        if first:
+            earlier = [_earlier(turn) for turn in run.turns[:first]]
+            summary = render_summary(earlier, self.person_notes_for(run_id), self.summary_cache_for(run_id))
+            carry = _join(run.first_advice, summary)
+        for index, turn in enumerate(run.turns[first:], first):
             messages.append(
                 _user_message(turn.image if index >= keep_images_from else None, _join(carry, turn.note))
             )
@@ -285,7 +304,8 @@ class ModelAdapterBackend(AgentBackend):
         messages.append(_user_message(image, _join(carry, note)))
         return messages
 
-    async def _note(self, run_id: str) -> str:
+    async def _note(self, run_id: str) -> tuple[str, str]:
+        """This turn's note, and what of it to keep if it is the first turn (no URL, which goes stale)."""
         parts = []
         if self.environment == "browser" and self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
             try:
@@ -296,7 +316,7 @@ class ModelAdapterBackend(AgentBackend):
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
             parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
-        return "\n".join(parts)
+        return "\n".join(parts), kept_advice(hints)
 
     def _decide(self, parsed: ParsedReply, ctx: PromptContext) -> PolicyDecision:
         thought = parsed.thought.strip()
@@ -357,6 +377,17 @@ def _describe(parsed: ParsedReply) -> str:
         args = " ".join(f"{k}={action.args[k]}" for k in sorted(action.args or {}))
         parts.append(f"{action.name} {args}".strip())
     return mask_then_cut("; ".join(parts), 500) or "model step"
+
+
+def _earlier(turn: Turn) -> EarlierTurn:
+    """A turn as the summary records it. Nothing of an invalid reply ran, so it lists only its outcome."""
+    parsed = turn.parsed
+    ran = [] if parsed.invalid else [*parsed.actions, *([parsed.terminal] if parsed.terminal else [])]
+    return EarlierTurn(
+        words=parsed.thought,
+        actions=[describe_call(a.name, a.args, a.held) for a in ran],
+        result=turn.outcome or "",
+    )
 
 
 def _join(*parts: str) -> str:

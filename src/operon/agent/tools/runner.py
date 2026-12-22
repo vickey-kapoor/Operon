@@ -42,18 +42,20 @@ class ToolError(Exception):
     """The tool could not run; the message goes back to the model."""
 
 
-def _cut(text: str, limit: int) -> str:
+def _cut(text: str, limit: int, total: int | None = None) -> str:
     """``text`` cut to ``limit`` for the model, a stored secret masked before the cut so none is left half
-    (KAN-440). Text that fits stays as it is, and so does the cut when the secrets cannot be read."""
-    if len(text) <= limit:
+    (KAN-440). Text that fits stays as it is, and so does the cut when the secrets cannot be read. ``total`` is the
+    true length when ``text`` is only the start of a longer one (KAN-449)."""
+    total = len(text) if total is None else total
+    if total <= limit:
         return text
     window = text[: limit + _MASK_MARGIN]
     masked = masked_for_model(window)
     end = limit
-    if len(window) < len(text):
+    if len(window) < total:
         # A secret across the window's own end is left half, unmasked, in its last characters: never show those.
         end = min(limit, max(0, len(masked) - _MASK_MARGIN))
-    return masked[:end] + f"\n[cut: {len(text) - limit} more characters]"
+    return masked[:end] + f"\n[cut: {total - limit} more characters]"
 
 
 def _decode(data: bytes) -> str:

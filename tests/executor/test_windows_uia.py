@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from operon.agent.structure.registry import backend_of
+from operon.executor import windows_uia
 from operon.executor.windows_uia import (
     MAX_CONTROLS,
     UiaNode,
@@ -143,6 +144,84 @@ def test_driver_exception_becomes_failed_result() -> None:
     assert not click.ok and "pixels" in click.note
     typed = asyncio.run(backend.act(by["Name"], "type", "x"))
     assert not typed.ok and "boom" in typed.note
+
+
+class _Ref:
+    """A fake ``uiautomation`` control: ``fail`` names the call that raises."""
+
+    def __init__(self, fail: str, name: str = "") -> None:
+        self.fail, self.Name = fail, name
+
+    def _call(self, what: str) -> None:
+        if self.fail == what:
+            raise OSError(f"{what} broke")
+
+    def _pattern(self) -> _Ref:
+        self._call("pattern")
+        return self
+
+    GetInvokePattern = GetValuePattern = GetSelectionItemPattern = _pattern
+
+    def GetChildren(self) -> list[_Ref]:
+        self._call("children")
+        return [_Ref(self.fail, "M")]
+
+    def Invoke(self) -> None:
+        self._call("act")
+
+    def SetValue(self, text: str) -> None:
+        self._call("act")
+
+    def Select(self) -> None:
+        self._call("act")
+
+
+_ACTS = [("click", "OK", None), ("type", "Name", "amy"), ("select", "Size", "M")]
+
+
+def _driver_call(op: str, fail: str, value: str | None) -> None:
+    node = UiaNode("Button", "x", ref=_Ref(fail))
+    driver = UiaPywinDriver()
+    if op == "click":
+        driver.invoke(node)
+    elif op == "type":
+        driver.set_value(node, value or "")
+    else:
+        driver.select(node, value or "")
+
+
+@pytest.mark.parametrize(("op", "_name", "value"), _ACTS)
+def test_only_the_acting_call_may_have_acted(op: str, _name: str, value: str | None) -> None:
+    with pytest.raises(windows_uia.MayHaveActed):
+        _driver_call(op, "act", value)
+    with pytest.raises(OSError, match="pattern broke"):
+        _driver_call(op, "pattern", value)
+    if op == "select":
+        with pytest.raises(OSError, match="children broke"):
+            _driver_call(op, "children", value)
+        with pytest.raises(ValueError, match="no option"):
+            _driver_call(op, "", "XL")
+
+
+@pytest.mark.parametrize(("op", "name", "value"), _ACTS)
+def test_a_failed_acting_call_is_answered_as_may_have_acted(op: str, name: str, value: str | None) -> None:
+    class Real(FakeUiaDriver):
+        """The fake window, acted on through the real driver's methods."""
+
+        invoke = UiaPywinDriver.invoke
+        set_value = UiaPywinDriver.set_value
+        select = UiaPywinDriver.select
+        _send = staticmethod(UiaPywinDriver._send)
+
+    nodes = [UiaNode(**{**n.__dict__, "ref": _Ref("act")}) for n in _nodes()]
+    backend = WindowsUiaBackend(Real(nodes))
+    by = {c.name: c for c in _read(backend).controls}
+    res = asyncio.run(backend.act(by[name], op, value))
+    assert not res.ok
+    assert res.note == (
+        "the control did not confirm the action and may have been acted on. "
+        "Read the controls again and check the screenshot before trying again"
+    )
 
 
 def test_read_raises_uia_unavailable() -> None:

@@ -1140,7 +1140,12 @@
         controlError("");
       }).catch(function (e) {
         if (e && e.status === 401) return;
-        controlError((e && e.detail) || "That input was not accepted.");
+        // No answer at all, or a 500 from a call that crashed part-way: the input may have run (KAN-435).
+        if (!(e && e.status) || e.status === 500) {
+          controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");
+          return;
+        }
+        controlError(e.detail);
       });
     });
   }

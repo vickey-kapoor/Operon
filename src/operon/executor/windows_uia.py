@@ -53,6 +53,10 @@ class UiaUnavailable(RuntimeError):
     """The UI Automation driver cannot run here (not Windows, or ``uiautomation`` missing)."""
 
 
+class MayHaveActed(Exception):
+    """The acting UI Automation call failed after it was sent, so the control may have been acted on."""
+
+
 @dataclass(frozen=True)
 class UiaNode:
     """One raw UI Automation element as a driver reports it."""
@@ -200,6 +204,12 @@ class WindowsUiaBackend:
                 return ActResult(True, f"set {node.name or node.control_type}")
             self._driver.select(node, value)
             return ActResult(True, f"selected {value}")
+        except MayHaveActed:
+            # Not "click it by pixels": that would click a second time (KAN-435).
+            return ActResult(False, (
+                "the control did not confirm the action and may have been acted on. "
+                "Read the controls again and check the screenshot before trying again"
+            ))
         except Exception as exc:  # any driver error becomes a failed result, never raised
             if op == "click":
                 return ActResult(False, f"cannot invoke ({exc}); click it by pixels")
@@ -277,16 +287,24 @@ class UiaPywinDriver:
             ref=ctrl,
         )
 
+    @staticmethod
+    def _send(call: Any, *args: Any) -> None:
+        """The one call that changes the app: an error from it does not say the app never got it."""
+        try:
+            call(*args)
+        except Exception as exc:
+            raise MayHaveActed from exc
+
     def invoke(self, node: UiaNode) -> None:
-        node.ref.GetInvokePattern().Invoke()
+        self._send(node.ref.GetInvokePattern().Invoke)
 
     def set_value(self, node: UiaNode, text: str) -> None:
-        node.ref.GetValuePattern().SetValue(text)
+        self._send(node.ref.GetValuePattern().SetValue, text)
 
     def select(self, node: UiaNode, option: str) -> None:
         for child in node.ref.GetChildren():
             if child.Name == option:
-                child.GetSelectionItemPattern().Select()
+                self._send(child.GetSelectionItemPattern().Select)
                 return
         raise ValueError(f"no option {option!r}")
 

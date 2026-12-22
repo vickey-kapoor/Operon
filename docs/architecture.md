@@ -321,7 +321,7 @@ by code, structure or pixels (`agent/channels.py`).
   live-stream state, and `runs: OrderedDict[str, RunContext]`. Do not add module-level globals;
   tests patch `current_runtime()` fields.
 - **Per-run state.** `RunContext` holds `started_at`, `finished_at`, `override_hint`,
-  `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
+  `decisions`, `person_notes`, `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
 - **Loops.** Built lazily in `api/runtime/loops.py` (`get_agent_loop`, `get_desktop_agent_loop`).
   With `OPERON_PARALLEL_RUNS` > 1, each **batch** browser run gets a `ParallelRunLoop` with its
   own executor and a slot (`start_parallel_browser_run`); a full semaphore raises `RunSlotsFull`,
@@ -436,6 +436,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_EXPECT_CHECK` | off | The model writes what it expects after the action; a mismatch is a note, never a retry (KAN-116) |
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
+| `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |

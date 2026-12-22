@@ -28,9 +28,11 @@ from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.running_plan import (
     plan_prompt_text,
+    plan_reminder,
     strip_plan_block,
     visible_words,
 )
+from operon.agent.short_context import gemini_contents_for_model
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -39,6 +41,7 @@ from operon.clients.gemini_computer_use import (
     GeminiPromptBlockedError,
 )
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import mask_then_cut, saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -254,7 +257,7 @@ class BrowserComputerUseBackend(AgentBackend):
             saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
             hints = self._take_hints(state)
             prompt = self._render_prompt(state, hints)
-            bg_writer.enqueue(prompt_path, prompt)
+            bg_writer.enqueue(prompt_path, saved_text(prompt))
             try:
                 response_payload = await self._run_with_retry(
                     prompt=prompt, screenshot=screenshot, state=state, hints=hints
@@ -273,9 +276,9 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.held_calls = function_calls
                 conversation.held_rationale = conversation.last_rationale
 
-        bg_writer.enqueue(raw_path, json.dumps(response_payload, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response_payload, indent=2))
         if isinstance(answers, list) and answers:
-            bg_writer.enqueue(step_dir / "computer_use_answers.json", json.dumps(answers))
+            bg_writer.enqueue(step_dir / "computer_use_answers.json", saved_json(answers))
 
         perception_payload = response_payload.get("perception") or {}
         perception = self._build_perception(
@@ -328,7 +331,7 @@ class BrowserComputerUseBackend(AgentBackend):
         self._cached_decisions[state.run_id] = decision
         bg_writer.enqueue(
             parsed_path,
-            json.dumps(
+            saved_json(
                 {
                     "perception": perception.model_dump(mode="json"),
                     "decision": decision.model_dump(mode="json"),
@@ -622,6 +625,12 @@ class BrowserComputerUseBackend(AgentBackend):
                 # note, memory, a stagnation hint) ride along with the answer; the
                 # full prompt went out on the first turn.
                 function_response["parts"].append({"text": self._hint_text(hints)})
+            if not declined and get_settings().short_context and running_plan_on():
+                # KAN-395: a plan written in a turn that is later condensed must still reach the model. The
+                # declined branch's full prompt already holds it.
+                reminder = plan_reminder(getattr(state, "running_plan", None)).strip()
+                if reminder:
+                    function_response["parts"].append({"text": reminder})
             conversation.contents.append(function_response)
             conversation.acknowledged_actions = len(state.action_history)
             conversation.pending_function_names = []
@@ -648,6 +657,7 @@ class BrowserComputerUseBackend(AgentBackend):
                     if keep > 0
                     else conversation.contents
                 )
+                sent = self._short_context(sent, state.run_id)
                 response_payload = await self.client.generate_turn(contents=sent)
             except GeminiPromptBlockedError as blocked:
                 # An API-call retry, not a change to any model action: same turn, older
@@ -661,12 +671,13 @@ class BrowserComputerUseBackend(AgentBackend):
                     retry_keep,
                 )
                 pruned = _with_recent_screenshots_only(conversation.contents, retry_keep, mark=keep > 0)
-                if pruned == sent:
+                pruned_view = self._short_context(pruned, state.run_id)
+                if pruned_view == sent:
                     # Nothing to drop from what was actually sent: an identical request would just be blocked again.
                     raise ModelBlockedError(blocked.block_reason) from blocked
                 first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
                 try:
-                    response_payload = await self.client.generate_turn(contents=pruned)
+                    response_payload = await self.client.generate_turn(contents=pruned_view)
                 except GeminiPromptBlockedError as again:
                     raise ModelBlockedError(again.block_reason) from again
                 if isinstance(first_usage, ModelUsage):
@@ -686,6 +697,12 @@ class BrowserComputerUseBackend(AgentBackend):
                 if function_call.get("name")
             ]
         return response_payload
+
+    def _short_context(self, contents: list[dict], run_id: str) -> list[dict]:
+        """What to send for ``contents`` (KAN-395); ``contents`` itself with the flag off."""
+        if not get_settings().short_context:
+            return contents
+        return gemini_contents_for_model(contents, self.person_notes_for(run_id), cache=self.summary_cache_for(run_id))
 
     def _take_hints(self, state: AgentState) -> list[tuple[str, str]]:
         """Pop the hints queued for this run (or the shared test bucket)."""
@@ -745,7 +762,7 @@ class BrowserComputerUseBackend(AgentBackend):
     def _words_of(response_payload: dict) -> str:
         """What the model said in a word-only reply: its text parts, "" when it wrote none."""
         # KAN-388: strip the PLAN block first, so a long plan cannot push the words past the cut.
-        return visible_words(BrowserComputerUseBackend._all_words_of(response_payload))[:2000]
+        return mask_then_cut(visible_words(BrowserComputerUseBackend._all_words_of(response_payload)), 2000)
 
     @staticmethod
     def _all_words_of(response_payload: dict) -> str:

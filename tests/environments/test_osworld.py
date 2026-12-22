@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from evals import bench_runner, osworld
+from operon.agent.done_proof import check_done, read_rows
 from operon.core.key_names import KNOWN_KEYS, UNKNOWN_KEY_MESSAGE, unknown_key_message
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
@@ -1704,6 +1705,38 @@ def test_kan_301_a_refused_type_on_the_first_command_still_counts_as_input(tmp_p
     result, did_input = asyncio.run(executor._execute_one(
         AgentAction(action_type=ActionType.TYPE, text="café", x=3, y=4, clear_before_typing=True)))
     assert not result.success and "VM refused" in result.detail and did_input is True
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("text", ["hello", LONG_CHINESE])
+def test_kan_432_a_type_refused_on_the_first_command_confirms_no_text(tmp_path, text, batch):
+    executor = _vm_refusal_executor(tmp_path)
+    action = AgentAction(action_type=ActionType.TYPE, text=text, x=3, y=4)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
+    result = asyncio.run(executor.execute(action))
+    assert not result.success and "VM refused type: " in result.detail and result.typed_prefix_chars == 0
+    # The done check reads this result: the focus click ran, the text is not proven.
+    logged, _ = read_rows([{"step_index": 1, "executed_action": result.model_dump(mode="json")}])
+    assert check_done("I clicked the field.", logged) == ()
+    assert [f.kind for f in check_done(f'I typed "{text[:5]}".', logged)] == ["unlogged_action"]
+
+
+def test_kan_432_a_refused_key_press_has_no_typed_count(tmp_path):
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and result.typed_prefix_chars is None
+
+
+@pytest.mark.parametrize(("text", "count"), [("hello", None), (LONG_CHINESE, 0)])
+def test_kan_432_no_good_answer_to_the_first_of_many_commands_confirms_no_text(tmp_path, text, count):
+    """One command may have typed it all; with more to send, the whole text was surely not typed."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        raise httpx.ReadTimeout("timed out")
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert not result.success and "gave no good answer" in result.detail and result.typed_prefix_chars == count
 
 
 def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):

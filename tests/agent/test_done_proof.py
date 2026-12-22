@@ -1359,6 +1359,20 @@ def _read_claim(run_dir: Path, executed: dict[str, Any], claim: str) -> DoneProo
     return proof
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["standalone", "batch"])
+def test_an_old_row_of_a_refused_type_counts_no_text(tmp_path: Path, batch: bool) -> None:
+    # KAN-432: saved before typed_prefix_chars, so only the detail says the VM refused it.
+    action: dict[str, Any] = {"action_type": "type", "text": "hello", "x": 10, "y": 20}
+    executed: dict[str, Any] = {"action": action, "success": False, "detail": "VM refused type: {'status': 'error'}"}
+    if batch:
+        executed["action"] = {"action_type": "batch", "actions": [action]}
+        executed["detail"] = f"Batch failed on type: {executed['detail']}"
+        executed["batch_failed_index"] = 0
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    assert _read_claim(tmp_path / "clicked", executed, "I clicked the field.").findings == ()
+
+
 def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -> None:
     executed = {
         "action": {"action_type": "tool", "tool": "act_on_controls"},

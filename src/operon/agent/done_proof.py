@@ -19,6 +19,7 @@ from typing import Any, Literal
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
+from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -744,7 +745,7 @@ def _split(message: str, breaks: frozenset[str]) -> list[str]:
 
 
 def _detail(clause: str) -> str:
-    return " ".join(clause.split())[:_DETAIL_LIMIT]
+    return mask_then_cut(" ".join(clause.split()), _DETAIL_LIMIT)
 
 
 def _word_char(char: str) -> bool:
@@ -1341,7 +1342,9 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return ""
     match = _TYPED_PREFIX.search(detail)
     if match is None:
-        return None
+        # KAN-432: an old first-command refusal saved no count; none of the text was typed.
+        body = _failure_of(detail, "type") or detail
+        return "" if body.startswith("VM refused type: ") else None
     return text.replace("\r\n", "\n")[: int(match.group(1))]
 
 

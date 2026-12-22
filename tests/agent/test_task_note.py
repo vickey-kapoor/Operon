@@ -136,6 +136,7 @@ async def test_task_note_file_is_saved_and_plan_json_is_read(tmp_path) -> None:
     loop = AgentLoop.__new__(AgentLoop)
     loop.run_store = SimpleNamespace(root_dir=tmp_path)
     loop.perception_service = perception
+    loop._runs = {}
     assert loop._saved_plan_steps("r1") == ["open the page", "search"]
     assert loop._saved_plan_steps("missing") == []
 

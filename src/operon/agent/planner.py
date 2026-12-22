@@ -21,6 +21,7 @@ import json
 import logging
 from typing import Any
 
+from operon.core.secret_text import cut_without_fragment
 from operon.models.usage import ModelUsage
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ def parse_plan(raw: str) -> list[str]:
     if not isinstance(steps, list):
         return []
     cleaned = [
-        " ".join(step.split())[:MAX_STEP_CHARS]
+        cut_without_fragment(" ".join(step.split()), MAX_STEP_CHARS)
         for step in steps
         if isinstance(step, str) and step.strip()
     ]

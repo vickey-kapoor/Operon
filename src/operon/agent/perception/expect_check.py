@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 from operon.agent.perception.screen_diff import SCREEN_CHANGE_THRESHOLD
+from operon.core.secret_text import mask_then_cut
 from operon.models.policy import ActionType, ExpectedChange
 
 # A navigation moves most of the page; less than this changed means it may not have moved on.
@@ -76,7 +77,7 @@ def parse_expectation(
         for line in reversed(rationale.splitlines()):
             match = _EXPECT_LINE.match(line.strip())
             if match:
-                text = _MARKDOWN.sub("", match.group(2)).strip()[:EXPECTATION_TEXT_CAP].strip()
+                text = mask_then_cut(_MARKDOWN.sub("", match.group(2)).strip(), EXPECTATION_TEXT_CAP).strip()
                 return Expectation(ExpectedChange(match.group(1).lower()), text, "model_text")
     if field_is_reliable or fallback is not ExpectedChange.NONE:
         return Expectation(fallback, "", "decision_field")
@@ -106,4 +107,4 @@ def mismatch_note(expectation: Expectation, observation: str) -> str:
         f"Expected-change check: before your last action you expected {expectation.kind.value}{detail}, "
         f"but {observation}. Check this screenshot before going on."
     )
-    return note[:NOTE_CAP]
+    return mask_then_cut(note, NOTE_CAP)

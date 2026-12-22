@@ -26,6 +26,7 @@ from operon.agent.structure.backend import (
     StructureBackend,
     StructureSnapshot,
 )
+from operon.core.secret_text import cut_without_fragment, masked_for_model
 from operon.core.vault import has_placeholder
 from operon.models.execution import ToolOutput
 from operon.models.policy import ActionType, AgentAction
@@ -75,7 +76,13 @@ ControlGate = Callable[[ControlRef], Awaitable[str | None]]
 
 
 def _clean(text: str, limit: int) -> str:
-    text = " ".join(str(text).split())
+    """``text`` on one line, cut for display. Never for the gates, which judge the full name."""
+    raw = str(text)
+    text = " ".join(raw.split())
+    if len(text) <= limit:
+        return text
+    # Masked before the lines are joined too: joining changes a secret that holds repeated spaces or breaks.
+    text = " ".join(masked_for_model(raw).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -186,7 +193,7 @@ class StructureRunner:
         except _Refused as exc:
             return ToolOutput(tool=name, ok=False, output=f"{name} {exc}")
         except Exception as exc:  # a backend failure is the model's answer, not a crash
-            return ToolOutput(tool=name, ok=False, output=f"{name} failed: {type(exc).__name__}: {exc}"[:300])
+            return ToolOutput(tool=name, ok=False, output=cut_without_fragment(f"{name} failed: {type(exc).__name__}: {exc}", 300))
         return ToolOutput(tool=name, ok=False, output=f"There is no tool named {name}.")
 
     async def _read(self, backend: StructureBackend, args: dict[str, Any], run_id: str) -> str:

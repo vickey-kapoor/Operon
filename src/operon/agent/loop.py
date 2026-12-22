@@ -111,6 +111,7 @@ from operon.core.run_logging import (
     trace_logger,
 )
 from operon.core.running_plan_switch import running_plan_on, running_plan_scope
+from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import action_uses_secret, available_names, secrets_hint
@@ -270,8 +271,7 @@ _FINGERPRINT_DIGEST = "sha256:"
 
 def _masked_or_withheld(text: str) -> str:
     """``text`` as it may be saved: secrets masked, or the fixed withheld line when they cannot be read."""
-    masked = AgentLoop._masked_checker_text(text)
-    return _INTENT_WITHHELD if masked is None else masked
+    return saved_text(text)
 
 
 def _masked_fields(action: AgentAction) -> AgentAction:
@@ -441,9 +441,11 @@ def _one_line(text: str) -> str:
 
 
 _INTENT_ARG_CAP = 8000
-_INTENT_WITHHELD = "(withheld: the secrets could not be read to mask this text)"
+_INTENT_WITHHELD = WITHHELD
 _PERSON_INSTRUCTIONS_KEPT = 10
 _PERSON_INSTRUCTION_CHARS = 1000
+# The page dialog kinds Operon names to the model in its own words (KAN-395).
+_DIALOG_KINDS = frozenset({"alert", "confirm", "prompt", "beforeunload"})
 
 
 def _intent_args_cut(leaf: AgentAction) -> bool:
@@ -751,6 +753,8 @@ class RunScratch:
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
     # KAN-116: the last step that got the "write an Expect line" reminder.
     expect_reminded: int = 0
+    # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
+    plan_steps: list[str] | None = None
 
     def release_backend_state(self) -> None:
         """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
@@ -1131,11 +1135,16 @@ class AgentLoop:
             add_hints = getattr(self.perception_service, "add_advisory_hints", None)
             if callable(add_hints):
                 add_hints([plan_hint(steps)], source="planner", run_id=record.run_id)
-            saved = {
+            self._scratch(record.run_id).plan_steps = list(steps)
+            shown = [saved_text(step) for step in steps]
+            saved: dict[str, Any] = {
                 "model": settings.planner_model,
-                "steps": steps,
+                "steps": shown,
                 "usage": usage.model_dump(mode="json") if usage is not None else None,
             }
+            if WITHHELD in shown:
+                # No steps at all: a withheld line must never reach the model as a plan step (KAN-426).
+                saved.update(steps=[], withheld=WITHHELD)
             run_dir.mkdir(parents=True, exist_ok=True)
             (run_dir / "plan.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
         except Exception as exc:  # a planner problem must never fail a run
@@ -1356,6 +1365,19 @@ class AgentLoop:
             and self._peek(run_id).dialog_pause is None
             and not self._has_held_actions(run_id)  # a restart dropped the calls it asked about
         )
+        hint = run_control.peek_override_hint(run_id)
+        if not approve_gated_action and hint and hint.startswith(run_control.DECLINE_HINT):
+            # KAN-395: kept as a fixed sentence that names no action. A page dialog, the start page and a
+            # lost confirmation each have their own message.
+            waiting = self._peek(run_id)
+            if waiting.dialog_pause is None and waiting.pending_start_url is None:
+                if waiting.pending_gate is not None or self._has_held_actions(run_id):
+                    run_control.queue_decision(
+                        run_id, "The person declined the action you proposed just before this step; it did not run."
+                    )
+                elif not confirmation_lost and not run_control.person_words(hint):
+                    # A question answered in words has its words; a bare no has none.
+                    run_control.queue_decision(run_id, "The run was waiting for the person, and they said no.")
         scratch = self._peek(run_id)
         dialog_pause, scratch.dialog_pause = scratch.dialog_pause, None
         approved_dialog, scratch.dialog_approved = scratch.dialog_approved, None
@@ -1428,6 +1450,10 @@ class AgentLoop:
                     else "The person declined the action you asked to confirm. Do not repeat it unless asked."
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
+            if not approve_gated_action and not run_control.hand_back_unread(run_id):
+                run_control.queue_decision(
+                    run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
+                )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         if reviewing:
@@ -1534,6 +1560,13 @@ class AgentLoop:
             f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
             + self._ran_before_text(child_index),
         )
+        # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
+        shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
+        if not run_control.hand_back_unread(run_id):  # a hand back is not a no
+            run_control.queue_decision(
+                run_id,
+                f"The person declined a page's {shown}; do not repeat the action that opened it unless they ask.",
+            )
         if callable(add_hints):
             add_hints(
                 [f"The person declined the page's {kind} dialog {message!r}; it was cancelled. "
@@ -1852,7 +1885,9 @@ class AgentLoop:
         Runs before perceive(): combined backends (Gemini) choose the action inside
         perceive(), so a hint added after it would only reach the model a step late.
         """
-        arrived = run_control.pending_in_arrival_order(ctx.run_id)  # read before both are consumed
+        pending = run_control.pending_items(ctx.run_id)  # both read before anything is consumed
+        arrived = run_control.pending_in_arrival_order(ctx.run_id)
+        decisions = run_control.take_decisions(ctx.run_id)
         override_hint = run_control.consume_override_hint(ctx.run_id)
         note = run_control.consume_person_note(ctx.run_id)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
@@ -1879,6 +1914,16 @@ class AgentLoop:
                         run_id=ctx.run_id,
                     )
                 logger.info("Consumed user message for step %d (%d characters)", ctx.step_index, len(text))
+        # Their decisions and their own words, apart from the hints' wording, for a condensed request (KAN-395),
+        # in the order they arrived; a decision goes before the words that came with it. Memory only, and here
+        # rather than with a model call, so a failed call neither loses nor repeats them.
+        note_words = getattr(self.perception_service, "note_person_words", None)
+        note_decision = getattr(self.perception_service, "note_person_decision", None)
+        noted = [(seq, 0, sentence, note_decision) for seq, sentence in decisions]
+        noted += [(seq, 1, run_control.person_words(text), note_words) for seq, _, text in pending]
+        for _seq, _rank, said, note_it in sorted(noted, key=lambda item: item[:2]):
+            if callable(note_it):
+                note_it(said, run_id=ctx.run_id, step=ctx.step_index)
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
             for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins
                 _remember_person_instruction(ctx.record, run_control.person_words(said))
@@ -1935,7 +1980,7 @@ class AgentLoop:
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
-        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
+        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={mask_then_cut(decision.rationale, 80)!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:
@@ -2268,12 +2313,16 @@ class AgentLoop:
         try:
             step_dir = safe_run_dir(self.run_store.root_dir, ctx.run_id) / f"step_{ctx.step_index}"
             step_dir.mkdir(parents=True, exist_ok=True)
-            (step_dir / "task_note.txt").write_text(note, encoding="utf-8")
+            (step_dir / "task_note.txt").write_text(saved_text(note), encoding="utf-8")
         except OSError as exc:
             self._recovered(ctx.run_id, "task_note", exc)
 
     def _saved_plan_steps(self, run_id: str) -> list[str]:
-        """The planner's steps from ``plan.json`` (empty when no plan was written)."""
+        """The planner's steps: as this process got them, else (after a restart) from ``plan.json``, which holds
+        them masked. Empty when no plan was written."""
+        kept = self._peek(run_id).plan_steps
+        if kept is not None:
+            return list(kept)
         try:
             data = json.loads((safe_run_dir(self.run_store.root_dir, run_id) / "plan.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -2396,9 +2445,9 @@ class AgentLoop:
                         "note_number": counts.get("proof_notes", 0) if findings and can_reject else None,
                         # An unproven done past the cap (or on the last step) ends the run as before.
                         "stands": bool(findings) and not can_reject,
-                        "findings": [{"kind": f.kind, "detail": f.detail} for f in findings],
-                        "note": note if findings and can_reject else None,
-                        "closing_message": closing,
+                        "findings": [{"kind": f.kind, "detail": saved_text(f.detail)} for f in findings],
+                        "note": saved_text(note) if note and findings and can_reject else None,
+                        "closing_message": saved_text(closing),
                         "cited_by": cited_by,
                     },
                     indent=2,
@@ -2509,9 +2558,9 @@ class AgentLoop:
                     "model": get_settings().done_check_model,
                     "verdict": result.verdict,
                     "done": None if result.verdict == "error" else result.verdict == "accepted",
-                    "reason": result.reason,
-                    "error": result.error,
-                    "closing_message": closing,
+                    "reason": None if result.reason is None else saved_text(result.reason),
+                    "error": None if result.error is None else saved_text(result.error),
+                    "closing_message": saved_text(closing),
                     "screenshot": screenshot,
                     "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
                 },
@@ -2523,8 +2572,8 @@ class AgentLoop:
             return  # no reply arrived: nothing for the run's cost accounting to count
         prompt_path = step_dir / "done_check_prompt.txt"
         raw_path = step_dir / "done_check_raw.txt"
-        prompt_path.write_text(result.prompt, encoding="utf-8")
-        raw_path.write_text(result.raw, encoding="utf-8")
+        prompt_path.write_text(saved_text(result.prompt), encoding="utf-8")
+        raw_path.write_text(saved_text(result.raw), encoding="utf-8")
         usage_path = None
         if result.usage is not None:
             usage_path = step_dir / DONE_CHECK_USAGE_FILE
@@ -2585,11 +2634,11 @@ class AgentLoop:
                     {
                         "step_index": ctx.step_index,
                         "kind": expectation.kind.value,
-                        "text": expectation.text,
+                        "text": saved_text(expectation.text),
                         "source": expectation.source,
                         "change_ratio": round(ratio, 5),
                         "mismatch": note is not None,
-                        "note": note,
+                        "note": None if note is None else saved_text(note),
                     },
                     indent=2,
                 ),

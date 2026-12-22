@@ -132,6 +132,10 @@ class AgentBackend(ABC):
         False when the held calls cannot be cut cleanly (the caller then drops them all)."""
         return False
 
+    def ran_before_held_calls(self, run_id: str) -> int:
+        """How many calls of the open turn ran before the held or replayed ones."""
+        return 0
+
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         """The user resumed a confirmation pause with a correction instead of an
         approval. Optional hook for backends that hold the paused calls to run them

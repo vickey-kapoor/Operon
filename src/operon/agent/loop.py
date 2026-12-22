@@ -115,7 +115,12 @@ from operon.core.running_plan_switch import running_plan_on, running_plan_scope
 from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
-from operon.core.vault import action_uses_secret, available_names, secrets_hint
+from operon.core.vault import (
+    action_uses_secret,
+    available_names,
+    mask_outside_placeholders,
+    secrets_hint,
+)
 from operon.executor.browser import Executor
 from operon.executor.browser_adapter import BrowserExecutor as UnifiedBrowserExecutor
 from operon.executor.desktop_adapter import DesktopExecutor as UnifiedDesktopExecutor
@@ -1149,13 +1154,13 @@ class AgentLoop:
             if callable(add_hints):
                 add_hints([plan_hint(steps)], source="planner", run_id=record.run_id)
             self._scratch(record.run_id).plan_steps = list(steps)
-            shown = [saved_text(step) for step in steps]
+            shown = [mask_outside_placeholders(step, saved_text) for step in steps]
             saved: dict[str, Any] = {
                 "model": settings.planner_model,
                 "steps": shown,
                 "usage": usage.model_dump(mode="json") if usage is not None else None,
             }
-            if WITHHELD in shown:
+            if any(WITHHELD in step for step in shown):
                 # No steps at all: a withheld line must never reach the model as a plan step (KAN-426).
                 saved.update(steps=[], withheld=WITHHELD)
             run_dir.mkdir(parents=True, exist_ok=True)
@@ -1410,8 +1415,10 @@ class AgentLoop:
         elif not approve_gated_action:
             # A correction is not an approval: a backend holding the calls it paused
             # on (Gemini's require_confirmation) must not run them on the next step.
+            ran = self._ran_before_held_calls(run_id)
+            also = f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
             self._discard_held_actions(
-                run_id, "Not executed: the user declined this action and sent a correction."
+                run_id, f"Not executed: the user declined this action and sent a correction{also}."
             )
         if (
             approve_gated_action
@@ -1540,6 +1547,8 @@ class AgentLoop:
         told the person declined."""
         kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+        # Read before the held calls are cut or discarded: a replay's child index counts only what was left.
+        ran = (child_index or 0) + self._ran_before_held_calls(run_id)
         if approved:
             self._approve_dialog(run_id, (kind, message))
             if held and partial:
@@ -1553,7 +1562,7 @@ class AgentLoop:
                     else "the tool call may already have run, "
                     "so the model checks its result and repeats only what is still needed"
                 )
-                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(child_index))
+                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(ran))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
@@ -1561,7 +1570,7 @@ class AgentLoop:
                     self._discard_held_actions(
                         run_id,
                         "Not executed again: part of the turn already ran, so the model repeats the action"
-                        + self._ran_before_text(child_index),
+                        + self._ran_before_text(ran),
                     )
             if not held and callable(add_hints):
                 again = (
@@ -1578,7 +1587,7 @@ class AgentLoop:
         self._discard_held_actions(
             run_id,
             f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
-            + self._ran_before_text(child_index),
+            + self._ran_before_text(ran),
         )
         # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
         shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
@@ -1596,14 +1605,25 @@ class AgentLoop:
             )
 
     @staticmethod
-    def _ran_before_text(child_index: int | None) -> str:
+    def _ran_before_text(ran: int) -> str:
         """What ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
-        if not child_index:
+        if not ran:
             return "."
         return (
-            f"; the first {child_index} action(s) of the turn DID run and must not be repeated, the next one ran "
+            f"; the first {ran} action(s) of the turn DID run and must not be repeated, the next one ran "
             "but its dialog was cancelled, and the rest did not run."
         )
+
+    def _ran_before_held_calls(self, run_id: str) -> int:
+        for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
+            read = getattr(service, "ran_before_held_calls", None)
+            try:
+                count = read(run_id) if callable(read) else 0
+                if isinstance(count, int) and count > 0:
+                    return count
+            except Exception as exc:  # the message then names only what this stop saw
+                self._recovered(run_id, "ran_before_held_calls", exc)
+        return 0
 
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():

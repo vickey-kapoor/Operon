@@ -779,7 +779,14 @@ async def test_a_dialog_after_a_merged_type_counts_the_models_own_calls(
 
     await loop.resume_run("run-1", approve_gated_action=approve)
 
-    assert "the first 2 action(s) of the turn DID run" in await _told(loop, client)
+    told = await _told(loop, client)
+
+    assert "the first 2 action(s) of the turn DID run" in told
+    # The dialog-raising action is Operon's, and it may hold two of the model's calls (a click and a type).
+    assert told.endswith(
+        "; the next one (a click and the typing after it count as one) ran at least in part "
+        "but its dialog was cancelled, and the rest did not run."
+    )
 
 
 async def test_a_failure_after_a_merged_type_counts_the_models_own_calls(

@@ -1611,7 +1611,13 @@ class AgentLoop:
         """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
         if not ran:
             return f"{why}."
-        return ran_first(ran, f"{why}; the next one ran but its dialog was cancelled, and the rest did not run.")
+        # The dialog-raising action may hold two of the model's calls (a merged click and type), and it may have
+        # stopped at the focus click or after the text went in, so the text is true for both (KAN-460).
+        return ran_first(
+            ran,
+            f"{why}; the next one (a click and the typing after it count as one) ran at least in part "
+            "but its dialog was cancelled, and the rest did not run.",
+        )
 
     def _ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():

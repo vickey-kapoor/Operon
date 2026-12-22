@@ -127,8 +127,8 @@ class ApiRefused(RuntimeError):
 
 
 class NoGoodAnswer(RuntimeError):
-    """No good answer (KAN-439): a call that changes something may have gone through, and a run whose status
-    or report was lost may still be going."""
+    """No good answer (KAN-439): a call that changes something may have gone through, or what was sent for a run
+    did not arrive; a run whose status was lost may still be going, and one whose report was lost has finished."""
 
 
 def _refusal(response: Any) -> tuple[Any, bool]:
@@ -141,6 +141,11 @@ def _refusal(response: Any) -> tuple[Any, bool]:
         return response.text, False
     detail = reply.get("detail")
     return detail, isinstance(detail, str) and bool(detail)
+
+
+def _run_id(path: str) -> str:
+    """The run a ``/app/api/runs`` path is about; empty for a start."""
+    return path.removeprefix("/app/api/runs").strip("/").split("/")[0]
 
 
 class RemoteClient:
@@ -167,11 +172,10 @@ class RemoteClient:
             else:
                 response = await self._http.request(method, path, json=body, timeout=timeout)
         except self._http_error as exc:
-            from operon.environments.base import request_may_have_run
-
-            if watches or (changes and request_may_have_run(exc)):
-                raise NoGoodAnswer(self._no_good_answer(method, path)) from exc
-            raise
+            error = self._no_reply(method, path, exc)
+            if error is None:
+                raise
+            raise error from exc
         if response.status_code >= 400:
             detail, said = _refusal(response)
             if (changes or watches) and response.status_code >= 500 and not said:
@@ -187,9 +191,28 @@ class RemoteClient:
             raise NoGoodAnswer(self._no_good_answer(method, path))
         return reply
 
+    def _no_reply(self, method: str, path: str, exc: Exception) -> RuntimeError | None:
+        """What to raise for a call that got no reply; None keeps httpx's own error."""
+        from operon.environments.base import request_may_have_run
+
+        run_id = _run_id(path)
+        if method == "GET":
+            if path.startswith("/app/api/runs/"):
+                return NoGoodAnswer(self._no_good_answer(method, path))
+        elif request_may_have_run(exc):
+            return NoGoodAnswer(self._no_good_answer(method, path))
+        elif run_id:
+            return NoGoodAnswer(f"Could not reach Operon; what you sent did not arrive. Run {run_id} may still be "
+                                f"going. Check it at {self.base_url}/app/runs/{run_id}.")
+        # Some httpx errors carry no text, which would print as nothing.
+        return None if str(exc) else RuntimeError(f"Could not reach Operon ({type(exc).__name__}).")
+
     def _no_good_answer(self, method: str, path: str) -> str:
         """What to tell the person, and where to look, when a call got no good answer."""
-        run_id = path.removeprefix("/app/api/runs").strip("/").split("/")[0]
+        run_id = _run_id(path)
+        if path.endswith("/report"):  # asked for only once the run is done
+            return (f"Run {run_id} has finished, but its report did not arrive. See it at "
+                    f"{self.base_url}/app/runs/{run_id}.")
         if method == "GET":
             return (f"Lost contact with Operon; run {run_id} may still be going. Check it at "
                     f"{self.base_url}/app/runs/{run_id} before you start it again.")

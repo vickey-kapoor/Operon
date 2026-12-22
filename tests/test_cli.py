@@ -813,6 +813,8 @@ def _replying(reply, sent: list) -> cli.RemoteClient:
         sent.append((request.method, request.url.path))
         if isinstance(reply, type):
             raise reply("lost", request=request)
+        if isinstance(reply, Exception):
+            raise reply
         return reply
 
     return cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
@@ -900,6 +902,62 @@ async def test_another_read_keeps_its_own_error() -> None:
     assert str(error) == "lost"
 
 
+_ANSWERS = {
+    "approve": lambda c: c.approve("r1"),
+    "decline": lambda c: c.decline("r1", None),
+    "takeover": lambda c: c.take_over("r1"),
+    "handback": lambda c: c.hand_back("r1", None),
+    "stop": lambda c: c.stop("r1"),
+    "resume-interrupted": lambda c: c.resume_interrupted("r1"),
+}
+
+
+@pytest.mark.parametrize("call", _ANSWERS.values(), ids=list(_ANSWERS))
+@pytest.mark.parametrize("never_sent", [httpx.ConnectTimeout(""), httpx.ConnectError("refused")])
+async def test_what_was_sent_for_a_run_and_never_left_says_it_did_not_arrive(call, never_sent) -> None:
+    sent: list = []
+    client = _replying(never_sent, sent)
+    error = await _error_of(call(client))
+    await client.close()
+    assert str(error) == ("Could not reach Operon; what you sent did not arrive. Run r1 may still be going. "
+                          f"Check it at {_BASE}/app/runs/r1.")
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("call", [lambda c: c.start({"intent": "x"}), lambda c: c.interrupted()],
+                         ids=["start", "interrupted"])
+async def test_a_blank_error_of_a_start_or_another_read_is_not_printed_as_nothing(call) -> None:
+    client = _replying(httpx.ConnectTimeout(""), [])
+    error = await _error_of(call(client))
+    await client.close()
+    assert str(error) == "Could not reach Operon (ConnectTimeout)."
+    assert isinstance(error.__cause__, httpx.ConnectTimeout)
+
+
+@pytest.mark.parametrize("action", ["stop", "takeover"])
+async def test_a_stop_or_takeover_that_never_left_is_sent_once_and_says_so(action) -> None:
+    sent: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 0})
+        sent.append((request.method, request.url.path))
+        if request.url.path == "/app/api/runs":
+            return httpx.Response(202, json={
+                "run_id": "r1", "environment": "browser", "permission_mode": "ask", "done": False,
+                "in_takeover": False, "waiting": {"kind": "approval", "reason": "Approval needed"}})
+        raise httpx.ConnectTimeout("", request=request)
+
+    client = cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
+    interrupts = cli._Interrupts()
+    interrupts.count = 1 if action == "takeover" else 0
+    error = await _error_of(cli.drive(client, {"intent": "x"}, ask=lambda _: "s", out=lambda _: None,
+                                      interrupts=interrupts))
+    await client.close()
+    assert str(error).startswith("Could not reach Operon; what you sent did not arrive. Run r1 ")
+    assert sent == [("POST", "/app/api/runs"), ("POST", f"/app/api/runs/r1/{action}")]
+
+
 @pytest.mark.parametrize("lost", ["status", "report"])
 def test_run_says_the_run_may_still_be_going_when_a_check_is_lost(monkeypatch, capsys, lost) -> None:
     sent: list = []
@@ -917,8 +975,12 @@ def test_run_says_the_run_may_still_be_going_when_a_check_is_lost(monkeypatch, c
     monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: client)
     args = cli.build_parser().parse_args(["run", "x", "--request"])
     assert asyncio.run(cli._run(args)) == 1
-    assert (f"operon run: Lost contact with Operon; run r1 may still be going. Check it at {_BASE}/app/runs/r1 "
-            "before you start it again.") in capsys.readouterr().err
+    words = {
+        "status": (f"Lost contact with Operon; run r1 may still be going. Check it at {_BASE}/app/runs/r1 "
+                   "before you start it again."),
+        "report": f"Run r1 has finished, but its report did not arrive. See it at {_BASE}/app/runs/r1.",
+    }
+    assert f"operon run: {words[lost]}" in capsys.readouterr().err
     assert sent == ["POST", "GET"]
 
 

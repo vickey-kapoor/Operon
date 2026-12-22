@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -456,6 +457,35 @@ async def test_a_stop_during_a_call_wins(monkeypatch, tmp_path: Path) -> None:
     assert record.status is RunStatus.CANCELLED and executor.executed == [] and notes == []
     assert record.running_plan is None
     assert (tmp_path / run_id / "step_1" / "subtask_planner_1_usage.json").exists()
+
+
+async def test_a_cancelled_call_is_a_gap_in_the_cost(monkeypatch, tmp_path: Path) -> None:
+    # The Run room's Stop cancels the step's task while the planner call is open: it may still be billed.
+    planner = Planner(asyncio.CancelledError())
+    loop, executor, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], planner)
+    run_id = await start(loop)
+    with pytest.raises(asyncio.CancelledError):
+        await step(loop, run_id)
+    raw = (tmp_path / run_id / "step_1" / "subtask_planner_1_raw.txt").read_text(encoding="utf-8")
+    assert raw == "(no answer: the run was stopped during the call)" and executor.executed == []
+    assert summarize_run_usage(run_id).steps_without_usage == 1
+
+
+async def test_a_stop_while_the_planner_reviews_a_done_starts_no_done_check(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_DONE_CHECK", "on")
+    planner = Planner(reply(), reply("done"))
+    loop, _, _ = build(monkeypatch, tmp_path, [DONE], planner)
+    loop.done_check_client = object()  # a call to it would be counted in done_checks
+    run_id = await start(loop)
+
+    async def stop() -> None:
+        if len(planner.prompts) == 2:
+            await loop.run_store.set_status(run_id, RunStatus.CANCELLED)
+
+    planner.before = stop
+    record = await step(loop, run_id)
+    assert record.status is RunStatus.CANCELLED and len(planner.prompts) == 2
+    assert record.done_checks == {}
 
 
 async def test_the_cost_is_counted_once_and_a_call_with_no_answer_is_a_gap(monkeypatch, tmp_path: Path) -> None:

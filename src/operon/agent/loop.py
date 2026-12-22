@@ -2107,6 +2107,15 @@ class AgentLoop:
                     max_retries=0,
                 )
             result = await ask_planner(client, prompt, screenshot)
+        except asyncio.CancelledError:
+            # A Stop during the call: it may still be billed, so it is saved as a call with no answer (a cost gap).
+            try:
+                self._save_planner_call(
+                    ctx, planner.calls, PlannerResult("error", prompt, error="the run was stopped during the call")
+                )
+            except OSError as exc:
+                self._recovered(ctx.run_id, "subtask_planner_save", exc)
+            raise
         except Exception as exc:  # a planner problem must never fail a step
             self._recovered(ctx.run_id, "subtask_planner", exc)
             result = PlannerResult("error", prompt, error=f"{type(exc).__name__}: {exc}", sent=False)
@@ -2193,13 +2202,14 @@ class AgentLoop:
         )
         planner.reports = [*planner.reports, report][-KEPT_ITEMS:]
 
-    async def _planner_report(self, ctx: StepContext) -> None:
+    async def _planner_report(self, ctx: StepContext) -> bool:
         """The acting model said done or gave up: that is about its subtask, so the planner model decides.
 
         Only the verification changes. A "done" the planner agrees with stands, still unchecked (the planner is
-        not an independent check); any other answer, or none, means the run goes on."""
+        not an independent check); any other answer, or none, means the run goes on. True when the run was stopped
+        during the call: no other check may be paid for then."""
         if ctx.decision.action.action_type is not ActionType.STOP or not _planner_active(ctx.state):
-            return
+            return False
         state = ctx.state
         verification = ctx.verification
         done_claim = (
@@ -2212,7 +2222,7 @@ class AgentLoop:
             and verification.stop_reason is StopReason.COMPLETION_UNVERIFIED
         )
         if not (done_claim or gave_up):
-            return
+            return False
         planner = self._planner_of(state)
         words = ctx.decision.rationale or ""
         text = ctx.decision.action.text
@@ -2235,20 +2245,20 @@ class AgentLoop:
         )
         result = await self._ask_subtask_planner(ctx, state, planner, why, screenshot)
         if await self._run_cancelled(ctx.run_id):
-            return  # the stop wins; the step's end records it
+            return True  # the stop wins; the step's end records it
         verdict = None
         if result is not None:
             self._apply_planner_result(ctx.run_id, state, planner, result, ctx.step_index + 1)
             verdict = result.verdict
         if gave_up and verdict in ("done", "impossible"):
-            return  # the give-up stands
+            return False  # the give-up stands
         if done_claim and verdict == "done":
             ctx.planner_approved = True
             ctx.plan_answer = state.running_plan.answer if state.running_plan is not None else None
             ctx.verification = verification.model_copy(
                 update={"reason": f"{verification.reason} The planner agrees the task is done."}
             )
-            return
+            return False
         outcome = {
             "continue": "the planner gave the next one",
             "impossible": "the planner judges the task cannot be done",
@@ -2263,6 +2273,7 @@ class AgentLoop:
             self._refuse_last_call(
                 ctx.run_id, "giving up was about your current subtask and did not end the run; follow the next note."
             )
+        return False
 
     def _refuse_last_call(self, run_id: str, reason: str) -> None:
         refuse = getattr(self.policy_service, "refuse_last_call", None)
@@ -2338,7 +2349,8 @@ class AgentLoop:
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
         if planner_owns_plan():
             planner = self._planner_of(ctx.state)
-            # The trust gate and the intent check read the subtask under way; it can only make them ask.
+            # The trust gate reads the subtask under way and it can only make it ask; the intent check's model
+            # reads it as the agent's own words, never as the person's.
             ctx.plan_now = planner.subtask
             if isinstance(words, str):
                 self._keep_report(planner, words)
@@ -2480,10 +2492,10 @@ class AgentLoop:
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
         await self._verify_attempt(ctx)
-        await self._planner_report(ctx)
-        await self._check_done_proof(ctx)
-        await self._check_done_claim(ctx)
-        self._planner_after_checks(ctx)
+        if not await self._planner_report(ctx):
+            await self._check_done_proof(ctx)
+            await self._check_done_claim(ctx)
+            self._planner_after_checks(ctx)
         self._check_expected_change(ctx)
 
     async def _execute_attempt(self, ctx: StepContext) -> None:

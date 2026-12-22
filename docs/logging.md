@@ -60,7 +60,7 @@ task text, actions, and URLs. Review artifacts before exporting or sharing them.
   record the site origin. Detailed run artifacts still need review before sharing.
 - Background artifact write and append failures emit warnings.
 - `operon serve --log-level` sets the Operon and Uvicorn log levels, with
-  `info` as the default; `operon app` always uses `info`, and when started with Windows (no console) writes its output to `operon-app.log` in the runtime folder, owner-only, never holding the API key. Capture console output through the service manager
+  `info` as the default; `operon app` always uses `info`, and when started with Windows (no console) writes its output to `operon-app.log` in the runtime folder, owner-only, never holding the API key, with stored secrets and common key shapes masked. Capture console output through the service manager
   or deployment environment if you need durable logs.
 
 ## What to add next

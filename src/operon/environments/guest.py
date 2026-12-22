@@ -234,9 +234,12 @@ def serve(args) -> int:
 
     import uvicorn
 
+    from operon.core.run_logging import MaskedLogStream
+
     if args.log_file:
         # pythonw (no console, so no window in the screenshots) has no stdout/stderr.
-        log = open(args.log_file, "a", encoding="utf-8", buffering=1)  # lives as long as the process
+        # The host shows this file's tail. The guest has no vault, so only key shapes and its own settings are masked.
+        log = MaskedLogStream(open(args.log_file, "a", encoding="utf-8", buffering=1))  # lives as long as the process
         sys.stdout = sys.stderr = log
         logging.basicConfig(stream=log, level=logging.INFO, force=True)
 

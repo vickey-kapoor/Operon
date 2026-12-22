@@ -841,6 +841,20 @@ def test_kan_301_a_refusal_echoing_the_script_shows_no_part_of_a_secret_at_the_c
     assert "Zq9w" not in result.detail and "wwTAIL" not in result.detail and "TAIL" not in result.detail
 
 
+def test_kan_433_a_stored_secret_across_the_refusal_cut_leaves_no_fragment(tmp_path, monkeypatch):
+    # Stored but not typed by this action, so only the stored-secret mask knows it.
+    secret = "Zq9" + "w" * 80
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": "e" * 220 + secret})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=1, y=1)))
+    assert not result.success and "VM refused" in result.detail and "Zq9w" not in result.detail
+
+
 def test_kan_301_a_secret_with_quote_and_backslash_is_masked_in_a_refusal(tmp_path, monkeypatch):
     secret = 'pa"ss\\word-9'
 

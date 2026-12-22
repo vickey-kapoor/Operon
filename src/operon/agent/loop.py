@@ -2176,6 +2176,8 @@ class AgentLoop:
         planner.subtask = None
         _trace("  PLANNER -> SOLO", f"calls={planner.calls}  failures={planner.failures}")
         self._queue_planner_note(run_id, solo_note(state.running_plan), source="subtask_solo")
+        # The note carried the plan; keeping it would leave the views on a "now" subtask nobody is doing.
+        state.running_plan = None
 
     @staticmethod
     def _keep_report(planner: SubtaskPlannerState, words: str) -> None:

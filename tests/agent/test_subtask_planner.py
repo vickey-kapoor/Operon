@@ -288,6 +288,19 @@ async def test_the_call_limit_drops_the_planner(monkeypatch, tmp_path: Path) -> 
     assert record.status is RunStatus.SUCCEEDED
 
 
+async def test_a_dropped_planner_leaves_no_stale_plan(monkeypatch, tmp_path: Path) -> None:
+    loop, _, notes = build(monkeypatch, tmp_path, [CLICK_SAVE, DONE], Planner())
+    run_id = await start(loop, max_steps=100)
+    record = await step(loop, run_id)
+    assert record.running_plan is not None
+    record.subtask_planner.calls = MAX_PLANNER_CALLS
+    record = await step(loop, run_id)
+    assert record.subtask_planner.solo is True and record.running_plan is None
+    assert "[now] Click Save" in notes[-1][1]  # the model still gets the plan, in the one note
+    assert (await loop.run_store.get_run(run_id)).running_plan is None
+    assert rows(tmp_path, run_id)[-1]["running_plan"] is None
+
+
 async def test_a_subtask_that_takes_too_long_asks_again(monkeypatch, tmp_path: Path) -> None:
     planner = Planner()
     loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], planner)

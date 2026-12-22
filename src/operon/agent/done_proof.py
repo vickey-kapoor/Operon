@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
+from operon.agent.subtask_planner import REPORTED_REASON
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
 from operon.core.secret_text import mask_then_cut
@@ -578,6 +579,8 @@ def read_run(run_dir: Path) -> DoneProof | None:
         if row.get("record_type") in _NON_STEP_ROWS:
             continue
         actions.extend(_actions_in_row(row))
+        if _subtask_report(row):
+            continue
         kind, message = _stop_outcome(row)
         if kind == "gave_up":
             # A later give-up is the run's end. An earlier done does not stand.
@@ -866,6 +869,13 @@ def _terminal_failure(row: dict[str, Any]) -> bool:
     # A run_end a step wrote as its own ending (``in_step``) follows that step's row, and the done in
     # it stands. Rows without the field are older files: they keep the old meaning (ended outside a step).
     return kind == "run_end" and row.get("in_step") is not True and row.get("status") in {"failed", "cancelled"}
+
+
+def _subtask_report(row: dict[str, Any]) -> bool:
+    """A stop that only reported a subtask to the planner model (KAN-396): the run went on."""
+    verification = row.get("verification_result")
+    reason = verification.get("reason") if isinstance(verification, dict) else None
+    return isinstance(reason, str) and reason.startswith(REPORTED_REASON)
 
 
 def _affirms_not_only(clause: str, verb_start: int) -> bool:

@@ -19,7 +19,7 @@ from typing import Any, Literal
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.core.key_names import chord_names
-from operon.core.secret_text import mask_then_cut
+from operon.core.secret_text import REDACTED, WITHHELD, mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -1333,6 +1333,17 @@ def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
     return None
 
 
+def _countable(text: str) -> str:
+    """The part of a type's text that a count of sent characters applies to.
+
+    The count is of the raw text. A saved copy lines up with it only up to the first mask (KAN-433).
+    """
+    folded = text.replace("\r\n", "\n")
+    for marker in (REDACTED, WITHHELD):
+        folded = folded.partition(marker)[0]
+    return folded
+
+
 def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> str | None:
     """The prefix OSWorld confirms it sent, when a type stopped between chunks.
 
@@ -1347,7 +1358,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
     count = _typed_prefix_count(executed)
     if count is not None:
         # A secret is recorded as 0: no part of that text is confirmed.
-        return text.replace("\r\n", "\n")[:count]
+        return _countable(text)[:count]
     # Fallback for run files from before the typed field: read the count out of the text.
     detail = executed.get("detail")
     if not isinstance(detail, str):
@@ -1359,7 +1370,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
     match = _TYPED_PREFIX.search(detail)
     if match is None:
         return None
-    return text.replace("\r\n", "\n")[: int(match.group(1))]
+    return _countable(text)[: int(match.group(1))]
 
 
 def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:

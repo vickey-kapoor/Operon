@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from operon.agent.efficiency import compute_efficiency
+from operon.agent.done_proof import read_rows as read_run_rows
+from operon.agent.efficiency import compute_efficiency, run_efficiency
 from operon.agent.policy.progress_tracker import action_signature, subgoal_signature
 from operon.agent.policy.thin import OwnDoneVerifier
 from operon.agent.policy.trust_gate import TrustGate
@@ -380,11 +381,73 @@ def test_a_signature_with_no_secret_is_unchanged() -> None:
     assert subgoal_signature("Open the Page!") == "open_the_page"
 
 
-@pytest.mark.parametrize("text, repeats", [("[secret]", 1), (secret_text.WITHHELD, 0)])
-def test_two_withheld_actions_are_not_judged_a_repeat(text: str, repeats: int) -> None:
+@pytest.mark.parametrize("text, repeats", [("[secret]", 0), (secret_text.WITHHELD, 0), ("{{secret:pw}}", 1)])
+def test_two_masked_actions_are_not_judged_a_repeat(text: str, repeats: int) -> None:
     row = {"executed_action": {"action": {"action_type": "type", "text": text}, "success": True}}
 
     assert compute_efficiency([row, row])["wasted_repeat"] == repeats
+
+
+LONG = ("Jd4" + "Mn8qs") * 13 + "Vb6w"  # 108 characters
+BROKE = "Stopped after typing at least 108 of 114 characters: the run was stopped"
+
+
+def _cut_type(text: str, *, batch: bool, legacy: bool) -> dict:
+    """The saved, reloaded row of a type that stopped after 108 characters."""
+    typed = AgentAction(action_type=ActionType.TYPE, text=text)
+    action = typed
+    fields: dict = {"detail": BROKE} if legacy else {"detail": "stopped", "typed_prefix_chars": 108}
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[typed])
+        fields["batch_failed_index"] = 0
+        fields["detail"] = f"Batch failed on type: {fields['detail']}"
+    row = _row(action)
+    row.executed_action = ExecutedAction(action=action, success=False, **fields)
+    return json.loads(run_row_json(row))
+
+
+def _confirmed(row: dict) -> list[str]:
+    actions, _steps = read_run_rows([row])
+    return [a.text for a in actions if a.action_type == "type"]
+
+
+@pytest.mark.parametrize("batch, legacy", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("lead", ["", "hello "])
+def test_a_count_of_sent_characters_stops_at_the_mask(lead: str, batch: bool, legacy: bool) -> None:
+    assert len(LONG) == 108
+    vault.set_secret("long", LONG)
+    row = _cut_type(lead + LONG + "UNSENT", batch=batch, legacy=legacy)
+
+    assert "[secret]UNSENT" in json.dumps(row)
+    assert _confirmed(row) == [lead]
+
+
+@pytest.mark.parametrize("batch, legacy", [(False, False), (True, False), (False, True), (True, True)])
+def test_a_count_on_unmasked_text_is_unchanged(batch: bool, legacy: bool) -> None:
+    text = "a" * 108 + "UNSENT"
+
+    assert _confirmed(_cut_type(text, batch=batch, legacy=legacy)) == ["a" * 108]
+
+
+def test_two_different_stored_secrets_are_not_a_repeat_or_a_revisit(tmp_path: Path) -> None:
+    from PIL import Image
+
+    other = "Qm4" + "Tt8vb" + "Nc6"
+    vault.set_secret("other", other)
+    lines = []
+    for index, value in enumerate((VALUE, other), start=1):
+        after = tmp_path / f"step_{index}" / "after.png"
+        after.parent.mkdir()
+        Image.new("L", (64, 64), 128).save(after)
+        row = _row(AgentAction(action_type=ActionType.TYPE, text=value, x=1, y=1))
+        row.step_index = index
+        row.verification_result.status = VerificationStatus.UNCERTAIN
+        lines.append(run_row_json(row))
+    (tmp_path / "run.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    score = run_efficiency(tmp_path)
+
+    assert (score["total_steps"], score["wasted_repeat"], score["wasted_revisit"]) == (2, 0, 0)
 
 
 def test_a_run_whose_step_log_is_masked_is_not_recorded(tmp_path: Path) -> None:

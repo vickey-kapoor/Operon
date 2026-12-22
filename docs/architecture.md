@@ -295,6 +295,8 @@ Two browser upload actions exist, both on `NativeBrowserExecutor`:
 primitives internally to drive the native file dialog. Failure signals include
 `PICKER_NOT_DETECTED`, `FILE_NOT_REFLECTED`, and `EXECUTION_ERROR` (which covers the
 headed-mode requirement).
+When an upload fails after its control was clicked, the result says so, and the done check counts
+that click.
 
 ## Tool Actions
 

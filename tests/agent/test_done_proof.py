@@ -1979,3 +1979,39 @@ def test_ran_leaves_of_a_skipped_or_single_action() -> None:
     assert ran_leaves(skipped) == ([], 1, False, None)
     assert ran_leaves(failed) == ([failed.action], 0, False, None)
     assert ran_leaves(untyped(_typed())).untyped
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_failed_upload_that_clicked_proves_the_click(tmp_path: Path, depth: int) -> None:
+    action = AgentAction(action_type=ActionType.UPLOAD_FILE, x=10, y=20, text="/tmp/f.txt")
+    result = ExecutedAction(
+        action=action,
+        success=False,
+        detail="upload_file failed: the upload control was clicked, but the file may not have been chosen: gone",
+        failure_category=FailureCategory.EXECUTION_ERROR,
+    )
+    for _ in range(depth):
+        action = batch(action)
+        result = failed_batch(action, 0, result)
+    rows = [_executed_row(1, result.model_dump(mode="json")), _done(2, "I clicked the upload button.")]
+    proof = read_run(_write(tmp_path / "upload", rows))
+    assert proof is not None and proof.findings == ()
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_key_press_that_failed_after_its_click_proves_only_the_click(tmp_path: Path, depth: int) -> None:
+    action = AgentAction(action_type=ActionType.PRESS_KEY, x=10, y=20, key="ctrl+s")
+    result = ExecutedAction(
+        action=action,
+        success=False,
+        detail="press_key failed: the point was clicked, but the key may not have been pressed: gone",
+        failure_category=FailureCategory.EXECUTION_ERROR,
+    )
+    for _ in range(depth):
+        action = batch(action)
+        result = failed_batch(action, 0, result)
+    row = _executed_row(1, result.model_dump(mode="json"))
+    clicked = read_run(_write(tmp_path / "click", [row, _done(2, "I clicked the field.")]))
+    assert clicked is not None and clicked.findings == ()
+    saved = read_run(_write(tmp_path / "save", [row, _done(2, "I saved the file.")]))
+    assert saved is not None and saved.findings != ()

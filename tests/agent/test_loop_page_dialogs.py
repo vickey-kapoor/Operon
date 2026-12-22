@@ -761,3 +761,61 @@ async def test_what_ran_is_still_said_once_the_turn_is_condensed(
 
     said = "failed: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated."
     assert "asked for: click_at" in line and f"result: {said}" in line
+
+
+PLAIN_TYPE = {"name": "type", "args": {"text": "hello"}}
+# The click and the type are one batch action, so the dialog's child 1 is the third call (KAN-460).
+MERGED_TURN = [FIRST_CLICK, PLAIN_TYPE, SECOND_CLICK]
+
+
+@pytest.mark.parametrize("approve", [False, True], ids=["declined", "approved-uncuttable"])
+async def test_a_dialog_after_a_merged_type_counts_the_models_own_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, approve: bool
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, MERGED_TURN)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    executor.dialog_for = lambda _action: None
+
+    await loop.resume_run("run-1", approve_gated_action=approve)
+
+    told = await _told(loop, client)
+
+    assert "the first 2 action(s) of the turn DID run" in told
+    # The dialog-raising action is Operon's, and it may hold two of the model's calls (a click and a type).
+    assert told.endswith(
+        "; the next one (a click and the typing after it count as one) ran at least in part "
+        "but its dialog was cancelled, and the rest did not run."
+    )
+
+
+async def test_a_failure_after_a_merged_type_counts_the_models_own_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, MERGED_TURN)
+
+    async def fail(action: AgentAction) -> ExecutedAction:
+        return ExecutedAction(action=action, success=False, detail="click failed", batch_failed_index=1)
+
+    executor.execute = fail
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    told = await _told(loop, client)
+
+    assert told == "Partly executed: the first 2 action(s) of the turn DID run and must not be repeated. click failed"
+
+
+def test_a_set_aside_turn_counts_the_models_own_calls() -> None:
+    from operon.agent.backends.browser_computer_use import (
+        BrowserComputerUseBackend,
+        _ConversationState,
+    )
+
+    backend = BrowserComputerUseBackend.__new__(BrowserComputerUseBackend)
+    conversation = _ConversationState(pending_function_names=["click_at", "type", "click_at"])
+    conversation.action_ends = [1, 1, 2]
+    backend._conversations = {"r": conversation}
+
+    backend.note_not_executed("r", "blocked", ran=1)
+
+    assert conversation.not_run_reason.startswith("Partly executed: the first 2 action(s)")

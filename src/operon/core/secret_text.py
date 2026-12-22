@@ -17,8 +17,10 @@ from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
 # and no pydantic) can load it by file path and still apply the shape rules. The vault and the settings are imported
-# inside the two functions that need them. ``REDACTED`` must equal ``vault.REDACTED`` (a test checks it).
+# inside the functions that need them. ``REDACTED`` must equal ``vault.REDACTED`` (a test checks it).
 REDACTED = "[secret]"
+# What a saved file holds in place of a text when the stored secrets cannot be read to mask it.
+WITHHELD = "(withheld: the secrets could not be read to mask this text)"
 
 
 def _redact(text: str, needles: Iterable[str]) -> str:
@@ -558,3 +560,46 @@ def mask_for_api(text: str | None) -> str | None:
         return _MASKER.mask(text)
     except vault.SecretError:
         return ""
+
+
+def saved_text(text: str) -> str:
+    """``text`` as it may be written to disk (KAN-426): masked, or ``WITHHELD`` when the secrets cannot be read."""
+    from operon.core import vault
+
+    try:
+        return default_masker().mask(text)
+    except (vault.SecretError, OSError):
+        return WITHHELD
+
+
+def saved_json(value: object, *, indent: int | None = None) -> str:
+    """``value`` as a JSON file may hold it (KAN-426): masked inside its strings, so it stays valid JSON, or
+    ``{"withheld": WITHHELD}`` when the secrets cannot be read."""
+    from operon.core import vault
+
+    try:
+        # A round trip first: a tuple or a non-string key is walked as the JSON it will be written as.
+        masked = default_masker().mask_json(json.loads(json.dumps(value)))
+    except (vault.SecretError, OSError):
+        masked = {"withheld": WITHHELD}
+    return json.dumps(masked, indent=indent)
+
+
+def mask_then_cut(text: str, limit: int) -> str:
+    """``text`` cut to ``limit``: unchanged when it fits, else masked before the cut, so a secret across the
+    cut leaves no fragment the masker would no longer match (``WITHHELD`` when the secrets cannot be read)."""
+    return text if len(text) <= limit else saved_text(text)[:limit]
+
+
+def cut_without_fragment(text: str, limit: int) -> str:
+    """Like ``mask_then_cut``, for a cut the model reads (a plan step, the task note): when the secrets cannot
+    be read the text is cut as it is, never replaced by the withheld line. Every saved copy of it is withheld
+    then anyway."""
+    return text if len(text) <= limit else masked_for_model(text)[:limit]
+
+
+def masked_for_model(text: str) -> str:
+    """``text`` masked for a caller about to cut what the model reads: as it is, never the withheld line, when
+    the secrets cannot be read."""
+    masked = saved_text(text)
+    return text if masked == WITHHELD else masked

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 
+from operon.core.secret_text import mask_then_cut
 from operon.models.common import (
     FailureCategory,
     LoopStage,
@@ -131,7 +132,7 @@ def note_failure(
         cause = RunFailureCause(derived) if derived else RunFailureCause.OTHER
     state.failure_cause = cause
     if detail and detail.strip():
-        state.failure_detail = detail.strip()[:DETAIL_LIMIT]
+        state.failure_detail = mask_then_cut(detail.strip(), DETAIL_LIMIT)
 
 
 def append_run_end(

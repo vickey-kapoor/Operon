@@ -13,13 +13,15 @@ working on, and are reset when its scope ends.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
-from collections.abc import Iterator
+import threading
+from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from operon.core.paths import (
     RUN_ID_RE,  # the one run id rule, shared with the API and the stores
@@ -27,6 +29,7 @@ from operon.core.paths import (
 
 LOG_FILE_NAME = "operon.log"
 TRACE_LOGGER_NAME = "operon.trace"
+_WITHHELD_LINE = "[log line withheld: the secret vault could not be read]"
 
 _run_id: ContextVar[str | None] = ContextVar("operon_log_run_id", default=None)
 _run_dir: ContextVar[Path | None] = ContextVar("operon_log_run_dir", default=None)
@@ -141,7 +144,76 @@ def _redact_secrets(text: str) -> str:
     try:
         return secret_text.default_masker().mask(text)
     except Exception:  # if the vault cannot be read, write nothing it could leak
-        return "[log line withheld: the secret vault could not be read]"
+        return _WITHHELD_LINE
+
+
+def _ends_inside(block: str, needles: Iterable[str]) -> bool:
+    """Whether ``block`` ends with the first lines, not all blank, of a value that goes on after them."""
+    return any(
+        block.endswith(needle[: at + 1]) and not needle[:at].isspace()
+        for needle in needles
+        for at, char in enumerate(needle[:-1])
+        if char == "\n" and at
+    )
+
+
+class MaskedLogStream(io.TextIOBase):
+    """A log file that may stand in for stdout and stderr: nothing reaches it unmasked (KAN-441).
+
+    Each thread's text is held until a write ends a line, so a secret split over several writes or lines of one
+    ``print`` is masked whole. A finished line that may be the start of a stored value of several lines waits for the
+    next write too, since a value can arrive one line per write. What still waits is written only by ``close``. No
+    ``fileno``, so nothing writes around the mask."""
+
+    encoding: str = "utf-8"  # the file's own, set below; TextIOBase's is read-only
+
+    def __init__(self, file: TextIO) -> None:
+        super().__init__()
+        self._file = file
+        self.encoding = file.encoding
+        self._local = threading.local()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        buffered = getattr(self._local, "text", "") + text
+        if text.endswith("\n"):
+            self._local.text = ""
+            self._write_masked(buffered, more=True)
+        else:
+            self._local.text = buffered
+        return len(text)
+
+    def _write_masked(self, block: str, more: bool = False) -> None:
+        """Write ``block`` masked; with ``more`` text to come, hold it while it ends inside a stored value."""
+        from operon.core import secret_text
+
+        try:
+            needles = secret_text.default_masker().needles()  # read once for both checks
+            if more and _ends_inside(block, needles):
+                self._local.text = block + self._local.text
+                return
+            masked = secret_text.clean_text(block, needles)
+        except Exception:  # if the vault cannot be read, write nothing it could leak
+            masked = _WITHHELD_LINE
+        self._file.write(masked if masked.endswith("\n") else masked + "\n")
+
+    def flush(self) -> None:
+        if not self._file.closed:
+            self._file.flush()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            tail = getattr(self._local, "text", "")
+            if tail:
+                self._local.text = ""
+                self._write_masked(tail)
+            super().close()
+        finally:
+            self._file.close()
 
 
 class _TraceConsoleHandler(logging.Handler):
@@ -201,6 +273,7 @@ def ensure_installed() -> None:
 __all__ = [
     "LOG_FILE_NAME",
     "CONSOLE_FORMAT",
+    "MaskedLogStream",
     "RunLogFileHandler",
     "current_run_id",
     "ensure_console_tag",

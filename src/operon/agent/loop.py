@@ -110,6 +110,7 @@ from operon.core.run_logging import (
     set_log_step,
     trace_logger,
 )
+from operon.core.running_plan_switch import running_plan_on, running_plan_scope
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import action_uses_secret, available_names, secrets_hint
@@ -592,6 +593,17 @@ def _intent_check_line(
     return line
 
 
+def _plan_pause_reason(state: AgentState) -> str:
+    """What the person is asked at a plan pause (KAN-393). Fixed words only: the plan has its own field,
+    which every view masks."""
+    nothing_ran = all(done.action.action_type is ActionType.WAIT for done in state.action_history)
+    if state.running_plan is None:
+        reason = "Operon wrote no plan for this task. Write one, or start without one."
+    else:
+        reason = f"Check the plan before Operon {'starts' if nothing_ran else 'goes on'}."
+    return f"{reason} No action has run yet." if nothing_ran else reason
+
+
 class StartUrlBlockedError(ValueError):
     """``start_url`` is outside ``OPERON_TRUST_ALLOW_DOMAINS``; the run is not created."""
 
@@ -896,6 +908,9 @@ class AgentLoop:
         if request.permission_mode is not None:
             # Kept on the run so every step (and its report) uses the mode it started with.
             record.permission_mode = request.permission_mode
+            await self.run_store.save_state(record)
+        if request.review_plan:
+            record.plan_review = "wanted"
             await self.run_store.save_state(record)
         _trace("START_RUN", f"run_id={record.run_id}")
         # Selecting this run on the executor must wait for any other run's step in
@@ -1304,6 +1319,8 @@ class AgentLoop:
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")
         self._set_person_driving(run_id, False)
         self.check_resume_environment(record)
+        # KAN-393: read before anything changes; answering a plan pause is not approving an action.
+        reviewing = getattr(record, "plan_review", None) == "waiting"
         self.restore_pending_approval(record)  # before anything below pops it
         if record.stop_reason is StopReason.INTERRUPTED:
             await self._prepare_interrupted(run_id, record)  # a restart lost the conversation (KAN-80)
@@ -1339,6 +1356,7 @@ class AgentLoop:
             )
         if (
             approve_gated_action
+            and not reviewing
             and self._peek(run_id).pending_gate is None
             and self._has_held_actions(run_id)
             and hasattr(record, "approval_count")
@@ -1388,6 +1406,9 @@ class AgentLoop:
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
+        if reviewing:
+            # A no, a correction or a hand back means the next decision is reviewed again (KAN-393).
+            record.plan_review = "done" if approve_gated_action else "wanted"
         if open_start_url is not None:
             # Before the run turns RUNNING, so its first step sees the page.
             self._scratch(run_id).opening_start_url = True
@@ -1614,10 +1635,14 @@ class AgentLoop:
                 if waiting_on
                 else "Resumed after a restart. Approve to continue from the current screen."
             )
+            if record.plan_review == "waiting":
+                record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
             await self.run_store.save_state(record)
             return RunResponse(
                 run_id=run_id, status=record.status, intent=record.intent, step_count=record.step_count
             )
+        if record.plan_review == "waiting":
+            record.plan_review = "wanted"  # nobody answered it: continuing is not an OK (KAN-393)
         return await self.resume_run(run_id)
 
     async def step_run(self, request: StepRequest) -> RunResponse:
@@ -1691,6 +1716,11 @@ class AgentLoop:
         if isinstance(begun, RunResponse):
             return begun
         ctx = begun
+        # KAN-393: a run that asked to check the plan has the running plan on for its own steps.
+        with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None):
+            return await self._run_stages(ctx)
+
+    async def _run_stages(self, ctx: StepContext) -> RunResponse:
         await self._warmup_stage(ctx)
         await self._consume_force_fresh_perception(ctx.record)
         await self._capture_stage(ctx)
@@ -1871,7 +1901,7 @@ class AgentLoop:
         plan = None
         ctx.plan_answer = None
         ctx.plan_now = None
-        if get_settings().running_plan:
+        if running_plan_on():
             # KAN-388: take the model's own plan text once, here, and keep it out of everything else: the gates,
             # the done checks, the step log, events and reports all read the stripped words. Nothing acts on it.
             plan = decision.running_plan or parse_plan_block(decision.rationale)
@@ -1899,6 +1929,10 @@ class AgentLoop:
             _trace("  3 POLICY -> CANCELLED", "run was stopped during this step; not executing")
             await self._save_efficiency(ctx.record)
             return self._cancelled_response(ctx.record)
+
+        # KAN-393: before anything reads or uses an approval, so an OK of the plan approves no action.
+        if self._plan_needs_review(ctx):
+            return await self._pause_for_plan(ctx)
 
         # Human-in-the-loop, coordinate thrash and pre-execution gates: a blocked
         # action never runs; the run pauses for a human instead.
@@ -1934,6 +1968,40 @@ class AgentLoop:
             state=ctx.state,
             perception=ctx.perception,
             decision=pause_decision,
+            perception_debug=ctx.perception_debug,
+            policy_debug=ctx.policy_debug,
+            step_index=ctx.step_index,
+            before_artifact_path=ctx.before_artifact_path,
+            step_ctx=ctx,
+        )
+
+    @staticmethod
+    def _plan_needs_review(ctx: StepContext) -> bool:
+        """Whether this decision is the one the person sees the plan before (KAN-393).
+
+        A "done" and the model's own question pass: the first runs nothing, the second already asks. A
+        wait with no plan yet passes too, so the model may look before it writes one."""
+        if getattr(ctx.state, "plan_review", None) != "wanted":
+            return False
+        kind = ctx.decision.action.action_type
+        if kind in (ActionType.STOP, ActionType.WAIT_FOR_USER):
+            return False
+        return kind is not ActionType.WAIT or ctx.state.running_plan is not None
+
+    async def _pause_for_plan(self, ctx: StepContext) -> RunResponse:
+        """Pause before the decided action so the person can OK, edit or replace the plan (KAN-393).
+
+        No gate is pending and nothing is approved: a backend that holds the calls runs them after an OK,
+        through every gate as usual."""
+        ctx.state.plan_review = "waiting"
+        self._disarm_dialog_accept(ctx.run_id)
+        self._note_not_executed(ctx.run_id, "the person was asked to check the plan before any action runs")
+        action = AgentAction(action_type=ActionType.WAIT_FOR_USER, text=_plan_pause_reason(ctx.state))
+        return await self._pause_for_user(
+            record=ctx.record,
+            state=ctx.state,
+            perception=ctx.perception,
+            decision=ctx.decision.model_copy(update={"action": action}),
             perception_debug=ctx.perception_debug,
             policy_debug=ctx.policy_debug,
             step_index=ctx.step_index,
@@ -2742,8 +2810,8 @@ class AgentLoop:
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
-            running_plan=state.running_plan if get_settings().running_plan else None,
-            plan_answer=ctx.plan_answer if get_settings().running_plan else None,
+            running_plan=state.running_plan if running_plan_on() else None,
+            plan_answer=ctx.plan_answer if running_plan_on() else None,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -3721,7 +3789,7 @@ class AgentLoop:
                 recovery_decision=recovery,
                 decision_source=self._decision_source(decision, policy_debug, perception_debug),
                 action_channels=handover,
-                running_plan=state.running_plan if get_settings().running_plan else None,
+                running_plan=state.running_plan if running_plan_on() else None,
                 **timing_kwargs,
             )
             append_step_log(self._run_log_path(record.run_id), handover_log)

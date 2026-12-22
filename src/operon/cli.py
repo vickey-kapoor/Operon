@@ -55,8 +55,8 @@ class LocalClient:
     async def interrupted(self) -> list[dict[str, Any]]:
         return self._fd.interrupted_runs()
 
-    async def approve(self, run_id: str) -> dict[str, Any]:
-        return await self._fd.approve(run_id)
+    async def approve(self, run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
+        return await self._fd.approve(run_id, plan)
 
     async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
         return await self._fd.decline(run_id, note)
@@ -118,6 +118,14 @@ def start_request_timeout_s(server_budget_s: float | None = None) -> float:
     return DEFAULT_REQUEST_TIMEOUT_S + (server_budget_s + START_MARGIN_S if server_budget_s > 0 else 0.0)
 
 
+class ApiRefused(RuntimeError):
+    """The API answered with an error status."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class RemoteClient:
     """Sends the task to a running Operon API (``--request``)."""
 
@@ -141,7 +149,7 @@ class RemoteClient:
                 detail = response.json().get("detail")
             except ValueError:
                 detail = response.text
-            raise RuntimeError(f"{method} {path} -> {response.status_code}: {detail}")
+            raise ApiRefused(f"{method} {path} -> {response.status_code}: {detail}", response.status_code)
         return response.json()
 
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -177,8 +185,9 @@ class RemoteClient:
     async def interrupted(self) -> list[dict[str, Any]]:
         return (await self._call("GET", "/app/api/interrupted"))["runs"]
 
-    async def approve(self, run_id: str) -> dict[str, Any]:
-        return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve")
+    async def approve(self, run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
+        body = None if plan is None else {"plan": plan}  # no body without a plan: an older server takes none
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve", body)
 
     async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
@@ -282,7 +291,7 @@ async def drive(
                 out(f"Waiting for you, but there is no terminal to ask: {waiting['reason']}. Stopping.")
                 status = await client.stop(run_id)
                 continue
-            status = await _answer(client, run_id, waiting, ask, out)
+            status = await _answer(client, run_id, waiting, ask, out, status.get("plan"))
             continue
         await asyncio.sleep(poll_s)
         status = await client.status(run_id)
@@ -292,8 +301,65 @@ async def drive(
     return _EXIT.get(report["status"], 1), report
 
 
-async def _answer(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
+_MAX_PLAN_STEPS = 8  # the server's limit (running_plan.MAX_STEPS)
+
+
+async def _edit_plan(client, run_id: str, steps: list[str], ask, out) -> dict[str, Any]:
+    """Go through the plan step by step and start with the person's version (KAN-393)."""
+    from operon.api.frontdoor import FrontDoorError
+
+    if not all(steps):
+        out("The plan cannot be shown, so it cannot be edited.")
+        return await client.status(run_id)
+    lines: list[str] = []
+    for number, text in enumerate(steps, 1):
+        reply = (await asyncio.to_thread(
+            ask, f"{number}. {text} (Enter keeps it, - removes it, or type a new step): "
+        )).strip()
+        if reply != "-":
+            lines.append(reply or text)
+    while len(lines) < _MAX_PLAN_STEPS:
+        reply = (await asyncio.to_thread(ask, "Add a step (Enter to finish): ")).strip()
+        if not reply:
+            break
+        lines.append(reply)
+    try:
+        return await client.approve(run_id, lines)
+    except (FrontDoorError, ApiRefused) as exc:
+        if exc.status not in {409, 422}:
+            raise
+        out(f"That plan was not accepted: {exc}")
+        return await client.status(run_id)  # still waiting: the plan is asked about again
+
+
+async def _answer_plan(
+    client, run_id: str, waiting: dict[str, Any], ask, out, plan: dict[str, Any] | None
+) -> dict[str, Any]:
+    steps = [str(step["text"]) for step in (plan or {}).get("steps", [])]
+    out(waiting["reason"])
+    for number, text in enumerate(steps, 1):
+        out(f"  {number}. {text}")
+    reply = (await asyncio.to_thread(
+        ask, "[y] start / [e] edit / type what to change / [t] take over / [s] stop: "
+    )).strip()
+    low = reply.lower()
+    if low in {"y", "yes", "", "ok", "continue"}:
+        return await client.approve(run_id)
+    if low in {"e", "edit"}:
+        return await _edit_plan(client, run_id, steps, ask, out)
+    if low in {"s", "stop"}:
+        return await client.stop(run_id)
+    if low in {"t", "take over", "takeover"}:
+        return await client.take_over(run_id)
+    return await client.decline(run_id, None if low in {"n", "no"} else reply)
+
+
+async def _answer(
+    client, run_id: str, waiting: dict[str, Any], ask, out, plan: dict[str, Any] | None = None
+) -> dict[str, Any]:
     kind = waiting["kind"]
+    if kind == "plan":
+        return await _answer_plan(client, run_id, waiting, ask, out, plan)
     if kind == "takeover":
         out("You are in control: Operon takes no screenshots and makes no model calls.")
         reply = (await asyncio.to_thread(ask, "Press Enter to hand back (or type a note for Operon, or 's' to stop): ")).strip()
@@ -343,6 +409,8 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
         payload["permission_mode"] = args.mode
     if args.headless:
         payload["headless"] = True
+    if getattr(args, "review_plan", False):
+        payload["review_plan"] = True
     return payload
 
 
@@ -454,6 +522,10 @@ async def _run(args: argparse.Namespace) -> int:
                   "OPERON_ENVIRONMENT.", file=sys.stderr)
             return 2
         os.environ["OPERON_ENVIRONMENT"] = args.env
+    if getattr(args, "review_plan", False) and not args.request and not sys.stdin.isatty():
+        print("operon run: --review-plan asks you about the plan, and there is no terminal to ask in. Run it in a "
+              "terminal, or add --request to answer in the Run room of `operon serve`.", file=sys.stderr)
+        return 2
     client: LocalClient | RemoteClient
     if args.request:
         from operon.api.auth import client_api_key
@@ -645,6 +717,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--mode", choices=["ask", "risky", "auto"], default=None, help="permission mode (default $OPERON_PERMISSION_MODE, else risky)")
     run.add_argument("--max-steps", type=int, default=None, help="step limit (default 25)")
     run.add_argument("--headless", action="store_true", help="hide the browser window")
+    run.add_argument("--review-plan", action="store_true", help="see and edit the plan before the first action")
     run.set_defaults(func=_run_entry)
 
     for name, text in (("runs", "list runs a restart interrupted (OPERON_CHECKPOINTS)"),

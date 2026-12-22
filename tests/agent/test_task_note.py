@@ -8,10 +8,13 @@ import pytest
 
 from evals.harness import run_scenario
 from evals.scenarios import cu_click_then_done
+from operon.agent.resume_hint import build_resume_hint
 from operon.agent.task_note import MAX_NOTE_CHARS, build_task_note, describe_action
-from operon.models.common import FailureCategory
+from operon.core.secret_text import REDACTED
+from operon.models.common import FailureCategory, RunStatus
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.models.state import AgentState
 from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
@@ -44,7 +47,7 @@ def test_lines_describe_action_and_outcome() -> None:
 
     note = build_task_note("fill the form", 2, actions, verdicts)
 
-    assert "Task so far (2 steps done): fill the form" in note
+    assert "Task so far (step 2): fill the form" in note
     assert "1. typed 5 chars into field at (412,220) -> success" in note
     assert "2. clicked (900,40) -> no visible change" in note
     assert "Plan:" not in note
@@ -66,7 +69,7 @@ def test_lines_are_numbered_by_action_not_by_step_count() -> None:
     # Two pause steps counted without an action.
     note = build_task_note("t", 5, [_executed(_click(1, 1)), _executed(_click(2, 2))], [_verdict(VerificationStatus.SUCCESS)] * 2)
 
-    assert "(5 steps done)" in note
+    assert "(step 5)" in note
     assert "1. clicked (1,1)" in note and "2. clicked (2,2)" in note
 
 
@@ -173,6 +176,36 @@ def test_a_failed_type_whose_enter_failed_says_the_text_went_in() -> None:
     assert describe_action(failed_batch(outer, 0, failed_batch(inner, 1, alone))) == (
         "ran 1 of 3 actions in a row; the next one (type) typed its text but Enter failed"
     )
+
+
+@pytest.mark.parametrize(("fields", "said"), [
+    ({"typed_prefix_chars": 400}, "400 of {its}600"),
+    # A row from before the typed field has the count only in its detail.
+    ({"detail": "VM did not answer after typing at least 200 of 600 characters"}, "200 of {its}600"),
+])
+def test_a_part_typed_failure_says_how_far_it_got(fields: dict, said: str) -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="q" * 600, x=4, y=5, press_enter=True)
+    alone = ExecutedAction(action=typing, success=False, **{"detail": "boom", **fields})
+    pair = batch(_click(1, 1), typing)
+
+    assert describe_action(alone) == f"typed at least {said.format(its='')} chars into field at (4,5), then failed"
+    assert describe_action(failed_batch(pair, 1, alone)) == (
+        f"ran 1 of 2 actions in a row; the next one (type) typed at least {said.format(its='its ')} chars, then failed"
+    )
+
+
+def test_a_part_typed_failure_with_no_true_total_leaves_it_out() -> None:
+    for text in (None, f"{REDACTED} and more"):
+        typing = AgentAction.model_construct(action_type=ActionType.TYPE, text=text)
+        executed = ExecutedAction.model_construct(action=typing, success=False, detail="boom", typed_prefix_chars=7)
+        assert describe_action(executed) == "typed at least 7 chars, then failed"
+
+
+def test_a_resumed_runs_hint_counts_steps_without_calling_them_done() -> None:
+    state = AgentState(run_id="r", intent="Save the form", status=RunStatus.RUNNING, step_count=3)
+    state.action_history = [_executed(_click(1, 2), success=False)]
+
+    assert "Steps so far (3); do not repeat what already worked. Last actions:" in build_resume_hint(state)
 
 
 def test_a_skipped_or_unreadable_failure_is_noted_as_tried() -> None:

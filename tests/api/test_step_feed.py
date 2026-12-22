@@ -500,10 +500,10 @@ def _enter_failed_cases() -> list[tuple[ExecutedAction, str]]:
     outer = batch(inner, _act(**_CLICK))
     return [
         (alone, "Typed text, then tried to press Enter"),
-        (failed_batch(flat, 1, alone), "Clicked (10, 20), then Typed text, then tried to press Enter; stopped before 1 more"),
+        (failed_batch(flat, 1, alone), "Clicked (10, 20), then typed text, then tried to press Enter; stopped before 1 more"),
         (
             failed_batch(outer, 0, failed_batch(inner, 1, alone)),
-            "Clicked (10, 20), then Typed text, then tried to press Enter; stopped before 1 more",
+            "Clicked (10, 20), then typed text, then tried to press Enter; stopped before 1 more",
         ),
     ]
 
@@ -550,3 +550,25 @@ def test_the_action_text_says_when_nothing_was_typed(run: Path) -> None:
     assert [a.endswith(" (stopped before typing)") for a in actions] == [True, True, True, False]
     assert actions[0] == f"{actions[3]} (stopped before typing)"
 
+
+
+@pytest.mark.parametrize("fields", [
+    {"typed_prefix_chars": 400},
+    # A row from before the typed field has the count only in its detail.
+    {"detail": "VM did not answer after typing at least 400 of 600 characters"},
+])
+def test_a_part_typed_failure_is_labelled_as_partly_typed(run: Path, fields: dict) -> None:
+    typing = _act(action_type=ActionType.TYPE, text="q" * 600, x=4, y=5)
+    alone = ExecutedAction(action=typing, success=False, **{"detail": "boom", **fields})
+
+    assert _label(run, alone) == "Typed part of the text, then failed"
+    assert _label(run, failed_batch(batch(_act(**_CLICK), typing), 1, alone)) == (
+        "Clicked (10, 20), then typed part of the text, then failed"
+    )
+
+
+def test_a_type_with_nothing_confirmed_is_still_only_tried(run: Path) -> None:
+    typing = _act(action_type=ActionType.TYPE, text="x")
+    alone = ExecutedAction(action=typing, success=False, detail="boom", typed_prefix_chars=0)
+
+    assert _label(run, alone) == "Tried to type text"

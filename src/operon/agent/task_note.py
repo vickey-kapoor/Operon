@@ -16,9 +16,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from operon.agent.done_proof import ran_leaves
+from operon.agent.done_proof import ran_leaves, sent_chars
 from operon.core.held_keys import holding_phrase
-from operon.core.secret_text import cut_without_fragment
+from operon.core.secret_text import REDACTED, WITHHELD, cut_without_fragment
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -62,6 +62,18 @@ def enter_failed(executed: object) -> bool:
     return detail.startswith(marker) or f"batch failed on type: {marker}" in detail
 
 
+def _sent_of(executed: ExecutedAction, typing: AgentAction, its: str = "") -> str:
+    """"typed at least 400 of 600 chars" for a type that stopped part-way, or "" when none is confirmed,
+    so the model does not type it all again. A masked saved copy has no true total (KAN-433)."""
+    sent = sent_chars(executed)
+    if not sent:
+        return ""
+    text = (typing.text or "").replace("\r\n", "\n")
+    if not text or REDACTED in text or WITHHELD in text:
+        return f"typed at least {sent} chars"
+    return f"typed at least {sent} of {its}{len(text)} chars"
+
+
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else cut_without_fragment(text, limit - 3) + "..."
@@ -96,6 +108,9 @@ def describe_action(executed: ExecutedAction) -> str:
     if action.action_type is ActionType.TYPE:
         if enter_failed(executed):
             return f"{text}, then tried to press Enter{held}"
+        if part := _sent_of(executed, action):
+            where = _where(action)
+            return f"{part}{f' into field at {where}' if where else ''}, then failed{held}"
         if action.press_enter:
             text += " and press Enter"
     text = tried_to(text) + held
@@ -116,6 +131,8 @@ def _describe_batch(executed: ExecutedAction) -> str:
         # It may have sent input before it failed, so say it was reached.
         name = got.unfinished.action_type.value.replace("_", " ")
         how = "typed its text but Enter failed" if enter_failed(executed) else "did not finish"
+        if got.unfinished.action_type is ActionType.TYPE and (part := _sent_of(executed, got.unfinished, "its ")):
+            how = f"{part}, then failed"
         text += f"; the next one ({name}) {how}"
     return text
 
@@ -186,7 +203,7 @@ def build_task_note(
         verification = verifications[index] if index < len(verifications) else None
         lines.append(f"{first + offset}. {describe_action(executed)} -> {describe_outcome(executed, verification)}")
 
-    head = f"Task so far ({step_count} steps done): {_short(intent, 160)}"
+    head = f"Task so far (step {step_count}): {_short(intent, 160)}"
     plan = ""
     if plan_steps:
         numbered = "; ".join(f"{i}. {_short(s, _MAX_PLAN_STEP_CHARS)}" for i, s in enumerate(plan_steps, 1))

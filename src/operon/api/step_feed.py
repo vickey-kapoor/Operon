@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent import channels
-from operon.agent.done_proof import ran_leaves
+from operon.agent.done_proof import ran_leaves, sent_chars
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
 from operon.agent.task_note import enter_failed, tried_to
@@ -247,6 +247,13 @@ def _done_label(action: Any, kind: ActionType) -> str:
     return str(kind.value).replace("_", " ").capitalize()
 
 
+def _typed_then_failed(executed: Any) -> str:
+    """What a failed type did get in, or "" when nothing is confirmed. Never the text itself."""
+    if enter_failed(executed):
+        return "typed text, then tried to press Enter"
+    return "typed part of the text, then failed" if sent_chars(executed) else ""
+
+
 def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None) -> str:
     """A plain sentence for one action. It never holds typed text. ``executed`` (what the executor
     reported) says how far it got: a failed or refused action is only tried (KAN-453), a batch names
@@ -262,11 +269,11 @@ def _label(
     *,
     output: Any = None,
     failed: bool = False,
-    entered: bool = False,
+    got_in: str = "",
 ) -> str:
     """``step_label`` before its first letter is raised, so it can follow ", then " in a batch.
-    ``output`` (a tool leaf's own ``ToolOutput``), ``failed`` and ``entered`` (the text went in,
-    Enter failed) describe a batch child, which has no ``executed`` of its own."""
+    ``output`` (a tool leaf's own ``ToolOutput``), ``failed`` and ``got_in`` (``_typed_then_failed``)
+    describe a batch child, which has no ``executed`` of its own."""
     kind = ActionType(action.action_type.value)
     if kind in (ActionType.STOP, ActionType.WAIT_FOR_USER):
         return _PLAIN[kind]  # never reworded: the Run room compares "Waiting for you"
@@ -280,7 +287,7 @@ def _label(
             return f"{click}; {_UNTYPED}" if click else _UNTYPED
         skipped = not got.ran and got.unrun > 0
         failed = getattr(executed, "success", None) is False
-        entered = enter_failed(executed)
+        got_in = _typed_then_failed(executed) if failed else ""
         output = next(iter(getattr(executed, "tool_outputs", None) or []), None)
     failed = failed or (output is not None and not output.ok)
     if kind is ActionType.TOOL:
@@ -288,8 +295,8 @@ def _label(
         text = _tool_label(getattr(action, "tool", None), args, controls, output.output if output else "", failed)
     elif not failed:
         text = _done_label(action, kind)
-    elif kind is ActionType.TYPE and entered:
-        text = "Typed text, then tried to press Enter"
+    elif kind is ActionType.TYPE and got_in:
+        text = got_in
     elif kind is ActionType.TYPE and getattr(action, "press_enter", None):
         text = "tried to type text and press Enter"
     else:
@@ -338,9 +345,8 @@ def _batch_label(action: Any, controls: dict[str, tuple[str, str]], executed: An
     more = f" (+{len(parts) - 3} more)" if len(parts) > 3 else ""
     text = ", then ".join(parts[:3]) + more
     if unfinished is not None:
-        tried = _label(
-            unfinished, controls, output=outputs.get(id(unfinished)), failed=True, entered=enter_failed(executed)
-        )
+        got_in = _typed_then_failed(executed)
+        tried = _label(unfinished, controls, output=outputs.get(id(unfinished)), failed=True, got_in=got_in)
         text = f"{text}, then {tried}" if text else tried
         unrun -= 1
     tail = ""

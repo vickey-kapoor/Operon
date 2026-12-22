@@ -1337,6 +1337,18 @@ def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
     return None
 
 
+def sent_chars(executed: Any) -> int:
+    """How many characters a type confirmed it sent, 0 when none or unknown.
+
+    Takes an ``ExecutedAction`` or its ``run.jsonl`` dict. An old row has the count only in its detail.
+    """
+    value = _read(executed, "typed_prefix_chars")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    match = _TYPED_PREFIX.search(str(_read(executed, "detail") or ""))
+    return int(match.group(1)) if match else 0
+
+
 def _countable(text: str) -> str:
     """The part of a type's text that a count of sent characters applies to.
 
@@ -1388,13 +1400,7 @@ def _nothing_confirmed(action: dict[str, Any], executed: dict[str, Any]) -> bool
     A count above 0 is typing even when no text is left to show: a saved copy masked from its
     first character has none (KAN-433).
     """
-    if _confirmed_type_text(action, executed) != "":
-        return False
-    count = _typed_prefix_count(executed)
-    if count is None:
-        match = _TYPED_PREFIX.search(str(executed.get("detail") or ""))
-        count = int(match.group(1)) if match else 0
-    return count == 0
+    return _confirmed_type_text(action, executed) == "" and sent_chars(executed) == 0
 
 
 def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:

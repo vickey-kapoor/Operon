@@ -94,6 +94,9 @@ class _ConversationState:
     # Calls of the open turn that ran before the held or replayed ones (KAN-452).
     turn_ran: int = 0
     acknowledge_safety: bool = False
+    # A call of the open turn that the person confirmed has run: the turn's answer says so even
+    # when the calls after it are replayed or declined (KAN-459).
+    confirmed_ran: bool = False
     # Set when the user declined the held calls: the next answer to the model's
     # open calls reports this instead of an outcome, since they never ran.
     declined_reason: str | None = None
@@ -163,6 +166,23 @@ def _requires_confirmation(call: dict) -> bool:
 def _without_safety_decision(call: dict) -> dict:
     args = {key: value for key, value in (call.get("args") or {}).items() if key != "safety_decision"}
     return {**call, "args": args}
+
+
+def _calls_that_ran(calls: list[dict], actions_ran: int, hold: KeyHold) -> tuple[int, KeyHold]:
+    """How many of ``calls`` the first ``actions_ran`` actions stand for, and the keys they leave held.
+
+    ``hold`` is what was held before ``calls``. A click and the type after it can run as one action,
+    so calls and actions are counted by translating the calls again, one more each time."""
+    count, held = 0, hold
+    plain = [_without_safety_decision(call) for call in calls]
+    for end in range(1, len(plain) + 1):
+        after = hold.copy()
+        # Only the number of actions and the keys are read, so the screen size does not matter.
+        action = normalize_computer_use_actions(plain[:end], screen_width=1000, screen_height=1000, key_hold=after)
+        if len(action.get("actions") or [action]) > actions_ran:
+            break
+        count, held = end, KeyHold(keys=after.keys)
+    return count, held
 
 
 class BrowserComputerUseBackend(AgentBackend):
@@ -249,7 +269,9 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.held_rationale = None
             # The API rejects the answer to a require_confirmation call unless it
             # acknowledges the decision, and only those calls carry one.
-            conversation.acknowledge_safety = any(_requires_confirmation(call) for call in held)
+            conversation.acknowledge_safety = conversation.confirmed_ran or any(
+                _requires_confirmation(call) for call in held
+            )
             response_payload = {
                 "function_call": function_calls[0],
                 "function_calls": function_calls,
@@ -413,7 +435,7 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation.held_calls = []
         conversation.held_rationale = None
         conversation.last_calls = []
-        conversation.acknowledge_safety = False
+        conversation.acknowledge_safety = conversation.confirmed_ran
         conversation.declined_reason = reason
 
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
@@ -427,6 +449,11 @@ class BrowserComputerUseBackend(AgentBackend):
         if conversation.held_calls:
             return  # Already held for the model's own confirmation request.
         if conversation.last_calls and conversation.not_run_reason is None:
+            if ran:
+                # Whatever the person answers, what already ran stays done: the keys it left held
+                # (or let go) and a confirmation the person gave for one of its calls (KAN-459).
+                count, conversation.key_hold = _calls_that_ran(conversation.last_calls, ran, conversation.key_hold)
+                conversation.confirmed_ran |= any(map(_requires_confirmation, conversation.last_calls[:count]))
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
             return
@@ -595,7 +622,10 @@ class BrowserComputerUseBackend(AgentBackend):
                 error = recorded[-1].detail
                 if conversation.turn_ran:
                     # A replay that is a batch failing part-way ran its children before the failed one too.
-                    total = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
+                    part = recorded[-1].batch_failed_index or 0
+                    total = conversation.turn_ran + part
+                    if part:
+                        _, conversation.key_hold = _calls_that_ran(conversation.last_calls, part, conversation.key_hold)
                     error = f"{error}; the first {total} action(s) of the turn DID run before this and must not be repeated"
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
@@ -644,6 +674,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.pending_function_names = []
             conversation.last_calls = []
             conversation.turn_ran = 0
+            conversation.confirmed_ran = False
         elif not conversation.contents or (
             not conversation.pending_function_names and conversation.contents[-1].get("role") == "model"
         ):

@@ -6,14 +6,16 @@ The model still gets the raw text and the decided action still holds it; the sav
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from PIL import Image
 
+from operon.agent import loop as loop_module
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
@@ -22,14 +24,20 @@ from operon.agent.backends.model_adapter.backend import ModelAdapterBackend
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.done_check import DoneCheckResult
+from operon.agent.failure_cause import DETAIL_LIMIT, note_failure
 from operon.agent.loop import AgentLoop
+from operon.agent.policy.thin import _WORDS_SHOWN, ThinRecovery
+from operon.agent.running_plan import cut_keeping_plan
+from operon.agent.structure.backend import RawControl, StructureSnapshot
+from operon.agent.structure.runner import StructureRunner
 from operon.agent.task_note import build_task_note
 from operon.core import secret_text, vault
 from operon.core.paths import prompts_dir
+from operon.executor.tools import ToolExecutor
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
-from operon.models.execution import ExecutedAction
-from operon.models.policy import ActionType, AgentAction
+from operon.models.execution import ExecutedAction, ToolOutput
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 from operon.store.background_writer import bg_writer
 
@@ -440,3 +448,120 @@ def test_a_run_whose_answer_was_withheld_is_not_recorded(tmp_path: Path) -> None
 
     with pytest.raises(rp.RecordingError, match="masked or was withheld"):
         rp.record_run(run.run_dir, task="t", mode="desktop")
+
+
+# ── text cut into a result, a message or a trace ──────────────────────────
+
+
+def test_a_secret_across_the_failure_detail_cut_leaves_no_fragment(stored) -> None:
+    state = _state()
+
+    note_failure(state, detail=_across(stored, DETAIL_LIMIT))
+
+    assert stored[:5] not in state.failure_detail and len(state.failure_detail) <= DETAIL_LIMIT
+
+
+async def test_a_secret_across_the_words_only_cut_leaves_no_fragment(stored) -> None:
+    decision = SimpleNamespace(words_only=_across(stored, _WORDS_SHOWN))
+    state = _state()
+    state.words_only_streak = 99
+    verification = SimpleNamespace(stop_condition_met=False)
+
+    recovery = await ThinRecovery.recover(MagicMock(), state, decision, MagicMock(), verification)
+
+    assert recovery.terminal and stored[:5] not in recovery.message
+
+
+@pytest.mark.parametrize("flag", ["false", "true"])
+def test_a_secret_across_the_reply_cut_leaves_no_fragment(monkeypatch, stored, flag: str) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
+
+    cut = cut_keeping_plan(_across(stored, 500) + "\n\nPLAN:\n[>] open the page", 500)
+
+    assert stored[:5] not in cut and ("open the page" in cut) == (flag == "true")
+
+
+def test_an_unreadable_secret_never_replaces_the_reply_the_gates_read(monkeypatch, stored) -> None:
+    _unreadable(monkeypatch)
+
+    assert cut_keeping_plan("delete the account " * 40, 500).startswith("delete the account")
+
+
+class _Controls:
+    def __init__(self, control: RawControl | None = None, error: str = "") -> None:
+        self.control, self.error = control, error
+
+    async def read(self) -> StructureSnapshot:
+        if self.error:
+            raise RuntimeError(self.error)
+        return StructureSnapshot(window="w", controls=(self.control,))
+
+
+@pytest.mark.parametrize("field", ["name", "value"])
+async def test_a_secret_across_a_control_text_cut_leaves_no_fragment(stored, field: str) -> None:
+    text = _across(stored, 79)
+    control = RawControl(handle="h", role="button", **{"name": "n", field: text})
+
+    result = await StructureRunner(lambda: _Controls(control)).run("read_controls", {}, "r")
+
+    assert result.ok and stored[:5] not in result.output
+
+
+async def test_a_secret_with_repeated_spaces_across_a_control_cut_leaves_no_fragment(stored) -> None:
+    spaced = "vq8Rt  mn4Pz"
+    vault.set_secret("spaced", spaced)
+    control = RawControl(handle="h", role="button", name="y" * 72 + spaced + " tail")
+
+    result = await StructureRunner(lambda: _Controls(control)).run("read_controls", {}, "r")
+
+    assert result.ok and spaced[:5] not in result.output
+
+
+async def test_a_secret_across_the_structure_error_cut_leaves_no_fragment(stored) -> None:
+    prefix = "read_controls failed: RuntimeError: "
+    backend = _Controls(error=_across(stored, 300 - len(prefix)))
+
+    result = await StructureRunner(lambda: backend).run("read_controls", {}, "r")
+
+    assert result.output.startswith(prefix) and stored[:5] not in result.output
+
+
+@pytest.mark.parametrize("ok", [True, False])
+async def test_a_secret_across_the_tool_detail_cut_leaves_no_fragment(stored, ok: bool) -> None:
+    # A successful call's detail is its summary; a failed one also carries the output.
+    action = AgentAction(
+        action_type=ActionType.TOOL,
+        tool="run_shell",
+        tool_args={"command": _across(stored, 500 - len("run_shell: ")) if ok else "ls"},
+    )
+    output = "" if ok else _across(stored, 500 - len("run_shell: ls: "))
+    runner = SimpleNamespace(run=AsyncMock(return_value=ToolOutput(tool="run_shell", ok=ok, output=output)))
+
+    executed = await ToolExecutor(MagicMock(), (), runner=runner)._run_tool(action)
+
+    assert executed.detail.startswith("run_shell: ") and len(executed.detail) <= 500
+    assert stored[:5] not in executed.detail
+
+
+async def test_a_secret_across_the_rationale_trace_cut_leaves_no_fragment(monkeypatch, stored, tmp_path: Path) -> None:
+    traced: list[str] = []
+    monkeypatch.setattr(loop_module, "_trace", lambda stage, detail="": traced.append(f"{stage} {detail}"))
+    loop = _loop(tmp_path)
+    decision = PolicyDecision(
+        action=AgentAction(action_type=ActionType.WAIT, wait_ms=1),
+        rationale=_across(stored, 80),
+        confidence=1.0,
+        active_subgoal="wait",
+    )
+    loop.policy_service = SimpleNamespace(choose_action=AsyncMock(return_value=decision))
+    loop._apply_monitor_origin = lambda action, perception: action
+    loop._resolve_model_debug_artifacts = lambda *args: None
+    ctx = SimpleNamespace(
+        state=_state(), perception=MagicMock(), run_id="run-426", step_index=1, record_stage=lambda *args: 0.0
+    )
+
+    with contextlib.suppress(AttributeError):  # the stage goes on past the trace into things this loop has not got
+        await loop._decide_stage(ctx)
+
+    line = next(line for line in traced if "rationale=" in line)
+    assert stored[:5] not in line

@@ -595,7 +595,11 @@ def cut_without_fragment(text: str, limit: int) -> str:
     """Like ``mask_then_cut``, for a cut the model reads (a plan step, the task note): when the secrets cannot
     be read the text is cut as it is, never replaced by the withheld line. Every saved copy of it is withheld
     then anyway."""
-    if len(text) <= limit:
-        return text
+    return text if len(text) <= limit else masked_for_model(text)[:limit]
+
+
+def masked_for_model(text: str) -> str:
+    """``text`` masked for a caller about to cut what the model reads: as it is, never the withheld line, when
+    the secrets cannot be read."""
     masked = saved_text(text)
-    return (text if masked == WITHHELD else masked)[:limit]
+    return text if masked == WITHHELD else masked

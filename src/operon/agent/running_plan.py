@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import cut_without_fragment
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan
 
 MAX_STEPS = 8
@@ -262,11 +263,13 @@ def saved_words(text: str | None) -> str:
 
 def cut_keeping_plan(text: str, limit: int) -> str:
     """``text[:limit]``; with the flag on, the visible words are cut to ``limit`` and the model's plan is kept
-    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388)."""
+    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388).
+    A secret is masked before the cut; this becomes the rationale the gates and done checks read, so it is
+    never replaced by the withheld line (KAN-426)."""
     if not running_plan_on():
-        return text[:limit]
+        return cut_without_fragment(text, limit)
     plan = parse_plan_block(text)
-    words = strip_plan_block(text)[:limit]
+    words = cut_without_fragment(strip_plan_block(text), limit)
     if plan is None:
         return words
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()

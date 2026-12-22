@@ -111,7 +111,7 @@ from operon.core.run_logging import (
     trace_logger,
 )
 from operon.core.running_plan_switch import running_plan_on, running_plan_scope
-from operon.core.secret_text import WITHHELD, saved_text
+from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import action_uses_secret, available_names, secrets_hint
@@ -1942,7 +1942,7 @@ class AgentLoop:
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
-        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={decision.rationale[:80]!r}")
+        _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={mask_then_cut(decision.rationale, 80)!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
         if plan is not None:

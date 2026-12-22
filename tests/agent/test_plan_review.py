@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -57,6 +59,17 @@ async def test_the_run_pauses_before_the_first_action_with_the_plan(monkeypatch,
     assert loop.pending_gate(run_id) is None and record.pending_approval is None
     assert not loop._approval_audit_path(run_id).exists()
     assert seen == [True] and running_plan_on() is False  # on for this run's step only
+
+
+async def test_a_plan_pause_says_what_it_asks_and_makes_no_model_call(monkeypatch, tmp_path: Path) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _say(loop, PLAN)
+    loop.gemini_client = SimpleNamespace(generate_policy=AsyncMock(return_value="The agent is stuck."))
+    record = await _step(loop, await _start(loop))
+
+    loop.gemini_client.generate_policy.assert_not_called()
+    assert record.hitl_message == record.pause_reason
+    assert record.hitl_message == "Check the plan before Operon starts. No action has run yet."
 
 
 async def test_an_ok_lets_the_action_run_and_counts_no_approval(monkeypatch, tmp_path: Path) -> None:

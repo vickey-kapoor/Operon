@@ -2007,6 +2007,7 @@ class AgentLoop:
             step_index=ctx.step_index,
             before_artifact_path=ctx.before_artifact_path,
             step_ctx=ctx,
+            message=_plan_pause_reason(ctx.state),
         )
 
     async def _execute_and_verify_stage(self, ctx: StepContext) -> None:
@@ -3732,21 +3733,26 @@ class AgentLoop:
         before_artifact_path: str,
         log_step: bool = True,
         step_ctx: StepContext | None = None,
+        message: str | None = None,
     ) -> RunResponse:
         """Pause the run, generate an LLM explanation, notify the human, and start the escalation timer.
 
-        ``log_step=False`` when the step was already logged with the action it ran."""
+        ``log_step=False`` when the step was already logged with the action it ran. A ``message`` is used
+        as it is, with no model call: for a pause where the agent is not stuck."""
         from operon.agent.hitl import generate_hitl_message
 
-        # Generate a human-readable LLM explanation of why we're pausing.
-        element_names = [e.primary_name for e in perception.visible_elements[:12]]
-        hitl_message = await generate_hitl_message(
-            intent=state.intent,
-            page_hint=perception.page_hint.value,
-            url=state.start_url,
-            visible_element_names=element_names,
-            gemini_client=self.gemini_client,
-        )
+        if message is not None:
+            hitl_message = message
+        else:
+            # Generate a human-readable LLM explanation of why we're pausing.
+            element_names = [e.primary_name for e in perception.visible_elements[:12]]
+            hitl_message = await generate_hitl_message(
+                intent=state.intent,
+                page_hint=perception.page_hint.value,
+                url=state.start_url,
+                visible_element_names=element_names,
+                gemini_client=self.gemini_client,
+            )
         state.hitl_message = hitl_message
         if hasattr(state, "pause_reason"):
             # What the person is asked to approve or fix, in the loop's own words.

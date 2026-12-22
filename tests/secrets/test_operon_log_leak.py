@@ -47,7 +47,10 @@ async def test_a_value_a_log_call_carries_is_masked_in_the_file(vault_dir, tmp_p
 async def test_an_unreadable_vault_withholds_the_line(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("OPERON_SECRETS", "on")
 
-    def boom() -> list[str]:
+    reads: list[bool] = []
+
+    def boom(*, strict: bool = False) -> list[str]:
+        reads.append(strict)
         raise OSError("vault locked")
 
     monkeypatch.setattr(vault, "list_secrets", boom)
@@ -60,4 +63,5 @@ async def test_an_unreadable_vault_withholds_the_line(tmp_path: Path, monkeypatc
     with run_logging.run_log_scope("r2-run", run_dir):
         logging.getLogger("operon.test").warning("anything at all")
 
+    assert reads, "the broken store was never read"
     assert "anything at all" not in (run_dir / run_logging.LOG_FILE_NAME).read_text(encoding="utf-8")

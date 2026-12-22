@@ -211,6 +211,16 @@ def test_a_cache_changes_nothing_and_only_new_turns_are_masked(secrets_dir, mask
     assert len(cache.lines) == 2
 
 
+@pytest.mark.parametrize("other", [{"words": "Save it"}, {"actions": ["click x=9"]}, {"result": "failed: not found"}])
+def test_turns_that_differ_in_one_part_never_share_a_cached_line(secrets_dir, other) -> None:
+    same = {"words": "Open it", "actions": ["click x=1"], "result": "OK"}
+    turns = [EarlierTurn(**same), EarlierTurn(**{**same, **other})]
+    cache = SummaryCache()
+    text = render_summary(turns, [], cache)
+    assert text == render_summary(turns, [])
+    assert len(set(cache.lines.values())) == 2
+
+
 def test_a_secret_stored_later_is_masked_in_cached_lines(secrets_dir) -> None:
     cache = SummaryCache()
     turns = [_turn(n) for n in range(3)]

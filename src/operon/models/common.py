@@ -184,6 +184,8 @@ class RunTaskRequest(StrictModel):
     # KAN-205: hide every window (Win+D) before a desktop run starts. None = only when the run is
     # a benchmark run or runs on a throwaway machine (sandbox, container, VM), never on your own PC.
     clear_desktop: bool | None = None
+    # KAN-393: pause before the first action so the person can check, edit or replace the model's plan.
+    review_plan: bool = False
 
     @field_validator("intent", mode="before")
     @classmethod

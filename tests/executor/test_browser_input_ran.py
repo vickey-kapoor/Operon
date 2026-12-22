@@ -7,12 +7,22 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from operon.agent.done_proof import LoggedAction, _collect_executed
+from operon.executor import browser_native
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from tests.executor.test_browser_native_more_actions import _executor, _page
 
 
 def _boom(executor) -> None:
     executor._capture_after = AsyncMock(side_effect=RuntimeError("screenshot exploded"))
+
+
+def _logged(result: ExecutedAction) -> list[str]:
+    """What the done check counts from this result, read from its saved form."""
+    found: list[LoggedAction] = []
+    _collect_executed(result.model_dump(mode="json"), found)
+    return [action.action_type for action in found]
 
 
 @pytest.mark.asyncio
@@ -75,15 +85,58 @@ async def test_a_click_that_fails_before_input_is_still_a_failure(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_a_type_that_fails_between_the_focus_click_and_the_keys_stays_a_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize("broken", ["wait", "clear", "text"])
+@pytest.mark.parametrize("batch", [False, True])
+async def test_a_type_that_breaks_off_after_its_focus_click_counts_the_click_and_no_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str, batch: bool
+) -> None:
+    # KAN-444: "type failed:" is the refusal before any input, so the done check dropped the click.
     page = _page()
-    page.keyboard.type = AsyncMock(side_effect=RuntimeError("keyboard gone"))
-    executor = _executor(tmp_path, page)
+    boom = AsyncMock(side_effect=RuntimeError("keyboard gone"))
+    if broken == "wait":
+        monkeypatch.setattr(browser_native.asyncio, "sleep", boom)
+    elif broken == "clear":
+        page.keyboard.press = boom
+    else:
+        page.keyboard.type = boom
+    action = AgentAction(action_type=ActionType.TYPE, text="hello", x=5, y=5, clear_before_typing=True)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
 
-    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, text="hi", x=5, y=5))
+    result = await _executor(tmp_path, page).execute(action)
+
+    page.mouse.click.assert_awaited_once()
+    assert result.success is False
+    assert "Type failed: " in result.detail and "keyboard gone" in result.detail
+    assert "may hold part of the text" in result.detail  # the model must not type it again blindly
+    assert _logged(result) == ["click", "clipboard_lost"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clear", [False, True])
+async def test_a_type_with_no_point_that_breaks_off_may_have_typed(tmp_path: Path, clear: bool) -> None:
+    page = _page()
+    boom = AsyncMock(side_effect=RuntimeError("keyboard gone"))
+    page.keyboard.press = page.keyboard.type = boom
+    action = AgentAction(action_type=ActionType.TYPE, text="hello", clear_before_typing=clear)
+
+    result = await _executor(tmp_path, page).execute(action)
+
+    assert result.detail.startswith("Type failed: ") and "may hold part of the text" in result.detail
+    assert _logged(result) == ["clipboard_lost"]
+
+
+@pytest.mark.asyncio
+async def test_a_type_whose_focus_click_fails_sent_nothing(tmp_path: Path) -> None:
+    page = _page()
+    page.mouse.click = AsyncMock(side_effect=RuntimeError("target closed"))
+
+    result = await _executor(tmp_path, page).execute(AgentAction(action_type=ActionType.TYPE, text="hi", x=5, y=5))
 
     assert result.success is False
     assert result.detail.startswith("type failed:")
+    page.keyboard.type.assert_not_awaited()
+    assert _logged(result) == []
 
 
 @pytest.mark.asyncio
@@ -115,8 +168,6 @@ async def test_a_type_whose_enter_fails_is_a_failure_that_says_the_text_was_type
 
 @pytest.mark.asyncio
 async def test_done_check_counts_the_text_but_not_the_enter_of_a_type_whose_enter_failed() -> None:
-    from operon.agent.done_proof import LoggedAction, _collect_executed
-
     executed = {
         "action": {"action_type": "type", "text": "hello", "press_enter": True},
         "success": False,

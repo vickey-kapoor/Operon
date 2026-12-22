@@ -426,13 +426,13 @@ CAN_BE_PROOF_BY_TOOL: dict[str, bool] = {
 }
 
 
-def _held_for_user(executed: dict[str, Any]) -> bool:
+def _held_for_user(executed: Any) -> bool:
     """The hand-over row: the held action did not run, so it is no proof."""
-    flag = executed.get("handed_over")
+    flag = _read(executed, "handed_over")
     if isinstance(flag, bool):
         return flag
     # Fallback for run files from before the typed flag (KAN-365).
-    detail = executed.get("detail")
+    detail = _read(executed, "detail")
     return isinstance(detail, str) and detail.startswith("Paused for user:")
 
 
@@ -1781,6 +1781,23 @@ def ran_leaves(executed: Any) -> RanLeaves:
         unfinished = None if success else _failed_leaf(action, index, deeper)
     untyped = success and bool(ran) and _kind(ran[-1]) == "type" and _stopped_before_typing(fields)
     return RanLeaves(ran, len(every) - len(ran), untyped, unfinished)
+
+
+def step_outcome(executed: Any) -> dict[str, Any]:
+    """How far one step got, with no free text, for the live step event and the replay command (KAN-454).
+
+    Takes what :func:`ran_leaves` takes. A step handed to a person ran nothing and has no ``action_ok``.
+    """
+    leaves = ran_leaves(executed)
+    held = _held_for_user(executed)
+    ran = 0 if held else len(leaves.ran)
+    return {
+        "action_ok": None if held else _read(executed, "success") is True,
+        "actions_ran": ran,
+        "actions_total": len(leaves.ran) + leaves.unrun,
+        "stopped_before_typing": not held and leaves.untyped,
+        "failed_on": None if held or leaves.unfinished is None else _kind(leaves.unfinished),
+    }
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

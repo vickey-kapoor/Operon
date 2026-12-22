@@ -21,7 +21,7 @@ import httpx
 from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
-from operon.environments.base import EnvironmentUnavailableError
+from operon.environments.base import EnvironmentUnavailableError, request_may_have_run
 from operon.environments.guest import FILE_FIELDS
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.capture import CaptureFrame
@@ -278,31 +278,59 @@ class RemoteDesktopExecutor:
             if secret_values:
                 self._secrets_used.setdefault(run_key, set()).update(secret_values)
         known = self._secrets_used.get(run_key, ())
+
+        def failed(detail: str) -> ExecutedAction:
+            return ExecutedAction(
+                action=action,
+                success=False,
+                detail=redact(detail, known),
+                failure_category=FailureCategory.EXECUTION_ERROR,
+            )
+
+        no_answer = f"Run environment gave no good answer, the {action.action_type.value} may have partly run"
         try:
             body: dict[str, Any] = {"action": send.model_dump(mode="json")}
             if secret_values:
                 body["secret_filled"] = True
-            data = (await self._post("/execute", body)).json()
+            response = await self._post("/execute", body)
         except (GuestUnavailableError, httpx.HTTPStatusError) as exc:
-            return ExecutedAction(
-                action=action,
-                success=False,
-                detail=redact(f"Run environment unreachable: {exc}", known),
-                failure_category=FailureCategory.EXECUTION_ERROR,
-            )
-        result = dict(data["result"])
-        if known:
-            # Any reply of the run (a clipboard read, a tool output) may carry a value typed
-            # earlier, so all replies are masked, longest value first.
-            result = redact(result, known)
-            result["action"] = action.model_dump(mode="json")
-        files = data.get("files") or {}
+            # KAN-429: "unreachable" means the action never ran; a lost or failed reply does not.
+            if request_may_have_run(exc.__cause__ or exc):
+                return failed(f"{no_answer}: {exc}")
+            return failed(f"Run environment unreachable: {exc}")
+        # Read apart from the send: a ValueError while encoding the request is not a reply.
+        try:
+            data = response.json()
+            result = dict(data["result"])
+            if known:
+                # Any reply of the run (a clipboard read, a tool output) may carry a value typed
+                # earlier, so all replies are masked, longest value first.
+                result = redact(result, known)
+                result["action"] = action.model_dump(mode="json")
+            # Guest paths mean nothing here (a recording stays on the guest); the files are saved below.
+            result.update(dict.fromkeys((*FILE_FIELDS, "recording_path")))
+            executed = ExecutedAction.model_validate(result)
+        except (ValueError, KeyError, TypeError) as exc:
+            # The type's name only: a validation message repeats the reply's values.
+            return failed(f"{no_answer}: unreadable reply ({type(exc).__name__})")
+        return self._with_saved_files(executed, data.get("files"))
+
+    def _with_saved_files(self, executed: ExecutedAction, files: Any) -> ExecutedAction:
+        """The guest's result with its files written on this host. A file that cannot be saved
+        leaves its path None; the action ran, so the guest's success stands (KAN-429)."""
+        if not isinstance(files, dict):
+            files = {}
+        update: dict[str, Any] = {}
         for name in FILE_FIELDS:
             suffix = ".json" if name == "execution_trace_artifact_path" else ".png"
-            result[name] = self._save(files.get(name), suffix)
-        # A recording lives on the guest; the host cannot open its path.
-        result["recording_path"] = None
-        return ExecutedAction.model_validate(result)
+            try:
+                update[name] = self._save(files.get(name), suffix)
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("could not save the guest's %s: %s", name, type(exc).__name__)
+                if name == "artifact_path":
+                    note = f"; its after screenshot could not be saved: {type(exc).__name__}"
+                    update["detail"] = executed.detail + note
+        return executed.model_copy(update=update)
 
     def set_current_run_id(self, run_id: str) -> None:
         # Sync in the executor interface: remember it here, tell the guest in the background.

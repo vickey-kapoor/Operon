@@ -127,6 +127,13 @@ async def _sender(ws: WebSocket, q: asyncio.Queue) -> None:
             await ws.send_text(json.dumps(item))
 
 
+def _message_type(msg: Any) -> str:
+    """A control message's ``type`` as a log or a reply may show it: it is the client's own text (KAN-430)."""
+    kind = msg.get("type") if isinstance(msg, dict) else None
+    shown = mask_for_api(kind) if isinstance(kind, str) and len(kind) <= 40 else None
+    return shown or "unparsed"
+
+
 async def _receiver(ws: WebSocket, scope: str = "control") -> None:
     """Consume control messages from observable clients. A ``view`` client only watches."""
     async for raw in ws.iter_text():
@@ -134,16 +141,15 @@ async def _receiver(ws: WebSocket, scope: str = "control") -> None:
         try:
             msg = json.loads(raw)
             if scope != "control":
-                publish_event({"type": "control_ack", "action": msg.get("type"), "error": "view-only stream"})
+                publish_event({"type": "control_ack", "action": _message_type(msg), "error": "view-only stream"})
                 continue
             await _handle_control(msg)
         except Exception as exc:
             # One bad message must not drop the connection, but it must not vanish either. The message
             # and the exception's text can hold a typed hint or password, so neither is logged (KAN-430).
-            kind = msg.get("type") if isinstance(msg, dict) else None
             logger.warning(
                 "ignoring WebSocket control message that failed: type=%r, error=%s",
-                mask_for_api(kind) if isinstance(kind, str) and len(kind) <= 40 else "unparsed",
+                _message_type(msg),
                 type(exc).__name__,
             )
 

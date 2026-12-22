@@ -277,14 +277,50 @@ def test_the_log_of_a_failed_control_message_holds_no_raw_text(
     assert SECRET not in caplog.text
 
 
-async def test_the_inject_input_log_is_masked(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize(
+    ("raw", "action"),
+    [
+        ('{"type": "pause"}', "pause"),
+        (f'{{"type": "{SECRET}"}}', "[secret]"),
+        (f'{{"type": "{SECRET}{"x" * 40}"}}', "unparsed"),
+        (f'{{"type": ["{SECRET}"]}}', "unparsed"),
+        (f'["{SECRET}"]', "unparsed"),
+    ],
+)
+def test_the_view_only_reply_never_echoes_the_raw_type(raw: str, action: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(current_runtime().stream, "browser_manager", None)
+    monkeypatch.setattr(current_runtime().stream, "subscribers", [])
+    monkeypatch.setattr("operon.api.auth.websocket_stream_scope", lambda ws: "view")
+    stream_app = FastAPI()
+    stream_app.include_router(ws_stream.router)
+
+    with TestClient(stream_app).websocket_connect("/ws/stream") as ws:
+        ws.send_text(raw)
+        ws.send_json({"type": "resume"})  # also shows the connection is still up, and that a missing reply fails
+        assert ws.receive_json() == {"type": "control_ack", "action": action, "error": "view-only stream"}
+        assert ws.receive_json()["action"] == "resume"
+
+
+async def test_the_inject_input_failure_log_names_only_the_error_type(caplog: pytest.LogCaptureFixture) -> None:
+    typed = "not-a-stored-secret-Q"
     manager = BrowserManager()
     manager._page = SimpleNamespace(
-        keyboard=SimpleNamespace(type=AsyncMock(side_effect=RuntimeError(f"could not type {SECRET}")))
+        keyboard=SimpleNamespace(press=AsyncMock(side_effect=RuntimeError(f'Unknown key: "{typed}"')))
     )
 
     with caplog.at_level(logging.WARNING, logger="operon.browser.manager"):
-        await manager.inject_input(0.5, 0.5, "text", text=SECRET)
+        await manager.inject_input(0.5, 0.5, "key", key=typed)
 
-    assert "inject_input failed: could not type [secret]" in caplog.text
+    assert "inject_input failed: RuntimeError" in caplog.text
+    assert typed not in caplog.text
+
+
+async def test_the_unknown_input_type_log_holds_no_client_text(caplog: pytest.LogCaptureFixture) -> None:
+    manager = BrowserManager()
+    manager._page = SimpleNamespace()
+
+    with caplog.at_level(logging.WARNING, logger="operon.browser.manager"):
+        await manager.inject_input(0.5, 0.5, SECRET)
+
+    assert "inject_input: unknown input type" in caplog.text
     assert SECRET not in caplog.text

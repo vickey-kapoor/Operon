@@ -16,7 +16,6 @@ import logging
 from typing import Any
 
 from operon.browser.keys import normalize_key
-from operon.core.secret_text import error_for_api
 
 logger = logging.getLogger(__name__)
 
@@ -399,7 +398,7 @@ class BrowserManager:
                 await self._page.keyboard.press(key)
 
             else:
-                logger.warning("inject_input: unknown type %r", input_type)
+                logger.warning("inject_input: unknown input type, ignored")
                 return
 
             logger.debug(
@@ -407,5 +406,6 @@ class BrowserManager:
                 input_type, x_ratio, y_ratio, page_x, page_y,
             )
         except Exception as exc:
-            logger.warning("inject_input failed: %s", error_for_api(exc))
+            # The exception can name a typed key, which need not be a stored secret (KAN-430).
+            logger.warning("inject_input failed: %s", type(exc).__name__)
 

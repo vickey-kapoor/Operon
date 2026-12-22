@@ -366,6 +366,24 @@ def test_an_unreadable_secret_leaves_plan_json_without_steps(monkeypatch, stored
     assert loop._saved_plan_steps("r1") == []
 
 
+def test_plan_json_keeps_a_placeholder_when_a_stored_value_is_the_word_secret(monkeypatch, stored, tmp_path: Path) -> None:
+    word = "sec" + "ret"
+    vault.set_secret("word", word)
+    step = "Type {{secret:BANK}}"
+    loop = _plan_loop(monkeypatch, tmp_path, [step, "Say " + word])
+    loop._runs.clear()  # a restart: the model gets what the file holds
+    assert loop._saved_plan_steps("r1") == [step, "Say [secret]"]
+
+
+def test_an_unreadable_secret_withholds_a_plan_step_that_is_only_a_placeholder(monkeypatch, stored, tmp_path: Path) -> None:
+    _unreadable(monkeypatch)
+    loop = _plan_loop(monkeypatch, tmp_path, ["{{secret:BANK}}", "{{secret:PIN}}"])
+    saved = json.loads((tmp_path / "r1" / "plan.json").read_text(encoding="utf-8"))
+    assert saved["steps"] == [] and "withheld" in saved["withheld"]
+    loop._runs.clear()
+    assert loop._saved_plan_steps("r1") == []
+
+
 @pytest.mark.parametrize("readable", [True, False])
 def test_task_note_txt_is_masked_and_the_hint_is_not(monkeypatch, stored, readable: bool, tmp_path: Path) -> None:
     if not readable:

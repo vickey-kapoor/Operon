@@ -20,6 +20,7 @@ from operon.models.perception import ScreenPerception
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.verification import VerificationResult, VerificationStatus
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 from tests.fixtures.links import link_dir_or_skip
 
 RUN_ID = "run-feed"
@@ -257,7 +258,7 @@ _CLICK = dict(action_type=ActionType.CLICK, x=10, y=20)
 
 def test_a_batch_a_dialog_stopped_names_only_what_ran(run: Path) -> None:
     kids = [_act(**_CLICK), _act(action_type=ActionType.TYPE, text="hello")]
-    _write(run, [_batch_row(run, 1, kids, batch_failed_index=0, inner_stopped_indexes=[0])])
+    _write(run, [_batch_row(run, 1, kids, batch_failed_index=0)])
     assert _steps(run)[0]["label"] == "Clicked (10, 20); stopped before 1 more"
 
 
@@ -273,9 +274,40 @@ def test_a_nested_batch_keeps_only_the_inner_children_that_ran(run: Path) -> Non
                                                          _act(action_type=ActionType.PRESS_KEY, key="Tab")])
     kids = [_act(action_type=ActionType.PRESS_KEY, key="Escape"), inner, _act(action_type=ActionType.WAIT, wait_ms=10)]
     # the inner batch failed on its second child (index 1), inside the outer batch's second child (index 1)
-    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, inner_failed_indexes=[1, 1], detail="Batch failed on batch: inner")
+    row = _batch_row(run, 1, kids, batch_failed_index=1, success=False, inner_failed_indexes=[1], detail="Batch failed on batch: inner")
     _write(run, [row])
     assert _steps(run)[0]["label"] == "Pressed Escape, then Clicked (10, 20); stopped before 3 more"
+
+
+def _label(run: Path, executed: ExecutedAction) -> str:
+    row = _row(run, 1, executed.action)
+    row["executed_action"] = executed.model_dump(mode="json")
+    _write(run, [row])
+    return _steps(run)[0]["label"]
+
+
+def test_a_type_stopped_before_typing_is_not_called_typed(run: Path) -> None:
+    assert _label(run, untyped(_act(action_type=ActionType.TYPE, text="x", x=10, y=20))) == (
+        "Clicked (10, 20); stopped before typing"
+    )
+    assert _label(run, untyped(_act(action_type=ActionType.TYPE, text="x"))) == "Stopped before typing"
+
+
+def test_a_nested_dialog_stop_labels_only_what_ran(run: Path) -> None:
+    typing = _act(action_type=ActionType.TYPE, text="x", x=1, y=2)
+    escape = _act(action_type=ActionType.PRESS_KEY, key="Escape")
+    inner = batch(_act(**_CLICK), typing, escape)
+    outer = batch(escape, inner, escape)
+    executed = stopped_batch(outer, 1, stopped_batch(inner, 1, untyped(typing)))
+    assert _label(run, executed) == "Pressed Escape, then Clicked (10, 20), then Clicked (1, 2); stopped before typing and 2 more"
+    assert _label(run, stopped_batch(batch(typing), 0, untyped(typing))) == "Clicked (1, 2); stopped before typing"
+
+
+def test_a_nested_failure_labels_only_what_ran(run: Path) -> None:
+    escape = _act(action_type=ActionType.PRESS_KEY, key="Escape")
+    inner = batch(_act(**_CLICK), escape, escape)
+    executed = failed_batch(batch(escape, inner, escape), 1, failed_batch(inner, 1))
+    assert _label(run, executed) == "Pressed Escape, then Clicked (10, 20); stopped before 3 more"
 
 
 def test_a_batch_that_ran_whole_keeps_its_label(run: Path) -> None:
@@ -338,3 +370,68 @@ def test_step_image_refuses_a_file_outside_the_run_folder(tmp_path: Path) -> Non
     assert step_feed.step_image(theirs, run_dir, set()) is None
     assert step_feed.step_image(prefix, run_dir, set()) is None  # a look-alike name is not inside the folder
     assert step_feed.step_image(dotted, run_dir, set()) is None
+
+
+def _controls_call(count: int) -> AgentAction:
+    items = [{"id": f"a{n}", "op": "click"} for n in range(1, count + 1)]
+    return _act(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"actions": items})
+
+
+_LISTING = 'a1 button "One"\na2 button "Two"\na3 button "Three"'
+
+
+def _labels_after_a_read(run: Path, call: AgentAction, outputs: list[ToolOutput], **kw) -> str:
+    read = _act(action_type=ActionType.TOOL, tool="read_controls", tool_args={})
+    _write(run, [
+        _row(run, 1, read, outputs=[ToolOutput(tool="read_controls", ok=True, output=_LISTING)]),
+        _row(run, 2, call, outputs=outputs, **kw),
+    ])
+    return _steps(run)[1]["label"]
+
+
+@pytest.mark.parametrize(("output", "label"), [
+    ("a1 click: FAILED - the page asked a question\nNot run: a2, a3.\nWindow changed: no.",
+     "Clicked the 'One' button; stopped before 2 more"),
+    ("a1 click: ok\na2 click: FAILED - gone\nNot run: a3.",
+     "Clicked the 'One' button and Clicked the 'Two' button; stopped before 1 more"),
+    # A refused call has no item lines: the label stays as asked.
+    ("act_on_controls a2 is not in the last read_controls list",
+     "Clicked the 'One' button, Clicked the 'Two' button, Clicked the 'Three' button"),
+    # Page text that looks like an item line counts only in the items' own order.
+    ("a1 click: FAILED - a dialog said:\na2 click: ok\na3 click: ok",
+     "Clicked the 'One' button; stopped before 2 more"),
+])
+def test_a_controls_call_names_only_what_it_got_to(run: Path, output: str, label: str) -> None:
+    outputs = [ToolOutput(tool="act_on_controls", ok=False, output=output)]
+    assert _labels_after_a_read(run, _controls_call(3), outputs, success=False) == label
+
+
+def test_a_controls_call_in_a_batch_names_only_what_it_got_to(run: Path) -> None:
+    shell = _act(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": "ls"})
+    call = batch(shell, _controls_call(3))
+    outputs = [
+        ToolOutput(tool="run_shell", ok=True, output="a"),
+        ToolOutput(tool="act_on_controls", ok=False, output="a1 click: FAILED - gone\nNot run: a2, a3."),
+    ]
+    label = _labels_after_a_read(run, call, outputs)
+    assert label == "Ran a command, then Clicked the 'One' button; stopped before 2 more"
+
+
+def test_the_action_text_says_when_nothing_was_typed(run: Path) -> None:
+    placed = _act(action_type=ActionType.TYPE, text="hello", x=4, y=5)
+    combined = batch(_act(action_type=ActionType.CLICK, x=1, y=2), placed)
+    rows = []
+    for index, executed in enumerate([untyped(placed), stopped_batch(combined, 1, untyped(placed))], start=1):
+        row = _row(run, index, executed.action)
+        row["executed_action"] = executed.model_dump(mode="json")
+        rows.append(row)
+    rows.append(_row(run, 3, placed))
+    rows[2]["earlier_attempts"] = [{"action": placed.model_dump(mode="json"), "success": True,
+                                    "detail": "Stopped before typing: the page asked a question"}]
+    _write(run, rows)
+
+    actions = [s["action"] for s in _steps(run)]
+
+    assert [a.endswith(" (stopped before typing)") for a in actions] == [True, True, True, False]
+    assert actions[0] == f"{actions[3]} (stopped before typing)"
+

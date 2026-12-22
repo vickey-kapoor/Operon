@@ -8,7 +8,12 @@ from pydantic import ValidationError
 from operon.agent.loop import _describe_for_approval
 from operon.agent.policy.progress_tracker import action_signature
 from operon.agent.task_note import describe_action
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+
+
+def _ran(action: AgentAction) -> ExecutedAction:
+    return ExecutedAction(action=action, success=True, detail="ok")
 
 
 @pytest.mark.parametrize(
@@ -30,8 +35,8 @@ def test_scroll_accepts_held_keys() -> None:
 def test_the_task_note_names_the_held_keys() -> None:
     action = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["Control", "Shift"])
 
-    assert describe_action(action) == "clicked (1,2) holding ctrl+shift"
-    assert describe_action(AgentAction(action_type=ActionType.CLICK, x=1, y=2)) == "clicked (1,2)"
+    assert describe_action(_ran(action)) == "clicked (1,2) holding ctrl+shift"
+    assert describe_action(_ran(AgentAction(action_type=ActionType.CLICK, x=1, y=2))) == "clicked (1,2)"
 
 
 @pytest.mark.parametrize("spelling", ["Control", "ctrl", "Control_L", "control_right", "CTRL"])
@@ -39,7 +44,7 @@ def test_every_spelling_of_a_key_reads_the_same_everywhere(spelling: str) -> Non
     action = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=[spelling])
     canonical = AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["ctrl"])
 
-    assert describe_action(action) == "clicked (1,2) holding ctrl"
+    assert describe_action(_ran(action)) == "clicked (1,2) holding ctrl"
     assert _describe_for_approval(action) == "click at (1, 2) holding ctrl"
     assert action_signature(action) == action_signature(canonical)
 
@@ -62,7 +67,7 @@ def test_drag_and_hover_accept_held_keys_and_name_them_everywhere() -> None:
     hover = AgentAction(action_type=ActionType.HOVER, x=1, y=2, modifiers=["Shift"])
 
     assert _describe_for_approval(drag).endswith("holding shift")
-    assert describe_action(hover) == "hovered (1,2) holding shift"
+    assert describe_action(_ran(hover)) == "hovered (1,2) holding shift"
     assert action_signature(drag) != action_signature(drag.model_copy(update={"modifiers": None}))
     assert action_signature(hover) != action_signature(hover.model_copy(update={"modifiers": None}))
 

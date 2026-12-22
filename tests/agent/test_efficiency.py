@@ -14,6 +14,8 @@ from operon.agent.efficiency import (
     efficiency_for_response,
     run_efficiency,
 )
+from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.batches import batch, failed_batch, stopped_batch
 
 
 def _step(action: dict, *, status: str = "success", ok: bool = True, category: str | None = None,
@@ -423,3 +425,12 @@ def test_a_recorded_desktop_screenshot_inside_the_desktop_root_is_used(tmp_path,
     monkeypatch.setenv("OPERON_DESKTOP_ARTIFACTS_ROOT", str(desktop))
     rows = [_with_shot(_step(CLICK_A), _shot(desktop / f"d{i}.png"), i + 1) for i in range(2)]
     assert _revisits(rows, run_dir) == [None, True]
+
+
+def test_actions_per_model_call_counts_only_what_ran_in_nested_batches() -> None:
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
+    inner = batch(click, click, click)
+    outer = batch(click, inner, click)
+    for executed, ran in ((stopped_batch(outer, 1, stopped_batch(inner, 0)), 2), (failed_batch(outer, 1, failed_batch(inner, 2)), 3)):
+        row = {"executed_action": executed.model_dump(mode="json"), "decision_source": "[LLM] gemini"}
+        assert compute_efficiency([row])["actions_per_model_call"] == ran

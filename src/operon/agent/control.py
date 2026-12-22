@@ -70,19 +70,21 @@ def person_words(hint: str) -> str:
     return hint
 
 
-def mark_decline_noted(run_id: str) -> None:
-    """The answer being given now needs no "declined your action" note: it has its own, or no action was
-    waiting (KAN-395)."""
-    current_runtime().run(run_id).decline_noted = True
+def mark_decline(run_id: str, kind: str) -> None:
+    """What the no being given now is to: "action", "answer" or "noted" (KAN-395). "answer" never replaces
+    an "action" the next step has not read yet."""
+    context = current_runtime().run(run_id)
+    if kind != "answer" or context.decline_kind != "action":
+        context.decline_kind = kind
 
 
-def take_decline_noted(run_id: str) -> bool:
-    """Whether it was, clearing the mark so a later decline is recorded again."""
+def take_decline_kind(run_id: str) -> str | None:
+    """The marked kind, clearing it so a later decline is judged on its own."""
     context = current_runtime().peek_run(run_id)
     if context is None:
-        return False
-    noted, context.decline_noted = context.decline_noted, False
-    return noted
+        return None
+    kind, context.decline_kind = context.decline_kind, None
+    return kind
 
 
 def get_confidence_threshold() -> float:

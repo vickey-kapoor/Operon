@@ -172,9 +172,13 @@ async def test_declining_the_start_page_is_not_called_the_models_action(
     assert backend.person_notes_for(run_id) == []
 
 
+SAID_NO = "The run was waiting for the person, and they said no."
+
+
+@pytest.mark.parametrize("words", ["use the blue account", ""])
 @pytest.mark.parametrize("waiting_on", ["question", "gate", "held"])
 async def test_only_a_no_to_a_waiting_action_is_kept_as_a_decline(
-    backend_and_client, monkeypatch, tmp_path: Path, waiting_on: str
+    backend_and_client, monkeypatch, tmp_path: Path, waiting_on: str, words: str
 ) -> None:
     # The front door sends the answer to a question the same way as a no, so the wording alone does not tell them apart.
     backend, _client = backend_and_client
@@ -184,6 +188,33 @@ async def test_only_a_no_to_a_waiting_action_is_kept_as_a_decline(
         loop.policy_service.has_held_actions = lambda run_id: True
     run_id = loop.run_store.create_run("Pay the bill").run_id
     assert (await loop.step_run(StepRequest(run_id=run_id))).status is RunStatus.WAITING_FOR_USER
+    hint = control.DECLINE_HINT + (control.DECLINE_INSTEAD + words if words else "")
+    control.set_override_hint(run_id, hint)
+    await loop.resume_run(run_id, approve_gated_action=False)
+    ctx = SimpleNamespace(
+        run_id=run_id, step_index=2, record=SimpleNamespace(words_only_streak=0), override_text=None, override_sent=False
+    )
+    AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
+
+    if waiting_on == "question":  # a bare no to a question is still remembered
+        declined = [] if words else [PersonNote(SAID_NO, 2, decision=True)]
+    else:
+        declined = [PersonNote(DECLINED, 2, decision=True)]
+    theirs = [PersonNote(words, 2)] if words else []
+    assert backend.person_notes_for(run_id) == [*declined, *theirs]
+
+
+async def test_an_answer_at_a_second_pause_keeps_the_unread_decline(
+    backend_and_client, monkeypatch, tmp_path: Path
+) -> None:
+    backend, _client = backend_and_client
+    loop, _ = build_loop(monkeypatch, tmp_path, [PURCHASE])
+    run_id = loop.run_store.create_run("Pay the bill").run_id
+    assert (await loop.step_run(StepRequest(run_id=run_id))).status is RunStatus.WAITING_FOR_USER
+    control.set_override_hint(run_id, control.DECLINE_HINT)
+    await loop.resume_run(run_id, approve_gated_action=False)
+    # Paused again before any step read the no, then answered in words.
+    assert (await loop.pause_run(run_id)).status is RunStatus.WAITING_FOR_USER
     words = "use the blue account"
     control.set_override_hint(run_id, control.DECLINE_HINT + control.DECLINE_INSTEAD + words)
     await loop.resume_run(run_id, approve_gated_action=False)
@@ -192,8 +223,7 @@ async def test_only_a_no_to_a_waiting_action_is_kept_as_a_decline(
     )
     AgentLoop._consume_override_hint(SimpleNamespace(perception_service=backend), ctx)
 
-    declined = [] if waiting_on == "question" else [PersonNote(DECLINED, 2, decision=True)]
-    assert backend.person_notes_for(run_id) == [*declined, PersonNote(words, 2)]
+    assert backend.person_notes_for(run_id) == [PersonNote(DECLINED, 2, decision=True), PersonNote(words, 2)]
 
 
 def test_an_unknown_dialog_kind_is_not_named() -> None:

@@ -1365,14 +1365,14 @@ class AgentLoop:
             and self._peek(run_id).dialog_pause is None
             and not self._has_held_actions(run_id)  # a restart dropped the calls it asked about
         )
-        if (
-            not approve_gated_action
-            and self._peek(run_id).pending_gate is None
-            and self._peek(run_id).dialog_pause is None
-            and not self._has_held_actions(run_id)
-        ):
-            # A question answered in words or a plain pause: no action was waiting, so none was declined (KAN-395).
-            run_control.mark_decline_noted(run_id)
+        if not approve_gated_action:
+            # A question answered in words or a plain pause has no action waiting (KAN-395).
+            waiting = (
+                self._peek(run_id).pending_gate is not None
+                or self._peek(run_id).dialog_pause is not None
+                or self._has_held_actions(run_id)
+            )
+            run_control.mark_decline(run_id, "action" if waiting else "answer")
         scratch = self._peek(run_id)
         dialog_pause, scratch.dialog_pause = scratch.dialog_pause, None
         approved_dialog, scratch.dialog_approved = scratch.dialog_approved, None
@@ -1419,7 +1419,7 @@ class AgentLoop:
                 if hasattr(record, "approval_count"):
                     record.approval_count += 1
             else:
-                run_control.mark_decline_noted(run_id)  # no action of the model's was declined
+                run_control.mark_decline(run_id, "noted")  # no action of the model's was declined
                 add_hints = getattr(self.perception_service, "add_advisory_hints", None)
                 if callable(add_hints):
                     add_hints(
@@ -1448,7 +1448,7 @@ class AgentLoop:
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
             note_decision = getattr(self.perception_service, "note_person_decision", None)
             if not approve_gated_action and callable(note_decision):
-                run_control.mark_decline_noted(run_id)
+                run_control.mark_decline(run_id, "noted")
                 note_decision(
                     "The person declined the action you asked to confirm; do not repeat it unless they ask.",
                     run_id=run_id,
@@ -1561,7 +1561,7 @@ class AgentLoop:
         )
         note_decision = getattr(self.perception_service, "note_person_decision", None)
         if callable(note_decision):
-            run_control.mark_decline_noted(run_id)
+            run_control.mark_decline(run_id, "noted")
             # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
             shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
             note_decision(
@@ -1919,17 +1919,20 @@ class AgentLoop:
         # fixed sentence that names no action and bans nothing later.
         note_words = getattr(self.perception_service, "note_person_words", None)
         note_decision = getattr(self.perception_service, "note_person_decision", None)
-        already_noted = run_control.take_decline_noted(ctx.run_id)
+        declined = run_control.take_decline_kind(ctx.run_id)
         for is_correction, said in arrived:
             if (
-                is_correction and not already_noted and callable(note_decision)
+                is_correction and declined != "noted" and callable(note_decision)
                 and said.startswith(run_control.DECLINE_HINT)
             ):
-                note_decision(
-                    "The person declined the action you proposed just before this step; it did not run.",
-                    run_id=ctx.run_id,
-                    step=ctx.step_index,
-                )
+                sentence: str | None = "The person declined the action you proposed just before this step; it did not run."
+                if declined == "answer":  # their words say it; a bare no has none
+                    sentence = (
+                        None if run_control.person_words(said)
+                        else "The run was waiting for the person, and they said no."
+                    )
+                if sentence:
+                    note_decision(sentence, run_id=ctx.run_id, step=ctx.step_index)
             if callable(note_words):
                 note_words(run_control.person_words(said), run_id=ctx.run_id, step=ctx.step_index)
         if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off

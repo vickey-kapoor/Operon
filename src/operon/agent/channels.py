@@ -12,6 +12,7 @@ Nothing here does I/O; the loop adds the counts to the step log and the run's st
 
 from __future__ import annotations
 
+from operon.agent.done_proof import ran_leaves
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
@@ -37,44 +38,24 @@ def classify_action(action: AgentAction) -> str:
     return PIXELS
 
 
-def _leaves(action: AgentAction) -> list[AgentAction]:
-    """The actions that actually run: a batch is replaced by its children, however deeply nested."""
-    if action.action_type is not ActionType.BATCH:
-        return [action]
-    found: list[AgentAction] = []
-    for child in action.actions or []:
-        found.extend(_leaves(child))
-    return found
-
-
 def count_channels(executed: ExecutedAction) -> dict[str, int]:
-    """Channel counts for one executed action: only what ran.
+    """Channel counts for one executed action: only what ran (``done_proof.ran_leaves``).
 
-    A batch counts the leaves of the children before its failed one. A tool call counts when it
-    was attempted, which ``tool_outputs`` records (so a tool that failed counts, one the batch
-    never reached does not). The child a failed batch stopped on is not counted, unless it was a
-    tool call that ran: the executors set ``batch_failed_index`` for a child that failed and for
-    one that was blocked before running, and only the tool outputs tell them apart. A batch
-    that stopped with success (a dialog opened) did run that child, so it is counted.
+    A batch counts the leaves that ran, at any depth. A tool call inside a batch counts when it was
+    attempted, which ``tool_outputs`` records (so a tool that failed counts, one the batch never
+    reached does not). An action the fresh look skipped counts as nothing.
     """
     if executed.failure_category is FailureCategory.STALE_TARGET_BEFORE_ACTION:
         return {}  # the fresh look skipped the action before it ran: nothing was done
     action = executed.action
     if action.action_type is not ActionType.BATCH:
         return {classify_action(action): 1}
-    children = action.actions or []
-    if executed.batch_failed_index is not None:
-        # A successful result with an index means the batch stopped after that child ran (a
-        # dialog opened); a failed one may have been blocked before it ran, so it is left out.
-        stop = executed.batch_failed_index + (1 if executed.success else 0)
-        children = children[:stop]
     counts: dict[str, int] = {}
-    for child in children:
-        for leaf in _leaves(child):
-            if leaf.action_type is ActionType.TOOL and executed.tool_outputs is not None:
-                continue  # counted from the tool outputs below
-            channel = classify_action(leaf)
-            counts[channel] = counts.get(channel, 0) + 1
+    for leaf in ran_leaves(executed).ran:
+        if leaf.action_type is ActionType.TOOL and executed.tool_outputs is not None:
+            continue  # counted from the tool outputs below
+        channel = classify_action(leaf)
+        counts[channel] = counts.get(channel, 0) + 1
     for out in executed.tool_outputs or []:
         channel = STRUCTURE if out.tool in STRUCTURE_TOOLS else CODE
         counts[channel] = counts.get(channel, 0) + 1

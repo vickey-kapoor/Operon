@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent import channels
-from operon.agent.done_proof import _fail_indexes, _stop_indexes
+from operon.agent.done_proof import ran_leaves
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
@@ -33,7 +33,6 @@ from operon.core.paths import safe_run_dir
 from operon.core.secret_text import Needles, clean_text, default_masker
 from operon.core.urls import site_of
 from operon.core.vault import SecretError
-from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.store.approval_audit import read_events
@@ -166,32 +165,56 @@ def _control_label(op: str, role: str, name: str) -> str:
     return f"Clicked {target}"
 
 
-def _act_on_controls_label(args: dict[str, Any], controls: dict[str, tuple[str, str]]) -> str:
-    items = args.get("actions")
+def _attempted(items: list[dict[str, Any]], output: str) -> int:
+    """How many of ``items`` the runner got to before it gave up, or all of them when it did not.
+
+    It answers ``<id> <op>: ok`` or ``<id> <op>: FAILED - ...`` per item, in order, and stops at the first
+    failure. Only lines that match the items from the start count, so page text further down cannot."""
+    for index, (item, line) in enumerate(zip(items, output.split("\n"))):
+        head = f"{str(item.get('id', '')).strip()} {item.get('op')}: "
+        if line.startswith(head + "FAILED - "):
+            return index + 1
+        if not line.startswith(head + "ok"):
+            break
+    return len(items)
+
+
+def _act_on_controls_label(args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str | None = None) -> str:
+    requested = args.get("actions")
+    items = [item for item in requested if isinstance(item, dict)] if isinstance(requested, list) else []
+    unrun = 0
+    if output is not None:
+        reached = _attempted(items, output)
+        items, unrun = items[:reached], len(items) - reached
     parts: list[str] = []
-    for item in (items if isinstance(items, list) else []):
-        if not isinstance(item, dict):
-            continue
+    for item in items:
         role, name = controls.get(str(item.get("id", "")).strip(), ("control", ""))
         parts.append(_control_label(str(item.get("op", "click")), role, name))
     if not parts:
         return "Used the screen controls"
     shown = " and ".join(parts[:3]) if len(parts) <= 2 else ", ".join(parts[:3])
-    return shown if len(parts) <= 3 else f"{shown} (+{len(parts) - 3} more)"
+    if len(parts) > 3:
+        shown = f"{shown} (+{len(parts) - 3} more)"
+    return f"{shown}; stopped before {unrun} more" if unrun else shown
 
 
-def _tool_label(name: str | None, args: dict[str, Any], controls: dict[str, tuple[str, str]]) -> str:
+def _tool_label(
+    name: str | None, args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str | None = None
+) -> str:
     if name == ACT_ON_CONTROLS:
-        return _act_on_controls_label(args, controls)
+        return _act_on_controls_label(args, controls, output)
     if name == HTTP_GET:
         host = site_of(str(args.get("url") or ""))
         return f"Fetched {host}" if host else "Fetched a web page"
     return _TOOL_LABELS.get(name or "", f"Used the {name} tool" if name else "Used a tool")
 
 
-def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None) -> str:
+def step_label(
+    action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None, output: str | None = None
+) -> str:
     """A plain sentence for one action. It never holds typed text. ``executed`` (what the executor
-    reported) lets a batch name only the children that ran."""
+    reported) says how far it got: a batch names only what ran, and a type a dialog stopped before
+    any text is not called typed. ``output`` is a tool leaf's own answer inside a batch."""
     kind = ActionType(action.action_type.value)
     x, y = getattr(action, "x", None), getattr(action, "y", None)
     if kind in _CLICKS:
@@ -199,6 +222,9 @@ def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, 
     if kind in _PLAIN:
         return _PLAIN[kind]
     if kind is ActionType.TYPE:
+        if executed is not None and ran_leaves(executed).untyped:
+            click = _focus_click_label(action)
+            return f"{click}; {_UNTYPED}" if click else _UNTYPED.capitalize()
         return "Typed text and pressed Enter" if getattr(action, "press_enter", None) else "Typed text"
     if kind in (ActionType.PRESS_KEY, ActionType.HOTKEY):
         key = getattr(action, "key", None)
@@ -215,7 +241,9 @@ def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, 
             return "Scrolled right" if amount > 0 else "Scrolled left"
         return "Scrolled up" if amount > 0 else "Scrolled down"
     if kind is ActionType.TOOL:
-        return _tool_label(getattr(action, "tool", None), getattr(action, "tool_args", None) or {}, controls or {})
+        if output is None and executed is not None:
+            output = next((out.output for out in getattr(executed, "tool_outputs", None) or []), None)
+        return _tool_label(getattr(action, "tool", None), getattr(action, "tool_args", None) or {}, controls or {}, output)
     if kind is ActionType.BATCH:
         return _batch_label(action, controls, executed)
     return str(kind.value).replace("_", " ").capitalize()
@@ -230,62 +258,40 @@ def _leaves(action: Any) -> list[Any]:
     return found
 
 
-def _leaf_count(action: Any) -> int:
-    return len(_leaves(action))
+_UNTYPED = "stopped before typing"
 
 
-def _ran_parts(
-    children: list[Any], indexes: list[int], success: bool, controls: dict[str, tuple[str, str]]
-) -> tuple[list[str], int]:
-    """Labels of the children of one batch level that ran, and how many leaf actions did not.
-
-    ``indexes`` runs from the inside out and its last entry is this level's child (KAN-344, as
-    ``done_proof`` reads it). A failed batch ran the children before that one; the child itself did
-    not finish (KAN-274 counts it the same way). A batch a dialog stopped (``success``) did run it.
-    The deeper indexes apply inside that child when it is a nested batch."""
-    if not indexes or indexes[-1] < 0 or indexes[-1] >= len(children):
-        return [step_label(child, controls) for child in children], 0
-    at = indexes[-1]
-    parts = [step_label(child, controls) for child in children[:at]]
-    stopping = children[at]
-    deeper = indexes[:-1]
-    skipped = sum(_leaf_count(child) for child in children[at + 1:])
-    if getattr(stopping, "action_type", None) is ActionType.BATCH and deeper:
-        inner, inner_skipped = _ran_parts(list(getattr(stopping, "actions", None) or []), deeper, success, controls)
-        return parts + inner, skipped + inner_skipped
-    if success:
-        parts.append(step_label(stopping, controls))
-    else:
-        skipped += _leaf_count(stopping)
-    return parts, skipped
+def _focus_click_label(action: Any) -> str:
+    """The click a type makes on its field first; "" for a type with no position."""
+    spot = _spot(getattr(action, "x", None), getattr(action, "y", None))
+    return f"Clicked{spot}" if spot else ""
 
 
 def _batch_label(action: Any, controls: dict[str, tuple[str, str]] | None, executed: Any) -> str:
-    """The batch's children that ran, then how many did not (a dialog stopped it, or a child failed)."""
+    """The batch's actions that ran, then how many did not (a dialog stopped it, or a child failed)."""
     children = list(getattr(action, "actions", None) or [])
     if not children:
         return "Did several actions"
     ctl = controls or {}
-    parts = [step_label(child, ctl) for child in children]
-    unrun = 0
+    unrun, untyped = 0, False
+    outputs: dict[int, str] = {}
     if executed is not None:
-        if getattr(executed, "failure_category", None) is FailureCategory.STALE_TARGET_BEFORE_ACTION:
-            parts, unrun = [], sum(_leaf_count(child) for child in children)  # the fresh look skipped it all
-        else:
-            success = bool(getattr(executed, "success", True))
-            dumped = {"inner_failed_indexes": getattr(executed, "inner_failed_indexes", None),
-                      "inner_stopped_indexes": getattr(executed, "inner_stopped_indexes", None),
-                      "detail": getattr(executed, "detail", None)}
-            indexes = _stop_indexes(dumped) if success else _fail_indexes(dumped)
-            failed_at = getattr(executed, "batch_failed_index", None)
-            if not indexes and isinstance(failed_at, int):
-                indexes = [failed_at]
-            if indexes:
-                parts, unrun = _ran_parts(children, indexes, success, ctl)
+        # Outputs are saved in the order the tool calls ran, as ``_tool_cards`` reads them.
+        tools = [leaf for leaf in _leaves(action) if leaf.action_type is ActionType.TOOL]
+        outputs = {id(leaf): out.output for leaf, out in zip(tools, getattr(executed, "tool_outputs", None) or [])}
+        children, unrun, untyped, _ = ran_leaves(executed)
+    parts = [step_label(child, ctl, output=outputs.get(id(child))) for child in children]
+    if untyped:
+        click = _focus_click_label(children[-1])
+        parts[-1:] = [click] if click else []
     more = f" (+{len(parts) - 3} more)" if len(parts) > 3 else ""
     text = ", then ".join(parts[:3]) + more
-    if unrun:
+    tail = ""
+    if untyped:
+        tail = f"{_UNTYPED} and {unrun} more" if unrun else _UNTYPED
+    elif unrun:
         tail = f"stopped before {unrun} more" if parts else f"stopped before {unrun} action{'s' if unrun != 1 else ''}"
+    if tail:
         text = f"{text}; {tail}" if text else tail.capitalize()
     return text
 
@@ -428,7 +434,7 @@ def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
     """The same fields for an action the full harness retried: no thought, tools or image."""
     channel = _classify(attempt.action)
     return {
-        "label": _mask(ctx, step_label(attempt.action, ctx.controls), LABEL_LIMIT),
+        "label": _mask(ctx, step_label(attempt.action, ctx.controls, attempt), LABEL_LIMIT),
         "channel": channel,
         "thought": "",
         "answer": "",
@@ -483,6 +489,8 @@ def finished_summary(
         label = step.get("label") or ""
         if not step.get("ok") or step.get("action_type") in _NOT_AN_ACTION or not label:
             continue
+        if label == _UNTYPED.capitalize():
+            continue  # nothing was done: not even a focus click to name
         if not done or done[-1] != label:
             done.append(label)
     values: list[dict[str, Any]] = []

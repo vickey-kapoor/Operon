@@ -387,6 +387,42 @@ async def test_a_click_waits_for_its_page_and_the_new_tab_inside_one_limit():
     assert 0 < new_tab.load_waits[0] <= clicked_page.load_waits[0] <= 5000
 
 
+@pytest.mark.parametrize("wait_fails", [False, True], ids=["settled", "wait-failed"])
+async def test_a_question_during_the_settle_after_a_type_is_a_stop(wait_fails):
+    # KAN-446, without a browser: a page timer or change handler can ask after the keys went in.
+    class _Field(_FakeElement):
+        async def evaluate(self, script):
+            return True
+
+        async def focus(self):
+            return None
+
+        async def fill(self, value, timeout):
+            return None
+
+    class _Page(_FakePage):
+        def as_element(self):
+            return _Field()
+
+    class _Ex:
+        asked = False
+
+        async def _current_page(self):
+            return _Page()
+
+        async def settle_now(self, delay):
+            self.asked = True
+            if wait_fails:
+                raise RuntimeError("settle exploded")
+
+        def _dialog_pending(self):
+            return self.asked
+
+    field = RawControl(handle="1", role="textbox", name="Name")
+    result = await BrowserStructureBackend(_Ex()).act(field, "type", "Ada")
+    assert not result.ok and result.note.startswith("typed, then the page asked a question")
+
+
 # ── KAN-439: a click or typing that may have reached the page is uncertain ──
 
 _HANG = "const t = Date.now(); while (Date.now() - t < 3000) {}"

@@ -41,7 +41,7 @@ from operon.agent.short_context import (
 )
 from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.secret_text import mask_then_cut, saved_json
+from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -219,7 +219,7 @@ class ModelAdapterBackend(AgentBackend):
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
         run = self._runs.get(run_id)
         if run is not None and run.turns:
-            run.not_executed_reason = reason.strip()[:300] or "blocked by a gate"
+            run.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             run.not_executed_ran = ran
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:

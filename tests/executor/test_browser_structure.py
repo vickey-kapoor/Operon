@@ -385,3 +385,102 @@ async def test_a_click_waits_for_its_page_and_the_new_tab_inside_one_limit():
     assert result.ok and result.note == "clicked"
     assert len(clicked_page.load_waits) == 1 and len(new_tab.load_waits) == 1
     assert 0 < new_tab.load_waits[0] <= clicked_page.load_waits[0] <= 5000
+
+
+# ── KAN-439: a click or typing that may have reached the page is uncertain ──
+
+_HANG = "const t = Date.now(); while (Date.now() - t < 3000) {}"
+
+
+async def test_a_click_the_page_never_answers_may_have_acted_and_a_covered_one_did_not(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._ACT_TIMEOUT_MS", 1000)
+    await backend.page.set_content(f'<title>t</title><button onclick="{_HANG}">Buy</button><button>Under</button>')
+    snap = await backend.read()
+    find = backend.page.evaluate_handle
+
+    async def find_then_cover(script, arg):
+        # The overlay appears after the control was found, so Playwright's click is what meets it.
+        element = await find(script, arg)
+        await backend.page.evaluate(
+            "() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0';"
+            " document.body.appendChild(d); }"
+        )
+        return element
+
+    monkeypatch.setattr(backend.page, "evaluate_handle", find_then_cover)
+    covered = await backend.act(_find(snap, "button", "Under"), "click", None)
+    assert covered.note.startswith("click failed: ") and "Timeout" in covered.note, covered.note
+    assert not covered.ok and not covered.uncertain, covered.note
+    monkeypatch.setattr(backend.page, "evaluate_handle", find)
+    await backend.page.evaluate("document.querySelector('div').remove()")
+    hung = await backend.act(_find(snap, "button", "Buy"), "click", None)
+    assert not hung.ok and hung.uncertain and hung.note.startswith("click failed: "), hung.note
+
+
+async def test_typing_the_page_never_answers_may_have_acted_and_a_readonly_field_did_not(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._ACT_TIMEOUT_MS", 1000)
+    await backend.page.set_content(
+        f'<title>t</title><input aria-label="Slow" oninput="{_HANG}"><input aria-label="Fixed" readonly>'
+    )
+    snap = await backend.read()
+    readonly = await backend.act(_find(snap, "textbox", "Fixed"), "type", "hello")
+    assert not readonly.ok and not readonly.uncertain, readonly.note
+    hung = await backend.act(_find(snap, "textbox", "Slow"), "type", "hello")
+    assert not hung.ok and hung.uncertain and hung.note.startswith("type failed: "), hung.note
+
+
+_STARTED = "Call log:\n    - fill(\"waiting for element to be visible\")\n  - attempting fill action\n"
+_WAITING = _STARTED + "    - waiting for element to be visible, enabled and editable\n"
+_REFUSED = _STARTED + "    2 \u00d7 waiting for element to be visible, enabled and editable\n      - element is not editable\n"
+
+
+_ACT_ERRORS = [
+    ("click", "Timeout 5000ms exceeded.\nCall log:\n  - attempting click action\n    - performing click action\n", True),
+    ("click", "Timeout 5000ms exceeded.\nCall log:\n    - <div></div> intercepts pointer events\n    - waiting 500ms\n", False),
+    ("click", "Element is not attached to the DOM\nCall log:\n    - waiting for element to be visible\n", False),
+    ("click", "Target page, context or browser has been closed", False),
+    ("click", "Connection closed while reading from the driver", True),
+    ("type", "Timeout 5000ms exceeded.\n" + _WAITING, True),
+    ("select", "Timeout 5000ms exceeded.\nCall log:\n    2 \u00d7 waiting for element to be visible and enabled\n", True),
+    ("type", "Timeout 5000ms exceeded.\n" + _REFUSED, False),
+    ("type", "Element is not an <input>\n" + _WAITING, False),
+    ("type", "Target page, context or browser has been closed", False),
+]
+
+
+async def test_the_error_of_an_acting_call_says_whether_it_may_have_acted():
+    # Without a browser, on messages recorded from the locked Playwright.
+    for op, message, uncertain in _ACT_ERRORS:
+        result = await _act_that_raises(op, message)
+        assert not result.ok and result.uncertain is uncertain, (op, message)
+        assert result.note == f"{op} failed: {message.splitlines()[0][:120]}"
+
+
+async def _act_that_raises(op: str, message: str):
+    class _Element(_FakeElement):
+        async def _boom(self, *args, **kwargs):
+            raise RuntimeError(message)
+
+        click = fill = select_option = _boom
+
+        async def evaluate(self, script, arg=None):
+            if "selectedOptions" in script or "findIndex" in script:
+                return 0
+            return "select" if "tagName.toLowerCase()" in script and op == "select" else True
+
+        async def focus(self):
+            return None
+
+    class _Page(_FakePage):
+        def as_element(self):
+            return _Element()
+
+    class _Ex:
+        async def _current_page(self):
+            return _Page()
+
+        def _dialog_pending(self):
+            return False
+
+    control = RawControl(handle="1", role="button", name="Go")
+    return await BrowserStructureBackend(_Ex()).act(control, op, None if op == "click" else "hello")

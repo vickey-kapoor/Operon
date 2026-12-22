@@ -126,6 +126,10 @@ class ApiRefused(RuntimeError):
         self.status = status
 
 
+class NoGoodAnswer(RuntimeError):
+    """A call that changes something got no good answer: it may have gone through (KAN-439)."""
+
+
 class RemoteClient:
     """Sends the task to a running Operon API (``--request``)."""
 
@@ -140,17 +144,44 @@ class RemoteClient:
     async def _call(
         self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float | None = None
     ) -> dict[str, Any]:
-        if timeout is None:
-            response = await self._http.request(method, path, json=body)
-        else:
-            response = await self._http.request(method, path, json=body, timeout=timeout)
+        # KAN-439: a call that changes something is never retried here; a person decides, after looking.
+        changes = method != "GET"
+        try:
+            if timeout is None:
+                response = await self._http.request(method, path, json=body)
+            else:
+                response = await self._http.request(method, path, json=body, timeout=timeout)
+        except self._http_error as exc:
+            from operon.environments.base import request_may_have_run
+
+            if changes and request_may_have_run(exc):
+                raise NoGoodAnswer(self._no_good_answer(path)) from exc
+            raise
         if response.status_code >= 400:
             try:
-                detail = response.json().get("detail")
+                reply = response.json()
+                detail = reply.get("detail") if isinstance(reply, dict) else response.text
+                said = isinstance(reply, dict) and isinstance(detail, str) and bool(detail)
             except ValueError:
-                detail = response.text
+                detail, said = response.text, False
+            if changes and response.status_code >= 500 and not said:
+                raise NoGoodAnswer(self._no_good_answer(path))
             raise ApiRefused(f"{method} {path} -> {response.status_code}: {detail}", response.status_code)
-        return response.json()
+        try:
+            return response.json()
+        except ValueError as exc:
+            if changes:
+                raise NoGoodAnswer(self._no_good_answer(path)) from exc
+            raise
+
+    def _no_good_answer(self, path: str) -> str:
+        """What to tell the person, and where to look, when a changing call got no good answer."""
+        run_id = path.removeprefix("/app/api/runs").strip("/").split("/")[0]
+        if not run_id:
+            return (f"Operon gave no good answer; the run may have started. Check the run list at {self.base_url}/app "
+                    "before you start it again.")
+        return (f"Operon gave no good answer; what you sent may have arrived. Check the run at "
+                f"{self.base_url}/app/runs/{run_id} before you send it again.")
 
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
         # A billed desktop environment boots inside this request (the server starts it on the first

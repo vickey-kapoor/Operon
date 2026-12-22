@@ -615,6 +615,11 @@ class OSWorldExecutor:
         return CaptureFrame(artifact_path=str(path), width=width, height=height), response.content
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
+        result, _ = await self.execute_with_input(action)
+        return result
+
+    async def execute_with_input(self, action: AgentAction) -> tuple[ExecutedAction, bool]:
+        """``execute``, plus whether input may have reached the VM (KAN-439)."""
         result, did_input = await self._execute_one(action)
         if did_input and self._post_action_wait_s > 0:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
@@ -629,7 +634,7 @@ class OSWorldExecutor:
             after = await self._capture_after()
             if after is not None:
                 result = result.model_copy(update={"artifact_path": after})
-        return result
+        return result, did_input
 
     async def _grab_signature(self) -> bytes | None:
         """A screen signature for settle detection and the launch wait; None on any error (never raises)."""

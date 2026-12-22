@@ -797,3 +797,100 @@ def test_review_plan_without_a_terminal_is_refused_before_anything_starts(monkey
     args = cli.build_parser().parse_args(["run", "x", "--review-plan"])
     assert asyncio.run(cli._run(args)) == 2
     assert "--request" in capsys.readouterr().err
+
+
+# ── KAN-439: a changing call with no good answer says it may have gone through ──
+
+_BASE = "http://127.0.0.1:8080"
+
+
+def _replying(reply, sent: list) -> cli.RemoteClient:
+    """A client whose server answers every call but /health with ``reply`` (an error to raise, or a response)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "start_budget_s": 0})
+        sent.append((request.method, request.url.path))
+        if isinstance(reply, type):
+            raise reply("lost", request=request)
+        return reply
+
+    return cli.RemoteClient(_BASE, None, transport=httpx.MockTransport(handler))
+
+
+async def _error_of(call) -> Exception:
+    try:
+        await call
+    except (RuntimeError, httpx.HTTPError, ValueError, AttributeError) as exc:
+        return exc
+    pytest.fail("the call did not fail")
+
+
+_NO_GOOD_ANSWERS = [
+    httpx.ReadTimeout,
+    httpx.RemoteProtocolError,
+    httpx.Response(500, text="Internal Server Error"),
+    httpx.Response(500, json=["not", "an", "object"]),
+    httpx.Response(502, json={"detail": None}),
+    httpx.Response(202, text="<html>not json</html>"),
+]
+
+
+@pytest.mark.parametrize("reply", _NO_GOOD_ANSWERS)
+async def test_a_start_with_no_good_answer_says_the_run_may_have_started(reply) -> None:
+    sent: list = []
+    client = _replying(reply, sent)
+    error = await _error_of(client.start({"intent": "x"}))
+    await client.close()
+    assert str(error) == (
+        "Operon gave no good answer; the run may have started. "
+        f"Check the run list at {_BASE}/app before you start it again."
+    )
+    assert sent == [("POST", "/app/api/runs")]  # never sent again
+
+
+@pytest.mark.parametrize("call", [
+    lambda c: c.approve("r1"),
+    lambda c: c.decline("r1", None),
+    lambda c: c.hand_back("r1", "done"),
+])
+async def test_an_answer_with_a_lost_reply_says_it_may_have_arrived(call) -> None:
+    sent: list = []
+    client = _replying(httpx.ReadTimeout, sent)
+    error = await _error_of(call(client))
+    await client.close()
+    assert str(error) == (
+        "Operon gave no good answer; what you sent may have arrived. "
+        f"Check the run at {_BASE}/app/runs/r1 before you send it again."
+    )
+    assert len(sent) == 1
+
+
+async def test_only_a_changing_call_that_may_have_arrived_gets_the_new_words() -> None:
+    async def said(reply, method: str = "start") -> str:
+        client = _replying(reply, [])
+        call = client.start({"intent": "x"}) if method == "start" else client.status("r1")
+        error = await _error_of(call)
+        await client.close()
+        return str(error)
+
+    assert "may have started" in await said(httpx.ReadError)
+    # surely never sent, or Operon said what happened: its own words
+    assert await said(httpx.ConnectError) == "lost"
+    cleaned_up = httpx.Response(500, json={"detail": "the start failed and was cleaned up"})
+    assert await said(cleaned_up) == "POST /app/api/runs -> 500: the start failed and was cleaned up"
+    assert await said(httpx.Response(409, json={"detail": "busy"})) == "POST /app/api/runs -> 409: busy"
+    assert await said(httpx.Response(409, json=["busy"])) == 'POST /app/api/runs -> 409: ["busy"]'
+    # a read changes nothing
+    assert await said(httpx.ReadTimeout, "status") == "lost"
+    assert await said(httpx.Response(500, text="boom"), "status") == "GET /app/api/runs/r1 -> 500: boom"
+
+
+def test_run_prints_that_a_lost_start_may_have_started_and_exits_1(monkeypatch, capsys) -> None:
+    sent: list = []
+    client = _replying(httpx.ReadTimeout, sent)
+    monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: client)
+    args = cli.build_parser().parse_args(["run", "x", "--request"])
+    assert asyncio.run(cli._run(args)) == 1
+    assert "operon run: Operon gave no good answer; the run may have started." in capsys.readouterr().err
+    assert len(sent) == 1

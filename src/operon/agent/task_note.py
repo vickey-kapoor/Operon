@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from operon.agent.done_proof import ran_leaves
 from operon.core.held_keys import holding_phrase
 from operon.core.secret_text import cut_without_fragment
+from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.verification import VerificationResult, VerificationStatus
@@ -36,6 +37,31 @@ _VERBS = {
 }
 
 
+# The base form of each past-tense word a label or a note can start with.
+_BASE_FORMS = {
+    "chose": "choose", "clicked": "click", "copied": "copy", "did": "do", "double-clicked": "double-click",
+    "dragged": "drag", "fetched": "fetch", "hovered": "hover", "launched": "launch", "listed": "list",
+    "looked": "look", "opened": "open", "pressed": "press", "ran": "run", "right-clicked": "right-click",
+    "scrolled": "scroll", "triple-clicked": "triple-click", "typed": "type", "uploaded": "upload", "used": "use",
+    "visited": "visit", "waited": "wait", "wrote": "write",
+}  # fmt: skip
+
+
+def tried_to(phrase: str) -> str:
+    """"Clicked (1, 2)" as "tried to click (1, 2)", for a step that failed or was refused (KAN-453)."""
+    first, space, rest = phrase.partition(" ")
+    first = first.lower()
+    return f"tried to {_BASE_FORMS.get(first, first)}{space}{rest}"
+
+
+def enter_failed(executed: object) -> bool:
+    """Whether a type's text went in and only its Enter failed, alone or as the child a batch failed on.
+    The model must not be told it did not type, or it types again."""
+    detail = str(getattr(executed, "detail", "")).lower()
+    marker = "type ran but enter failed:"
+    return detail.startswith(marker) or f"batch failed on type: {marker}" in detail
+
+
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else cut_without_fragment(text, limit - 3) + "..."
@@ -50,28 +76,48 @@ def _where(action: AgentAction) -> str:
 
 
 def describe_action(executed: ExecutedAction) -> str:
-    """A short human-readable phrase for what one executed action did."""
+    """A short human-readable phrase for what one executed action did, or tried to do."""
     action = executed.action
-    got = ran_leaves(executed)
     if action.action_type is ActionType.BATCH:
-        total = len(got.ran) + got.unrun
-        of = f"{len(got.ran)} of {total}" if got.unrun else f"{total}"
-        text = f"ran {of} actions in a row"
-        if got.untyped:
-            text += "; the page asked a question before anything was typed in the last one"
-        elif got.unfinished is not None:
-            # It may have sent input before it failed (a type whose Enter failed), so say it was reached.
-            text += f"; the next one ({got.unfinished.action_type.value.replace('_', ' ')}) did not finish"
-    elif got.untyped:
+        return _describe_batch(executed) + holding_phrase(action.modifiers)
+    held = holding_phrase(action.modifiers)
+    got = ran_leaves(executed)
+    if got.untyped:
         where = _where(action)
         text = (
             f"clicked {where}; the page asked a question before anything was typed"
             if where
             else "typed nothing: the page asked a question first"
         )
-    else:
-        text = _describe_action(action)
-    return text + holding_phrase(action.modifiers)
+        return text + held
+    text = _describe_action(action)
+    if action.action_type in (ActionType.STOP, ActionType.WAIT_FOR_USER) or executed.success:
+        return text + held
+    if action.action_type is ActionType.TYPE:
+        if enter_failed(executed):
+            return f"{text}, then tried to press Enter{held}"
+        if action.press_enter:
+            text += " and press Enter"
+    text = tried_to(text) + held
+    return text if got.ran else f"{text}; nothing was done"
+
+
+def _describe_batch(executed: ExecutedAction) -> str:
+    got = ran_leaves(executed)
+    total = len(got.ran) + got.unrun
+    if executed.failure_category is FailureCategory.STALE_TARGET_BEFORE_ACTION:
+        return f"tried to run {total} actions in a row; nothing was done"
+    if not executed.success and got.unfinished is None and not got.unrun:
+        return f"tried to run {total} actions in a row"  # no usable index: which ones ran is unknown
+    text = f"ran {f'{len(got.ran)} of {total}' if got.unrun else total} actions in a row"
+    if got.untyped:
+        text += "; the page asked a question before anything was typed in the last one"
+    elif got.unfinished is not None:
+        # It may have sent input before it failed, so say it was reached.
+        name = got.unfinished.action_type.value.replace("_", " ")
+        how = "typed its text but Enter failed" if enter_failed(executed) else "did not finish"
+        text += f"; the next one ({name}) {how}"
+    return text
 
 
 def _describe_action(action: AgentAction) -> str:

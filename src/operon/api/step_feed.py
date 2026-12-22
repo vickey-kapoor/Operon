@@ -25,6 +25,7 @@ from operon.agent import channels
 from operon.agent.done_proof import ran_leaves
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
+from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
 from operon.api.plan_view import with_plan_answer
@@ -165,66 +166,69 @@ def _control_label(op: str, role: str, name: str) -> str:
     return f"Clicked {target}"
 
 
-def _attempted(items: list[dict[str, Any]], output: str) -> int:
-    """How many of ``items`` the runner got to before it gave up, or all of them when it did not.
+def _failed_at(items: list[dict[str, Any]], output: str) -> int | None:
+    """The item of a failed controls call that the runner answered FAILED, or None when it names none.
 
     It answers ``<id> <op>: ok`` or ``<id> <op>: FAILED - ...`` per item, in order, and stops at the first
     failure. Only lines that match the items from the start count, so page text further down cannot."""
     for index, (item, line) in enumerate(zip(items, output.split("\n"))):
         head = f"{str(item.get('id', '')).strip()} {item.get('op')}: "
         if line.startswith(head + "FAILED - "):
-            return index + 1
+            return index
         if not line.startswith(head + "ok"):
             break
-    return len(items)
+    return None
 
 
-def _act_on_controls_label(args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str | None = None) -> str:
+def _listed(parts: list[str]) -> str:
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    more = f" (+{len(parts) - 3} more)" if len(parts) > 3 else ""
+    return ", ".join(parts[:3]) + more
+
+
+def _act_on_controls_label(
+    args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str, failed: bool
+) -> str:
     requested = args.get("actions")
     items = [item for item in requested if isinstance(item, dict)] if isinstance(requested, list) else []
-    unrun = 0
-    if output is not None:
-        reached = _attempted(items, output)
-        items, unrun = items[:reached], len(items) - reached
     parts: list[str] = []
     for item in items:
         role, name = controls.get(str(item.get("id", "")).strip(), ("control", ""))
         parts.append(_control_label(str(item.get("op", "click")), role, name))
-    if not parts:
-        return "Used the screen controls"
-    shown = " and ".join(parts[:3]) if len(parts) <= 2 else ", ".join(parts[:3])
-    if len(parts) > 3:
-        shown = f"{shown} (+{len(parts) - 3} more)"
-    return f"{shown}; stopped before {unrun} more" if unrun else shown
+    if not failed:
+        return _listed(parts) or "Used the screen controls"
+    at = _failed_at(items, output)
+    if at is None:
+        return tried_to("Used the screen controls")  # refused or broke: which control, if any, is unknown
+    text = tried_to(parts[at])
+    if at:
+        text = f"{_listed(parts[:at])}, then {text}"
+    left = len(parts) - at - 1
+    return f"{text}; stopped before {left} more control{'s' if left != 1 else ''}" if left else text
 
 
 def _tool_label(
-    name: str | None, args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str | None = None
+    name: str | None, args: dict[str, Any], controls: dict[str, tuple[str, str]], output: str, failed: bool
 ) -> str:
     if name == ACT_ON_CONTROLS:
-        return _act_on_controls_label(args, controls, output)
+        return _act_on_controls_label(args, controls, output, failed)
     if name == HTTP_GET:
         host = site_of(str(args.get("url") or ""))
-        return f"Fetched {host}" if host else "Fetched a web page"
-    return _TOOL_LABELS.get(name or "", f"Used the {name} tool" if name else "Used a tool")
+        label = f"Fetched {host}" if host else "Fetched a web page"
+    else:
+        label = _TOOL_LABELS.get(name or "", f"Used the {name} tool" if name else "Used a tool")
+    return tried_to(label) if failed else label
 
 
-def step_label(
-    action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None, output: str | None = None
-) -> str:
-    """A plain sentence for one action. It never holds typed text. ``executed`` (what the executor
-    reported) says how far it got: a batch names only what ran, and a type a dialog stopped before
-    any text is not called typed. ``output`` is a tool leaf's own answer inside a batch."""
-    kind = ActionType(action.action_type.value)
+def _done_label(action: Any, kind: ActionType) -> str:
+    """The words for a single action that worked."""
     x, y = getattr(action, "x", None), getattr(action, "y", None)
     if kind in _CLICKS:
         return f"{_CLICKS[kind]}{_spot(x, y)}"
     if kind in _PLAIN:
         return _PLAIN[kind]
     if kind is ActionType.TYPE:
-        if executed is not None and ran_leaves(executed).untyped:
-            click = _focus_click_label(action)
-            return f"{click}; {_UNTYPED}" if click else _UNTYPED.capitalize()
         return "Typed text and pressed Enter" if getattr(action, "press_enter", None) else "Typed text"
     if kind in (ActionType.PRESS_KEY, ActionType.HOTKEY):
         key = getattr(action, "key", None)
@@ -240,13 +244,57 @@ def step_label(
         if getattr(action, "horizontal", None):
             return "Scrolled right" if amount > 0 else "Scrolled left"
         return "Scrolled up" if amount > 0 else "Scrolled down"
-    if kind is ActionType.TOOL:
-        if output is None and executed is not None:
-            output = next((out.output for out in getattr(executed, "tool_outputs", None) or []), None)
-        return _tool_label(getattr(action, "tool", None), getattr(action, "tool_args", None) or {}, controls or {}, output)
+    return str(kind.value).replace("_", " ").capitalize()
+
+
+def step_label(action: Any, controls: dict[str, tuple[str, str]] | None = None, executed: Any = None) -> str:
+    """A plain sentence for one action. It never holds typed text. ``executed`` (what the executor
+    reported) says how far it got: a failed or refused action is only tried (KAN-453), a batch names
+    only what ran, and a type a dialog stopped before any text is not called typed."""
+    text = _label(action, controls or {}, executed)
+    return text[:1].upper() + text[1:]
+
+
+def _label(
+    action: Any,
+    controls: dict[str, tuple[str, str]],
+    executed: Any = None,
+    *,
+    output: Any = None,
+    failed: bool = False,
+    entered: bool = False,
+) -> str:
+    """``step_label`` before its first letter is raised, so it can follow ", then " in a batch.
+    ``output`` (a tool leaf's own ``ToolOutput``), ``failed`` and ``entered`` (the text went in,
+    Enter failed) describe a batch child, which has no ``executed`` of its own."""
+    kind = ActionType(action.action_type.value)
+    if kind in (ActionType.STOP, ActionType.WAIT_FOR_USER):
+        return _PLAIN[kind]  # never reworded: the Run room compares "Waiting for you"
     if kind is ActionType.BATCH:
         return _batch_label(action, controls, executed)
-    return str(kind.value).replace("_", " ").capitalize()
+    skipped = False
+    if executed is not None:
+        got = ran_leaves(executed)
+        if got.untyped:
+            click = _focus_click_label(action)
+            return f"{click}; {_UNTYPED}" if click else _UNTYPED
+        skipped = not got.ran and got.unrun > 0
+        failed = getattr(executed, "success", None) is False
+        entered = enter_failed(executed)
+        output = next(iter(getattr(executed, "tool_outputs", None) or []), None)
+    failed = failed or (output is not None and not output.ok)
+    if kind is ActionType.TOOL:
+        args = getattr(action, "tool_args", None) or {}
+        text = _tool_label(getattr(action, "tool", None), args, controls, output.output if output else "", failed)
+    elif not failed:
+        text = _done_label(action, kind)
+    elif kind is ActionType.TYPE and entered:
+        text = "Typed text, then tried to press Enter"
+    elif kind is ActionType.TYPE and getattr(action, "press_enter", None):
+        text = "tried to type text and press Enter"
+    else:
+        text = tried_to(_done_label(action, kind))
+    return f"{text}; nothing was done" if skipped else text
 
 
 def _leaves(action: Any) -> list[Any]:
@@ -267,32 +315,41 @@ def _focus_click_label(action: Any) -> str:
     return f"Clicked{spot}" if spot else ""
 
 
-def _batch_label(action: Any, controls: dict[str, tuple[str, str]] | None, executed: Any) -> str:
-    """The batch's actions that ran, then how many did not (a dialog stopped it, or a child failed)."""
+def _batch_label(action: Any, controls: dict[str, tuple[str, str]], executed: Any) -> str:
+    """The batch's actions that ran, the one it failed on as only tried, then how many did not run
+    (a dialog stopped it, or a child failed)."""
     children = list(getattr(action, "actions", None) or [])
     if not children:
         return "Did several actions"
-    ctl = controls or {}
-    unrun, untyped = 0, False
-    outputs: dict[int, str] = {}
+    unrun, untyped, unfinished = 0, False, None
+    outputs: dict[int, Any] = {}
     if executed is not None:
         # Outputs are saved in the order the tool calls ran, as ``_tool_cards`` reads them.
         tools = [leaf for leaf in _leaves(action) if leaf.action_type is ActionType.TOOL]
-        outputs = {id(leaf): out.output for leaf, out in zip(tools, getattr(executed, "tool_outputs", None) or [])}
-        children, unrun, untyped, _ = ran_leaves(executed)
-    parts = [step_label(child, ctl, output=outputs.get(id(child))) for child in children]
+        outputs = {id(leaf): out for leaf, out in zip(tools, getattr(executed, "tool_outputs", None) or [])}
+        children, unrun, untyped, unfinished = ran_leaves(executed)
+        if getattr(executed, "success", None) is False and unfinished is None and not unrun:
+            # No usable index: which parts ran is unknown, so none is claimed.
+            return f"tried to do {len(children)} action{'s' if len(children) != 1 else ''} in a row"
+    parts = [_label(child, controls, output=outputs.get(id(child))) for child in children]
     if untyped:
         click = _focus_click_label(children[-1])
         parts[-1:] = [click] if click else []
     more = f" (+{len(parts) - 3} more)" if len(parts) > 3 else ""
     text = ", then ".join(parts[:3]) + more
+    if unfinished is not None:
+        tried = _label(
+            unfinished, controls, output=outputs.get(id(unfinished)), failed=True, entered=enter_failed(executed)
+        )
+        text = f"{text}, then {tried}" if text else tried
+        unrun -= 1
     tail = ""
     if untyped:
         tail = f"{_UNTYPED} and {unrun} more" if unrun else _UNTYPED
     elif unrun:
-        tail = f"stopped before {unrun} more" if parts else f"stopped before {unrun} action{'s' if unrun != 1 else ''}"
+        tail = f"stopped before {unrun} more" if text else f"stopped before {unrun} action{'s' if unrun != 1 else ''}"
     if tail:
-        text = f"{text}; {tail}" if text else tail.capitalize()
+        text = f"{text}; {tail}" if text else tail
     return text
 
 

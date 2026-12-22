@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 
+import pytest
+
 from evals.harness import run_scenario
 from evals.scenarios import cu_click_then_done
-from operon.agent.task_note import MAX_NOTE_CHARS, build_task_note
+from operon.agent.task_note import MAX_NOTE_CHARS, build_task_note, describe_action
+from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.verification import (
@@ -55,7 +58,7 @@ def test_failed_execution_and_unchecked_outcomes() -> None:
     )
     note = build_task_note("t", 2, actions, [_verdict(VerificationStatus.SUCCESS), unchecked])
 
-    assert "1. clicked (1,2) -> failed" in note
+    assert "1. tried to click (1,2) -> failed" in note
     assert "2. clicked (3,4) -> done" in note
 
 
@@ -135,9 +138,50 @@ def test_a_failed_batch_names_the_action_that_did_not_finish() -> None:
 
     note = build_task_note("t", 2, [failed_batch(outer, 1, enter_failed), failed_batch(blocked, 1)], [])
 
-    assert "1. ran 1 of 3 actions in a row; the next one (type) did not finish -> failed" in note
+    assert "1. ran 1 of 3 actions in a row; the next one (type) typed its text but Enter failed -> failed" in note
     assert "2. ran 1 of 2 actions in a row; the next one (double click) did not finish -> failed" in note
     assert "hello" not in note
+
+
+@pytest.mark.parametrize(("action", "phrase"), [
+    (_click(1, 2), "tried to click (1,2)"),
+    (AgentAction(action_type=ActionType.CLICK, x=1, y=2, modifiers=["ctrl"]), "tried to click (1,2) holding ctrl"),
+    (AgentAction(action_type=ActionType.HOVER, x=1, y=2), "tried to hover (1,2)"),
+    (AgentAction(action_type=ActionType.TYPE, text="hello", x=4, y=5), "tried to type 5 chars into field at (4,5)"),
+    (AgentAction(action_type=ActionType.TYPE, text="hello", press_enter=True), "tried to type 5 chars and press Enter"),
+    (AgentAction(action_type=ActionType.NAVIGATE, url="https://evil.example"), "tried to open https://evil.example"),
+    (AgentAction(action_type=ActionType.PRESS_KEY, key="Enter"), "tried to press Enter"),
+    (AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=-3), "tried to scroll down"),
+    (AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=3, y_end=4), "tried to drag from (1,2)"),
+    (AgentAction(action_type=ActionType.TOOL, tool="run_shell", tool_args={}), "tried to use tool run_shell"),
+    (AgentAction(action_type=ActionType.LAUNCH_APP, text="Notepad"), "tried to launch Notepad"),
+    (AgentAction(action_type=ActionType.WAIT, wait_ms=10), "tried to wait"),
+    (AgentAction(action_type=ActionType.STOP), "stop"),
+    (AgentAction(action_type=ActionType.WAIT_FOR_USER, text="ok?"), "wait for user"),
+])
+def test_a_failed_action_is_noted_as_tried(action: AgentAction, phrase: str) -> None:
+    assert describe_action(_executed(action, success=False)) == phrase
+
+
+def test_a_failed_type_whose_enter_failed_says_the_text_went_in() -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="hello", x=4, y=5, press_enter=True)
+    alone = ExecutedAction(action=typing, success=False, detail="type ran but Enter failed: boom")
+    inner = batch(_click(1, 1), typing)
+    outer = batch(inner, _click(2, 2))
+
+    assert describe_action(alone) == "typed 5 chars into field at (4,5), then tried to press Enter"
+    assert describe_action(failed_batch(outer, 0, failed_batch(inner, 1, alone))) == (
+        "ran 1 of 3 actions in a row; the next one (type) typed its text but Enter failed"
+    )
+
+
+def test_a_skipped_or_unreadable_failure_is_noted_as_tried() -> None:
+    stale = dict(success=False, detail="stale", failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION)
+    pair = batch(_click(1, 1), _click(2, 2))
+
+    assert describe_action(ExecutedAction(action=_click(1, 2), **stale)) == "tried to click (1,2); nothing was done"
+    assert describe_action(ExecutedAction(action=pair, **stale)) == "tried to run 2 actions in a row; nothing was done"
+    assert describe_action(ExecutedAction(action=pair, success=False, detail="boom")) == "tried to run 2 actions in a row"
 
 
 def _prompt_text(request) -> str:

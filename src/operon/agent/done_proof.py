@@ -1718,6 +1718,11 @@ class RanLeaves(NamedTuple):
     untyped: bool  # the last one that ran is a type a dialog stopped before any text was sent
     unfinished: Any | None = None  # the one a failed batch stopped on: it may have sent input
 
+    @property
+    def cut_short(self) -> bool:
+        """Stopped before it finished: some of it never ran, or its text was never sent."""
+        return self.unrun > 0 or self.untyped
+
 
 def _read(obj: Any, name: str) -> Any:
     return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)

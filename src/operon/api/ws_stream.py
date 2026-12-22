@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketState
 
 from operon.agent import control as _control
 from operon.core.runtime import StreamState, current_runtime
+from operon.core.secret_text import error_for_api, mask_for_api
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -188,7 +189,7 @@ async def _handle_control(msg: dict) -> None:
         try:
             run = await _control_loop().pause_run(_stream().active_run_id)
         except Exception as exc:
-            publish_event({"type": "control_ack", "action": "pause", "error": str(exc)})
+            publish_event({"type": "control_ack", "action": "pause", "error": error_for_api(exc)})
             return
         publish_event({"type": "control_ack", "action": "pause", "status": run.status.value})
 
@@ -199,7 +200,7 @@ async def _handle_control(msg: dict) -> None:
                 await _resume_active_run()
                 publish_event({"type": "control_ack", "action": "resume"})
             except Exception as exc:
-                publish_event({"type": "control_ack", "action": "resume", "error": str(exc)})
+                publish_event({"type": "control_ack", "action": "resume", "error": error_for_api(exc)})
         else:
             publish_event({"type": "control_ack", "action": "resume"})
 
@@ -217,12 +218,12 @@ async def _handle_control(msg: dict) -> None:
             except BaseException as exc:  # CancelledError restores, then re-raises
                 if not isinstance(exc, Exception):
                     raise
-                publish_event({"type": "control_ack", "action": "override", "hint": hint, "error": str(exc)})
+                publish_event({"type": "control_ack", "action": "override", "hint": mask_for_api(hint), "error": error_for_api(exc)})
                 return
         elif run_id is not None:
             # No loop to resume (the hint is stored for the next step). An empty hint clears one.
             _control.set_override_hint(run_id, hint)
-        publish_event({"type": "control_ack", "action": "override", "hint": hint})
+        publish_event({"type": "control_ack", "action": "override", "hint": mask_for_api(hint)})
 
 
 async def _frame_pusher(q: asyncio.Queue) -> None:

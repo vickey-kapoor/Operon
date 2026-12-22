@@ -20,6 +20,7 @@ from operon.api.dependencies import (
 from operon.api.runtime import loops as _loops
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import error_for_api
 from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 from operon.models.common import (
     CleanupRequest,
@@ -60,7 +61,7 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
             request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False
         )
     except StartUrlBlockedError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
     except _frontdoor.FrontDoorError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
@@ -77,7 +78,7 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
     try:
         await _loops.ensure_desktop_provider_for_run(saved)  # a run of another provider never boots this one
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
     loop = get_desktop_agent_loop()
     return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
 
@@ -95,9 +96,9 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
         await _loops.ensure_desktop_provider_for_run(saved)
         return await get_desktop_agent_loop().resume_run(request.run_id)
     except TakeoverActiveError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
 
 @router.post("/desktop/run/{run_id}/resume-interrupted", response_model=RunResponse)
@@ -114,7 +115,7 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
         await _loops.ensure_desktop_provider_for_run(saved)
         return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
 
 @router.post("/desktop/stop", response_model=RunResponse)

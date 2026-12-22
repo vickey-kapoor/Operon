@@ -594,10 +594,9 @@ class BrowserComputerUseBackend(AgentBackend):
             if not declined and not_run is None and recorded and not recorded[-1].success:
                 error = recorded[-1].detail
                 if conversation.turn_ran:
-                    error = (
-                        f"{error}; the first {conversation.turn_ran} action(s) of the turn DID run before this "
-                        "and must not be repeated"
-                    )
+                    # A replay that is a batch failing part-way ran its children before the failed one too.
+                    total = conversation.turn_ran + (recorded[-1].batch_failed_index or 0)
+                    error = f"{error}; the first {total} action(s) of the turn DID run before this and must not be repeated"
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:

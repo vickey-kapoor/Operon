@@ -685,7 +685,10 @@ async def test_a_declined_gate_on_a_replay_says_what_ran_before_the_dialog(
     assert "the first 1 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
 
 
-async def test_a_failed_replay_says_what_ran_before_the_dialog(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+@pytest.mark.parametrize(("failed_index", "ran"), [(None, 1), (0, 1), (1, 2)])
+async def test_a_failed_replay_says_what_ran_before_the_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, failed_index: int | None, ran: int
+) -> None:
     loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
     executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
     await loop.step_run(StepRequest(run_id="run-1"))
@@ -693,7 +696,7 @@ async def test_a_failed_replay_says_what_ran_before_the_dialog(monkeypatch: pyte
     working = executor.execute
 
     async def fail(action: AgentAction) -> ExecutedAction:
-        return ExecutedAction(action=action, success=False, detail="click failed")
+        return ExecutedAction(action=action, success=False, detail="click failed", batch_failed_index=failed_index)
 
     executor.execute = fail
     await loop.step_run(StepRequest(run_id="run-1"))
@@ -701,7 +704,7 @@ async def test_a_failed_replay_says_what_ran_before_the_dialog(monkeypatch: pyte
 
     told = await _told(loop, client)
 
-    assert "click failed; the first 1 action(s) of the turn DID run before this and must not be repeated" in told
+    assert f"click failed; the first {ran} action(s) of the turn DID run before this and must not be repeated" in told
 
 
 async def test_the_count_of_what_ran_starts_again_with_the_next_turn(

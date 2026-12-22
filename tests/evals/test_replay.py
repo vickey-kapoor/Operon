@@ -932,6 +932,19 @@ def test_keep_screenshots_is_recorded_and_a_change_is_a_note():
     assert rp.model_view_changes(old, on)
 
 
+def test_short_context_is_recorded_only_when_on_and_a_change_is_a_note():
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_SHORT_CONTEXT": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_SHORT_CONTEXT": "on"}, (1280, 720))
+    assert "short_context" not in off and on["short_context"] is True
+    for old, new, said in ((off, on, "condensed"), (on, off, "whole")):
+        changes = rp.model_view_changes(old, new)
+        assert changes and said in changes[0] and "only a paid run" in changes[0]
+    assert rp.model_view_changes(on, on) == []
+
+
 def test_a_change_to_the_give_up_schema_shows_up(recording, monkeypatch):
     from operon.agent.backends import browser_computer_use as bcu
 

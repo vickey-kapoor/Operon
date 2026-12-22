@@ -36,7 +36,26 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
             hints.setdefault(key, [])[:0] = before
 
 
+# Advisory-hint sources that carry the person's own words.
+PERSON_NOTE_SOURCES = frozenset({"user_override", "user_note"})
+
+
 class AgentBackend(ABC):
+    # What the person told each run, oldest first. Set per instance by the backends; kept in memory only, so
+    # OPERON_SHORT_CONTEXT (KAN-395) can repeat them after it condenses the turns that held them.
+    _person_notes: dict[str, list[str]]
+
+    def _remember_person_notes(self, hints: list[str], source: str, run_id: str) -> None:
+        if source not in PERSON_NOTE_SOURCES:
+            return
+        notes = self._person_notes.setdefault(run_id, [])
+        for hint in hints:
+            if hint and notes[-1:] != [hint]:
+                notes.append(hint)
+
+    def person_notes_for(self, run_id: str) -> list[str]:
+        return list(self._person_notes.get(run_id, []))
+
     @property
     def model_label(self) -> str | None:
         """The model this backend talks to, for the step log. None when it does not know."""
@@ -77,7 +96,7 @@ class AgentBackend(ABC):
         return None
 
     # Per-run caches the backends keep, keyed by run_id.
-    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions")
+    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes")
 
     def release_run(self, run_id: str) -> None:
         """The run finished: drop everything kept for it (conversation, last frame,

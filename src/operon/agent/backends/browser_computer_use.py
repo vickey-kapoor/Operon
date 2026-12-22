@@ -28,9 +28,11 @@ from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.running_plan import (
     plan_prompt_text,
+    plan_reminder,
     strip_plan_block,
     visible_words,
 )
+from operon.agent.short_context import gemini_contents_for_model
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_suffix import task_suffix
 from operon.clients.gemini_computer_use import (
@@ -199,6 +201,7 @@ class BrowserComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
+        self._person_notes = {}
         # Usage of a blocked (then retried) request, merged into the step's usage.
         self._blocked_usage: dict[str, ModelUsage] = {}
         # Zoom before clicking on dense screens (KAN-82, OPERON_ZOOM; off by default).
@@ -430,6 +433,7 @@ class BrowserComputerUseBackend(AgentBackend):
 
     def add_advisory_hints(self, hints: list[str], source: str = "", run_id: str = "") -> None:
         """Append hints without discarding hints set by other writers."""
+        self._remember_person_notes(hints, source, run_id)
         incoming = [(h, source) for h in hints if h]
         bucket = self._advisory_hints.setdefault(run_id, [])
         if source == "task_note":
@@ -622,6 +626,12 @@ class BrowserComputerUseBackend(AgentBackend):
                 # note, memory, a stagnation hint) ride along with the answer; the
                 # full prompt went out on the first turn.
                 function_response["parts"].append({"text": self._hint_text(hints)})
+            if not declined and get_settings().short_context and running_plan_on():
+                # KAN-395: a plan written in a turn that is later condensed must still reach the model. The
+                # declined branch's full prompt already holds it.
+                reminder = plan_reminder(getattr(state, "running_plan", None)).strip()
+                if reminder:
+                    function_response["parts"].append({"text": reminder})
             conversation.contents.append(function_response)
             conversation.acknowledged_actions = len(state.action_history)
             conversation.pending_function_names = []
@@ -648,6 +658,7 @@ class BrowserComputerUseBackend(AgentBackend):
                     if keep > 0
                     else conversation.contents
                 )
+                sent = self._short_context(sent, state.run_id)
                 response_payload = await self.client.generate_turn(contents=sent)
             except GeminiPromptBlockedError as blocked:
                 # An API-call retry, not a change to any model action: same turn, older
@@ -661,12 +672,13 @@ class BrowserComputerUseBackend(AgentBackend):
                     retry_keep,
                 )
                 pruned = _with_recent_screenshots_only(conversation.contents, retry_keep, mark=keep > 0)
-                if pruned == sent:
+                pruned_view = self._short_context(pruned, state.run_id)
+                if pruned_view == sent:
                     # Nothing to drop from what was actually sent: an identical request would just be blocked again.
                     raise ModelBlockedError(blocked.block_reason) from blocked
                 first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
                 try:
-                    response_payload = await self.client.generate_turn(contents=pruned)
+                    response_payload = await self.client.generate_turn(contents=pruned_view)
                 except GeminiPromptBlockedError as again:
                     raise ModelBlockedError(again.block_reason) from again
                 if isinstance(first_usage, ModelUsage):
@@ -686,6 +698,12 @@ class BrowserComputerUseBackend(AgentBackend):
                 if function_call.get("name")
             ]
         return response_payload
+
+    def _short_context(self, contents: list[dict], run_id: str) -> list[dict]:
+        """What to send for ``contents`` (KAN-395); ``contents`` itself with the flag off."""
+        if not get_settings().short_context:
+            return contents
+        return gemini_contents_for_model(contents, self.person_notes_for(run_id))
 
     def _take_hints(self, state: AgentState) -> list[tuple[str, str]]:
         """Pop the hints queued for this run (or the shared test bucket)."""

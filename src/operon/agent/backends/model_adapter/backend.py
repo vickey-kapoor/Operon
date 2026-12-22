@@ -33,6 +33,12 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
+from operon.agent.short_context import (
+    EarlierTurn,
+    condensed_turns,
+    describe_call,
+    render_summary,
+)
 from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import get_settings
@@ -93,6 +99,7 @@ class ModelAdapterBackend(AgentBackend):
         self._last_frames: dict[str, CaptureFrame] = {}
         self._last_debug: ModelDebugArtifacts | None = None
         self._hints: dict[str, list[tuple[str, str]]] = {}
+        self._person_notes = {}
 
     # ── AgentBackend ────────────────────────────────────────────────────────
     @property
@@ -114,7 +121,7 @@ class ModelAdapterBackend(AgentBackend):
         ctx = self._context(state, image, screenshot)
         saved_hints = snapshot_hints(self._hints, state.run_id)
         note = await self._note(state.run_id)
-        messages = self._messages(run, ctx, image, note)
+        messages = self._messages(run, ctx, image, note, self.person_notes_for(state.run_id))
         tools = self.format.tools(ctx)
         bg_writer.enqueue(prompt_path, json.dumps({"messages": _without_images(messages), "tools": tools}, indent=2))
 
@@ -198,6 +205,7 @@ class ModelAdapterBackend(AgentBackend):
             # One running note at a time: a stale one must not stack up when no model turn ran.
             bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
         bucket.extend((h, source) for h in hints if h)
+        self._remember_person_notes(hints, source, run_id)
 
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._hints.pop(run_id, None)
@@ -265,7 +273,9 @@ class ModelAdapterBackend(AgentBackend):
             last.outcome = "OK"
         run.acknowledged_actions = len(state.action_history)
 
-    def _messages(self, run: _Run, ctx: PromptContext, image: SentImage, note: str) -> list[dict[str, Any]]:
+    def _messages(
+        self, run: _Run, ctx: PromptContext, image: SentImage, note: str, person_notes: list[str]
+    ) -> list[dict[str, Any]]:
         keep_images_from = len(run.turns) - (self.profile.history_screens - 1)
         if self.format.system_as_user:
             # The format's prompt already carries the task.
@@ -276,7 +286,11 @@ class ModelAdapterBackend(AgentBackend):
                 {"role": "user", "content": ctx.task_prompt},
             ]
         carry = ""
-        for index, turn in enumerate(run.turns):
+        # KAN-395: replay only the latest turns; the summary of the older ones joins the first of them.
+        first = condensed_turns(len(run.turns)) if get_settings().short_context else 0
+        if first:
+            carry = render_summary([_earlier(turn) for turn in run.turns[:first]], person_notes)
+        for index, turn in enumerate(run.turns[first:], first):
             messages.append(
                 _user_message(turn.image if index >= keep_images_from else None, _join(carry, turn.note))
             )
@@ -357,6 +371,17 @@ def _describe(parsed: ParsedReply) -> str:
         args = " ".join(f"{k}={action.args[k]}" for k in sorted(action.args or {}))
         parts.append(f"{action.name} {args}".strip())
     return "; ".join(parts)[:500] or "model step"
+
+
+def _earlier(turn: Turn) -> EarlierTurn:
+    """A turn as the summary records it. Nothing of an invalid reply ran, so it lists only its outcome."""
+    parsed = turn.parsed
+    ran = [] if parsed.invalid else [*parsed.actions, *([parsed.terminal] if parsed.terminal else [])]
+    return EarlierTurn(
+        words=parsed.thought,
+        actions=[describe_call(a.name, a.args, a.held) for a in ran],
+        result=turn.outcome or "",
+    )
 
 
 def _join(*parts: str) -> str:

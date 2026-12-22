@@ -30,6 +30,7 @@ from operon.agent.running_plan import (
     visible_words,
 )
 from operon.agent.screenshot_trim import claude_messages_for_model
+from operon.agent.short_context import claude_messages_short
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
 from operon.clients.anthropic_computer_use import (
@@ -145,6 +146,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
+        self._person_notes = {}
 
     @property
     def model_label(self) -> str | None:
@@ -188,7 +190,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             try:
                 response = await self.client.generate_turn(
                     system=self.system_prompt + batch_instruction(),
-                    messages=claude_messages_for_model(conversation.messages, get_settings().keep_screenshots),
+                    messages=self._messages_to_send(conversation.messages, state.run_id),
                 )
             except AnthropicClientError as exc:
                 # Leave the conversation as it was so a later turn can answer the same calls.
@@ -329,6 +331,19 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         )
         return perception
 
+    def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
+        """The stored conversation as it is sent: older screenshots dropped (OPERON_KEEP_SCREENSHOTS), then
+        older turns condensed (OPERON_SHORT_CONTEXT). With both off, ``messages`` itself."""
+        settings = get_settings()
+        sent = claude_messages_for_model(messages, settings.keep_screenshots)
+        if not settings.short_context:
+            return sent
+        return claude_messages_short(
+            sent,
+            self.person_notes_for(run_id),
+            zoom_not_run=(_ZOOM_NOT_RUN, "Error: there is no zoom tool, so this call was not run."),
+        )
+
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:
         if self._cached_decision is None:
             # perceive() was skipped or a second decision is asked for this step:
@@ -356,6 +371,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             # One running note at a time: a stale one must not stack up when no model turn ran.
             bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
         bucket.extend((h, source) for h in hints if h)
+        self._remember_person_notes(hints, source, run_id)
 
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._advisory_hints.pop(run_id, None)

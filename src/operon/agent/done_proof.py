@@ -1341,7 +1341,9 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return ""
     match = _TYPED_PREFIX.search(detail)
     if match is None:
-        return None
+        # KAN-432: an old first-command refusal saved no count; none of the text was typed.
+        body = _failure_of(detail, "type") or detail
+        return "" if body.startswith("VM refused type: ") else None
     return text.replace("\r\n", "\n")[: int(match.group(1))]
 
 

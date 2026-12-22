@@ -6,10 +6,12 @@ streams the same step, HITL and completion events however it is driven.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
 
+from operon.agent.done_proof import step_outcome
 from operon.agent.failure_cause import (
     append_run_end,
     cause_of_error,
@@ -19,6 +21,7 @@ from operon.agent.failure_cause import (
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.running_plan import saved_words
 from operon.api import ws_stream as _ws_stream
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import mask_for_api
@@ -28,6 +31,7 @@ from operon.models.common import (
     RunResponse,
     RunStatus,
 )
+from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +62,10 @@ def _action_target(action: dict) -> tuple[str, str | None]:
         return action.get("text") or "", None
     if action_type == "scroll":
         amount = action.get("scroll_amount", 0) or 0
-        return ("down" if amount > 0 else "up"), None
+        # A positive amount is up, or right when horizontal (as in step_feed).
+        if action.get("horizontal"):
+            return ("right" if amount > 0 else "left"), None
+        return ("up" if amount > 0 else "down"), None
     return action.get("selector") or action.get("target_element_id") or "", None
 
 
@@ -99,7 +106,32 @@ def _shown(rationale):
     return saved_words(_masked(rationale)) if isinstance(rationale, str) else rationale
 
 
-def _build_step_event(loop, response: RunResponse) -> dict:
+def _read_executed(root_dir: str | Path, run_id: str, step: int) -> dict | None:
+    """The ``executed_action`` of the last step row run.jsonl holds for ``step``, or None."""
+    text = (safe_run_dir(root_dir, run_id) / "run.jsonl").read_text(encoding="utf-8", errors="replace")
+    for line in reversed(text.split("\n")):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("record_type") is not None or row.get("step_index") != step:
+            continue
+        executed = row.get("executed_action")
+        return executed if isinstance(executed, dict) else None
+    return None
+
+
+async def _saved_executed(loop, response: RunResponse) -> dict | None:
+    """What the step's executor reported (KAN-454). A failed read costs the outcome, never the event."""
+    try:
+        await bg_writer.flush()  # the step's row may still be queued
+        return await asyncio.to_thread(_read_executed, loop.run_store.root_dir, response.run_id, response.step_count)
+    except Exception as exc:
+        logger.warning("could not read what step %s of %s did: %s", response.step_count, response.run_id, exc)
+        return None
+
+
+def _build_step_event(loop, response: RunResponse, executed: dict | None = None) -> dict:
     event: dict = {
         "type": "step",
         "run_id": response.run_id,
@@ -135,6 +167,9 @@ def _build_step_event(loop, response: RunResponse) -> dict:
     })
     if value is not None:
         event["action_value"] = value
+    if executed is not None:
+        # KAN-454: the decision is what was asked for; this is how far it got.
+        event.update(step_outcome(executed))
 
     # Each backend saves its parsed perception under its own name.
     perception = next(
@@ -178,7 +213,7 @@ def publish_run_completed(run_id: str, run_status: RunStatus) -> None:
 
 async def publish_step_outcome(loop: AgentLoop, response: RunResponse) -> None:
     """Publish the step event, plus HITL or completion events when the run paused or ended."""
-    step_event = _build_step_event(loop, response)
+    step_event = _build_step_event(loop, response, await _saved_executed(loop, response))
     _ws_stream.publish_event(step_event)
 
     if response.status is RunStatus.WAITING_FOR_USER:

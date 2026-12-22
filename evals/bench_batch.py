@@ -60,7 +60,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from evals.osworld import (
+from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,  # the Gemini allow-list (KAN-361)
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code

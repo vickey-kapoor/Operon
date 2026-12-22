@@ -328,19 +328,20 @@ def test_keyring_setting_is_auto_on_or_off() -> None:
     assert any("OPERON_KEYRING" in w for w in bad.warnings)
 
 
-def test_the_test_suite_turns_the_planner_model_off_whatever_the_shell_says() -> None:
+def test_the_test_suite_turns_the_paid_model_switches_off_whatever_the_shell_says() -> None:
     import os
     import subprocess
     import sys
     from pathlib import Path
 
+    names = ["OPERON_SUBTASK_PLANNER", "OPERON_PLANNER", "OPERON_DONE_CHECK", "OPERON_INTENT_CHECK"]
     done = subprocess.run(
-        [sys.executable, "-c", "import os, tests.conftest; print(os.environ['OPERON_SUBTASK_PLANNER'])"],
+        [sys.executable, "-c", f"import os, tests.conftest; print(*[os.environ[n] for n in {names}])"],
         cwd=Path(__file__).resolve().parents[1],
-        env={**os.environ, "OPERON_SUBTASK_PLANNER": "on"},
+        env={**os.environ, **dict.fromkeys(names, "on")},
         capture_output=True, text=True, check=True,
     )
-    assert done.stdout.strip() == "off"
+    assert done.stdout.split() == ["off"] * 4
 
 
 def test_a_keyring_loaded_key_is_masked(memory_keyring, monkeypatch, tmp_path) -> None:

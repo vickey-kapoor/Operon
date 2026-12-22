@@ -8,8 +8,11 @@ import pytest
 # Prevent any AgentLoop from calling reset_desktop() (Win+D) or other
 # real desktop side-effects during the test suite.
 os.environ.setdefault("OPERON_TEST_SAFE_MODE", "true")
-# KAN-396: a developer's shell must not turn the paid planner model on in tests (not setdefault).
+# KAN-396: a developer's shell must not turn on an extra paid model call in tests (not setdefault).
 os.environ["OPERON_SUBTASK_PLANNER"] = "off"
+os.environ["OPERON_PLANNER"] = "off"
+os.environ["OPERON_DONE_CHECK"] = "off"
+os.environ["OPERON_INTENT_CHECK"] = "off"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")

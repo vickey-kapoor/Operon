@@ -96,7 +96,7 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/t
 # Security checks (the Security workflow, KAN-34); each is a CI check on every PR
 uvx zizmor==1.32.0 --offline --no-progress --min-severity medium .github/workflows
 uv export --locked --all-extras --no-hashes --no-emit-project -o $env:TEMP\requirements.txt   # then:
-uvx pip-audit==2.10.1 -r $env:TEMP\requirements.txt --no-deps --disable-pip
+uvx pip-audit==2.10.1 -r $env:TEMP\requirements.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940   # temporary, until a fixed Pillow is out (KAN-436)
 uvx --python 3.14 bandit==1.9.4 -r src -ll -q -b .bandit-baseline.json -f txt   # baseline compare needs Linux/WSL (forward-slash paths)
 npm audit --prefix dashboard --package-lock-only --audit-level=high
 gitleaks git --no-banner --redact .      # git mode is the authoritative check (what CI runs); `gitleaks dir` skips allowlisted paths whole and scans .claude/worktrees and __pycache__ copies, so don't rely on it

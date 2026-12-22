@@ -56,7 +56,7 @@ def _without_secrets(raw: str) -> str:
     masked = mask_outside_placeholders(raw, saved_text)
     if masked == raw:
         return raw
-    tag = hmac.new(_SIGNATURE_KEY, raw.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+    tag = hmac.new(_SIGNATURE_KEY, raw.strip().lower().encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]
     return f"{masked} #{tag}"
 
 

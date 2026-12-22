@@ -2372,13 +2372,19 @@ class AgentLoop:
             # From memory, not run.jsonl: the log is written by a background queue that may lag a step.
             rows = self._peek(ctx.run_id).proof_rows
             held = {row.get("step_index") for row in rows}
+            persisted = None
             if any(number not in held for number in range(1, ctx.step_index)):
                 # A resumed run: memory holds only the steps since the restart; the earlier ones are in the file.
                 await bg_writer.flush()
                 persisted = await asyncio.to_thread(load_run_rows, Path(self._run_log_path(ctx.run_id)))
-                # The file's rows are masked (KAN-433): mask this side too, or a typed secret looks unlogged.
-                rows = merge_rows([masked_row(row) for row in rows], persisted)
-                closing = masked_to_compare(closing)
+            # KAN-433: the check straightens quotes and cuts at them, and its findings are saved, so a secret in the
+            # done is masked first. The rows are masked with it (the file's already are), or it looks unlogged.
+            masked = masked_to_compare(closing)
+            if persisted is not None or masked != closing:
+                rows = [masked_row(row) for row in rows]
+                if persisted is not None:
+                    rows = merge_rows(rows, persisted)
+                closing = masked
             actions, steps = read_run_rows(rows)
             proof_steps = ctx.decision.action.proof_steps
             findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)

@@ -54,6 +54,7 @@ from operon.core.key_names import (
     unknown_keys,
 )
 from operon.core.paths import desktop_artifacts_dir
+from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.core.vault import (
     SecretError,
@@ -822,7 +823,7 @@ class OSWorldExecutor:
                                                         masks), typed, bool(secret_values)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
-                    shown = json.dumps(redact(reply, masks))[:300]
+                    shown = mask_then_cut(json.dumps(redact(reply, masks)), 300)  # any stored value, not only the typed ones
                     # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
                     refused = redact(f"VM refused {t.value}{so_far}: {shown}", masks)
                     return (_typed_failed(action, refused, typed, bool(secret_values)) if index

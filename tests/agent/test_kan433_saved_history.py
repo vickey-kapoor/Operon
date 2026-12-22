@@ -186,6 +186,48 @@ async def test_a_resumed_run_proves_its_done_against_the_masked_log(
     assert record["proven"] is proven, record["findings"]
 
 
+@pytest.mark.parametrize("quote", ['"', "\u2019"], ids=["double quote", "curly apostrophe"])
+async def test_a_done_proof_finding_holds_no_piece_of_a_quoted_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, quote: str
+) -> None:
+    head, tail = "Kv8" + "Rd2mq", "Hs5" + "Wn7cj"
+    secret = head + quote + tail
+    vault.set_secret("quoted", secret)
+    monkeypatch.setenv("OPERON_DONE_PROOF", "on")
+    done = AgentAction(action_type=ActionType.STOP, text=f'I typed "{secret}" in step 1.')
+    other = AgentAction(action_type=ActionType.TYPE, text="something else", x=1, y=1)
+    loop, _executor = build_loop(monkeypatch, tmp_path, [other, done], gate=OFF)
+    loop.verifier_service = OwnDoneVerifier()
+    run_id = loop.run_store.create_run("Fill in the form").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    files = await _saved(tmp_path, run_id)
+    files["done_proof.json"] = (tmp_path / run_id / "step_2" / "done_proof.json").read_text(encoding="utf-8")
+
+    assert not json.loads(files["done_proof.json"])["proven"]
+    assert not [name for name, text in files.items() if head in text or tail in text]
+
+
+@pytest.mark.parametrize("quote", ["", '"', "\u2019"], ids=["plain", "double quote", "curly apostrophe"])
+async def test_an_unbroken_run_proves_a_done_that_quotes_the_typed_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, quote: str
+) -> None:
+    secret = "Kv8" + "Rd2mq" + quote + "Hs5"
+    vault.set_secret("quoted", secret)
+    monkeypatch.setenv("OPERON_DONE_PROOF", "on")
+    typed = AgentAction(action_type=ActionType.TYPE, text=secret, x=1, y=1)
+    done = AgentAction(action_type=ActionType.STOP, text=f'I typed "{secret}" in step 1.')
+    loop, _executor = build_loop(monkeypatch, tmp_path, [typed, done], gate=OFF)
+    loop.verifier_service = OwnDoneVerifier()
+    run_id = loop.run_store.create_run("Fill in the form").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    record = json.loads((tmp_path / run_id / "step_2" / "done_proof.json").read_text(encoding="utf-8"))
+    assert record["proven"], record["findings"]
+
+
 # ── the writers ───────────────────────────────────────────────────────────
 
 
@@ -304,6 +346,10 @@ def test_a_signature_hides_the_secret_and_still_tells_texts_apart(monkeypatch, r
     assert sign(VALUE) == sign(VALUE)
     assert all(a != b for a, b in zip(sign(VALUE), sign(other), strict=True))
     assert not any(v.lower() in part.lower() for v in (VALUE, other) for part in (*sign(VALUE), *sign(other)))
+
+
+def test_a_signature_of_a_secret_with_a_lone_surrogate_is_made() -> None:
+    assert VALUE.lower() not in subgoal_signature(f"type {VALUE}\ud800")
 
 
 def test_a_signature_with_no_secret_is_unchanged() -> None:

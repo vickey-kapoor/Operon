@@ -426,13 +426,13 @@ CAN_BE_PROOF_BY_TOOL: dict[str, bool] = {
 }
 
 
-def _held_for_user(executed: dict[str, Any]) -> bool:
+def _held_for_user(executed: Any) -> bool:
     """The hand-over row: the held action did not run, so it is no proof."""
-    flag = executed.get("handed_over")
+    flag = _read(executed, "handed_over")
     if isinstance(flag, bool):
         return flag
     # Fallback for run files from before the typed flag (KAN-365).
-    detail = executed.get("detail")
+    detail = _read(executed, "detail")
     return isinstance(detail, str) and detail.startswith("Paused for user:")
 
 
@@ -1340,6 +1340,26 @@ def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
     return None
 
 
+def sent_chars(executed: Any) -> int:
+    """How many characters a type confirmed it sent, 0 when none or unknown.
+
+    Takes an ``ExecutedAction`` or its ``run.jsonl`` dict. An old row has the count only in its detail.
+    """
+    value = _read(executed, "typed_prefix_chars")
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    match = _TYPED_PREFIX.search(str(_read(executed, "detail") or ""))
+    return int(match.group(1)) if match else 0
+
+
+def typed_part_uncounted(executed: Any) -> bool:
+    """Whether the detail says part of a type's text went in but gives no count (OSWorld, a secret in the text).
+
+    Takes an ``ExecutedAction`` or its ``run.jsonl`` dict.
+    """
+    return "after typing part of the text" in str(_read(executed, "detail") or "").lower()
+
+
 def _countable(text: str) -> str:
     """The part of a type's text that a count of sent characters applies to.
 
@@ -1375,7 +1395,7 @@ def _confirmed_type_text(action: dict[str, Any], executed: dict[str, Any]) -> st
         return None
     # A secret has no character count: the phrase says only that part was sent.
     # The requested text, including anything after the secret, is not confirmed.
-    if "after typing part of the text" in detail.lower():
+    if typed_part_uncounted(executed):
         return ""
     match = _TYPED_PREFIX.search(detail)
     if match is None:
@@ -1391,13 +1411,7 @@ def _nothing_confirmed(action: dict[str, Any], executed: dict[str, Any]) -> bool
     A count above 0 is typing even when no text is left to show: a saved copy masked from its
     first character has none (KAN-433).
     """
-    if _confirmed_type_text(action, executed) != "":
-        return False
-    count = _typed_prefix_count(executed)
-    if count is None:
-        match = _TYPED_PREFIX.search(str(executed.get("detail") or ""))
-        count = int(match.group(1)) if match else 0
-    return count == 0
+    return _confirmed_type_text(action, executed) == "" and sent_chars(executed) == 0
 
 
 def _keep_typed_prefix(action: dict[str, Any], executed: dict[str, Any], found: list[LoggedAction]) -> None:
@@ -1770,6 +1784,23 @@ def ran_leaves(executed: Any) -> RanLeaves:
         unfinished = None if success else _failed_leaf(action, index, deeper)
     untyped = success and bool(ran) and _kind(ran[-1]) == "type" and _stopped_before_typing(fields)
     return RanLeaves(ran, len(every) - len(ran), untyped, unfinished)
+
+
+def step_outcome(executed: Any) -> dict[str, Any]:
+    """How far one step got, with no free text, for the live step event and the replay command (KAN-454).
+
+    Takes what :func:`ran_leaves` takes. A step handed to a person ran nothing and has no ``action_ok``.
+    """
+    leaves = ran_leaves(executed)
+    held = _held_for_user(executed)
+    ran = 0 if held else len(leaves.ran)
+    return {
+        "action_ok": None if held else _read(executed, "success") is True,
+        "actions_ran": ran,
+        "actions_total": len(leaves.ran) + leaves.unrun,
+        "stopped_before_typing": not held and leaves.untyped,
+        "failed_on": None if held or leaves.unfinished is None else _kind(leaves.unfinished),
+    }
 
 
 def _actions_in_row(row: dict[str, Any]) -> list[LoggedAction]:

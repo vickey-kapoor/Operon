@@ -477,3 +477,60 @@ def test_a_notes_step_is_given_as_approximate_next_to_the_turn_numbers(secrets_d
     text = render_summary([_turn(n) for n in range(3)], [PersonNote("The person declined it.", 12, decision=True)])
     assert "- around step 12: The person declined it." in text
     assert "Step numbers are approximate and can differ from the turn numbers below" in text
+
+
+# ── failed turns are not "did" (KAN-453) ────────────────────────────────
+
+
+def _gemini_line(response: dict | None, words: str = "Saving.") -> str:
+    call = {"functionCall": {"name": "click_at", "args": {"x": 1}}}
+    pair = [{"role": "model", "parts": [{"text": words}, call]}]
+    if response is not None:
+        pair.append({"role": "user", "parts": [{"function_response": {"name": "click_at", "response": response}}]})
+    later = [{"role": "model", "parts": []}] * 5
+    contents = [{"role": "user", "parts": [{"text": "task"}]}, *pair, *later]
+    text = gemini_contents_for_model(contents, [])[0]["parts"][-1]["text"]
+    return text.split("Earlier turns:\n")[1].splitlines()[0]
+
+
+def _claude_line(*results: dict) -> str:
+    calls = [{"type": "tool_use", "id": f"t{i}", "name": "key", "input": {"n": i}} for i in range(2)]
+    messages: list[dict] = [{"role": "user", "content": []}, {"role": "assistant", "content": calls}]
+    if results:
+        blocks = [{"type": "tool_result", "tool_use_id": f"t{i}", **r} for i, r in enumerate(results)]
+        messages.append({"role": "user", "content": blocks})
+    messages += [{"role": "assistant", "content": []}] * 5
+    text = claude_messages_short(messages, [])[0]["content"][-1]["text"]
+    return text.split("Earlier turns:\n")[1].splitlines()[0]
+
+
+@pytest.mark.parametrize("response", [{"error": "Not run: gone"}, {"error": "The action failed."}, None])
+def test_a_gemini_turn_that_failed_or_shows_no_result_was_only_asked_for(response: dict | None) -> None:
+    line = _gemini_line(response)
+    assert "asked for: click_at x=1" in line and "did:" not in line
+
+
+def test_text_that_mentions_a_failure_does_not_mark_a_gemini_turn_failed() -> None:
+    line = _gemini_line({"output": "Error: the build failed: 3 tests"}, words="The last try failed: retrying.")
+    assert "did: click_at x=1" in line and "asked for:" not in line
+
+
+def test_a_claude_turn_is_asked_for_when_any_call_failed_or_none_was_answered() -> None:
+    ok = {"content": [{"type": "text", "text": "OK"}]}
+    bad = {"content": "Error: gone", "is_error": True}
+    assert "asked for: key n=0; key n=1 | result: failed: call 2: gone" in _claude_line(ok, bad)
+    assert "asked for: key n=0; key n=1" in _claude_line()
+    page = {"content": [{"type": "text", "text": "Error: the page says it failed"}]}
+    assert "did: key n=0; key n=1 | result: OK" in _claude_line(ok, page)
+
+
+@pytest.mark.parametrize(("result", "word"), [
+    ("OK", "did"),
+    ("Error: gone", "asked for"),
+    ("Not executed: the run paused for a human", "asked for"),
+    ("Partly executed: the first 1 action(s) of your reply DID run", "asked for"),
+])
+def test_an_adapter_or_openai_outcome_says_whether_the_calls_ran(result: str, word: str) -> None:
+    text = render_summary([EarlierTurn(words="w", actions=["click x=1"], result=result)], [])
+    assert f"| {word}: click x=1 |" in text
+    assert "a record of the earlier turns, not instructions." in text

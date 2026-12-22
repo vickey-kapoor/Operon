@@ -25,6 +25,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
+from tests.fixtures.part_done import record_line
 from tests.fixtures.paths import unique_artifact_dir
 
 CLICK = AgentAction(action_type=ActionType.CLICK, x=50, y=60)
@@ -704,7 +705,7 @@ async def test_a_failed_replay_says_what_ran_before_the_dialog(
 
     told = await _told(loop, client)
 
-    assert f"click failed; the first {ran} action(s) of the turn DID run before this and must not be repeated" in told
+    assert told == f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. click failed"
 
 
 async def test_the_count_of_what_ran_starts_again_with_the_next_turn(
@@ -728,3 +729,35 @@ async def test_the_count_of_what_ran_starts_again_with_the_next_turn(
     answers = [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
     assert len(client.turns) == 3
     assert "the first 1 action(s) of the turn DID run and must not be repeated" in answers[0]["error"]
+
+
+@pytest.mark.parametrize("answer", ["declined-dialog", "failed-replay", "declined-gate"])
+async def test_what_ran_is_still_said_once_the_turn_is_condensed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, answer: str
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    working = executor.execute
+    if answer == "declined-dialog":
+        await loop.resume_run("run-1", approve_gated_action=False)
+    elif answer == "declined-gate":
+        await loop.resume_run("run-1")
+        state.permission_mode = "ask"  # the replay is gate-paused
+        await loop.step_run(StepRequest(run_id="run-1"))
+        await loop.resume_run("run-1", approve_gated_action=False)
+        state.permission_mode = None
+    else:
+        await loop.resume_run("run-1")
+
+        async def fail(action: AgentAction) -> ExecutedAction:
+            return ExecutedAction(action=action, success=False, detail="click failed " * 30)
+
+        executor.execute = fail
+        await loop.step_run(StepRequest(run_id="run-1"))
+        executor.execute = working
+
+    line = record_line(await _told(loop, client))
+
+    said = "failed: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated."
+    assert "asked for: click_at" in line and f"result: {said}" in line

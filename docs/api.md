@@ -146,6 +146,11 @@ over CDP and streams JPEG frames on `/ws/stream`. Both `run-task` routes start t
 front door (`operon.api.frontdoor.begin_run`), the same code as `POST /app/api/runs` and `operon run`
 (KAN-200); new clients should prefer `/app/api/runs`.
 
+A `step` event on `/ws/stream` says what the model asked for and, once the step is logged, how far it got:
+`action_ok` (null when the step was handed to a person), `actions_ran`, `actions_total`,
+`stopped_before_typing` and `failed_on` (the action type a failed batch stopped on, which may have sent
+input). A scroll's `action_target` is `up` for a positive amount, or `right` when the scroll is horizontal.
+
 ## Examples
 
 ```bash

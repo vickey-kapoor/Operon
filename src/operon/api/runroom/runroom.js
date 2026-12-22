@@ -449,7 +449,7 @@
 
   function toolCard(t) {
     var card = el("div", "tool-card");
-    card.appendChild(el("div", "tool-ran", t.name + " ran: " + (t.ran || "")));
+    card.appendChild(el("div", "tool-ran", t.name + (t.ok === false ? " tried: " : " ran: ") + (t.ran || "")));
     var result = String(t.result || "");
     if (result) {
       var res = el("div", "tool-result", result.length > RESULT_SHORT ? result.slice(0, RESULT_SHORT) + "..." : result);

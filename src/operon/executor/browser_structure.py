@@ -13,7 +13,12 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+from operon.agent.structure.backend import (
+    ASKED_AFTER_ACT,
+    ActResult,
+    RawControl,
+    StructureSnapshot,
+)
 
 if TYPE_CHECKING:
     from operon.executor.browser_native import NativeBrowserExecutor
@@ -302,7 +307,7 @@ class BrowserStructureBackend:
         """A page dialog (confirm, alert) raised by this action was cancelled and its question saved
         for the person. Report it as a stop so the call's later controls do not run first."""
         if self._executor._dialog_pending():
-            return ActResult(False, f"{done}, then the page asked a question; the person is asked before anything else runs")
+            return ActResult(False, f"{done}, {ASKED_AFTER_ACT}")
         return ActResult(True, done)
 
     async def _wait_for_load(self, page: Any, deadline: float) -> None:

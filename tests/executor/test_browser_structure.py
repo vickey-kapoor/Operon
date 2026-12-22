@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
 
+from operon.agent.structure.backend import RawControl
 from operon.agent.structure.registry import backend_of
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
@@ -39,7 +41,7 @@ async def backend():
 
         class _Ex:
             async def _current_page(self):
-                return page
+                return be.page
 
             async def settle_now(self, delay):
                 return None
@@ -282,3 +284,104 @@ async def test_a_settle_that_fails_after_the_click_keeps_the_ok_result(backend):
     assert result.ok, result.note
     assert "wait after it failed" in result.note and "settle exploded" in result.note
     assert await backend.page.title() == "first"
+
+
+async def _open_page_with_a_held_script(backend, held: asyncio.Event, target: str = "_self"):
+    """A page whose link opens /next, which stays half-loaded until ``held`` is set."""
+
+    async def serve(route):
+        path = route.request.url.removeprefix("http://operon.test")
+        if path == "/slow.js":
+            await held.wait()
+            await route.fulfill(content_type="text/javascript", body="document.title = 'loaded'")
+        elif path == "/next":
+            await route.fulfill(content_type="text/html", body="<title>half</title><script src=/slow.js></script><button>Buy</button>")
+        else:
+            await route.fulfill(content_type="text/html", body=f"<title>start</title><a href=/next target={target}>Go</a>")
+
+    await backend.page.context.route("http://operon.test/**", serve)
+    await backend.page.goto("http://operon.test/")
+    return _find(await backend.read(), "link", "Go")
+
+
+async def test_a_click_that_opens_a_page_waits_for_it_to_load(backend):
+    # KAN-418: the next look must not see the old or half-loaded page.
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held)
+    asyncio.get_running_loop().call_later(1.0, held.set)
+    result = await backend.act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    snap = await backend.read()
+    assert "|loaded|" in snap.window and _find(snap, "button", "Buy")
+
+
+async def test_a_click_that_opens_a_new_tab_waits_for_that_tab(backend):
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held, target="_blank")
+    # The executor's popup listener moves the run to the new tab the same way.
+    backend.page.on("popup", lambda popup: setattr(backend, "page", popup))
+    backend.ex.settle_now = asyncio.sleep  # the real pause, in which the new tab reaches the run
+    asyncio.get_running_loop().call_later(1.5, held.set)
+    result = await backend.act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    snap = await backend.read()
+    assert "|loaded|" in snap.window and _find(snap, "button", "Buy")
+
+
+async def test_a_page_slower_than_the_load_limit_is_not_a_failed_click(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._LOAD_TIMEOUT_MS", 200)
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held)
+    try:
+        result = await backend.act(link, "click", None)
+        assert not held.is_set()  # the click came back while the page was still loading
+        assert result.ok and result.note == "clicked"
+    finally:
+        held.set()
+
+
+class _FakeElement:
+    async def scroll_into_view_if_needed(self, timeout):
+        return None
+
+    async def click(self, timeout):
+        return None
+
+
+class _FakePage:
+    """Counts load waits; needs no Chromium, so this check also runs where no browser is installed."""
+
+    def __init__(self):
+        self.load_waits = []
+
+    async def evaluate_handle(self, script, handle):
+        return self
+
+    def as_element(self):
+        return _FakeElement()
+
+    async def wait_for_load_state(self, timeout):
+        self.load_waits.append(timeout)
+
+
+async def test_a_click_waits_for_its_page_and_the_new_tab_inside_one_limit():
+    # KAN-418, without a browser: both waits are bounded by the same 5 s.
+    clicked_page, new_tab = _FakePage(), _FakePage()
+
+    class _Ex:
+        page = clicked_page
+
+        async def _current_page(self):
+            return self.page
+
+        async def settle_now(self, delay):
+            self.page = new_tab  # the new tab reaches the run during the pause
+
+        def _dialog_pending(self):
+            return False
+
+    link = RawControl(handle="1", role="link", name="Go")
+    result = await BrowserStructureBackend(_Ex()).act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    assert len(clicked_page.load_waits) == 1 and len(new_tab.load_waits) == 1
+    assert 0 < new_tab.load_waits[0] <= clicked_page.load_waits[0] <= 5000

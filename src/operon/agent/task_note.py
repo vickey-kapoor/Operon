@@ -59,6 +59,9 @@ def describe_action(executed: ExecutedAction) -> str:
         text = f"ran {of} actions in a row"
         if got.untyped:
             text += "; the page asked a question before anything was typed in the last one"
+        elif got.unfinished is not None:
+            # It may have sent input before it failed (a type whose Enter failed), so say it was reached.
+            text += f"; the next one ({got.unfinished.action_type.value.replace('_', ' ')}) did not finish"
     elif got.untyped:
         where = _where(action)
         text = (

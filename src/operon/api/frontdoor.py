@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
+from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
@@ -315,10 +316,12 @@ class _MaskedStep:
     def screenshot(self, path: str | None) -> str | None:
         return step_feed.public_screenshot(self._feed, self._step, path)
 
-    def action(self, action) -> str:
+    def action(self, action, executed) -> str:
         """``_action_summary`` of an action whose text, url and key are masked before the summary cuts the typed
-        text to 80 characters (a secret cut in half would no longer match)."""
-        return self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+        text to 80 characters (a secret cut in half would no longer match). ``executed`` says when a type was
+        stopped by a page dialog before any text was sent (KAN-447)."""
+        shown = self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+        return f"{shown} (stopped before typing)" if shown and ran_leaves(executed).untyped else shown
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
@@ -345,7 +348,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             # failed, and the step went on with another action (the row after it).
             steps.append({
                 "step": entry.step_index,
-                "action": masked.action(attempt.action),
+                "action": masked.action(attempt.action, attempt),
                 "action_type": attempt.action.action_type.value,
                 "ok": attempt.success,
                 "detail": masked.text(attempt.detail),
@@ -361,7 +364,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
             "step": entry.step_index,
-            "action": masked.action(entry.executed_action.action),
+            "action": masked.action(entry.executed_action.action, entry.executed_action),
             "action_type": entry.executed_action.action.action_type.value,
             "ok": entry.executed_action.success,
             "detail": masked.text(entry.executed_action.detail),

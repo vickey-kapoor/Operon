@@ -122,8 +122,21 @@ def test_a_batch_says_how_many_of_its_actions_ran() -> None:
     note = build_task_note("t", 3, actions, [])
 
     assert "1. ran 2 of 4 actions in a row; the page asked a question before anything was typed in the last one" in note
-    assert "2. ran 1 of 4 actions in a row -> failed" in note
+    assert "2. ran 1 of 4 actions in a row; the next one (type) did not finish -> failed" in note
     assert "3. ran 4 actions in a row -> done" in note
+    assert "hello" not in note
+
+
+def test_a_failed_batch_names_the_action_that_did_not_finish() -> None:
+    typing = AgentAction(action_type=ActionType.TYPE, text="hello", x=4, y=5, press_enter=True)
+    outer = batch(_click(1, 1), typing, _click(2, 2))
+    enter_failed = ExecutedAction(action=typing, success=False, detail="type ran but Enter failed: boom")
+    blocked = batch(_click(1, 1), AgentAction(action_type=ActionType.DOUBLE_CLICK, x=2, y=2))
+
+    note = build_task_note("t", 2, [failed_batch(outer, 1, enter_failed), failed_batch(blocked, 1)], [])
+
+    assert "1. ran 1 of 3 actions in a row; the next one (type) did not finish -> failed" in note
+    assert "2. ran 1 of 2 actions in a row; the next one (double click) did not finish -> failed" in note
     assert "hello" not in note
 
 

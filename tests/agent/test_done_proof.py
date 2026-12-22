@@ -1930,6 +1930,21 @@ def test_ran_leaves_reads_three_levels_of_stops_and_failures() -> None:
     assert not ran_leaves(stopped).untyped and not ran_leaves(failed).untyped
 
 
+def test_ran_leaves_names_the_leaf_a_failed_batch_stopped_on() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    deep = batch(_keyed("c"), _keyed("d"))
+    middle = batch(_keyed("b"), deep)
+    outer = batch(_keyed("a"), middle, _keyed("e"))
+    failed = failed_batch(outer, 1, failed_batch(middle, 1, failed_batch(deep, 1)))
+
+    assert ran_leaves(failed).unfinished.key == "d"
+    assert ran_leaves(failed.model_dump(mode="json")).unfinished["key"] == "d"
+    assert ran_leaves(stopped_batch(outer, 0)).unfinished is None
+    # A nested batch with no deeper index does not say which of its actions it was.
+    assert ran_leaves(failed_batch(outer, 1)).unfinished is None
+
+
 def test_ran_leaves_reads_a_saved_row_like_the_object() -> None:
     from operon.agent.done_proof import ran_leaves
 
@@ -1961,6 +1976,6 @@ def test_ran_leaves_of_a_skipped_or_single_action() -> None:
     )
     failed = ExecutedAction(action=_keyed("a"), success=False, detail="nope")
 
-    assert ran_leaves(skipped) == ([], 1, False)
-    assert ran_leaves(failed) == ([failed.action], 0, False)
+    assert ran_leaves(skipped) == ([], 1, False, None)
+    assert ran_leaves(failed) == ([failed.action], 0, False, None)
     assert ran_leaves(untyped(_typed())).untyped

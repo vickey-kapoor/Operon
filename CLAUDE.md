@@ -630,3 +630,4 @@ without a live server or a real screen — if that's genuinely impossible, mark 
 
 Short imperative subjects with a prefix: `Fix:`, `Feat:`, `Docs:`, `CI:`, `Chore:`,
 `Refactor:`. One line, specific.
+- A browser upload that failed after its click said only "upload_file failed:", so the done check counted no click and the model could click again -> a failure after the click says the control was clicked, in words the writer and the done check share (`UPLOAD_CLICKED`), and a successful upload counts its click too (KAN-458) [guarded: `tests/executor/test_browser_input_ran.py::test_an_upload_that_fails_after_its_click_says_so_and_counts_the_click`, `::test_a_native_upload_that_fails_after_its_click_says_so`, `::test_a_successful_upload_counts_its_click`, `tests/agent/test_done_proof.py::test_a_failed_upload_that_clicked_proves_the_click`].

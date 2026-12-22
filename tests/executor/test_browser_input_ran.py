@@ -240,3 +240,115 @@ async def test_native_upload_success_with_a_failing_capture_is_reported_as_run(t
     assert result.success is True
     assert result.artifact_path is None
     assert "upload_file_native ran" in result.detail
+
+
+_UPLOAD_PHRASE = "the upload control was clicked"
+
+
+class _Chooser:
+    """``page.expect_file_chooser``: leaving the block raises, or ``set_files`` on the chooser does."""
+
+    def __init__(self, exit_error: Exception | None = None, set_error: Exception | None = None) -> None:
+        self.exit_error = exit_error
+        self.set_files = AsyncMock(side_effect=set_error)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        if exc_type is None and self.exit_error is not None:
+            raise self.exit_error
+        return False
+
+    @property
+    def value(self):
+        async def _value():
+            return self
+
+        return _value()
+
+
+def _chooser_executor(tmp_path: Path, **errors):
+    page = _page()
+    chooser = _Chooser(**errors)
+    page.expect_file_chooser = lambda timeout: chooser
+    return page, _executor(tmp_path, page)
+
+
+def _maybe_batched(action: AgentAction, batched: bool) -> AgentAction:
+    return AgentAction(action_type=ActionType.BATCH, actions=[action]) if batched else action
+
+
+_UPLOAD = AgentAction(action_type=ActionType.UPLOAD_FILE, x=10, y=20, text="/tmp/f.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("broken", ["exit_error", "set_error"])
+@pytest.mark.parametrize("error", ["chooser gone", "nothing was sent"])
+async def test_an_upload_that_fails_after_its_click_says_so_and_counts_the_click(
+    tmp_path: Path, batched: bool, broken: str, error: str
+) -> None:
+    page, executor = _chooser_executor(tmp_path, **{broken: RuntimeError(error)})
+
+    result = await executor.execute(_maybe_batched(_UPLOAD, batched))
+
+    page.mouse.click.assert_awaited_once()
+    assert result.success is False
+    assert f"upload_file failed: {_UPLOAD_PHRASE}, but the file may not have been chosen: {error}" in result.detail
+    assert _logged(result) == ["click"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batched", [False, True])
+async def test_an_upload_whose_click_fails_counts_no_click(tmp_path: Path, batched: bool) -> None:
+    page, executor = _chooser_executor(tmp_path)
+    page.mouse.click = AsyncMock(side_effect=RuntimeError("target closed"))
+
+    result = await executor.execute(_maybe_batched(_UPLOAD, batched))
+
+    assert result.success is False
+    assert "upload_file failed: target closed" in result.detail
+    assert _UPLOAD_PHRASE not in result.detail
+    assert "click" not in _logged(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batched", [False, True])
+async def test_a_successful_upload_counts_its_click(tmp_path: Path, batched: bool) -> None:
+    _, executor = _chooser_executor(tmp_path)
+
+    result = await executor.execute(_maybe_batched(_UPLOAD, batched))
+
+    assert result.success is True
+    assert _logged(result) == ["upload_file", "click"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("outcome", [None, "PICKER_NOT_DETECTED", "FILE_NOT_REFLECTED", "UNAVAILABLE"])
+async def test_a_native_upload_that_fails_after_its_click_says_so(
+    tmp_path: Path, batched: bool, outcome: str | None
+) -> None:
+    from unittest.mock import patch
+
+    from operon.executor.os_picker_macro import PickerMacroResult, PickerOutcome
+    from operon.models.common import FailureCategory
+
+    macro = {"side_effect": RuntimeError("macro broke")}
+    category = FailureCategory.EXECUTION_ERROR
+    if outcome is not None:
+        macro = {"return_value": PickerMacroResult(outcome=PickerOutcome[outcome], detail="macro broke")}
+        if outcome != "UNAVAILABLE":
+            category = FailureCategory[outcome]
+    executor = _upload_executor(tmp_path)
+    with patch("operon.executor.browser_native.run_os_picker_macro", **macro):
+        result = await executor.execute(_maybe_batched(_upload_action(), batched))
+
+    assert result.success is False
+    assert result.failure_category is category
+    assert (
+        f"upload_file_native failed: {_UPLOAD_PHRASE}, and the file window may still be open "
+        "with part of the path in it: macro broke"
+    ) in result.detail
+    assert _logged(result) == ["click"]

@@ -62,6 +62,7 @@ from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import (
+    UPLOAD_CLICKED,
     ExecutedAction,
     ExecutionAttemptTrace,
     ExecutionTrace,
@@ -84,6 +85,16 @@ if sys.platform == "win32":
 
 def _normalize_key_playwright(key: str) -> str:
     return normalize_key(key)
+
+
+def _upload_unfinished(at: ActionType, error: object) -> str:
+    """The detail of an upload that failed after its control was clicked (KAN-458)."""
+    note = (
+        "and the file window may still be open with part of the path in it"
+        if at is ActionType.UPLOAD_FILE_NATIVE
+        else "but the file may not have been chosen"
+    )
+    return f"{at.value} failed: {UPLOAD_CLICKED}, {note}: {error}"
 
 
 def _require_holdable(action: AgentAction) -> None:
@@ -565,6 +576,9 @@ class NativeBrowserExecutor(Executor):
         # failure from there until the text is in is "Type failed:", as on the desktop; "type failed:" means
         # it was refused or its focus click failed, and the done check then counts no focus click.
         type_began = False
+        # KAN-458: set once an upload's control was clicked. A failure after that says so: the done check
+        # counts that click, and the model must not click again as if nothing happened.
+        upload_clicked = False
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -758,6 +772,7 @@ class NativeBrowserExecutor(Executor):
                     )
                 async with page.expect_file_chooser(timeout=8000) as fc_info:
                     await page.mouse.click(*point)
+                    upload_clicked = True
                 file_chooser = await fc_info.value
                 await file_chooser.set_files(file_path)
                 input_sent = True
@@ -826,6 +841,7 @@ class NativeBrowserExecutor(Executor):
                         FailureCategory.EXECUTION_TARGET_NOT_FOUND,
                     )
                 await page.mouse.click(*point)
+                upload_clicked = True
 
                 # Wait for OS picker to appear, then run deterministic macro.
                 await asyncio.sleep(1.0)
@@ -843,7 +859,7 @@ class NativeBrowserExecutor(Executor):
                     PickerOutcome.UNAVAILABLE: FailureCategory.EXECUTION_ERROR,
                 }
                 failed = self._fail(
-                    action, macro_result.detail, category_map[macro_result.outcome]
+                    action, _upload_unfinished(at, macro_result.detail), category_map[macro_result.outcome]
                 )
                 try:
                     after_path = await self._capture_after()
@@ -905,6 +921,8 @@ class NativeBrowserExecutor(Executor):
             why = f"{at.value} failed: {exc}"
             if type_began:
                 why = f"Type failed: it broke off part-way, so the field may hold part of the text: {exc}"
+            elif upload_clicked:
+                why = _upload_unfinished(at, exc)
             return self._fail(action, redact(why, secret_values), FailureCategory.EXECUTION_ERROR)
         finally:
             if pending_tabs is not None:

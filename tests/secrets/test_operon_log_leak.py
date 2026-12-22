@@ -7,7 +7,7 @@ from pathlib import Path
 
 from evals import harness
 from evals.harness import run_scenario
-from operon.core import run_logging, vault
+from operon.core import run_logging, secret_text, vault
 from tests.secrets.test_leak import _scenario, _TypingExecutor
 
 TYPED_VALUE = "-".join(["alpha", "bravo", "charlie"])  # the stored value the run types; it must stay out of operon.log
@@ -51,6 +51,8 @@ async def test_an_unreadable_vault_withholds_the_line(tmp_path: Path, monkeypatc
         raise OSError("vault locked")
 
     monkeypatch.setattr(vault, "list_secrets", boom)
+    # KAN-465: every empty store looks the same to the shared masker, so one an earlier test left would never read this one.
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())
     run_dir = tmp_path / "r2"
     run_dir.mkdir()
     logging.getLogger("operon").setLevel(logging.INFO)

@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from evals import osworld
+from evals import bench_runner
 from evals.harness import run_scenario
 from evals.scenarios import cu_relaunch_runaway
 from operon.agent.loop_flag import loop_flag_text
@@ -37,10 +37,10 @@ def test_an_osworld_row_reads_the_loop_flag_from_state_json(tmp_path: Path) -> N
     run = tmp_path / "r1"
     run.mkdir()
     (run / "state.json").write_text(json.dumps({"loop_flag": FLAG}), "utf-8")
-    assert osworld.run_loop_flag("r1", tmp_path) == FLAG
+    assert bench_runner.run_loop_flag("r1", tmp_path) == FLAG
     (run / "state.json").write_text(json.dumps({"loop_flag": {"pattern": "x"}}), "utf-8")
-    assert osworld.run_loop_flag("r1", tmp_path) is None
-    assert osworld.run_loop_flag("missing", tmp_path) is None and osworld.run_loop_flag(None, tmp_path) is None
+    assert bench_runner.run_loop_flag("r1", tmp_path) is None
+    assert bench_runner.run_loop_flag("missing", tmp_path) is None and bench_runner.run_loop_flag(None, tmp_path) is None
 
 
 def test_the_run_list_carries_the_loop_flag(tmp_path: Path, monkeypatch) -> None:

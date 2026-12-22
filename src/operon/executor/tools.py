@@ -152,7 +152,7 @@ class ToolExecutor:
                     )
             result = await self.execute(child)
             outputs.extend(result.tool_outputs or [])
-            artifact_path = result.artifact_path or artifact_path
+            artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return self._batch_failed(

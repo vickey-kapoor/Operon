@@ -153,7 +153,8 @@ class LoggedAction:
     text: str | None = None
     key: str | None = None
     tool: str | None = None
-    # A desktop type pastes through the clipboard and leaves that text there.
+    # A desktop type pastes through the clipboard and leaves that text there. One that broke off may
+    # have too: it is logged as "clipboard_lost", which proves no claim (KAN-428).
     replaces_clipboard: bool = False
 
 
@@ -1145,7 +1146,8 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
 
     A fresh-look skip says nothing was clicked. A secret the vault refuses fails the type
     before any key is sent (lowercase ``type failed:``). Desktop's later ``Type failed:``
-    can be a screenshot error after the text was entered, so that one still counts.
+    is not one of these: ``_type_broke_off`` keeps its focus click and none of its text.
+    Desktop's ``Launch failed:`` and Linux's ``launch failed:`` mean no app was started.
     The visual servo refuses a blank click target before the pointer moves.
     ``OSWorld VM unreachable:`` is a connect error or a 4xx: the first command never ran.
     ``unreachable after typing`` and ``gave no good answer`` may already have sent input.
@@ -1161,8 +1163,6 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
     detail = executed.get("detail")
     text = detail if isinstance(detail, str) else ""
     lowered = text.lower()
-    # Desktop's catch-all is "Type failed:" and can fire after the keys were sent
-    # (a settle or screenshot error). The secret check, before any input, is lowercase.
     if "outside all monitor bounds" in lowered:
         return True
     if "nothing was" in lowered or lowered.startswith((
@@ -1176,7 +1176,7 @@ def _refused_before_running(executed: dict[str, Any]) -> bool:
         "only shift, ctrl, alt or the windows/command key can be held" in lowered
     ) or "is not supported on an osworld machine" in lowered:
         return True
-    return text.startswith(("type failed:", "type skipped:", "type requires text"))
+    return text.startswith(("type failed:", "type skipped:", "type requires text", "Launch failed:", "launch failed:"))
 
 
 def _planned_controls(action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1289,6 +1289,22 @@ def _stopped_before_typing(executed: dict[str, Any]) -> bool:
         return True
     detail = executed.get("detail")
     return isinstance(detail, str) and "stopped before typing" in detail.lower()
+
+
+def _type_broke_off(executed: dict[str, Any]) -> bool:
+    """A desktop type that failed before its text was sent, or part-way through it (KAN-428).
+
+    Since KAN-416 a failure after the text says ``type ran``, so ``Type failed:`` never confirms
+    the text. The secret check, before any input, is the lowercase ``type failed:``.
+    """
+    detail = executed.get("detail")
+    return executed.get("success") is not True and isinstance(detail, str) and detail.startswith("Type failed:")
+
+
+def _collect_broken_type(action: dict[str, Any], found: list[LoggedAction]) -> None:
+    """Keep the focus click and none of the text. The text may already be on the clipboard."""
+    _focus_click(action, found)
+    found.append(LoggedAction("clipboard_lost", replaces_clipboard=True))
 
 
 def _typed_prefix_count(executed: dict[str, Any]) -> int | None:
@@ -1511,6 +1527,9 @@ def _collect_stopping_input(child: dict[str, Any], executed: dict[str, Any], fou
     if _stopped_before_typing(recorded):
         _focus_click(child, found)
         return
+    if action_type == "type" and _type_broke_off(recorded):
+        _collect_broken_type(child, found)
+        return
     if _refused_before_running(recorded) or action_type == "write_clipboard":
         return
     _collect_action(child, found)
@@ -1559,6 +1578,8 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
     if children is None:
         if _stopped_before_typing(executed):
             _focus_click(action, found)
+        elif action.get("action_type") == "type" and _type_broke_off(executed):
+            _collect_broken_type(action, found)
         elif not _refused_before_running(executed):
             # A failed copy did not put this text on the clipboard.
             if action.get("action_type") != "write_clipboard" or executed.get("success") is True:
@@ -1569,7 +1590,7 @@ def _collect_executed(executed: Any, found: list[LoggedAction]) -> None:
                 # Enter is the last step of a finished type. A between-chunk stop is not a success.
                 _enter_after_type(action, found)
             elif action.get("action_type") == "type":
-                # The focus click is sent before the text. A later screenshot failure still clicked.
+                # The focus click is sent before the text, so a type whose Enter failed still clicked.
                 # Enter may not have been reached, so a failure does not count it.
                 _focus_click(action, found)
         # A later control can be refused after an earlier one ran. The ok lines still count.

@@ -1373,6 +1373,37 @@ def test_an_old_row_of_a_refused_type_counts_no_text(tmp_path: Path, batch: bool
     assert _read_claim(tmp_path / "clicked", executed, "I clicked the field.").findings == ()
 
 
+_NOTHING_CONFIRMED = {
+    "count_zero": ("OSWorld VM gave no good answer, the type may have partly run: timed out", 0),
+    "secret_part_way": ("Stopped after typing part of the text: the run was stopped", 0),
+    "old_row": ("Stopped after typing part of the text: the run was stopped", None),
+}
+
+
+@pytest.mark.parametrize("case", list(_NOTHING_CONFIRMED))
+@pytest.mark.parametrize("shape", ["standalone", "batch", "nested"])
+def test_a_type_with_no_text_confirmed_is_not_a_type(tmp_path: Path, shape: str, case: str) -> None:
+    # KAN-438: it used to stay as an empty type action, so an unquoted claim passed.
+    detail, count = _NOTHING_CONFIRMED[case]
+    action: dict[str, Any] = {"action_type": "type", "text": "hello", "x": 10, "y": 20}
+    executed: dict[str, Any] = {"action": action, "success": False, "detail": detail}
+    if count is not None:
+        executed["typed_prefix_chars"] = count
+    if shape != "standalone":
+        executed["action"] = {"action_type": "batch", "actions": [action]}
+        executed["detail"] = f"Batch failed on type: {detail}"
+        executed["batch_failed_index"] = 0
+    if shape == "nested":
+        executed["action"] = {"action_type": "batch", "actions": [executed["action"]]}
+        executed["detail"] = f"Batch failed on batch: {executed['detail']}; inner batch failed at 0"
+    typed = _read_claim(tmp_path / "typed", executed, "I typed the text.")
+    assert typed.findings == (DoneFinding("unlogged_action", "claimed typed"),)
+    assert _read_claim(tmp_path / "clicked", executed, "I clicked the field.").findings == ()
+    if count is not None:
+        sent = {**executed, "typed_prefix_chars": 5}
+        assert _read_claim(tmp_path / "sent", sent, "I typed the text.").findings == ()
+
+
 def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -> None:
     executed = {
         "action": {"action_type": "tool", "tool": "act_on_controls"},

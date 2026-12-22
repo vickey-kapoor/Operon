@@ -277,6 +277,7 @@ def logged_steps(run_dir: Path) -> list[dict]:
             "detail": executed.get("detail") or "done",
             "failure_category": executed.get("failure_category"),
             "batch_failed_index": executed.get("batch_failed_index"),
+            "typed_prefix_chars": executed.get("typed_prefix_chars"),
             # The captured monitor's origin (a secondary monitor's is not 0, 0).
             "monitor_origin": [int(origin[0]), int(origin[1])],
         })
@@ -766,6 +767,7 @@ class ReplayExecutor:
             action=action, success=False, detail=outcome.get("detail") or "failed in the real run",
             artifact_path=self._frame(), failure_category=outcome.get("failure_category"),
             batch_failed_index=outcome.get("batch_failed_index"),
+            typed_prefix_chars=outcome.get("typed_prefix_chars"),
         )
 
     async def context_reset(self) -> None:

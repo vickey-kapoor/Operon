@@ -1073,3 +1073,20 @@ def test_a_path_inside_the_run_folder_is_still_found(tmp_path):
 def test_a_normal_run_still_records_with_its_own_absolute_paths(tmp_path):
     run_dir = _fresh_run(tmp_path)
     assert len(rp.record_run(run_dir, task="t", mode="desktop")["turns"]) == 4
+
+
+def test_the_typed_prefix_count_reaches_the_replayed_action(tmp_path):
+    # KAN-438: a replay that dropped the count would read a stopped type as a different one.
+    from operon.models.policy import ActionType, AgentAction
+
+    action = {"action_type": "type", "text": "hello"}
+    row = {"step_index": 1, "executed_action": {
+        "action": action, "success": False, "detail": "stopped", "typed_prefix_chars": 0}}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    steps = rp.logged_steps(tmp_path)
+    assert steps[0]["typed_prefix_chars"] == 0
+    older = {k: v for k, v in steps[0].items() if k != "typed_prefix_chars"}  # an earlier recording
+    screen = rp.ReplayExecutor(64, 48, tmp_path, [steps[0], older])
+    typed = AgentAction(action_type=ActionType.TYPE, text="hello", x=1, y=2)
+    assert asyncio.run(screen.execute(typed)).typed_prefix_chars == 0
+    assert asyncio.run(screen.execute(typed)).typed_prefix_chars is None

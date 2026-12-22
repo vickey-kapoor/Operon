@@ -1215,17 +1215,19 @@ def test_the_diagnostics_evidence_is_printed_to_the_job_log_before_the_build_sto
     # Windows posts a log whose lines look like GitHub workflow commands, and no newline at the end.
     docker.write_text(docker.read_text(encoding="utf-8").replace(
         'open(os.environ["FAKE_DIAG_FILE"], "w").close()',
-        'open(os.environ["FAKE_DIAG_FILE"], "w").write("LastTaskResult : 1\\n::error::from windows\\n##[error]x")\n'
+        'open(os.environ["FAKE_DIAG_FILE"], "w").write("LastTaskResult : 1\\n::error::from windows\\nok\\r::add-mask::x\\n##[error]x")\n'
         '    open(os.environ["FAKE_DIAG_FILE"].replace("task", "py-2"), "w").write("python.exe")', 1), encoding="utf-8")
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["diag files in operon-waa-build", 1]], FAKE_DIAG_FILE=str(task),
                                                         FAKE_BUILD_STATUS=status))
     assert done.returncode != 0, done.stdout
     lines = done.stdout.splitlines()
     for line in ("----- shots.log", "----- diag-task.txt", "| LastTaskResult : 1", "| ::error::from windows",
-                 "| ## [error]x", "----- diag-py-2.txt", "| python.exe"):
+                 "| ## [error]x", "| ok ::add-mask::x", "----- diag-py-2.txt", "| python.exe"):
         assert line in lines, line
     assert any(line.startswith("| ") and "windows diagnostics: starting the receiver" in line for line in lines)
     assert not [line for line in lines if line.lstrip().startswith("::") or "##[" in line]
+    # The runner also ends a line at a lone carriage return (.NET ReadLine), so no \r may reach the job log.
+    assert "\r" not in done.stdout
 
 
 def test_diag_files_alone_still_refuse_the_image(tmp_path: Path) -> None:

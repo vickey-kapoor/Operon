@@ -379,14 +379,15 @@ take_shots() {
   done
 }
 
-# print_diag SHOTSDIR: shots.log and every diag-*.txt, into the job log. Each line gets a prefix and "##[" is broken up,
-# so text from inside Windows is never read as a GitHub workflow command. Never fails.
+# print_diag SHOTSDIR: shots.log and every diag-*.txt, into the job log. A carriage return becomes a space (the runner
+# also ends a line at a lone \r, which would start a new line without the prefix), each line gets a prefix and "##["
+# is broken up, so text from inside Windows is never read as a GitHub workflow command. Never fails.
 print_diag() {
   local file
   for file in "$1/shots.log" "$1"/diag-*.txt; do
     [ -f "$file" ] || continue
     echo "----- ${file##*/}"
-    awk '{ gsub(/##\[/, "## ["); print "| " $0 }' "$file" || true
+    awk '{ gsub(/\r/, " "); gsub(/##\[/, "## ["); print "| " $0 }' "$file" || true
   done
 }
 

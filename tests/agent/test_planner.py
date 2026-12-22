@@ -64,6 +64,7 @@ def _loop(tmp_path, client):
     loop.perception_service = MagicMock()
     loop.run_store = SimpleNamespace(root_dir=tmp_path)
     loop._recovered = MagicMock()
+    loop._runs = {}
     return loop
 
 

@@ -39,6 +39,7 @@ from operon.clients.gemini_computer_use import (
     GeminiPromptBlockedError,
 )
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import mask_then_cut, saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -254,7 +255,7 @@ class BrowserComputerUseBackend(AgentBackend):
             saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
             hints = self._take_hints(state)
             prompt = self._render_prompt(state, hints)
-            bg_writer.enqueue(prompt_path, prompt)
+            bg_writer.enqueue(prompt_path, saved_text(prompt))
             try:
                 response_payload = await self._run_with_retry(
                     prompt=prompt, screenshot=screenshot, state=state, hints=hints
@@ -273,9 +274,9 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.held_calls = function_calls
                 conversation.held_rationale = conversation.last_rationale
 
-        bg_writer.enqueue(raw_path, json.dumps(response_payload, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response_payload, indent=2))
         if isinstance(answers, list) and answers:
-            bg_writer.enqueue(step_dir / "computer_use_answers.json", json.dumps(answers))
+            bg_writer.enqueue(step_dir / "computer_use_answers.json", saved_json(answers))
 
         perception_payload = response_payload.get("perception") or {}
         perception = self._build_perception(
@@ -328,7 +329,7 @@ class BrowserComputerUseBackend(AgentBackend):
         self._cached_decisions[state.run_id] = decision
         bg_writer.enqueue(
             parsed_path,
-            json.dumps(
+            saved_json(
                 {
                     "perception": perception.model_dump(mode="json"),
                     "decision": decision.model_dump(mode="json"),
@@ -745,7 +746,7 @@ class BrowserComputerUseBackend(AgentBackend):
     def _words_of(response_payload: dict) -> str:
         """What the model said in a word-only reply: its text parts, "" when it wrote none."""
         # KAN-388: strip the PLAN block first, so a long plan cannot push the words past the cut.
-        return visible_words(BrowserComputerUseBackend._all_words_of(response_payload))[:2000]
+        return mask_then_cut(visible_words(BrowserComputerUseBackend._all_words_of(response_payload)), 2000)
 
     @staticmethod
     def _all_words_of(response_payload: dict) -> str:

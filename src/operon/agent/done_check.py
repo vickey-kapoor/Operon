@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from operon.core.secret_text import mask_then_cut
 from operon.models.usage import ModelUsage
 
 MAX_DONE_CHECKS = 2
@@ -72,7 +73,7 @@ def parse_verdict(raw: str) -> tuple[bool, str] | None:
     if not isinstance(data, dict) or not isinstance(data.get("done"), bool):
         return None
     reason = data.get("reason")
-    reason = " ".join(reason.split())[:MAX_REASON_CHARS] if isinstance(reason, str) else ""
+    reason = mask_then_cut(" ".join(reason.split()), MAX_REASON_CHARS) if isinstance(reason, str) else ""
     return data["done"], reason
 
 
@@ -93,7 +94,7 @@ async def check_done(client: Any, intent: str, closing_message: str, screenshot_
     try:
         raw = await asyncio.wait_for(client.generate_perception(prompt, screenshot_path), timeout=DONE_CHECK_DEADLINE_S)
     except Exception as exc:  # a checker failure must never fail a run (TimeoutError included)
-        return DoneCheckResult("error", error=f"{type(exc).__name__}: {exc}"[:300], prompt=None)
+        return DoneCheckResult("error", error=mask_then_cut(f"{type(exc).__name__}: {exc}", 300), prompt=None)
     latest = getattr(client, "latest_usage", None)
     usage = latest() if callable(latest) else None
     usage = usage if isinstance(usage, ModelUsage) else None

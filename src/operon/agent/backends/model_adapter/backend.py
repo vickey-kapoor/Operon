@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +34,7 @@ from operon.agent.done_proof import clean_proof_steps
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import mask_then_cut, saved_json
 from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -116,14 +116,14 @@ class ModelAdapterBackend(AgentBackend):
         note = await self._note(state.run_id)
         messages = self._messages(run, ctx, image, note)
         tools = self.format.tools(ctx)
-        bg_writer.enqueue(prompt_path, json.dumps({"messages": _without_images(messages), "tools": tools}, indent=2))
+        bg_writer.enqueue(prompt_path, saved_json({"messages": _without_images(messages), "tools": tools}, indent=2))
 
         try:
             response = await self.client.chat(messages, tools=tools)
         except ModelTransportError as exc:
             restore_hints(self._hints, saved_hints)
             raise BackendCompatibilityError(str(exc)) from exc
-        bg_writer.enqueue(raw_path, json.dumps(response, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         message = response["choices"][0]["message"]
         parsed = self.format.parse(message, ctx)
         if response["choices"][0].get("finish_reason") == "length":
@@ -141,7 +141,7 @@ class ModelAdapterBackend(AgentBackend):
         self._cached_decision = decision
 
         perception = ScreenPerception(
-            summary=visible_words(parsed.thought)[:2000] or f"{self.environment.title()} screen observed",
+            summary=mask_then_cut(visible_words(parsed.thought), 2000) or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
@@ -150,7 +150,7 @@ class ModelAdapterBackend(AgentBackend):
         )
         bg_writer.enqueue(
             parsed_path,
-            json.dumps(
+            saved_json(
                 {
                     "profile": self.profile.name,
                     "parser": self.format.name,
@@ -331,7 +331,7 @@ class ModelAdapterBackend(AgentBackend):
                 "rationale": f"{INVALID_PREFIX}{parsed.invalid}",
                 "confidence": 0.3,
                 "active_subgoal": "reply in the required format",
-                "words_only": thought[:2000] if parsed.no_action else None,
+                "words_only": mask_then_cut(thought, 2000) if parsed.no_action else None,
             }
         )
         return decision.model_copy(update={"running_plan": plan})
@@ -343,7 +343,7 @@ def _stop(rationale: str, answer: str | None, proof_steps: list[int] | None = No
     plan = parse_plan_block(rationale) if running_plan_on() else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
-        rationale=visible_words(rationale)[:2000],
+        rationale=mask_then_cut(visible_words(rationale), 2000),
         running_plan=plan,
         confidence=0.7,
         active_subgoal="complete task",
@@ -356,7 +356,7 @@ def _describe(parsed: ParsedReply) -> str:
     for action in parsed.actions:
         args = " ".join(f"{k}={action.args[k]}" for k in sorted(action.args or {}))
         parts.append(f"{action.name} {args}".strip())
-    return "; ".join(parts)[:500] or "model step"
+    return mask_then_cut("; ".join(parts), 500) or "model step"
 
 
 def _join(*parts: str) -> str:

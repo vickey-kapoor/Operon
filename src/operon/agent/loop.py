@@ -112,7 +112,7 @@ from operon.core.run_logging import (
     trace_logger,
 )
 from operon.core.running_plan_switch import running_plan_on, running_plan_scope
-from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
+from operon.core.secret_text import WITHHELD, intent_for_api, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
@@ -985,7 +985,7 @@ class AgentLoop:
         return RunResponse(
             run_id=record.run_id,
             status=record.status,
-            intent=record.intent,
+            intent=intent_for_api(record.intent),
             step_count=record.step_count,
         )
 
@@ -1182,7 +1182,7 @@ class AgentLoop:
         return RunResponse(
             run_id=record.run_id,
             status=RunStatus.CANCELLED,
-            intent=record.intent,
+            intent=intent_for_api(record.intent),
             step_count=record.step_count,
         )
 
@@ -1507,7 +1507,7 @@ class AgentLoop:
                 final.pending_approval = None
                 await self.run_store.save_state(final)
                 return RunResponse(
-                    run_id=final.run_id, status=final.status, intent=final.intent, step_count=final.step_count
+                    run_id=final.run_id, status=final.status, intent=intent_for_api(final.intent), step_count=final.step_count
                 )
         updated = await self.run_store.set_status(run_id, RunStatus.RUNNING)
         if updated.status is RunStatus.RUNNING:
@@ -1526,7 +1526,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -1736,7 +1736,7 @@ class AgentLoop:
                 record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
             await self.run_store.save_state(record)
             return RunResponse(
-                run_id=run_id, status=record.status, intent=record.intent, step_count=record.step_count
+                run_id=run_id, status=record.status, intent=intent_for_api(record.intent), step_count=record.step_count
             )
         if record.plan_review == "waiting":
             record.plan_review = "wanted"  # nobody answered it: continuing is not an OK (KAN-393)
@@ -1846,7 +1846,7 @@ class AgentLoop:
             return RunResponse(
                 run_id=record.run_id,
                 status=record.status,
-                intent=record.intent,
+                intent=intent_for_api(record.intent),
                 step_count=record.step_count,
             )
         # A run loaded from disk may have started in another environment provider: refuse
@@ -1862,7 +1862,7 @@ class AgentLoop:
             return RunResponse(
                 run_id=updated.run_id,
                 status=updated.status,
-                intent=updated.intent,
+                intent=intent_for_api(updated.intent),
                 step_count=updated.step_count,
             )
 
@@ -3051,7 +3051,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -3966,7 +3966,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -4097,7 +4097,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 

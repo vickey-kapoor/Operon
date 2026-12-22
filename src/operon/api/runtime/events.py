@@ -24,7 +24,7 @@ from operon.api import ws_stream as _ws_stream
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import mask_for_api
+from operon.core.secret_text import intent_for_api, mask_for_api
 from operon.models.common import (
     FailureCategory,
     RunFailureCause,
@@ -265,7 +265,7 @@ async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | N
     return RunResponse(
         run_id=updated.run_id,
         status=updated.status,
-        intent=updated.intent,
+        intent=intent_for_api(updated.intent),
         step_count=updated.step_count,
     )
 

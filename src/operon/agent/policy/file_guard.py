@@ -18,6 +18,9 @@ Always on (a security boundary, not an experiment). A path is allowed when it:
 
 Anything else pauses the run for a human instead of executing.
 
+Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
+them to a page without their path being named: attaching a file is naming it. Other gates still apply.
+
 Config:
     OPERON_ALLOWED_FILE_ROOTS   comma-separated directories file actions may
                                 use without the path being named in the intent

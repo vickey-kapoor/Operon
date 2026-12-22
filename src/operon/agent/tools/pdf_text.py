@@ -1,5 +1,6 @@
-"""Print a PDF's text (KAN-397). ``ToolRunner`` runs this file as a child process with ``python -I``, so a
-slow or hostile PDF can be killed. It imports only the standard library and pypdf, never Operon."""
+"""Print a PDF's text (KAN-397). ``ToolRunner`` runs this file as a child process with ``python -E -P``
+(no ``PYTHON*`` variables, this folder off ``sys.path``, ``pip --user`` packages still found), so a slow or
+hostile PDF can be killed. It imports only the standard library and pypdf, never Operon."""
 
 from __future__ import annotations
 

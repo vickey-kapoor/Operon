@@ -191,7 +191,16 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     return kept, dropped
 
 
-def manifest_bytes(dropped: list[dict[str, str]]) -> bytes:
+def _was_given_files(run_dir: Path) -> bool:
+    """True when the run's saved state names attached files or a work folder (KAN-397)."""
+    try:
+        state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(state, dict) and bool(state.get("task_files") or state.get("work_folder"))
+
+
+def manifest_bytes(dropped: list[dict[str, str]], run_dir: Path) -> bytes:
     manifest = {
         "cleaned": True,
         "note": (
@@ -202,6 +211,11 @@ def manifest_bytes(dropped: list[dict[str, str]]) -> bytes:
         ),
         "dropped": dropped,
     }
+    if _was_given_files(run_dir):
+        manifest["note"] = (
+            f"{manifest['note']} You gave this run files or a folder: text the model read from it stays in the log, "
+            "so look before you share."
+        )
     return (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
 
@@ -219,5 +233,5 @@ def write_clean_zip(run_dir: Path, out: Path) -> list[dict[str, str]]:
     with ZipFile(out, "w", compression=ZIP_DEFLATED) as bundle:
         for arcname, data in kept:
             bundle.writestr(arcname, data)
-        bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped))
+        bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped, run_dir))
     return dropped

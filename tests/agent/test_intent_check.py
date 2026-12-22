@@ -1355,3 +1355,15 @@ def test_a_state_saved_without_entry_ids_still_loads_and_keeps_its_order() -> No
 
     assert len(state.person_instruction_ids) == 3 and state.person_instruction_ids[:2] == ["", ""]
     assert _instructions_for_checker(state) == ["older one", "older two", "new"]
+
+
+async def test_the_checker_is_told_about_given_files(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    checker = FakeChecker(FITS)
+    loop, _execute, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    state.task_files = ["/r/files/order.csv"]
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert 'Buy the item The person gave this task these files: "order.csv".' in checker.calls[0][0]
+    assert state.intent == "Buy the item"

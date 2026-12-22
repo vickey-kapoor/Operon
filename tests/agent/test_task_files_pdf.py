@@ -107,3 +107,18 @@ async def test_a_run_stop_kills_the_pdf_reader(on, stuck_reader: Path) -> None:
     result = await task
     assert not result.ok and "run was stopped" in result.output
     assert _gone(int(stuck_reader.read_text()))
+
+
+async def test_the_pdf_reader_keeps_user_packages(on, tmp_path: Path, monkeypatch) -> None:
+    """A ``pip install --user`` Operon keeps pypdf in user site-packages, which ``python -I`` skips."""
+    script = tmp_path / "flags.py"
+    script.write_text(
+        "import sys\n"
+        "print(sys.flags.no_user_site, sys.flags.ignore_environment, sys.flags.safe_path,\n"
+        f"      {str(tmp_path)!r} in sys.path)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(runner, "PDF_SCRIPT", script)
+    (tmp_path / "a.pdf").write_bytes(pdf_bytes("x"))
+    result = await _read(tmp_path / "a.pdf")
+    assert result.output.strip() == "0 1 True False"

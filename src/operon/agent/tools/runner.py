@@ -206,7 +206,7 @@ class ToolRunner:
         return _cut(_decode(path.read_bytes()), TEXT_LIMIT)
 
     async def _pdf_text(self, path: Path, run_id: str | None) -> str:
-        argv = [sys.executable, "-I", str(PDF_SCRIPT), str(path)]
+        argv = [sys.executable, "-E", "-P", str(PDF_SCRIPT), str(path)]
         with tempfile.TemporaryFile() as out_file:
             try:
                 code, stopped = await self._run_child(

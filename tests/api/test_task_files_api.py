@@ -197,6 +197,7 @@ async def test_the_download_drops_the_files_and_the_observer_refuses_them(runs) 
     assert name not in cleaned.namelist()
     dropped = json.loads(cleaned.read("export_manifest.json"))["dropped"]
     assert {"file": name, "reason": "a file you gave this task; it may hold private data"} in dropped
+    assert "text the model read from it stays in the log" in json.loads(cleaned.read("export_manifest.json"))["note"]
     raw = ZipFile(io.BytesIO(client.get(f"/observer/api/export/{response.run_id}?raw=true").content))
     assert name in raw.namelist()
 
@@ -224,3 +225,18 @@ def test_the_setting_and_folder_routes(runs, monkeypatch) -> None:
     monkeypatch.setenv("OPERON_TASK_FILES", "off")
     assert client.get("/app/api/task-files", headers=headers).json()["on"] is False
     assert client.get("/app/api/folders", headers=headers).status_code == 404
+
+
+async def test_the_download_note_is_unchanged_without_files(runs) -> None:
+    response = await _loop(runs).start_run(RunTaskRequest(intent="x"))
+    client = TestClient(create_app())
+    cleaned = ZipFile(io.BytesIO(client.get(f"/observer/api/export/{response.run_id}").content))
+    assert "stays in the log" not in json.loads(cleaned.read("export_manifest.json"))["note"]
+
+
+async def test_the_download_note_is_said_for_a_work_folder(runs) -> None:
+    work = runs.parent / "work"
+    response = await _loop(runs).start_run(RunTaskRequest(intent="x", work_folder=str(work)))
+    client = TestClient(create_app())
+    cleaned = ZipFile(io.BytesIO(client.get(f"/observer/api/export/{response.run_id}").content))
+    assert "stays in the log" in json.loads(cleaned.read("export_manifest.json"))["note"]

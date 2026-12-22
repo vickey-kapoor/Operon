@@ -1154,7 +1154,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, record.intent), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -2579,7 +2579,7 @@ class AgentLoop:
                     except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
-                    result = await check_done(client, ctx.state.intent, closing, screenshot)
+                    result = await check_done(client, task_files.task_as_read(ctx.state), closing, screenshot)
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
             self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
@@ -3587,7 +3587,9 @@ class AgentLoop:
                 # Judging without it could answer "fits" against the person's words: ask them (KAN-407).
                 result = IntentCheckResult("error", error="a later instruction from the person was withheld")
             else:
-                result = await self._run_intent_check(state.intent, action_text, screenshot, later)
+                result = await self._run_intent_check(
+                    task_files.task_as_read(state), action_text, screenshot, later
+                )
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")

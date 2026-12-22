@@ -253,3 +253,29 @@ def test_short_context_keeps_the_note(on) -> None:
     sent = gemini_contents_for_model(contents, [])
     assert len(sent) < len(contents)  # it did condense
     assert sent[0]["parts"][0]["text"] == prompt
+
+
+# -- the calls that see only the task text --------------------------------------
+
+
+def test_given_line_names_files_or_the_folder(on) -> None:
+    assert task_files.given_line(_state(task_files=["/r/files/a.csv", '/r/files/b "c".pdf'])) == (
+        'The person gave this task these files: "a.csv", "b \\"c\\".pdf".'
+    )
+    folder = task_files.given_line(_state(work_folder="/home/me/a\u2028b"))
+    assert folder == 'The person gave this task this work folder: "/home/me/a\\u2028b".'
+    assert task_files.given_line(_state()) == ""
+    assert task_files.task_as_read(_state()) == "sum the file"
+
+
+def test_given_line_is_empty_when_off(monkeypatch) -> None:
+    monkeypatch.delenv("OPERON_TASK_FILES", raising=False)
+    assert task_files.given_line(_state(**GIVEN)) == ""
+    assert task_files.task_as_read(_state(**GIVEN)) == "sum the file"
+
+
+def test_an_attached_file_may_be_uploaded_without_being_named(on, folders) -> None:
+    run_dir = folders[2]
+    [attached] = task_files.save_files(run_dir, [("cv.pdf", b"x")])
+    for kind in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE):
+        assert _blocked(AgentAction(action_type=kind, text=attached, x=1, y=1), folders) is None

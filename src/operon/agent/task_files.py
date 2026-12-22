@@ -229,6 +229,27 @@ def list_folders(raw: str | None) -> dict[str, Any]:
     }
 
 
+def given_line(state: Any) -> str:
+    """One line naming what the person gave the task, for the calls that see only the task text (planner,
+    intent check, done check); "" when nothing was given or the setting is off."""
+    files = getattr(state, "task_files", None) or []
+    folder = getattr(state, "work_folder", None)
+    if not (files or folder) or not get_settings().task_files:
+        return ""
+    values = [Path(path).name for path in files] if files else [folder]
+    quoted = ", ".join(json.dumps(value, ensure_ascii=False) for value in values)
+    # JSON leaves these two line separators as they are; escape them so the line stays one line.
+    quoted = quoted.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    what = "these files" if files else "this work folder"
+    return f"The person gave this task {what}: {quoted}."
+
+
+def task_as_read(state: Any) -> str:
+    """The task text as those calls read it. ``state.intent`` itself is never changed."""
+    line = given_line(state)
+    return f"{state.intent} {line}" if line else state.intent
+
+
 def task_files_note(state: Any) -> str:
     """The prompt block naming the task's files or work folder; "" when there are none or the setting is off."""
     files = getattr(state, "task_files", None) or []

@@ -387,7 +387,13 @@
     });
   }
 
+  var shownRunFiles = "";
+
+  // Rebuilt only when what it names changes: a poll must not reset its scroll or be read out again.
   function renderRunFiles(run) {
+    var sig = JSON.stringify([run.files || [], run.work_folder || null]);
+    if (sig === shownRunFiles) return;
+    shownRunFiles = sig;
     var list = $("run-files");
     list.textContent = "";
     (run.files || []).forEach(function (name) { list.appendChild(fileChip(String(name))); });

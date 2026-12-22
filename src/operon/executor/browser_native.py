@@ -561,6 +561,10 @@ class NativeBrowserExecutor(Executor):
         # KAN-400: set once the action's input reached the page. A failure after that point (settle, tab
         # follow, the screenshot) is not a failed action: the click, key or scroll already ran.
         input_sent = False
+        # KAN-444: set once a type may have sent input (its focus click ran, or its first key is next). A
+        # failure from there until the text is in is "Type failed:", as on the desktop; "type failed:" means
+        # nothing was sent, and the done check then counts no focus click.
+        type_began = False
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -657,6 +661,7 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is not None:
                     await page.mouse.click(*point)
+                    type_began = True
                     await asyncio.sleep(0.05)
                     if self._dialog_pending():
                         # The focus click raised a dialog that was cancelled: type nothing. The
@@ -664,6 +669,7 @@ class NativeBrowserExecutor(Executor):
                         return self._ok(action, "Stopped before typing: the page asked a question", None).model_copy(
                             update={"stopped_before_typing": True}
                         )
+                type_began = True
                 if action.clear_before_typing:
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
@@ -896,7 +902,10 @@ class NativeBrowserExecutor(Executor):
                 # KAN-400: the input ran; what failed is the step after it. Report the action as run, with
                 # no after screenshot (artifact_path stays None: never name one that was not taken).
                 return self._ok(action, redact(f"{at.value} ran; the step after it failed: {exc}", secret_values), None)
-            return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
+            why = f"{at.value} failed: {exc}"
+            if type_began:
+                why = f"Type failed: it broke off part-way, so the field may hold part of the text: {exc}"
+            return self._fail(action, redact(why, secret_values), FailureCategory.EXECUTION_ERROR)
         finally:
             if pending_tabs is not None:
                 self._set_background_click(False, pending_tabs.run_id)

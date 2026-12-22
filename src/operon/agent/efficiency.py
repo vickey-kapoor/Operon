@@ -56,6 +56,7 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
+from operon.core.secret_text import REDACTED, WITHHELD
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,12 @@ def _leaf_count(action: Any) -> int:
     if _get(action, "action_type") == "batch" and isinstance(children, list) and children:
         return len(children)
     return 1
+
+
+def _indeterminate(action: Any) -> bool:
+    """True for a saved action holding a mask (KAN-433): two that read alike may have differed."""
+    saved = json.dumps(action, ensure_ascii=False)
+    return REDACTED in saved or WITHHELD in saved
 
 
 def compute_efficiency(
@@ -101,7 +108,7 @@ def compute_efficiency(
         progressed = status in _PROGRESS_STATUSES
 
         is_blocked = _get(executed_action, "failure_category") in REDUNDANT_CATEGORIES
-        is_repeat = action is not None and action == previous_action and not progressed
+        is_repeat = action is not None and action == previous_action and not progressed and not _indeterminate(action)
         is_noop = _get(action, "action_type") == "wait" and not progressed
         blocked += is_blocked
         failed += is_failed
@@ -264,6 +271,9 @@ def _revisits(entries: Sequence[Mapping[str, Any]], run_dir: Path) -> list[bool 
     verdicts: list[bool | None] = []
     for entry in entries:
         executed = _get(entry, "executed_action")
+        if _indeterminate(_get(executed, "action")):
+            verdicts.append(None)
+            continue
         try:
             action = AgentAction.model_validate(_get(executed, "action"))
             signature = action_signature(action)

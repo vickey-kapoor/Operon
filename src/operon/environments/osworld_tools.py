@@ -39,6 +39,7 @@ from operon.agent.tools.runner import (
     ToolRunner,
     _string_arg,
 )
+from operon.core.secret_text import cut_without_fragment
 from operon.environments.base import request_may_have_run
 from operon.models.execution import ToolOutput
 
@@ -285,13 +286,13 @@ class OSWorldToolRunner:
             raise ToolError(f"failed: OSWorld VM unreachable: {exc}") from exc
         if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
             # The script may have crashed or been killed half way.
-            raise ToolError(f"failed: the VM reported an error, the call may have partly run: {json.dumps(reply)[:300]}")
+            raise ToolError(f"failed: the VM reported an error, the call may have partly run: {cut_without_fragment(json.dumps(reply), 300)}")
         lines = [ln for ln in str(reply.get("output") or "").splitlines() if ln.strip()]
         try:
             parsed = json.loads(lines[-1])
         except (IndexError, ValueError):
             raise ToolError(
-                f"failed: the VM's answer was unreadable, the call may have partly run: {json.dumps(reply)[:300]}"
+                f"failed: the VM's answer was unreadable, the call may have partly run: {cut_without_fragment(json.dumps(reply), 300)}"
             ) from None
         if not isinstance(parsed, dict):
             raise ToolError("failed: the VM's answer was unreadable, the call may have partly run")

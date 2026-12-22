@@ -1426,7 +1426,7 @@ def test_a_type_that_failed_after_the_keys_were_sent_keeps_the_focus_click(tmp_p
     executed = {
         "action": {"action_type": "type", "text": "hello", "x": 10, "y": 20, "press_enter": True},
         "success": False,
-        "detail": "Type failed: screenshot timed out",
+        "detail": "type ran but Enter failed: enter exploded",
         "failure_category": "execution_error",
     }
     proof = read_run(
@@ -1445,15 +1445,54 @@ def test_a_type_that_failed_after_the_keys_were_sent_keeps_the_focus_click(tmp_p
     assert secret is not None and secret.findings == (DoneFinding("unlogged_action", "claimed clicked"),)
 
 
-def test_a_type_that_failed_after_the_keys_were_sent_still_counts(tmp_path: Path) -> None:
-    executed = {
-        "action": {"action_type": "type", "text": "hello"},
+def test_a_desktop_type_that_broke_off_counts_the_focus_click_and_no_text(tmp_path: Path) -> None:
+    # KAN-428: since KAN-416 "Type failed:" means the text was not, or only partly, sent.
+    action = {"action_type": "type", "text": "hello", "x": 10, "y": 20, "press_enter": True}
+    detail = "Type failed: clipboard is locked"
+    failed = {"success": False, "failure_category": "execution_error"}
+    alone = {"action": action, "detail": detail, **failed}
+    batch = {
+        "action": {"action_type": "batch", "actions": [action]},
+        "detail": f"Batch failed on type: {detail}",
+        "batch_failed_index": 0,
+        **failed,
+    }
+    nested = {
+        "action": {"action_type": "batch", "actions": [{"action_type": "batch", "actions": [action]}]},
+        "detail": f"Batch failed on batch: Batch failed on type: {detail}; inner batch failed at 0",
+        "batch_failed_index": 0,
+        **failed,
+    }
+    for name, executed in (("alone", alone), ("batch", batch), ("nested", nested)):
+        assert _read_claim(tmp_path / name / "quote", executed, 'I typed "hello".').findings == (
+            DoneFinding("unlogged_action", 'claimed typed "hello"'),
+        )
+        assert _read_claim(tmp_path / name / "plain", executed, "I typed the name.").findings == (
+            DoneFinding("unlogged_action", "claimed typed"),
+        )
+        assert _read_claim(tmp_path / name / "click", executed, "I clicked the field.").findings == ()
+    no_point = {"action": {"action_type": "type", "text": "hello", "press_enter": True}, "detail": detail, **failed}
+    assert _read_claim(tmp_path / "enter", no_point, "I pressed Enter.").findings == (
+        DoneFinding("unlogged_action", "claimed pressed"),
+    )
+
+
+def test_a_desktop_type_that_broke_off_forgets_the_copied_text(tmp_path: Path) -> None:
+    # The broken type may have put its own text on the clipboard before it failed.
+    copied = {"action": {"action_type": "write_clipboard", "text": "hello"}, "success": True, "detail": "Copied"}
+    broke = {
+        "action": {"action_type": "type", "text": "world"},
         "success": False,
-        "detail": "Type failed: screenshot timed out",
+        "detail": "Type failed: paste failed",
         "failure_category": "execution_error",
     }
-    proof = _read_claim(tmp_path / "after", executed, 'I typed "hello".')
-    assert proof.findings == ()
+    paste = {"action": {"action_type": "hotkey", "key": "ctrl+v"}, "success": True, "detail": "Pressed"}
+    done = 'I pasted "hello".'
+    kept = read_run(_write(tmp_path / "kept", [_executed_row(1, copied), _executed_row(2, paste), _done(3, done)]))
+    assert kept is not None and kept.findings == ()
+    rows = [_executed_row(1, copied), _executed_row(2, broke), _executed_row(3, paste), _done(4, done)]
+    lost = read_run(_write(tmp_path / "lost", rows))
+    assert lost is not None and lost.findings == (DoneFinding("unlogged_action", 'claimed pasted "hello"'),)
 
 
 # One row per case of the old refusal tests. Each row id starts with the old test name
@@ -1546,7 +1585,7 @@ def test_a_batch_child_that_failed_after_input_still_counts(tmp_path: Path) -> N
             "actions": [{"action_type": "type", "text": "hello", "press_enter": True}],
         },
         "success": False,
-        "detail": "Batch failed on type: Type failed: screenshot timed out",
+        "detail": "Batch failed on type: type ran but Enter failed: enter exploded",
         "failure_category": "execution_error",
         "batch_failed_index": 0,
     }

@@ -946,6 +946,43 @@ def test_the_masking_lint_fires_on_a_local_replace(tmp_path: Path, monkeypatch: 
     assert len(found) == 4 and "leaky.py:2" in found[0]
 
 
+# KAN-433: run state and run-log rows hold typed text, so only operon/store/masked.py turns them into JSON. The files
+# listed here may call ``model_dump_json`` for what they write themselves: usage totals and memory records.
+_DUMP_JSON_ALLOWED = {
+    "operon/agent/_agent_utils.py": "usage",
+    "operon/agent/backends/browser_claude_computer_use.py": "total",
+    "operon/agent/backends/browser_computer_use.py": "usage",
+    "operon/agent/backends/model_adapter/backend.py": "usage",
+    "operon/agent/backends/model_adapter/openai_native.py": "usage",
+    "operon/agent/loop.py": "usage",
+    "operon/store/memory.py": "record",
+}
+
+
+def _unmasked_dumps() -> list[str]:
+    found: list[str] = []
+    for path in sorted((SRC / "operon").rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr == "model_dump_json":
+                owner = ast.unparse(node.value).rsplit(".", 1)[-1]
+                if owner != _DUMP_JSON_ALLOWED.get(rel):
+                    found.append(f"{rel}:{node.lineno}")
+    return found
+
+
+def test_run_state_and_log_rows_are_saved_through_the_masker() -> None:
+    assert not _unmasked_dumps(), "use operon.store.masked (run_row_json, state_json): " + "; ".join(_unmasked_dumps())
+
+
+def test_the_saved_history_lint_fires_on_a_raw_dump(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = tmp_path / "operon" / "agent"
+    bad.mkdir(parents=True)
+    (bad / "loop.py").write_text("def f(state, usage):\n    usage.model_dump_json()\n    state.model_dump_json()\n")
+    monkeypatch.setitem(globals(), "SRC", tmp_path)
+    assert _unmasked_dumps() == ["operon/agent/loop.py:3"]
+
+
 # KAN-377: models.yaml is the one catalog of model ids, prices and labels. A dict entry keyed by a catalog model
 # id in code is a second copy (PR #504 edited four of them) and must come from the catalog instead.
 def _tracked_files(root: Path, folders: tuple[str, ...]) -> list[Path] | None:

@@ -321,7 +321,7 @@ def _gate_urls(run_dir: Path) -> list[str | None]:
     return [json.loads(line).get("url") for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _unmasked(answers: Any, step_index: int) -> Any:
+def _unmasked(answers: Any, step_index: int, what: str = "model answer") -> Any:
     """``answers`` as read from a step's files, refused when a secret was masked in them or they were
     withheld (KAN-426): replaying such an answer would show a difference the run never had."""
     from operon.core.secret_text import REDACTED, WITHHELD
@@ -329,7 +329,7 @@ def _unmasked(answers: Any, step_index: int) -> Any:
     saved = json.dumps(answers, ensure_ascii=False)
     if REDACTED in saved or WITHHELD in saved:
         raise RecordingError(
-            f"step {step_index}: the saved model answer has a secret masked or was withheld, "
+            f"step {step_index}: the saved {what} has a secret masked or was withheld, "
             "so this run cannot be recorded")
     return answers
 
@@ -404,7 +404,8 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
         "host": _run_host(run_dir, steps),
         "gate_urls": _gate_urls(run_dir),
         "turns": turns,
-        "steps": logged_steps(run_dir),
+        # run.jsonl is masked too (KAN-433): a "[secret]" logged action is not what ran.
+        "steps": [_unmasked(step, step["step"], "step log") for step in logged_steps(run_dir)],
     }
     kept = recordable_settings(settings)
     with loop_environment(kept):

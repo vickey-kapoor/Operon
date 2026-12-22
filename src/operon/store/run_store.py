@@ -17,6 +17,7 @@ from operon.models.perception import ScreenPerception
 from operon.models.state import AgentState
 from operon.store import owner as run_owner
 from operon.store.background_writer import bg_writer
+from operon.store.masked import state_json
 from operon.store.run_lifecycle import outcome_of, record_run_end, write_run_start
 
 
@@ -261,14 +262,14 @@ class FileBackedRunStore(RunStore):
                 "action_history": state.action_history[-n:],
                 "verification_history": state.verification_history[-n:],
             })
-            bg_writer.enqueue(self._state_path(state.run_id), trimmed.model_dump_json())
+            bg_writer.enqueue(self._state_path(state.run_id), state_json(trimmed))
         else:
-            bg_writer.enqueue(self._state_path(state.run_id), state.model_dump_json())
+            bg_writer.enqueue(self._state_path(state.run_id), state_json(state))
 
     def _write_state_sync(self, state: AgentState) -> None:
         path = self._state_path(state.run_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(state.model_dump_json(), encoding="utf-8")
+        path.write_text(state_json(state), encoding="utf-8")
 
 
 def stored_environment(run_id: str, root_dir: str | Path | None = None) -> str | None:

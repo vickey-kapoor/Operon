@@ -109,6 +109,11 @@ def queue_decision(run_id: str, sentence: str) -> None:
     context.decisions.append((seq, sentence))
 
 
+def hand_back_unread(run_id: str) -> bool:
+    """True when the unread hint is a hand back: a resume with it is not a no from the person (KAN-395)."""
+    return (peek_override_hint(run_id) or "").startswith(HAND_BACK_HINT)
+
+
 def take_decisions(run_id: str) -> list[tuple[int, str]]:
     """Return and clear the unread decisions, as (arrival number, sentence)."""
     context = current_runtime().peek_run(run_id)
@@ -254,6 +259,8 @@ async def attempt_while_waiting(
     stored = hint if hint else None
     previous_hint = peek_override_hint(run_id)
     previous_seq = _override_hint_seq(run_id)
+    context = current_runtime().peek_run(run_id)
+    earlier_decisions = 0 if context is None else len(context.decisions)
     previous_fields = {name: getattr(record, name) for name in fields}
     set_override_hint(run_id, stored)
     for name, value in fields.items():
@@ -268,6 +275,9 @@ async def attempt_while_waiting(
         if current is not None and current.status is RunStatus.WAITING_FOR_USER:
             if peek_override_hint(run_id) == stored:
                 _put_back_hint(run_id, previous_hint, previous_seq)
+            # A retry queues its own, so this attempt's decisions go (KAN-395).
+            if (context := current_runtime().peek_run(run_id)) is not None:
+                del context.decisions[earlier_decisions:]
             for name, value in previous_fields.items():
                 setattr(record, name, value)
             if on_abort is not None:
@@ -290,3 +300,4 @@ def reset() -> None:
     runtime.control.confidence_threshold = 0.0
     for context in runtime.runs.values():
         context.override_hint = None
+        context.decisions.clear()

@@ -321,7 +321,7 @@ by code, structure or pixels (`agent/channels.py`).
   live-stream state, and `runs: OrderedDict[str, RunContext]`. Do not add module-level globals;
   tests patch `current_runtime()` fields.
 - **Per-run state.** `RunContext` holds `started_at`, `finished_at`, `override_hint`,
-  `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
+  `decisions`, `person_notes`, `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
 - **Loops.** Built lazily in `api/runtime/loops.py` (`get_agent_loop`, `get_desktop_agent_loop`).
   With `OPERON_PARALLEL_RUNS` > 1, each **batch** browser run gets a `ParallelRunLoop` with its
   own executor and a slot (`start_parallel_browser_run`); a full semaphore raises `RunSlotsFull`,

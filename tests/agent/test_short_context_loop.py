@@ -247,6 +247,68 @@ async def test_a_hand_back_at_a_gate_is_not_kept_as_a_decline(backend_and_client
     assert backend.person_notes_for(run_id) == [PersonNote(words, 2)]
 
 
+@pytest.mark.parametrize("paused_on", ["dialog", "lost confirmation"])
+async def test_a_hand_back_at_a_dialog_or_lost_confirmation_is_not_a_decline(
+    backend_and_client, monkeypatch, tmp_path: Path, paused_on: str
+) -> None:
+    backend, _client = backend_and_client
+    if paused_on == "dialog":
+        loop, _executor, _run, _hints, _policy = _loop(monkeypatch, [CLICK])
+        run_id = "run-1"
+        await loop.step_run(StepRequest(run_id=run_id))
+    else:
+        ask = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Saves the file.")
+        first, _ = build_loop(monkeypatch, tmp_path, [ask])
+        first.policy_service.has_held_actions = lambda run_id: True
+        run_id = first.run_store.create_run("Save").run_id
+        await first.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        loop, _, _ = _restart(monkeypatch, tmp_path, [ask])
+        # Read back before the takeover, which drops the saved copy, so the hand back sees the lost confirmation.
+        loop.restore_pending_approval(await loop.run_store.get_run(run_id))
+    loop.perception_service.note_person_decision = backend.note_person_decision
+
+    await loop.take_over(run_id)
+    await loop.hand_back(run_id)
+    _consume_run(backend, run_id, 2)
+
+    assert backend.person_notes_for(run_id) == []
+
+
+async def test_a_retry_after_a_failed_resume_lists_the_no_once(
+    backend_and_client, monkeypatch, tmp_path: Path
+) -> None:
+    backend, _client = backend_and_client
+    loop, _ = build_loop(monkeypatch, tmp_path, [PURCHASE])
+    run_id = loop.run_store.create_run("Pay the bill").run_id
+    assert (await loop.step_run(StepRequest(run_id=run_id))).status is RunStatus.WAITING_FOR_USER
+    control.queue_decision(run_id, "an earlier decision")
+    record = await loop.run_store.get_run(run_id)
+    set_status = loop.run_store.set_status
+
+    async def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    loop.run_store.set_status = broken
+    with pytest.raises(OSError):
+        async with control.attempt_while_waiting(loop.run_store, run_id, record, control.DECLINE_HINT):
+            await loop.resume_run(run_id, approve_gated_action=False)
+    loop.run_store.set_status = set_status
+    async with control.attempt_while_waiting(loop.run_store, run_id, record, control.DECLINE_HINT):
+        await loop.resume_run(run_id, approve_gated_action=False)
+    _consume_run(backend, run_id, 2)
+
+    # The failed attempt used up the pause, so the retry words its no as an answer to a waiting run.
+    assert [note.text for note in backend.person_notes_for(run_id)] == ["an earlier decision", SAID_NO]
+
+
+def test_reset_clears_unread_decisions() -> None:
+    control.queue_decision("run-1", SAID_NO)
+    control.reset()
+
+    assert control.take_decisions("run-1") == []
+
+
 def test_an_unknown_dialog_kind_is_not_named() -> None:
     loop = SimpleNamespace(
         perception_service=SimpleNamespace(),

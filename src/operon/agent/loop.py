@@ -1450,7 +1450,7 @@ class AgentLoop:
                     else "The person declined the action you asked to confirm. Do not repeat it unless asked."
                 )
                 add_hints([text], source="model_confirmation_answer", run_id=run_id)
-            if not approve_gated_action:
+            if not approve_gated_action and not run_control.hand_back_unread(run_id):
                 run_control.queue_decision(
                     run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
                 )
@@ -1562,9 +1562,11 @@ class AgentLoop:
         )
         # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
         shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
-        run_control.queue_decision(
-            run_id, f"The person declined a page's {shown}; do not repeat the action that opened it unless they ask."
-        )
+        if not run_control.hand_back_unread(run_id):  # a hand back is not a no
+            run_control.queue_decision(
+                run_id,
+                f"The person declined a page's {shown}; do not repeat the action that opened it unless they ask.",
+            )
         if callable(add_hints):
             add_hints(
                 [f"The person declined the page's {kind} dialog {message!r}; it was cancelled. "

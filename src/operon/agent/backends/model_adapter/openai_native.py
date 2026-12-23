@@ -602,14 +602,15 @@ class OpenAIComputerUseBackend(AgentBackend):
 
 
 def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction]) -> str:
-    """What the person is asked. A reply of several actions also names all it runs."""
+    """What the person is asked: the checks, then every action a yes runs."""
     reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
     # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
     prefix = "OpenAI safety check: "
     asked = prefix + mask_then_cut(reason, 500 - len(prefix))
-    if len(actions) < 2:
+    if not actions:
         return asked
-    return f"{asked} A yes runs, in order: {'; '.join(_named_for_person(a) for a in actions)}"
+    order = ", in order" if len(actions) > 1 else ""
+    return f"{asked} A yes runs{order}: {'; '.join(_named_for_person(a) for a in actions)}"
 
 
 def _named_for_person(action: NeutralAction) -> str:

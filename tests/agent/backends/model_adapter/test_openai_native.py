@@ -12,6 +12,7 @@ from operon.agent.backends.model_adapter.actions import InvalidAction
 from operon.agent.backends.model_adapter.backend import INVALID_PREFIX
 from operon.agent.backends.model_adapter.openai_native import (
     OpenAIComputerUseBackend,
+    _safety_question,
     computer_actions,
 )
 from operon.agent.backends.model_adapter.registry import (
@@ -358,6 +359,16 @@ async def test_safety_check_pauses_then_runs_the_held_action_and_acknowledges(fr
     await _step(backend, frame, state((ActionType.WAIT, True), (ActionType.CLICK, True)), "s3")
     output = client.requests[1]["input_items"][0]
     assert output["acknowledged_safety_checks"] == checks
+
+
+async def test_the_safety_question_names_a_lone_action(frame) -> None:
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": "Check this."}]
+    client = ScriptedResponses([_response("r1", _computer("c1", {"type": "click", "x": 10, "y": 10}, checks=checks))])
+
+    paused = await _step(_backend(client), frame, state(), "s1")
+
+    assert paused.action.text.startswith("OpenAI safety check: Check this. A yes runs: click {"), paused.action.text
+    assert _safety_question(checks, []) == "OpenAI safety check: Check this."  # nothing to run, nothing named
 
 
 async def test_a_correction_drops_the_held_action(frame) -> None:

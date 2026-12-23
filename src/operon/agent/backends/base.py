@@ -37,6 +37,16 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
             hints.setdefault(key, [])[:0] = before
 
 
+# Notes where only the newest counts: a queued one is replaced, never stacked, when no model turn ran.
+REPLACED_SOURCES = frozenset({"task_note", "subtask"})
+
+
+def drop_replaced(bucket: list[tuple[str, str]], source: str) -> None:
+    """Before queueing a note of ``source``: drop the queued one it replaces."""
+    if source in REPLACED_SOURCES:
+        bucket[:] = [(h, s) for h, s in bucket if s != source]
+
+
 class AgentBackend(ABC):
     # What the person told or decided for each run, oldest first. Kept in memory only, so OPERON_SHORT_CONTEXT
     # (KAN-395) can repeat it after it condenses the turns that held it.
@@ -110,6 +120,12 @@ class AgentBackend(ABC):
         backends that answer the model's calls with their outcome. ``ran``: the first
         actions of a stopped batch that did run (a page dialog stopped it)."""
         return None
+
+    def refuse_last_call(self, run_id: str, reason: str) -> None:
+        """The loop did not accept the last reply's call (a give-up the planner model overruled, KAN-396):
+        answer it as not run with ``reason``, and never hold it for a replay."""
+        self.note_not_executed(run_id, reason)
+        self.discard_held_actions(run_id, f"Not executed: {reason}")
 
     # Per-run caches the backends keep, keyed by run_id.
     _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches")

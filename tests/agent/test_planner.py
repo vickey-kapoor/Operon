@@ -69,7 +69,7 @@ def _loop(tmp_path, client):
 
 
 def _flag(monkeypatch, on):
-    monkeypatch.setattr("operon.agent.loop.get_settings", lambda: SimpleNamespace(planner=on, planner_model="m"))
+    monkeypatch.setattr("operon.agent.loop.get_settings", lambda: SimpleNamespace(planner=on, planner_model="m", subtask_planner=False))
 
 
 def test_write_plan_off_does_nothing(monkeypatch, tmp_path):

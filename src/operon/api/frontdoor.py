@@ -30,6 +30,7 @@ from operon.agent.running_plan import (
     clip_plan_text,
     render_plan,
 )
+from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
@@ -253,6 +254,8 @@ async def begin_run(
                 raise FrontDoorError(error_for_api(exc), 429) from exc
         else:
             if environment == "desktop":
+                if get_settings().subtask_planner:
+                    check_planner_config(get_settings())  # KAN-396: before a billed machine starts
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
@@ -900,6 +903,8 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
 
 def _final_message(steps: list[dict[str, Any]], record) -> str | None:
     """The model's own last word: its STOP text or rationale, else the last pause reason."""
+    # A subtask report to the planner model (KAN-396) is not the run's final answer.
+    steps = [s for s in steps if s.get("label") != REPORTED_LABEL]
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.

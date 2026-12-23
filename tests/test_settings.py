@@ -208,6 +208,7 @@ _EXPERIMENTAL_OFF = [
     ("expect_check", False),
     ("done_check", False),
     ("intent_check", False),
+    ("subtask_planner", False),
     ("done_proof", False),
     ("batch_hint", False),
     ("keep_screenshots", 0),
@@ -239,7 +240,7 @@ _PLAIN_CONFIG = {
     "gemini_api_base_url", "vertex_project", "vertex_location", "model_registry", "anthropic_api_key",
     "anthropic_api_base_url", "openai_api_key", "openweight_api_key", "openai_api_base_url", "desktop_backend", "desktop_model",
     "desktop_thinking", "browser_backend", "browser_model", "browser_thinking", "settle_max_s",
-    "planner_model", "done_check_model", "intent_check_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
+    "planner_model", "done_check_model", "intent_check_model", "subtask_planner_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
     "permission_mode", "keyring",
     "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
@@ -326,6 +327,22 @@ def test_keyring_setting_is_auto_on_or_off() -> None:
     bad = Settings.from_env({"OPERON_KEYRING": "disable"})
     assert bad.keyring == "auto"
     assert any("OPERON_KEYRING" in w for w in bad.warnings)
+
+
+def test_the_test_suite_turns_the_paid_model_switches_off_whatever_the_shell_says() -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    names = ["OPERON_SUBTASK_PLANNER", "OPERON_PLANNER", "OPERON_DONE_CHECK", "OPERON_INTENT_CHECK"]
+    done = subprocess.run(
+        [sys.executable, "-c", f"import os, tests.conftest; print(*[os.environ[n] for n in {names}])"],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, **dict.fromkeys(names, "on")},
+        capture_output=True, text=True, check=True,
+    )
+    assert done.stdout.split() == ["off"] * 4
 
 
 def test_a_keyring_loaded_key_is_masked(memory_keyring, monkeypatch, tmp_path) -> None:

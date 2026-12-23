@@ -27,6 +27,7 @@ from operon.agent.app_catalog import launch_targets
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
+    drop_replaced,
     restore_hints,
     snapshot_hints,
 )
@@ -491,9 +492,7 @@ class OpenAIComputerUseBackend(AgentBackend):
 
     def add_advisory_hints(self, hints: list[str], source: str = "", run_id: str = "") -> None:
         bucket = self._hints.setdefault(run_id, [])
-        if source == "task_note":
-            # One running note at a time: a stale one must not stack up when no model turn ran.
-            bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
+        drop_replaced(bucket, source)
         bucket.extend((h, source) for h in hints if h)
         if source == "user_override":
             self._corrected.add(run_id)

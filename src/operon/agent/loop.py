@@ -2590,8 +2590,8 @@ class AgentLoop:
         # An executor that took no after screenshot (a stop, a failed action) leaves artifact_path
         # empty, and it stays empty; only a step that really captured one may name step_N/after.png
         # in its log (KAN-218, KAN-219).
-        ctx.after_captured = executed_action.artifact_path is not None
-        ctx.executed_action = self._relocate_after_artifact(executed_action, ctx.after_artifact_path)
+        ctx.executed_action = self._relocate_after_artifact(ctx.run_id, executed_action, ctx.after_artifact_path)
+        ctx.after_captured = ctx.executed_action.artifact_path is not None
 
     async def _fresh_look_stale(self, ctx: StepContext) -> ExecutedAction | None:
         """OPERON_FRESH_LOOK (KAN-207): a failed result when the target spot changed since the model saw it.
@@ -4565,8 +4565,20 @@ class AgentLoop:
         Looked up without creating it, so stepping an unknown run still fails as before."""
         return run_dir_in(getattr(self.run_store, "root_dir", None), run_id)
 
-    def _relocate_after_artifact(self, executed_action, planned_path: str):
-        return self._artifacts.relocate_after_artifact(executed_action, planned_path)
+    def _relocate_after_artifact(self, run_id: str, executed_action: ExecutedAction, planned_path: str) -> ExecutedAction:
+        """The result with its after screenshot moved into the step folder. When it cannot be moved
+        (a full disk, a locked file) the path is None and the action's result stands (KAN-434)."""
+        try:
+            return self._artifacts.relocate_after_artifact(executed_action, planned_path)
+        except OSError as exc:
+            self._recovered(run_id, "save_after_screenshot", exc)
+            if executed_action.artifact_path != planned_path:
+                try:
+                    Path(planned_path).unlink(missing_ok=True)  # a copy that broke off part-way
+                except OSError as cleanup_exc:
+                    self._recovered(run_id, "remove_partial_after_screenshot", cleanup_exc)
+            note = f"; its after screenshot could not be saved: {type(exc).__name__}"
+            return executed_action.model_copy(update={"artifact_path": None, "detail": executed_action.detail + note})
 
     async def _apply_recovery_actions(self, state, recovery: RecoveryDecision, step_index: int | None = None) -> None:
         """Execute concrete side effects for CONTEXT_RESET and SESSION_RESET tiers.

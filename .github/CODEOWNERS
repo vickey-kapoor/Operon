@@ -1,6 +1,8 @@
-# Code owners (KAN-343). This mirrors the PR gate's needs-vickey list (scripts/pr_gate.py, CLASS_RULES). Once code
-# owner review is on in main's ruleset, GitHub blocks the merge of a PR that touches an owned file until Vickey
-# approves its head commit. Tests in tests/ci/test_pr_gate.py keep this file in step with the gate.
+# Code owners (KAN-343). This mirrors the PR gate's needs-vickey list (scripts/pr_gate.py, CLASS_RULES). Code owner
+# review is off in main's ruleset by Vickey's decision (2026-12-19, KAN-343) and has to stay off for the hand merge of
+# needs-vickey PRs to work. This file is kept as a record in step with the gate. If code owner review were on, GitHub
+# would block the merge of a PR that touches an owned file until Vickey approved its head commit.
+# Tests in tests/ci/test_pr_gate.py keep this file in step with the gate.
 #
 # Syntax: only what GitHub supports. A pattern starting with "/" is anchored at the repository root; any other pattern
 # has no "/" except a trailing one and matches at any depth. The LAST matching line wins, and a pattern with no owner
@@ -21,7 +23,7 @@
 # starred free pattern (evals/x.md/readme.md, evals/recordings/a.json/b.json), which section 3 owns, and a folder named
 # .mcp.json or CODEOWNERS (.github/.mcp.json/x.py, .github/CODEOWNERS/x), which the any-depth lines below own.
 
-# 1. Owned: every path the gate holds for Vickey.
+# 1. Owned: every path the gate calls needs-vickey.
 /.github/workflows @vickey-kapoor
 /.github/actions @vickey-kapoor
 /scripts @vickey-kapoor

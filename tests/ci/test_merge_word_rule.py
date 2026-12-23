@@ -16,12 +16,16 @@ RULE = (
     '("needs-vickey can be merged too without me", 2026-12-21) '
     "and links the verifier PASS, the Fable PASS and the green run for that head"
 )
-OLD_RULE = "quoting Vickey's \"merge\" for that PR"
-# The pipeline skill still holds the old wording: every .claude/ file is needs-vickey, so it changes in its own PR.
+OLD_RULES = (
+    "quoting Vickey's \"merge\" for that PR",
+    "still waits for Vickey's own merge",
+    "Vickey decides needs-vickey PRs",
+)
 FILES = (
     "CLAUDE.md",
     "docs/CLAUDE-CODE-REFERENCE.md",
     "docs/local-playbook.md",
+    ".claude/skills/pipeline/SKILL.md",
 )
 
 
@@ -29,4 +33,5 @@ FILES = (
 def test_the_merge_word_rule_is_stated(name: str) -> None:
     text = (ROOT / name).read_text(encoding="utf-8")
     assert RULE in text, name
-    assert OLD_RULE not in text, name
+    for old in OLD_RULES:
+        assert old not in text, f"{name}: {old}"

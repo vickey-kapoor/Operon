@@ -9,7 +9,7 @@ Stdlib only. Fail closed: anything unknown, missing or odd means "risky" / "not 
     python scripts/pr_gate.py paused --issues issues.json
 
 ``classify`` prints ``low-risk``, ``risky`` or ``needs-vickey`` on stdout (needs-vickey beats risky
-beats low-risk; every ``.claude/`` file needs Vickey, KAN-343); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
+beats low-risk; every ``.claude/`` file is needs-vickey, KAN-343); ``merge-ready`` prints ``ready``, ``not-ready`` or ``no-real-check`` (the only thing
 missing is the "Real check:" line, KAN-298; a stale or unreadable proof, a "Who did what" line
 that still says a placeholder (such as pending, running or TBD), or a branch that conflicts with main or
 is behind main is ``not-ready``).
@@ -45,10 +45,11 @@ import gate_common
 
 LOW = "low-risk"
 RISKY = "risky"
-PAID = "needs-vickey"  # the label for PRs that wait for Vickey's own "merge"
+PAID = "needs-vickey"  # the label for PRs the gate never merges; the story thread merges them by hand
+# (one that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge")
 # What needs-vickey covers, in one line. It is the label description in .github/workflows/pr-gate.yml (a test keeps the
-# two equal; edit the workflow only with Vickey) and the reason a needs-vickey PR waits (KAN-354).
-NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude config, cloud infra: Vickey merges (KAN-227)"
+# two equal; a workflow edit is needs-vickey too) and the reason the gate does not merge a needs-vickey PR (KAN-354).
+NEEDS_VICKEY_SUMMARY = "Workflows, merge check, cost files, .claude, infra: hand-merged after verifier and Fable (KAN-227)"
 LEGACY_PAID = "paid-run"  # the old name of that label: still refused, so a stale label cannot be merged
 
 # The files API stops at 3000 entries, so the list may be cut short: a PR that big is classified needs-vickey (fail closed).
@@ -137,7 +138,7 @@ DASHBOARD_STATIC: tuple[str, ...] = ("dashboard/app.js", "dashboard/readme.md")
 
 
 # One row per path rule. The lists below are this table filtered by kind, so a new path is a row here and not a
-# second tuple. kind "paid" waits for Vickey. The edit-* kinds are risky on an in-place edit and still wait when the
+# second tuple. kind "paid" is needs-vickey. The edit-* kinds are risky on an in-place edit and are still needs-vickey when the
 # file is added, removed or renamed (see _free_exception). "exempt" is recorded data. "docs-folder" is Markdown under
 # that folder.
 @dataclass(frozen=True)
@@ -145,7 +146,7 @@ class ClassRule:
     ticket: str
     pattern: str
     kind: str
-    category: str = ""  # for kind "paid": what the file is, named in the reason it waits for Vickey (KAN-354)
+    category: str = ""  # for kind "paid": what the file is, named in the needs-vickey reason (KAN-354)
 
 
 CLASS_RULES: tuple[ClassRule, ...] = (
@@ -169,8 +170,8 @@ CLASS_RULES: tuple[ClassRule, ...] = (
     ClassRule("KAN-319", "src/operon/api/run_usage.py", "paid", "cost or model file"),
     ClassRule("KAN-279", "infra/**", "paid", "cloud infrastructure"),
     ClassRule("KAN-260", "docs/verifier-app.md", "paid", "merge check"),
-    # KAN-343: GitHub reads the code owners file from these three places, in this order. It names who must approve a
-    # needs-vickey PR, so a change to it is a merge input.
+    # KAN-343: GitHub reads the code owners file from these three places, in this order. It would decide who must approve a
+    # needs-vickey PR if code owner review were on in main's ruleset (it is off), so a change to it is a merge input.
     ClassRule("KAN-343", ".github/CODEOWNERS", "paid", "merge check"),
     ClassRule("KAN-343", "CODEOWNERS", "paid", "merge check"),
     ClassRule("KAN-343", "docs/CODEOWNERS", "paid", "merge check"),
@@ -201,41 +202,41 @@ def _patterns(kind: str) -> tuple[str, ...]:
 
 # KAN-227 (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval"): a PR that could
 # start a paid run, change how paid runs start or what they may spend, change the cloud infrastructure that paid runs
-# use (infra/, KAN-279), or change the merge check itself is never merged by the gate; it waits for Vickey
+# use (infra/, KAN-279), or change the merge check itself is never merged by the gate
 # ("needs-vickey"). Shrunk on 2026-11-30 (Vickey: "Yes" to shrinking the list): script and skill changes that cannot
-# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file still
-# waits, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
+# start or fund a paid run now merge as a risky PR. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Every workflow and action file is still
+# needs-vickey, except an edit to a WORKFLOWS_FREE file: a text check of workflow YAML kept missing tricks, so none is
 # approved by scanning its text. PAID_RUN_PATTERNS is the broad list; the exceptions below it (EVALS_FREE,
 # SCRIPTS_FREE) turn a modified file back into a plain risky one. Everything else, and every added,
-# removed or renamed file in these paths waits (fail closed). A rename counts under both
+# removed or renamed file in these paths is needs-vickey (fail closed). A rename counts under both
 # names. Same pattern syntax as RISKY_PATTERNS; every entry must match a real file (tests/ci/test_pr_gate.py). The
 # rules files (CLAUDE.md, AGENTS.md, ...) and other .github/ files (dependabot.yml, templates) are risky,
 # not here (the code owners file is listed here, KAN-343). .claude/ and .mcp.json are not listed here: see is_claude_gated
-# (every file in them waits, KAN-343).
+# (every file in them is needs-vickey, KAN-343).
 PAID_RUN_PATTERNS = _patterns("paid")
 # Offline eval modules, old own-suite runners and helper scripts that cannot start or fund a paid run: an edit is risky,
 # not needs-vickey. tests/ci/test_pr_gate.py computes the import closure of what the non-offline workflows,
 # .github/actions, scripts/, evals/*.ps1, docker/, infra/ and src/ name (the files scanned are listed in that test),
 # following imports (lazy ones too), and requires that the eval modules it does not reach are exactly this list. This
 # catches honest drift: a paid entry point that starts importing or running a free module, or a new module no paid
-# entry point reaches. It is not a security check. Paid jobs already run src/ and docker/ code, which merges without
-# Vickey (infra/ waits for her since KAN-279), so a free module reached by a paid job adds no new power; what waits
-# for Vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
+# entry point reaches. It is not a security check. Paid jobs already run src/ and docker/ code, which is not
+# needs-vickey (infra/ is, since KAN-279), so a free module reached by a paid job adds no new power; what is
+# needs-vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
 # tests/ are not scanned.
 # KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld,
 # Mind2Web and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
 # (live_bench, osworld, mind2web, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
-# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ waits, except the report helpers
+# hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ is needs-vickey, except the report helpers
 # and Markdown files below.
 EVALS_FREE = _patterns("evals-free")
 # KAN-319: report readers that paid eval modules (live_bench, osworld) import, so they are not in EVALS_FREE. They set
-# no cost, model or start of a run: an edit is risky. Added, removed or renamed still waits. Drift tests check that no
+# no cost, model or start of a run: an edit is risky. Added, removed or renamed is still needs-vickey. Drift tests check that no
 # entry point runs them and that they import no eval module besides each other.
 EVALS_REPORT_HELPERS = _patterns("report-helper")
 # KAN-319 (Vickey, 2026-12-02 decision card): these workflows run no paid job. Model keys live only in the paid-runs
 # environment, whose every job waits for Vickey's Approve in GitHub, so that Approve button is the stop for any paid run.
 # So an edit (modified, exact raw path, case-sensitive) to one of these is risky. Added, removed or renamed (either
-# name), every other workflow and all of .github/actions/** still wait. This is a list of file names, not a text scan
+# name), every other workflow and all of .github/actions/** are still needs-vickey. This is a list of file names, not a text scan
 # of YAML. tests/ci/test_pr_gate.py has drift checks that none of them names a paid-run environment or key.
 WORKFLOWS_FREE = _patterns("workflows-free")
 # KAN-319: a Markdown file under these folders cannot run; modified, added, removed or renamed (both names are checked),
@@ -275,7 +276,7 @@ PAUSE_LABEL = "auto-work-paused"
 
 # KAN-260: the verifier's pass is a check run posted by a separate GitHub App, not a comment the coding account
 # could post itself. VERIFIER_APP_SLUG is the slug of the GitHub App Vickey creates (see docs/verifier-app.md);
-# changing it needs Vickey. Only the PC verifier (its own Windows account, scripts/run_pc_verifier.py, KAN-379) holds that app's key.
+# changing it is needs-vickey. Only the PC verifier (its own Windows account, scripts/run_pc_verifier.py, KAN-379) holds that app's key.
 # The merge gate no longer requires those check runs (the PC cannot stay on). The constants stay so a posted
 # run is still recognised, and a failed or running run of either name still blocks like any other check.
 VERIFIER_APP_SLUG = "operon-verifier"
@@ -406,8 +407,8 @@ def is_risky_path(path: str, status: str = "modified") -> bool:
 def is_claude_gated(normalized: str) -> bool:
     """Any ``.claude`` path part or ``.mcp.json`` file, at any depth, with no exception (KAN-343).
 
-    ``.github/CODEOWNERS`` owns the whole ``.claude/`` folder, so the gate waits for Vickey on every file in it,
-    plain agent definitions and skill files too: a risky label there would only send the gate to a merge GitHub refuses.
+    ``.github/CODEOWNERS`` owns the whole ``.claude/`` folder, so the gate treats every file in it as needs-vickey,
+    plain agent definitions and skill files too, and the two lists stay in step.
     """
     parts = normalized.split("/")
     return parts[-1] == ".mcp.json" or ".claude" in parts
@@ -460,7 +461,7 @@ def is_paid_run_path(path: str) -> bool:
 
 
 def paid_category(path: str) -> str:
-    """What kind of needs-vickey file ``path`` is, named in the reason it waits for Vickey (KAN-354)."""
+    """What kind of needs-vickey file ``path`` is, named in the gate's reason (KAN-354)."""
     rule = _paid_rule(path)
     if isinstance(rule, str):
         return rule
@@ -468,7 +469,7 @@ def paid_category(path: str) -> str:
 
 
 def _free_exception(name: str, status: str, renamed: bool) -> str | None:
-    """Why a path under a needs-vickey pattern is still free, or None when it waits.
+    """Why a path under a needs-vickey pattern is still free, or None when it is needs-vickey.
 
     Only an EDIT can be free for an evals module or a script (``status`` modified, the file not renamed).
     """
@@ -493,7 +494,7 @@ def classify(files: list[ChangedFile], is_fork: bool) -> tuple[str, list[str]]:
     A PR with ``MAX_FILES`` or more files is needs-vickey: the files API may have cut its list short.
     Every ``.claude/`` file at any depth and every ``.mcp.json`` is needs-vickey (KAN-343); no file is read. An edit to an
     ``EVALS_FREE``, ``EVALS_REPORT_HELPERS``, ``SCRIPTS_FREE`` or ``WORKFLOWS_FREE`` file, or any Markdown file under
-    evals/, infra/ or scripts/, is risky. Workflow files are never read; they all wait except an edit to a ``WORKFLOWS_FREE`` file.
+    evals/, infra/ or scripts/, is risky. Workflow files are never read; they are all needs-vickey except an edit to a ``WORKFLOWS_FREE`` file.
     """
     if len(files) >= MAX_FILES:
         return PAID, [f"{len(files)} changed files reaches the API limit: the list may be incomplete"]
@@ -509,7 +510,7 @@ def classify(files: list[ChangedFile], is_fork: bool) -> tuple[str, list[str]]:
             if is_paid_run_path(name):
                 why = _free_exception(name, status, bool(f.previous_filename))
                 if why is None:
-                    paid.append(f"needs Vickey's merge ({paid_category(name)}): {name}")
+                    paid.append(f"needs-vickey, not merged by the gate ({paid_category(name)}): {name}")
                 elif why == "docs only":
                     reasons.append(f"risky path (docs under evals/, infra/ or scripts/): {name}")
             if is_risky_path(name, status):
@@ -2218,7 +2219,7 @@ def merge_ready(
     head. It never overrides a completed Codex review of this head. needs-vickey still returns before the other
     checks, but it carries ``PENDING_STEP_REASON`` after its own reason when the line is pending (KAN-309).
     needs-vickey PRs are never merged here. The story-thread verifier and Fable are still the review before
-    Vickey decides those. Every PR also needs a
+    the story thread merges those by hand. Every PR also needs a
     "Real check:" line with a link in its description (``has_real_check``, KAN-298); when it is the only reason, the
     CLI prints ``no-real-check``. The link is then checked against ``proof`` (``proof_problems``): it must be a
     successful workflow run or job of this head, or a comment that embeds one. A commit URL, a run of another commit,
@@ -2239,7 +2240,7 @@ def merge_ready(
         return False, ["PR is from a fork"]
     labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
     if PAID in labels or LEGACY_PAID in labels or risk == PAID:
-        waits = [f"needs Vickey's merge: {NEEDS_VICKEY_SUMMARY}"]
+        waits = [f"needs-vickey, not merged by the gate: {NEEDS_VICKEY_SUMMARY}"]
         if has_pending_step(pr.get("body")):
             waits.append(PENDING_STEP_REASON)
         return False, waits

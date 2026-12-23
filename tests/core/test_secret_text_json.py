@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
+from operon.core import secret_text
 from operon.core.secret_text import clean_json_text, clean_jsonl_text
 
 PIN = "1234"
@@ -588,3 +590,15 @@ def test_a_short_value_inside_the_base64_and_html_forms_of_a_longer_one(tmp_path
     needles = _two_values(tmp_path, monkeypatch, "1234", html_long)
     out = clean_text("a p&#x40;ss1234word b", needles)
     assert out == "a [secret] b"
+
+
+def test_padded_entity_zeros_are_shortened_in_linear_time() -> None:
+    assert secret_text.collapse_padded_entities("&#000000000065; &#X000000000041; &#00000000") == (
+        "&#000000065; &#X000000041; &#0000000"
+    )
+    assert secret_text.collapse_padded_entities("0000000000 &#065;") == "0000000000 &#065;"
+    for unit in ("&#0000000", "&#x", "&#" + "0" * 1_000):
+        text = unit * (200_000 // len(unit))
+        started = time.process_time()
+        secret_text.collapse_padded_entities(text)
+        assert time.process_time() - started < 1

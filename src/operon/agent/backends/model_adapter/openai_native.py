@@ -301,6 +301,13 @@ class OpenAIComputerUseBackend(AgentBackend):
             })
             conv.acknowledged_actions = len(state.action_history)
             self._last_debug = None
+            # No model was called, but the step's folder still has to say what it is about to run: after a crash
+            # this is all that shows a typed secret (KAN-477).
+            bg_writer.enqueue(parsed_path, saved_json({
+                "profile": self.profile.name,
+                "parser": "openai_native",
+                "decision": self._cached_decision.model_dump(mode="json"),
+            }))
             return ScreenPerception(
                 summary="Confirmed action resumed",
                 page_hint=PageHint.UNKNOWN,

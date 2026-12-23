@@ -203,12 +203,12 @@ def test_windows_horizontal_scroll_sends_a_horizontal_wheel_event(tmp_path):
     assert f"mouse_event(4096, 0, 0, {wheel_clicks(300) * WIN_WHEEL_DELTA}, 0)" in script
 
 
-def test_linux_scroll_snippet_is_unchanged(tmp_path):
-    from operon.executor.scroll_units import wheel_clicks
-
-    n = wheel_clicks(300)
-    assert _scroll(tmp_path, LINUX_GUEST, x=10, y=20, scroll_amount=300).endswith(f"\npyautogui.scroll({n}, x=10, y=20)")
-    assert _scroll(tmp_path, LINUX_GUEST, x=10, y=20, scroll_amount=300, horizontal=True).endswith(f"\npyautogui.hscroll({n}, x=10, y=20)")
+def test_linux_scroll_snippet_sends_one_click_at_a_time(tmp_path):
+    """The Linux guest gets one wheel click a call (KAN-463); only Windows gets one event for the whole scroll."""
+    for horizontal, fn in ((False, "scroll"), (True, "hscroll")):
+        script = _scroll(tmp_path, LINUX_GUEST, x=10, y=20, scroll_amount=300, horizontal=horizontal)
+        assert script.endswith(f"for _ in range(2):\n    pyautogui.{fn}(1, x=10, y=20, _pause=False)\n"
+                               f"    time.sleep(0.03)\npyautogui.{fn}(1, x=10, y=20)")
 
 
 def test_waa_catalog_has_no_office_and_launches_libreoffice_calc(monkeypatch, tmp_path):

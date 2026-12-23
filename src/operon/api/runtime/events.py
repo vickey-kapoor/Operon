@@ -6,10 +6,14 @@ streams the same step, HITL and completion events however it is driven.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
 
+from PIL import Image
+
+from operon.agent.done_proof import step_outcome
 from operon.agent.failure_cause import (
     append_run_end,
     cause_of_error,
@@ -19,15 +23,17 @@ from operon.agent.failure_cause import (
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.running_plan import saved_words
 from operon.api import ws_stream as _ws_stream
+from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import mask_for_api
+from operon.core.secret_text import intent_for_api, mask_for_api
 from operon.models.common import (
     FailureCategory,
     RunFailureCause,
     RunResponse,
     RunStatus,
 )
+from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
 
@@ -58,38 +64,29 @@ def _action_target(action: dict) -> tuple[str, str | None]:
         return action.get("text") or "", None
     if action_type == "scroll":
         amount = action.get("scroll_amount", 0) or 0
-        return ("down" if amount > 0 else "up"), None
+        # A positive amount is up, or right when horizontal (as in step_feed).
+        if action.get("horizontal"):
+            return ("right" if amount > 0 else "left"), None
+        return ("up" if amount > 0 else "down"), None
     return action.get("selector") or action.get("target_element_id") or "", None
 
 
-def _read_perception_summary(perception_path: Path) -> str | None:
-    if not perception_path.exists():
-        return None
-    try:
-        perception = json.loads(perception_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+def _perception_summary(perception: object) -> str | None:
+    """One line on the screen the step saw, from the row's ``ScreenPerception``."""
     if not isinstance(perception, dict):
         return None
-    if isinstance(perception.get("perception"), dict):
-        perception = perception["perception"]  # {"perception": ..., "decision": ...}
     page_hint = _masked(perception.get("page_hint", ""))
-    # ScreenPerception's keys (visible_elements, focused_element_id), or the older
-    # elements / focused_element shape.
-    elements = perception.get("visible_elements") or perception.get("elements") or []
-    element_count = len(elements)
-    focused = perception.get("focused_element")
-    if not isinstance(focused, dict):
-        focused_id = perception.get("focused_element_id")
-        focused = next((e for e in elements if isinstance(e, dict) and focused_id and e.get("element_id") == focused_id), None)
+    elements = perception.get("visible_elements") or []
+    focused_id = perception.get("focused_element_id")
+    focused = next((e for e in elements if isinstance(e, dict) and focused_id and e.get("element_id") == focused_id), None)
     focused_text = _masked(str(focused.get("text") or focused.get("primary_name") or ""))[:40] if focused else ""
     parts: list[str] = []
     if page_hint:
         parts.append(page_hint)
     if focused_text:
         parts.append(f"focus: {focused_text}")
-    elif element_count:
-        parts.append(f"{element_count} elements")
+    elif elements:
+        parts.append(f"{len(elements)} elements")
     return " . ".join(parts) if parts else None
 
 
@@ -99,70 +96,99 @@ def _shown(rationale):
     return saved_words(_masked(rationale)) if isinstance(rationale, str) else rationale
 
 
-def _build_step_event(loop, response: RunResponse) -> dict:
+def _read_row(root_dir: str | Path, run_id: str, step: int) -> dict | None:
+    """The last step row run.jsonl holds for ``step``, or None. The loop saves the decision, what ran and the
+    perception there for every backend (KAN-468); no step file holds the decision under one name."""
+    text = (safe_run_dir(root_dir, run_id) / "run.jsonl").read_text(encoding="utf-8", errors="replace")
+    for line in reversed(text.split("\n")):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("record_type") is None and row.get("step_index") == step:
+            return row
+    return None
+
+
+def _screenshot_size(row: dict | None) -> tuple[int, int] | None:
+    """The size of the screenshot the model saw, or None when it cannot be read."""
+    from operon.api.observer import artifact_path_for_request
+
+    try:
+        with Image.open(artifact_path_for_request(str((row or {})["before_artifact_path"]))) as image:
+            return image.size
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+async def _saved_step(loop, response: RunResponse) -> tuple[dict | None, tuple[int, int] | None]:
+    """The step's row and the size its coordinates refer to. A failed read costs the details, never the event."""
+    try:
+        await bg_writer.flush()  # the step's row may still be queued
+        row = await asyncio.to_thread(_read_row, loop.run_store.root_dir, response.run_id, response.step_count)
+        # The UI maps x/y onto its mirror by this size, so it must be the executor's real viewport
+        # (BROWSER_WIDTH/HEIGHT or a constructor override). A desktop executor has none: its screenshot's size.
+        size = getattr(loop.executor, "viewport_size", None) or await asyncio.to_thread(_screenshot_size, row)
+        return row, size
+    except Exception as exc:
+        logger.warning("could not read what step %s of %s did: %s", response.step_count, response.run_id, exc)
+        return None, None
+
+
+def _build_step_event(response: RunResponse, row: dict | None, frame_size: tuple[int, int] | None = None) -> dict:
+    """The step event of the saved ``row`` (KAN-454, KAN-468); a bare one with no row. Also publishes ``action_intent``
+    for an action with a point on screen."""
     event: dict = {
         "type": "step",
         "run_id": response.run_id,
         "step": response.step_count,
         "status": response.status.value,
     }
-    policy_path = (
-        Path(loop.run_store.root_dir)
-        / response.run_id
-        / f"step_{response.step_count}"
-        / "policy_decision.json"
-    )
-    if not policy_path.exists():
+    if row is None:
         return event
-    try:
-        policy_decision = json.loads(policy_path.read_text(encoding="utf-8"))
-    except Exception:
+    if isinstance(executed := row.get("executed_action"), dict):
+        event.update(step_outcome(executed))
+    decision = row.get("policy_decision")
+    if not isinstance(decision, dict) or not isinstance(decision.get("action"), dict):
         return event
 
-    action = _masked_action(policy_decision.get("action", {}))
-    subgoal = _masked(policy_decision.get("active_subgoal"))
+    action = _masked_action(decision["action"])
+    subgoal = _masked(decision.get("active_subgoal"))
+    # KAN-388: a row saved with the running plan on may hold its PLAN block; the plan itself is shown by the observer.
+    rationale = _shown(decision.get("rationale"))
     target, value = _action_target(action)
     event.update({
-        "confidence": policy_decision.get("confidence"),
+        "confidence": decision.get("confidence"),
         "subgoal": subgoal,
         "action_type": action.get("action_type"),
-        "rule_name": policy_decision.get("rule_name"),
-        # KAN-388: the file is the backend's own saved reply; with the running plan on, the PLAN block stays off the
-        # ws step, action_intent and hitl_required events (the plan itself is shown by the observer).
-        "rationale": _shown(policy_decision.get("rationale")),
-        "action_expected_change": _masked(policy_decision.get("expected_change")),
+        "rule_name": decision.get("rule_name"),
+        "rationale": rationale,
+        "action_expected_change": _masked(decision.get("expected_change")),
         "action_target": target,
     })
     if value is not None:
         event["action_value"] = value
 
-    # Each backend saves its parsed perception under its own name.
-    perception = next(
-        (
-            summary
-            for name in ("perception_parsed.json", "computer_use_parsed.json", "combined_parsed.json")
-            if (summary := _read_perception_summary(policy_path.parent / name)) is not None
-        ),
-        None,
-    )
-    if perception:
+    saved_perception = row.get("perception")
+    if perception := _perception_summary(saved_perception):
         event["perception"] = perception
 
     if action.get("x") is not None and action.get("y") is not None:
-        # The UI maps x/y onto its mirror by this size, so it must be the executor's
-        # real viewport (BROWSER_WIDTH/HEIGHT or a constructor override), not a constant.
-        viewport_w, viewport_h = getattr(loop.executor, "viewport_size", (1920, 1080))
+        # The row's point is on the whole virtual desktop; the client draws it on the one monitor it is shown.
+        origin = saved_perception.get("monitor_origin") if isinstance(saved_perception, dict) else None
+        left, top = origin or (0, 0)
+        viewport_w, viewport_h = frame_size or (1920, 1080)
         _ws_stream.publish_event({
             "type": "action_intent",
             "action_type": action.get("action_type", "unknown"),
-            "x": action["x"],
-            "y": action["y"],
+            "x": action["x"] - left,
+            "y": action["y"] - top,
             "viewport_w": viewport_w,
             "viewport_h": viewport_h,
-            "confidence": policy_decision.get("confidence", 0.0),
-            "rule_name": policy_decision.get("rule_name"),
+            "confidence": decision.get("confidence", 0.0),
+            "rule_name": decision.get("rule_name"),
             "subgoal": subgoal,
-            "rationale": _shown(policy_decision.get("rationale", "")),
+            "rationale": rationale,
         })
     return event
 
@@ -176,9 +202,19 @@ def publish_run_completed(run_id: str, run_status: RunStatus) -> None:
     })
 
 
-async def publish_step_outcome(loop: AgentLoop, response: RunResponse) -> None:
-    """Publish the step event, plus HITL or completion events when the run paused or ended."""
-    step_event = _build_step_event(loop, response)
+async def step_count_of(loop: AgentLoop, run_id: str) -> int:
+    """The run's step count, taken before a step for ``publish_step_outcome``."""
+    record = await loop.run_store.get_run(run_id)
+    return record.step_count if record is not None else 0
+
+
+async def publish_step_outcome(loop: AgentLoop, response: RunResponse, *, steps_before: int) -> None:
+    """Publish the step event, plus HITL or completion events when the run paused or ended.
+
+    ``steps_before`` is the run's step count before this step. A step that ended early (a perception failure, a stop,
+    the step limit) leaves the count as it was: its event is bare, never the earlier step's action again."""
+    saved = await _saved_step(loop, response) if response.step_count > steps_before else (None, None)
+    step_event = _build_step_event(response, *saved)
     _ws_stream.publish_event(step_event)
 
     if response.status is RunStatus.WAITING_FOR_USER:
@@ -230,7 +266,7 @@ async def mark_run_failed(loop: AgentLoop, run_id: str, error: BaseException | N
     return RunResponse(
         run_id=updated.run_id,
         status=updated.status,
-        intent=updated.intent,
+        intent=intent_for_api(updated.intent),
         step_count=updated.step_count,
     )
 

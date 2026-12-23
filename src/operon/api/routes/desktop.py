@@ -21,7 +21,7 @@ from operon.api.dependencies import (
 from operon.api.runtime import loops as _loops
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import error_for_api
+from operon.core.secret_text import error_for_api, intent_for_api
 from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 from operon.models.common import (
     CleanupRequest,
@@ -49,7 +49,7 @@ async def _saved_run(run_id: str):
 
 
 def _response_of(run) -> RunResponse:
-    return RunResponse(run_id=run.run_id, status=run.status, intent=run.intent, step_count=run.step_count)
+    return RunResponse(run_id=run.run_id, status=run.status, intent=intent_for_api(run.intent), step_count=run.step_count)
 
 
 @router.post("/desktop/run-task", response_model=RunResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -157,7 +157,7 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
-        intent=run.intent,
+        intent=intent_for_api(run.intent),
         step_count=run.step_count,
     )
 
@@ -200,7 +200,7 @@ async def desktop_get_run(run_id: str) -> RunResponse:
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
-        intent=run.intent,
+        intent=intent_for_api(run.intent),
         step_count=run.step_count,
         efficiency=await efficiency_for_response(run, run_store),
     )

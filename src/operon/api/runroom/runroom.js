@@ -38,6 +38,7 @@
   }
 
   function showConnect(message) {
+    closePicker(); // a modal dialog would leave the panel behind it, out of reach
     $("connect").hidden = false;
     var err = $("connect-error");
     err.hidden = !message;
@@ -45,9 +46,16 @@
     $("connect-key").focus();
   }
 
-  function ApiError(status, detail) {
+  function ApiError(status, detail, said) {
     this.status = status;
     this.detail = detail;
+    this.said = !!said; // the detail is the server's own words, not a stand-in
+  }
+
+  // KAN-439: no answer, an unreadable success, or a 5xx without Operon's own words: what was sent may
+  // have gone through. The page says so and never sends it again by itself.
+  function noGoodAnswer(e) {
+    return !(e && e.status) || (e.status >= 500 && !e.said);
   }
 
   function detailText(body) {
@@ -73,9 +81,15 @@
         showConnect(getKey() ? "That key was not accepted." : "");
         throw new ApiError(401, "Invalid or missing API key");
       }
-      return res.json().catch(function () { return null; }).then(function (body) {
-        if (!res.ok) throw new ApiError(res.status, detailText(body) || ("Request failed (" + res.status + ")"));
-        return body;
+      var unread = {};
+      return res.json().catch(function () { return unread; }).then(function (body) {
+        if (!res.ok) {
+          var said = detailText(body);
+          throw new ApiError(res.status, said || ("Request failed (" + res.status + ")"), said);
+        }
+        if (body !== unread) return body;
+        if (init.method !== "GET") throw new ApiError(0, "");
+        return null;
       });
     });
   }
@@ -114,6 +128,7 @@
   function route() {
     var id = runIdFromPath();
     stopRunWork();
+    closePicker();
     if (id) showRun(id); else showHome();
     renderSidebarCurrent();
     if (!window.matchMedia(WIDE).matches) setSidebar(false);
@@ -214,6 +229,200 @@
     setSidebar(wide && saved !== "closed");
   }
 
+  // ---- files or a folder for a task (KAN-397, shown only when the server has the setting on) ----
+  var given = { on: false, maxFiles: 10, maxBytes: 0, files: [], folder: null };
+  var picker = { listing: null, token: 0 };
+
+  function loadTaskFiles() {
+    if (!getKey()) return;
+    api("/app/api/task-files").then(function (body) {
+      given.on = !!(body && body.on);
+      if (body) { given.maxFiles = body.max_files; given.maxBytes = body.max_bytes; }
+      if (!given.on) { given.files = []; given.folder = null; }
+      renderGiven();
+    }).catch(function () { /* the next visit to the home page tries again */ });
+  }
+
+  function fileChip(text, remove) {
+    var li = el("li", "file-chip");
+    li.appendChild(el("span", "file-chip-name", text));
+    if (remove) {
+      var b = el("button", "chip-remove", "\u00d7");
+      b.type = "button";
+      b.setAttribute("aria-label", "Remove " + text);
+      b.addEventListener("click", remove);
+      li.appendChild(b);
+    }
+    return li;
+  }
+
+  function renderGiven() {
+    $("task-files").hidden = !given.on;
+    var list = $("file-chips");
+    list.textContent = "";
+    given.files.forEach(function (item) {
+      list.appendChild(fileChip(item.file.name, function () {
+        given.files = given.files.filter(function (other) { return other !== item; });
+        renderGiven();
+        $("upload-btn").focus();
+      }));
+    });
+    if (given.folder) {
+      list.appendChild(fileChip(given.folder.path, function () {
+        given.folder = null;
+        renderGiven();
+        $("folder-btn").focus();
+      }));
+    }
+    list.hidden = !list.firstChild;
+    $("upload-btn").disabled = !!given.folder;
+    $("folder-btn").disabled = given.files.length > 0;
+  }
+
+  function addFiles() {
+    var picked = Array.prototype.slice.call($("file-input").files);
+    $("file-input").value = "";
+    if (!picked.length) return;
+    if (given.folder) {
+      $("home-error").textContent = "A folder is picked. Remove it to upload files.";
+      $("home-error").hidden = false;
+      return;
+    }
+    var all = given.files.concat(picked.map(function (file) { return { file: file }; }));
+    var bytes = all.reduce(function (sum, item) { return sum + item.file.size; }, 0);
+    var problem = "";
+    if (all.length > given.maxFiles) problem = "A task takes at most " + given.maxFiles + " files.";
+    else if (bytes > given.maxBytes) problem = "The files are over " + Math.floor(given.maxBytes / 1048576) + " MB in total.";
+    $("home-error").textContent = problem;
+    $("home-error").hidden = !problem;
+    if (problem) return;
+    given.files = all;
+    renderGiven();
+  }
+
+  function readFile(item) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(reader.error); };
+      reader.onload = function () {
+        var url = String(reader.result);
+        var at = url.indexOf("base64,");
+        resolve({ name: item.file.name, data: at < 0 ? "" : url.slice(at + 7) });
+      };
+      reader.readAsDataURL(item.file);
+    });
+  }
+
+  // The server says its separator: a backslash can be part of a folder's name.
+  function childPath(listing, name) {
+    var parent = listing.path, sep = listing.sep;
+    return parent.charAt(parent.length - 1) === sep ? parent + name : parent + sep + name;
+  }
+
+  function showListing(listing) {
+    picker.listing = listing;
+    $("folder-path").value = listing.path;
+    $("folder-up").disabled = !listing.parent;
+    $("folder-use").disabled = !listing.usable;
+    var list = $("folder-list");
+    list.textContent = "";
+    listing.folders.forEach(function (name) {
+      var li = el("li");
+      var b = el("button", "folder-item", name);
+      b.type = "button";
+      b.addEventListener("click", function () { openFolder(childPath(listing, name)); });
+      li.appendChild(b);
+      list.appendChild(li);
+    });
+    if (!listing.folders.length) list.appendChild(el("li", "field-value", "No folders inside."));
+  }
+
+  function openFolder(path) {
+    var token = ++picker.token;
+    $("folder-use").disabled = true;
+    $("folder-error").hidden = true;
+    api("/app/api/folders" + (path ? "?path=" + encodeURIComponent(path) : "")).then(function (listing) {
+      if (token !== picker.token) return;
+      showListing(listing);
+      $("folder-path").focus();
+    }).catch(function (e) {
+      if (token !== picker.token) return;
+      $("folder-error").textContent = (e && e.detail) || "Could not open that folder.";
+      $("folder-error").hidden = false;
+    });
+  }
+
+  function openPicker() {
+    picker.listing = null;
+    $("folder-list").textContent = "";
+    $("folder-path").value = "";
+    $("folder-up").disabled = true;
+    $("folder-panel").showModal();
+    $("folder-path").focus();
+    openFolder(given.folder ? given.folder.path : "");
+  }
+
+  function closePicker() {
+    if (!$("folder-panel").open) return;
+    picker.token += 1;
+    $("folder-panel").close();
+    $("folder-btn").focus();
+  }
+
+  function initTaskFiles() {
+    $("upload-btn").addEventListener("click", function () { $("file-input").click(); });
+    $("file-input").addEventListener("change", addFiles);
+    $("folder-btn").addEventListener("click", openPicker);
+    $("folder-cancel").addEventListener("click", closePicker);
+    $("folder-panel").addEventListener("cancel", function (ev) { ev.preventDefault(); closePicker(); }); // Escape
+    // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
+    $("folder-panel").addEventListener("keydown", function (ev) {
+      if (ev.key !== "Tab") return;
+      var stops = Array.prototype.slice.call(this.querySelectorAll("input, button:not(:disabled)"));
+      var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
+      if (document.activeElement !== edge) return;
+      ev.preventDefault();
+      stops[ev.shiftKey ? stops.length - 1 : 0].focus();
+    });
+    $("folder-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      openFolder($("folder-path").value.trim());
+    });
+    // "Use this folder" means the listed one, never a path typed and not yet opened.
+    $("folder-path").addEventListener("input", function () {
+      var listing = picker.listing;
+      $("folder-use").disabled = !listing || !listing.usable || $("folder-path").value !== listing.path;
+    });
+    $("folder-up").addEventListener("click", function () {
+      if (picker.listing && picker.listing.parent) openFolder(picker.listing.parent);
+    });
+    $("folder-use").addEventListener("click", function () {
+      if (!picker.listing || !picker.listing.usable) return;
+      if (given.files.length) { // they arrived while the picker was open
+        $("folder-error").textContent = "Files are attached. Remove them to work in a folder.";
+        $("folder-error").hidden = false;
+        return;
+      }
+      given.folder = { path: picker.listing.path };
+      renderGiven();
+      closePicker();
+    });
+  }
+
+  var shownRunFiles = "";
+
+  // Rebuilt only when what it names changes: a poll must not reset its scroll or be read out again.
+  function renderRunFiles(run) {
+    var sig = JSON.stringify([run.files || [], run.work_folder || null]);
+    if (sig === shownRunFiles) return;
+    shownRunFiles = sig;
+    var list = $("run-files");
+    list.textContent = "";
+    (run.files || []).forEach(function (name) { list.appendChild(fileChip(String(name))); });
+    if (run.work_folder) list.appendChild(fileChip("Folder: " + run.work_folder));
+    list.hidden = !list.firstChild;
+  }
+
   // ---- home ----
   function dropPendingPointer() {
     if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
@@ -233,6 +442,7 @@
     $("home").hidden = false;
     $("run").hidden = true;
     $("task-input").focus();
+    loadTaskFiles();
   }
 
   function sendTask(ev) {
@@ -255,19 +465,42 @@
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
     if ($("review-plan").checked) body.review_plan = true;
-    api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      $("review-plan").checked = false;
-      // Keep a draft typed while this request was in flight (KAN-391).
-      if ($("task-input").value.trim() === intent) $("task-input").value = "";
+    var sent = given.files.slice();
+    var folder = given.folder;
+    function done() {
       send.disabled = false;
       send.textContent = "Send";
-      refreshRuns();
-      navigate("/app/runs/" + encodeURIComponent(run.run_id));
-    }).catch(function (e) {
-      send.disabled = false;
-      send.textContent = "Send";
-      if (e && e.status === 401) return;
-      err.textContent = (e && e.detail) || "Could not start the run.";
+    }
+    function post(files) {
+      if (files.length) body.files = files;
+      if (folder) body.work_folder = folder.path;
+      api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+        $("review-plan").checked = false;
+        // Keep a draft typed while this request was in flight (KAN-391), and files added meanwhile (KAN-397).
+        if ($("task-input").value.trim() === intent) $("task-input").value = "";
+        given.files = given.files.filter(function (item) { return sent.indexOf(item) < 0; });
+        if (given.folder === folder) given.folder = null;
+        renderGiven();
+        done();
+        refreshRuns();
+        navigate("/app/runs/" + encodeURIComponent(run.run_id));
+      }).catch(function (e) {
+        done();
+        if (e && e.status === 401) return;
+        if (noGoodAnswer(e)) {
+          err.textContent = "Operon gave no good answer; the run may have started. Check Past runs before you send it again.";
+          refreshRuns();
+        } else {
+          err.textContent = e.detail || "Could not start the run.";
+        }
+        err.hidden = false;
+      });
+    }
+    // With no files the request goes at once, as before.
+    if (!sent.length) { post([]); return; }
+    Promise.all(sent.map(readFile)).then(post, function () {
+      done();
+      err.textContent = "Could not read a file. Remove it and add it again.";
       err.hidden = false;
     });
   }
@@ -303,6 +536,7 @@
     $("message-input").value = "";
     $("steps").textContent = "";
     clearFinish();
+    renderRunFiles({});
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
     $("stop-run").hidden = true;
@@ -358,6 +592,7 @@
     counter.textContent = "Step " + run.step_count + " of " + run.max_steps;
     $("stop-run").hidden = !!run.done;
     setComposer(run);
+    renderRunFiles(run);
     renderSteps(run);
     updateLiveView(run);
     updateControl(run);
@@ -431,7 +666,7 @@
 
   function toolCard(t) {
     var card = el("div", "tool-card");
-    card.appendChild(el("div", "tool-ran", t.name + " ran: " + (t.ran || "")));
+    card.appendChild(el("div", "tool-ran", t.name + (t.ok === false ? " tried: " : " ran: ") + (t.ran || "")));
     var result = String(t.result || "");
     if (result) {
       var res = el("div", "tool-result", result.length > RESULT_SHORT ? result.slice(0, RESULT_SHORT) + "..." : result);
@@ -625,7 +860,13 @@
       refreshNow();
     }).catch(function (e) {
       btns.forEach(function (b) { b.disabled = false; });
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not send your answer.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; your answer may have arrived. Check the run before you answer again.");
+        return;
+      }
+      window.alert(e.detail || "Could not send your answer.");
     });
   }
 
@@ -797,7 +1038,13 @@
   function stopRun() {
     if (!currentRunId || !window.confirm("Stop this run?")) return;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).then(refreshNow).catch(function (e) {
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; the run may have been stopped. Check it before you try again.");
+        return;
+      }
+      window.alert(e.detail || "Could not stop the run.");
     });
   }
 
@@ -816,7 +1063,9 @@
       note.hidden = false;
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      note.textContent = (e && e.detail) || "Could not send the message.";
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
+        : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
   }
@@ -1124,7 +1373,9 @@
       if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      window.alert((e && e.detail) || "Could not change who has control.");
+      window.alert(noGoodAnswer(e)
+        ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
+        : e.detail || "Could not change who has control.");
     }).then(function () {
       control.busy = false;
       refreshNow();
@@ -1143,8 +1394,9 @@
       }).catch(function (e) {
         if (e && e.status === 401) return;
         control.inputErrors += 1;
-        // No answer at all, or a 500 from a call that crashed part-way: the input may have run (KAN-435).
-        if (!(e && e.status) || e.status === 500) {
+        // No answer at all, or any 5xx without Operon's own words (a call that crashed part-way): the input may
+        // have run (KAN-435).
+        if (noGoodAnswer(e)) {
           controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");
           return;
         }
@@ -1320,6 +1572,7 @@
     $("set-max").value = String(settings.maxSteps);
 
     $("task-form").addEventListener("submit", sendTask);
+    initTaskFiles();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });
@@ -1379,6 +1632,7 @@
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
+      if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }
     });
 

@@ -86,6 +86,15 @@ _ACTION_FIELDS = (
 # ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.
 _ACTION_FIELDS_NOT_COMPARED = frozenset({"target_context", "is_input_zone", "actions"})
 _NO_MODEL_CALL = "No model call"
+# How far a batch or a type got (KAN-438): saved for each step and given back by the replay on a
+# success as much as on a failure, since a batch or type a page dialog stopped is a success.
+_PROGRESS_FIELDS = (
+    "batch_failed_index", "inner_failed_indexes", "inner_stopped_indexes", "typed_prefix_chars",
+    "stopped_before_typing",
+)
+# Run files from before the typed fields (KAN-344) say this only in the detail text, so a success
+# that holds one keeps its detail for the done check to read.
+_STOP_MARKS = ("stopped before typing", "inner batch stopped at")
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
 
@@ -278,7 +287,7 @@ def logged_steps(run_dir: Path) -> list[dict]:
             "success": bool(executed.get("success", True)),
             "detail": executed.get("detail") or "done",
             "failure_category": executed.get("failure_category"),
-            "batch_failed_index": executed.get("batch_failed_index"),
+            **{name: executed.get(name) for name in _PROGRESS_FIELDS},
             # The captured monitor's origin (a secondary monitor's is not 0, 0).
             "monitor_origin": [int(origin[0]), int(origin[1])],
         })
@@ -763,12 +772,15 @@ class ReplayExecutor:
 
         self.actions.append(action)
         outcome = self._outcomes.pop(0) if self._outcomes else {}
+        progress = {name: outcome.get(name) for name in _PROGRESS_FIELDS}  # None in older recordings
         if outcome.get("success", True):
-            return ExecutedAction(action=action, success=True, detail="replayed", artifact_path=self._frame())
+            recorded = str(outcome.get("detail") or "")
+            detail = recorded if any(mark in recorded.lower() for mark in _STOP_MARKS) else "replayed"
+            return ExecutedAction(action=action, success=True, detail=detail, artifact_path=self._frame(), **progress)
         return ExecutedAction(
             action=action, success=False, detail=outcome.get("detail") or "failed in the real run",
             artifact_path=self._frame(), failure_category=outcome.get("failure_category"),
-            batch_failed_index=outcome.get("batch_failed_index"),
+            **progress,
         )
 
     async def context_reset(self) -> None:

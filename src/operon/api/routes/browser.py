@@ -20,13 +20,14 @@ from operon.api.dependencies import (
     require_checkpoints,
     resume_and_schedule,
     resume_interrupted_and_schedule,
+    step_count_of,
     step_or_fail,
     test_safe_mode_enabled,
     validate_run_id,
 )
 from operon.api.runtime import loops as _loops
 from operon.core.run_logging import run_scope_for_store
-from operon.core.secret_text import error_for_api, mask_for_api
+from operon.core.secret_text import error_for_api, intent_for_api, mask_for_api
 from operon.models.common import (
     CleanupRequest,
     CleanupResponse,
@@ -51,6 +52,10 @@ def _loop_of_run(run_id: str):
 @router.post("/run-task", response_model=RunResponse, status_code=status.HTTP_202_ACCEPTED)
 async def run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new run and immediately kick off the agent loop in the background."""
+    try:
+        await _frontdoor.check_task_files(request, "browser")
+    except _frontdoor.FrontDoorError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     if not test_safe_mode_enabled():
         await ensure_cdp_ready(mode=request.mode)
     try:
@@ -60,6 +65,7 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
             auto_run=not test_safe_mode_enabled(),
             loop_factory=get_agent_loop,
             close_apps_when_done=False,
+            files_checked=True,
         )
     except (StartUrlBlockedError, PlannerConfigError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
@@ -78,8 +84,9 @@ async def step_run(request: StepRequest) -> RunResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
     async def _step() -> RunResponse:
+        steps_before = await step_count_of(loop, request.run_id)
         response = await loop.step_run(request)
-        await publish_step_outcome(loop, response)
+        await publish_step_outcome(loop, response, steps_before=steps_before)
         return response
 
     async def _release() -> None:
@@ -141,7 +148,7 @@ async def get_run(run_id: str) -> RunResponse:
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
-        intent=run.intent,
+        intent=intent_for_api(run.intent),
         step_count=run.step_count,
         hitl_message=mask_for_api(getattr(run, "hitl_message", None)),
         efficiency=await efficiency_for_response(run, run_store),
@@ -179,7 +186,7 @@ async def stop_run(request: StopRunRequest) -> RunResponse:
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
-        intent=run.intent,
+        intent=intent_for_api(run.intent),
         step_count=run.step_count,
     )
 

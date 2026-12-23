@@ -48,6 +48,7 @@ from operon.core.held_keys import (
 from operon.core.key_names import history_direction
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import browser_artifacts_dir, safe_run_dir
+from operon.core.secret_text import cut_without_fragment
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
@@ -61,6 +62,8 @@ from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import (
+    POINT_CLICKED,
+    UPLOAD_CLICKED,
     ExecutedAction,
     ExecutionAttemptTrace,
     ExecutionTrace,
@@ -83,6 +86,16 @@ if sys.platform == "win32":
 
 def _normalize_key_playwright(key: str) -> str:
     return normalize_key(key)
+
+
+def _upload_clicked_note(at: ActionType) -> str:
+    """What already ran when an upload fails after its control was clicked (KAN-458)."""
+    note = (
+        "and the file window may still be open with part of the path in it"
+        if at is ActionType.UPLOAD_FILE_NATIVE
+        else "but the file may not have been chosen"
+    )
+    return f"{UPLOAD_CLICKED}, {note}"
 
 
 def _require_holdable(action: AgentAction) -> None:
@@ -560,6 +573,14 @@ class NativeBrowserExecutor(Executor):
         # KAN-400: set once the action's input reached the page. A failure after that point (settle, tab
         # follow, the screenshot) is not a failed action: the click, key or scroll already ran.
         input_sent = False
+        # KAN-444: set once a type may have sent input (its focus click ran, or its first key is next). A
+        # failure from there until the text is in is "Type failed:", as on the desktop; "type failed:" means
+        # it was refused or its focus click failed, and the done check then counts no focus click.
+        type_began = False
+        # KAN-458: what already ran, set once an upload's control or a key press's point was clicked. A
+        # failure after that says so: the done check counts that click, and the model must not click again
+        # as if nothing happened.
+        clicked_first: str | None = None
         try:
             if at is ActionType.NAVIGATE:
                 if action.url is None:
@@ -656,6 +677,7 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is not None:
                     await page.mouse.click(*point)
+                    type_began = True
                     await asyncio.sleep(0.05)
                     if self._dialog_pending():
                         # The focus click raised a dialog that was cancelled: type nothing. The
@@ -663,6 +685,7 @@ class NativeBrowserExecutor(Executor):
                         return self._ok(action, "Stopped before typing: the page asked a question", None).model_copy(
                             update={"stopped_before_typing": True}
                         )
+                type_began = True
                 if action.clear_before_typing:
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
@@ -688,6 +711,7 @@ class NativeBrowserExecutor(Executor):
                 point = self._action_point(action)
                 if point is not None:
                     await page.mouse.click(*point)
+                    clicked_first = f"{POINT_CLICKED}, but the key may not have been pressed"
                 await page.keyboard.press(key)
                 input_sent = True
             elif at is ActionType.HOTKEY:
@@ -751,6 +775,7 @@ class NativeBrowserExecutor(Executor):
                     )
                 async with page.expect_file_chooser(timeout=8000) as fc_info:
                     await page.mouse.click(*point)
+                    clicked_first = _upload_clicked_note(at)
                 file_chooser = await fc_info.value
                 await file_chooser.set_files(file_path)
                 input_sent = True
@@ -782,12 +807,13 @@ class NativeBrowserExecutor(Executor):
                         _os.makedirs(parent, exist_ok=True)
                     with open(output_path, "w", encoding="utf-8") as fh:
                         fh.write(extracted)
+                shown = cut_without_fragment(extracted, 500)  # KAN-440: never half a stored secret
                 try:
                     after_path = await self._capture_after()
                 except Exception as exc:  # the text was read (and written): keep it, say the screenshot failed
                     logger.debug("screenshot after read_text failed: %s", exc)
-                    return self._ok(action, extracted[:500], None)
-                return self._ok(action, extracted[:500], after_path)
+                    return self._ok(action, shown, None)
+                return self._ok(action, shown, after_path)
             elif at is ActionType.UPLOAD_FILE_NATIVE:
                 file_path = action.text
                 if not file_path:
@@ -818,6 +844,7 @@ class NativeBrowserExecutor(Executor):
                         FailureCategory.EXECUTION_TARGET_NOT_FOUND,
                     )
                 await page.mouse.click(*point)
+                clicked_first = _upload_clicked_note(at)
 
                 # Wait for OS picker to appear, then run deterministic macro.
                 await asyncio.sleep(1.0)
@@ -834,9 +861,8 @@ class NativeBrowserExecutor(Executor):
                     PickerOutcome.FILE_NOT_REFLECTED: FailureCategory.FILE_NOT_REFLECTED,
                     PickerOutcome.UNAVAILABLE: FailureCategory.EXECUTION_ERROR,
                 }
-                failed = self._fail(
-                    action, macro_result.detail, category_map[macro_result.outcome]
-                )
+                why = f"{at.value} failed: {clicked_first}: {macro_result.detail}"
+                failed = self._fail(action, why, category_map[macro_result.outcome])
                 try:
                     after_path = await self._capture_after()
                 except Exception as exc:  # keep the macro's own failure; no screenshot to name
@@ -894,7 +920,12 @@ class NativeBrowserExecutor(Executor):
                 # KAN-400: the input ran; what failed is the step after it. Report the action as run, with
                 # no after screenshot (artifact_path stays None: never name one that was not taken).
                 return self._ok(action, redact(f"{at.value} ran; the step after it failed: {exc}", secret_values), None)
-            return self._fail(action, redact(f"{at.value} failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
+            why = f"{at.value} failed: {exc}"
+            if type_began:
+                why = f"Type failed: it broke off part-way, so the field may hold part of the text: {exc}"
+            elif clicked_first:
+                why = f"{at.value} failed: {clicked_first}: {exc}"
+            return self._fail(action, redact(why, secret_values), FailureCategory.EXECUTION_ERROR)
         finally:
             if pending_tabs is not None:
                 self._set_background_click(False, pending_tabs.run_id)

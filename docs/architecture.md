@@ -172,7 +172,7 @@ action.
 it and records it; after the action the loop gives the model an advisory hint and pauses the run
 (`WAITING_FOR_USER`, the text names the dialog's message) the way a trust-gate confirmation does.
 A batch stops at the child that raised it, and an atomic type does not type after a cancelled focus click, so the replay is exact. Resuming accepts that very dialog once (a different dialog is cancelled and asked about again) and replays the held action, from the call that raised the dialog on (the backend's held calls, the same
-path a gate approval takes); a correction declines it and tells the model so. In `auto`
+path a gate approval takes). A tool call that raised it is never replayed, since it may already have run: the model gets its result and checks (KAN-446). A correction declines the dialog and tells the model so. In `auto`
 permission mode (or with the trust gate off, unless the mode is `ask`) the dialog is accepted and the run never pauses, except that with `OPERON_INTENT_CHECK` on and the trust gate on, `auto` mode pauses on a dialog like `ask` mode. A
 Dialogs the person raises while driving (takeover, or input sent through the live view) are accepted: they answer them. A resume during a takeover is refused (HTTP 409, a WebSocket error); only hand-back ends it, and the agent never acts with that rule on. When a batch stopped at action i, the backend tells the model that the first i actions ran (per call for Claude, with a count elsewhere), so it does not redo them. Known limit: a `type` whose dialog fires after the text was typed (for example on Enter) is replayed whole and types the text again; the focus-click case is exact. A popup that closes itself hands the session back to its opener, or the newest open page.
 
@@ -311,6 +311,8 @@ Two browser upload actions exist, both on `NativeBrowserExecutor`:
 primitives internally to drive the native file dialog. Failure signals include
 `PICKER_NOT_DETECTED`, `FILE_NOT_REFLECTED`, and `EXECUTION_ERROR` (which covers the
 headed-mode requirement).
+When an upload fails after its control was clicked, the result says so, and the done check counts
+that click.
 
 ## Tool Actions
 
@@ -379,7 +381,6 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     before.png  after.png
     computer_use_prompt.txt  computer_use_raw.json  computer_use_parsed.json
     computer_use_answers.json  computer_use_usage.json
-    policy_decision.json  verification_result.json  perception_parsed.json
     execution_trace.json  progress_trace.json  step_timing.json
     task_note.txt   (when that feature is on)
     subtask_planner_<call>.json, _prompt.txt, _raw.txt, _usage.json
@@ -455,6 +456,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
 | `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
+| `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-opus-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |

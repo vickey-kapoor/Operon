@@ -17,6 +17,9 @@ UNCERTAIN_ACT_NOTE = (
     "the control did not confirm the action and may have been acted on. "
     "Read the controls again and check the screenshot before trying again"
 )
+# How the note of an act ends when the control WAS acted on and then the page asked a question, so the call stops
+# (ok False). It follows "clicked", "typed" or "selected"; the runner and its readers know the case by it (KAN-453).
+ASKED_AFTER_ACT = "then the page asked a question; the person is asked before anything else runs"
 
 
 @dataclass(frozen=True)

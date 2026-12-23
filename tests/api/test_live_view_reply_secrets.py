@@ -188,7 +188,7 @@ async def test_a_start_that_failed_in_the_loop_answers_500_without_the_secret(tm
     ("crash", "code"), [(RuntimeError(f"step saw {SECRET}"), 500), (ValueError(f"step saw {SECRET}"), 404)]
 )
 async def test_a_step_route_error_answer_is_masked(crash: Exception, code: int) -> None:
-    loop = SimpleNamespace(run_store=None, step_run=AsyncMock(side_effect=crash))
+    loop = SimpleNamespace(run_store=SimpleNamespace(get_run=AsyncMock(return_value=None)), step_run=AsyncMock(side_effect=crash))
     with (
         patch("operon.api.routes.browser._loop_of_run", return_value=loop),
         patch("operon.api.dependencies.run_scope_for_store"),

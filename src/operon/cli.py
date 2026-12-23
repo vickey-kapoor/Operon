@@ -126,6 +126,28 @@ class ApiRefused(RuntimeError):
         self.status = status
 
 
+class NoGoodAnswer(RuntimeError):
+    """No good answer (KAN-439): a call that changes something may have gone through, or what was sent for a run
+    did not arrive; a run whose status was lost may still be going, and one whose report was lost has finished."""
+
+
+def _refusal(response: Any) -> tuple[Any, bool]:
+    """The detail of an error response, and whether it is Operon's own words."""
+    try:
+        reply = response.json()
+    except ValueError:
+        return response.text, False
+    if not isinstance(reply, dict):
+        return response.text, False
+    detail = reply.get("detail")
+    return detail, isinstance(detail, str) and bool(detail)
+
+
+def _run_id(path: str) -> str:
+    """The run a ``/app/api/runs`` path is about; empty for a start."""
+    return path.removeprefix("/app/api/runs").strip("/").split("/")[0]
+
+
 class RemoteClient:
     """Sends the task to a running Operon API (``--request``)."""
 
@@ -140,17 +162,65 @@ class RemoteClient:
     async def _call(
         self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float | None = None
     ) -> dict[str, Any]:
-        if timeout is None:
-            response = await self._http.request(method, path, json=body)
-        else:
-            response = await self._http.request(method, path, json=body, timeout=timeout)
+        # KAN-439: nothing is retried here; a person decides, after looking.
+        changes = method != "GET"
+        # A run's status or report: losing one, however it was lost, says nothing about the run.
+        watches = not changes and path.startswith("/app/api/runs/")
+        try:
+            if timeout is None:
+                response = await self._http.request(method, path, json=body)
+            else:
+                response = await self._http.request(method, path, json=body, timeout=timeout)
+        except self._http_error as exc:
+            error = self._no_reply(method, path, exc)
+            if error is None:
+                raise
+            raise error from exc
         if response.status_code >= 400:
-            try:
-                detail = response.json().get("detail")
-            except ValueError:
-                detail = response.text
+            detail, said = _refusal(response)
+            if (changes or watches) and response.status_code >= 500 and not said:
+                raise NoGoodAnswer(self._no_good_answer(method, path))
             raise ApiRefused(f"{method} {path} -> {response.status_code}: {detail}", response.status_code)
-        return response.json()
+        try:
+            reply = response.json()
+        except ValueError as exc:
+            if changes or watches:
+                raise NoGoodAnswer(self._no_good_answer(method, path)) from exc
+            raise
+        if (changes or watches) and not isinstance(reply, dict):
+            raise NoGoodAnswer(self._no_good_answer(method, path))
+        return reply
+
+    def _no_reply(self, method: str, path: str, exc: Exception) -> RuntimeError | None:
+        """What to raise for a call that got no reply; None keeps httpx's own error."""
+        from operon.environments.base import request_may_have_run
+
+        run_id = _run_id(path)
+        if method == "GET":
+            if path.startswith("/app/api/runs/"):
+                return NoGoodAnswer(self._no_good_answer(method, path))
+        elif request_may_have_run(exc):
+            return NoGoodAnswer(self._no_good_answer(method, path))
+        elif run_id:
+            return NoGoodAnswer(f"Could not reach Operon; what you sent did not arrive. Run {run_id} may still be "
+                                f"going. Check it at {self.base_url}/app/runs/{run_id}.")
+        # Some httpx errors carry no text, which would print as nothing.
+        return None if str(exc) else RuntimeError(f"Could not reach Operon ({type(exc).__name__}).")
+
+    def _no_good_answer(self, method: str, path: str) -> str:
+        """What to tell the person, and where to look, when a call got no good answer."""
+        run_id = _run_id(path)
+        if path.endswith("/report"):  # asked for only once the run is done
+            return (f"Run {run_id} has finished, but its report did not arrive. See it at "
+                    f"{self.base_url}/app/runs/{run_id}.")
+        if method == "GET":
+            return (f"Lost contact with Operon; run {run_id} may still be going. Check it at "
+                    f"{self.base_url}/app/runs/{run_id} before you start it again.")
+        if not run_id:
+            return (f"Operon gave no good answer; the run may have started. Check the run list at {self.base_url}/app "
+                    "before you start it again.")
+        return (f"Operon gave no good answer; what you sent may have arrived. Check the run at "
+                f"{self.base_url}/app/runs/{run_id} before you send it again.")
 
     async def start(self, payload: dict[str, Any]) -> dict[str, Any]:
         # A billed desktop environment boots inside this request (the server starts it on the first

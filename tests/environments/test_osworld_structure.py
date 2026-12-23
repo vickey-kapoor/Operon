@@ -382,3 +382,47 @@ def test_the_type_limit_fits_inside_the_act_timeout():
     assert TYPE_LIMIT_S < ACT_TIMEOUT_S
     assert type_seconds("x" * 1000) > ACT_TIMEOUT_S  # the case Codex found: ~1,000 characters outlast it
     assert type_seconds("hello world") < TYPE_LIMIT_S
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_typing_a_short_text_with_a_lost_reply_keeps_the_may_have_acted_warning(structure_on, tmp_path, monkeypatch):
+    # KAN-439: the runner takes a short typed value out of the note, which dropped "may have partly run".
+    from operon.agent.structure.backend import UNCERTAIN_ACT_NOTE
+
+    shot = io.BytesIO()
+    Image.effect_noise((800, 600), 80).convert("RGB").save(shot, "PNG")
+
+    def typed(value: str, *replies) -> str:
+        """The tool output of typing ``value``; each VM command takes the next reply."""
+        vm = FakeVM(SAMPLE, shot=shot.getvalue())
+        queue = list(replies)
+
+        async def handler(request):
+            if request.url.path != "/execute":
+                return await vm.handler(request)
+            reply = queue.pop(0)
+            if reply is not None:
+                raise reply("lost", request=request)
+            return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+        executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                                   post_action_wait_s=0)
+        tools = ToolExecutor(executor, (), structure_tools=True)
+
+        async def allow(_action):
+            return None
+
+        tools.batch_child_check = allow
+        call(tools, "read_controls", {})
+        result = call(tools, "act_on_controls", {"actions": [{"id": "a2", "op": "type", "value": value}]})
+        assert not result.success
+        return result.tool_outputs[0].output
+
+    assert f"a2 type: FAILED - {UNCERTAIN_ACT_NOTE}" in typed("ab", httpx.ReadTimeout)
+    assert UNCERTAIN_ACT_NOTE not in typed("ab", httpx.ConnectError)  # never reached the VM
+    # A text stopped after a confirmed prefix says how far it got instead. The act limit keeps a text to one
+    # command today, so the budgets are changed here to make it two.
+    monkeypatch.setattr("operon.environments.osworld._TYPE_BUDGET_S", 2.5)
+    monkeypatch.setattr("operon.environments.osworld_structure.TYPE_LIMIT_S", 1000.0)
+    stopped = typed("long text " * 30, None, httpx.ConnectError)
+    assert "after typing at least" in stopped and UNCERTAIN_ACT_NOTE not in stopped

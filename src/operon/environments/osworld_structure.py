@@ -267,7 +267,7 @@ class OSWorldStructureBackend:
             action = AgentAction(action_type=ActionType.TYPE, x=x, y=y, text=value or "")
         else:  # click and select: press the control's centre; the visual servo runs inside execute()
             action = AgentAction(action_type=ActionType.CLICK, x=x, y=y)
-        result = await self._executor.execute(action)
+        result, sent = await self._executor.execute_with_input(action)
         shot = result.artifact_path
         if shot:  # keep only the newest after-screenshot of a multi-control call
             old = self.last_artifact_path
@@ -275,7 +275,8 @@ class OSWorldStructureBackend:
                 Path(old).unlink(missing_ok=True)
             self.last_artifact_path = shot
         if not result.success:
-            return ActResult(False, result.detail)
+            # KAN-439: sent and not confirmed, unless the detail can say how far a long text got.
+            return ActResult(False, result.detail, uncertain=sent and not (result.typed_prefix_chars or 0) > 0)
         if op == "select":
             return ActResult(True, "clicked it; the option is not chosen by name, check the screenshot")
         return ActResult(True, f"{op} at ({x}, {y})")

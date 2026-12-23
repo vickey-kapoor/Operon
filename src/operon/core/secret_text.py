@@ -12,7 +12,7 @@ import json
 import re
 import threading
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
@@ -412,14 +412,20 @@ def _float_in(value: float, numbers: set[float]) -> bool:
         return False
 
 
-def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbers: set[float] | None = None) -> object:
+def _clean_json_value(
+    value: object,
+    needles: list[str],
+    wanted: set[str],
+    numbers: set[float] | None = None,
+    clean: Callable[[str, Iterable[str]], str] = clean_text,
+) -> object:
     """Walk parsed JSON and mask text inside string values and keys only.
 
     A number that equals a secret becomes the string ``[secret]`` (the type changes, the JSON
     stays valid and the value is hidden). The whole value of a key named in ``SENSITIVE_HEADERS`` (any letter case) is masked.
     """
     if isinstance(value, str):
-        return clean_text(value, needles)
+        return clean(value, needles)
     if isinstance(value, bool) or value is None:
         return value
     if numbers is None:
@@ -432,7 +438,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
         if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
             # a header stored as a [name, value] pair
             return [clean_text(value[0], needles), REDACTED if value[1] is not None and not isinstance(value[1], bool) else value[1]]
-        return [_clean_json_value(item, needles, wanted, numbers) for item in value]
+        return [_clean_json_value(item, needles, wanted, numbers, clean) for item in value]
     if isinstance(value, dict):
         out: dict[str, object] = {}
         lowered = {str(k).lower(): k for k in value}
@@ -445,7 +451,7 @@ def _clean_json_value(value: object, needles: list[str], wanted: set[str], numbe
             if sensitive and item is not None and not isinstance(item, bool):
                 out[clean_key] = REDACTED
             else:
-                out[clean_key] = _clean_json_value(item, needles, wanted, numbers)
+                out[clean_key] = _clean_json_value(item, needles, wanted, numbers, clean)
         return out
     return value
 
@@ -500,6 +506,7 @@ class Masker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._local = threading.local()  # set while this thread is inside needles()
         self._key: object = None
         self._needles = Needles()
 
@@ -511,11 +518,25 @@ class Masker:
         (nothing is read or cached), so one export reads the vault once.
 
         An unreadable stored value raises ``SecretError`` (``strict``, the default: a caller that writes a file must
-        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do."""
+        fail closed), or with ``strict=False`` is left out of an uncached set, as the vault's own reads do.
+
+        A call made while this thread is already reading the needles (something logged or printed from in there)
+        raises ``SecretError`` whatever ``strict`` is, so the caller withholds instead of deadlocking."""
         from operon.core import vault
 
         if stored is not None:
             return secret_needles(stored)
+        if getattr(self._local, "reading", False):
+            raise vault.SecretError("the secrets are already being read on this thread")
+        self._local.reading = True
+        try:
+            return self._current(strict)
+        finally:
+            self._local.reading = False
+
+    def _current(self, strict: bool) -> Needles:
+        from operon.core import vault
+
         signature = vault.signature()
         key = (signature, tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
         readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read
@@ -537,8 +558,13 @@ class Masker:
         return clean_text(text, self.needles())
 
     def mask_json(self, value: object) -> object:
+        from operon.core import vault
+
+        def clean(text: str, known: Iterable[str]) -> str:  # a {{secret:NAME}} placeholder stays readable (KAN-441)
+            return vault.mask_outside_placeholders(text, lambda part: clean_text(part, known))
+
         needles = self.needles()
-        return _clean_json_value(value, needles, {n for n in needles if n})
+        return _clean_json_value(value, needles, {n for n in needles if n}, clean=clean)
 
 
 _MASKER = Masker()
@@ -569,6 +595,18 @@ def mask_for_api(text: str | None) -> str | None:
         return _MASKER.mask(text)
     except vault.SecretError:
         return ""
+
+
+# What a run answer shows for a task text that cannot be shown: a stored secret could not be read, so the
+# whole text is withheld. ``RunResponse.intent`` must not be empty, and this holds none of the task's text.
+INTENT_WITHHELD = "(task text withheld: a stored secret could not be read)"
+
+
+def intent_for_api(intent: str) -> str:
+    """The task text a ``RunResponse`` may show (KAN-424): ``mask_for_api`` of the saved intent, and a fixed
+    non-empty placeholder when that is empty (a stored secret could not be read). Only the answer is masked: the
+    saved ``state.intent`` the model reads is unchanged."""
+    return mask_for_api(intent) or INTENT_WITHHELD
 
 
 def saved_text(text: str) -> str:

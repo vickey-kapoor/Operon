@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import random
+import string
 
 import pytest
 
@@ -15,6 +17,7 @@ from operon.agent.structure.runner import (
     control_action,
     is_control_action,
 )
+from operon.core import vault
 from operon.models.policy import ActionType, AgentAction
 
 SAVE = RawControl("h-save", "button", "Save", states=("focused",), bounds=(10, 20, 30, 40))
@@ -485,3 +488,75 @@ async def test_a_note_that_echoes_the_typed_text_in_another_case_is_scrubbed() -
     await runner.run("read_controls", {})
     out = await runner.run("act_on_controls", _act({"id": "a1", "op": "type", "value": "s3cr3t-value"}))
     assert "s3cr3t" not in out.output.lower()
+
+
+def test_clean_masks_a_bounded_window_and_never_shows_its_end(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    window = runner_mod._MASK_WINDOW
+    long_secret = "Qm4" + "v" * (window // 2)  # its mask shrinks the head to less than half a window
+    across = "Zq7" + "Xk9pw" + "Lm2"
+    vault.set_secret("long", long_secret)
+    vault.set_secret("across", across)
+    seen: list[int] = []
+    real = runner_mod.masked_for_model
+    monkeypatch.setattr(runner_mod, "masked_for_model", lambda t: seen.append(len(t)) or real(t))
+    end = window // 2 + runner_mod.longest_secret()  # the secret is over half a window, so the margin grew
+
+    text = long_secret + "a" * (end - len(long_secret) - 6) + across + "b" * 1_000_000
+    shown = runner_mod._clean(text, window)
+
+    assert seen == [end] and end < len(text) // 10
+    assert shown.endswith("…") and "Zq7" not in shown and "Qm4" not in shown
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail"), [("", ""), ("", "b" * 1_000_000), ("plain start ", "")], ids=["alone", "long_tail", "prefix"]
+)
+def test_clean_never_shows_part_of_a_secret_longer_than_the_window(monkeypatch, tmp_path, prefix, tail) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "".join(random.Random(449).choices(string.ascii_letters + string.digits, k=25_000))
+    vault.set_secret("huge", value)
+
+    shown = runner_mod._clean(prefix + value + tail, 80)
+
+    assert not any(value[i : i + 6] in shown for i in range(len(value) - 5))
+    assert shown.startswith(prefix)
+
+
+def _padded(char: str, zeros: int) -> list[str]:
+    """``char`` as a decimal and as a hex entity, each with ``zeros`` zeros in front."""
+    return [f"&#{'0' * zeros}{ord(char)};", f"&#x{'0' * zeros}{ord(char):x};"]
+
+
+@pytest.mark.parametrize("form", [0, 1], ids=["decimal", "hex"])
+def test_clean_never_shows_a_secret_with_a_zero_padded_entity(monkeypatch, tmp_path, form) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "".join(random.Random(450).choices(string.ascii_letters + string.digits, k=12))
+    vault.set_secret("pw", value)
+
+    shown = runner_mod._clean(value[:-1] + _padded(value[-1], 25_000)[form], 80)
+
+    assert not any(value[i : i + 6] in shown for i in range(len(value) - 5))
+
+
+def test_clean_masks_a_secret_that_holds_a_padded_entity(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    tail = "".join(random.Random(452).choices(string.ascii_letters, k=8))
+    value = "Qm4&#" + "0" * 12 + "65;" + tail
+    vault.set_secret("pw", value)
+
+    shown = runner_mod._clean(value + "b" * 200_000, 80)
+
+    assert shown.startswith("[secret]") and tail not in shown
+
+
+def test_clean_never_shows_an_all_entity_secret_across_the_window_end(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    # 1,000 characters: a longer value has no pattern for its encoded forms
+    value = "".join(random.Random(451).choices(string.ascii_letters + string.digits, k=1_000))
+    vault.set_secret("long", value)
+    encoded = "".join(_padded(c, 25)[i % 2] for i, c in enumerate(value))
+
+    shown = runner_mod._clean(encoded + "b" * 1_000_000, 80)
+
+    assert "&#" not in shown

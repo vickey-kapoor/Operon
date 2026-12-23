@@ -26,7 +26,11 @@ from operon.agent.tools import (
     tool_path,
 )
 from operon.core.launch_env import launch_env
-from operon.core.secret_text import masked_for_model
+from operon.core.secret_text import (
+    collapse_padded_entities,
+    longest_secret,
+    masked_for_model,
+)
 from operon.core.settings import get_settings
 from operon.core.urls import parse_web_url
 from operon.models.execution import ToolOutput
@@ -36,7 +40,8 @@ STREAM_LIMIT = 8_000
 SHELL_TIMEOUT = 30
 SHELL_TIMEOUT_MAX = 120
 HTTP_TIMEOUT = 20.0
-# How far past the limit ``_cut`` masks: masking a whole huge file would stall the event loop.
+# How far past the limit ``_cut`` masks, at least (a longer encoded secret widens it): masking a whole huge file would
+# stall the event loop.
 _MASK_MARGIN = 100_000
 PDF_TIMEOUT = 30
 # Run by path, not imported: a child process that can be killed (KAN-397).
@@ -52,18 +57,23 @@ class ToolError(Exception):
     """The tool could not run; the message goes back to the model."""
 
 
-def _cut(text: str, limit: int) -> str:
+def _cut(text: str, limit: int, total: int | None = None) -> str:
     """``text`` cut to ``limit`` for the model, a stored secret masked before the cut so none is left half
-    (KAN-440). Text that fits stays as it is, and so does the cut when the secrets cannot be read."""
-    if len(text) <= limit:
+    (KAN-440). Text that fits stays as it is, and so does the cut when the secrets cannot be read. ``total`` is the
+    true length when ``text`` is only the start of a longer one (KAN-449)."""
+    total = len(text) if total is None else total
+    if total <= limit:
         return text
-    window = text[: limit + _MASK_MARGIN]
+    partial = len(text) < total
+    text = collapse_padded_entities(text)  # so the margin can bound an encoded secret
+    margin = max(_MASK_MARGIN, longest_secret())
+    window = text[: limit + margin]
     masked = masked_for_model(window)
     end = limit
-    if len(window) < len(text):
+    if partial or len(window) < len(text):
         # A secret across the window's own end is left half, unmasked, in its last characters: never show those.
-        end = min(limit, max(0, len(masked) - _MASK_MARGIN))
-    return masked[:end] + f"\n[cut: {len(text) - limit} more characters]"
+        end = min(limit, max(0, len(masked) - margin))
+    return masked[:end] + f"\n[cut: {total - limit} more characters]"
 
 
 def _decode(data: bytes) -> str:
@@ -202,7 +212,9 @@ class ToolRunner:
         if not path.is_file():
             raise ToolError(f"failed: {path} is not a file")
         if get_settings().task_files and _is_pdf(path):
-            return _cut(await self._pdf_text(path, run_id), TEXT_LIMIT)
+            text = await self._pdf_text(path, run_id)
+            # A text at the reader's own cap is only the start of a longer one: a secret may be cut at its end (KAN-449).
+            return _cut(text, TEXT_LIMIT, len(text) + (len(text) >= pdf_text.MAX_CHARS))
         return _cut(_decode(path.read_bytes()), TEXT_LIMIT)
 
     async def _pdf_text(self, path: Path, run_id: str | None) -> str:

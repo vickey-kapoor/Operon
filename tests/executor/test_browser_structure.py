@@ -9,6 +9,8 @@ import pytest
 
 from operon.agent.structure.backend import RawControl
 from operon.agent.structure.registry import backend_of
+from operon.agent.structure.runner import StructureRunner
+from operon.core import vault
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
 
@@ -520,3 +522,16 @@ async def _act_that_raises(op: str, message: str):
 
     control = RawControl(handle="1", role="button", name="Go")
     return await BrowserStructureBackend(_Ex()).act(control, op, None if op == "click" else "hello")
+
+
+async def test_a_long_stored_secret_in_a_field_leaves_no_fragment(backend, monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    secret = "Zq7" + "x" * 237
+    vault.set_secret("long", secret)
+    await backend.page.fill("#nm", secret)
+
+    out = await StructureRunner(lambda: backend).run("read_controls", {})
+
+    line = next(row for row in out.output.splitlines() if 'textbox "Your name"' in row)
+    assert out.ok and ' value="' in line
+    assert "Zq7" not in out.output and "xxxx" not in out.output

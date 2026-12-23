@@ -27,7 +27,12 @@ from operon.agent.structure.backend import (
     StructureBackend,
     StructureSnapshot,
 )
-from operon.core.secret_text import cut_without_fragment, masked_for_model
+from operon.core.secret_text import (
+    collapse_padded_entities,
+    cut_without_fragment,
+    longest_secret,
+    masked_for_model,
+)
 from operon.core.vault import has_placeholder
 from operon.models.execution import ToolOutput
 from operon.models.policy import ActionType, AgentAction
@@ -37,6 +42,9 @@ MAX_CONTROLS = 400
 MAX_ITEMS = 20
 _VALUE_SHOWN = 80
 _NAME_SHOWN = 80
+# A text longer than this is masked only in part (a field value can be a whole document): half of it is kept, plus a
+# margin of the other half or the longest encoded secret, whichever is more.
+_MASK_WINDOW = 20_000
 # A backend call is bounded so a hung driver cannot hold the step. A timed-out call is
 # cancelled, but a backend must not rely on that for cleanup (see backend.py).
 READ_TIMEOUT_S = 15.0
@@ -81,8 +89,19 @@ ControlGate = Callable[[ControlRef], Awaitable[str | None]]
 def _clean(text: str, limit: int) -> str:
     """``text`` on one line, cut for display. Never for the gates, which judge the full name."""
     raw = str(text)
+    length = len(raw)
+    if length > _MASK_WINDOW:
+        raw = collapse_padded_entities(raw)  # so the margin below can bound an encoded secret
+        margin = max(_MASK_WINDOW // 2, longest_secret())
+        window = _MASK_WINDOW // 2 + margin
+        if len(raw) > window:
+            masked = masked_for_model(raw[:window])
+            # A secret across the window's end is left half, unmasked, in its last characters: never show those.
+            head = masked[: max(0, len(masked) - margin)]
+            return " ".join(head.split())[: limit - 1] + "…"
     text = " ".join(raw.split())
-    if len(text) <= limit:
+    # The raw length: much whitespace before a secret must not let it through unmasked.
+    if length <= limit:
         return text
     # Masked before the lines are joined too: joining changes a secret that holds repeated spaces or breaks.
     text = " ".join(masked_for_model(raw).split())

@@ -31,6 +31,7 @@ from operon.agent.tools import (
     TOOL_NAMES,
     WRITE_FILE,
 )
+from operon.agent.tools import runner as tool_runner
 from operon.agent.tools.runner import (
     SHELL_TIMEOUT,
     STREAM_LIMIT,
@@ -214,8 +215,11 @@ def _script(body: str, args: dict[str, Any], *, limit: int = TEXT_LIMIT, token: 
     return _PRELUDE.replace("{b64}", b64) + body.replace("{limit}", str(limit)).replace("{token}", token) + _FOOT
 
 
-def _with_cut(text: str, total: int) -> str:
-    return text if total <= len(text) else text + f"\n[cut: {total - len(text)} more characters]"
+def _window(limit: int) -> int:
+    """How many characters of a text the VM sends back: stored secrets are never sent to it, so Operon masks and
+    cuts here (KAN-449). OSWorld's /execute returns all of stdout (a shell reply: two of 108,000 at most).
+    The margin is the fixed one, so the VM learns nothing about the secrets, not even a length: ``_cut`` drops more."""
+    return limit + tool_runner._MASK_MARGIN
 
 
 class OSWorldToolRunner:
@@ -301,9 +305,9 @@ class OSWorldToolRunner:
         return parsed
 
     async def _file_call(self, body: str, args: dict[str, Any]) -> str:
-        parsed = await self._call(_script(body, args))
+        parsed = await self._call(_script(body, args, limit=_window(TEXT_LIMIT)))
         if "total" in parsed:
-            return _with_cut(str(parsed["text"]), int(parsed["total"]))
+            return tool_runner._cut(str(parsed["text"]), TEXT_LIMIT, int(parsed["total"]))
         return str(parsed["text"])
 
     async def _write_file(self, path: str, content: str) -> str:
@@ -339,7 +343,7 @@ class OSWorldToolRunner:
             timeout = SHELL_TIMEOUT
         timeout = max(1, min(timeout, SHELL_TIMEOUT_VM_MAX))
         token = f"operon-run-{uuid.uuid4().hex}"
-        script = _script(_SHELL, {"command": command, "timeout": timeout}, limit=STREAM_LIMIT, token=token)
+        script = _script(_SHELL, {"command": command, "timeout": timeout}, limit=_window(STREAM_LIMIT), token=token)
         self._running[token] = run_id
         try:
             parsed = await self._call(script)
@@ -355,6 +359,6 @@ class OSWorldToolRunner:
             raise ToolError("was stopped (the run was stopped)")
         if parsed.get("timed_out"):
             raise ToolError(f"timed out after {timeout} seconds and was stopped")
-        out = _with_cut(str(parsed["out"]), int(parsed["out_total"]))
-        err = _with_cut(str(parsed["err"]), int(parsed["err_total"]))
+        out = tool_runner._cut(str(parsed["out"]), STREAM_LIMIT, int(parsed["out_total"]))
+        err = tool_runner._cut(str(parsed["err"]), STREAM_LIMIT, int(parsed["err_total"]))
         return f"exit code: {parsed['rc']}\nstdout:\n{out}\nstderr:\n{err}"

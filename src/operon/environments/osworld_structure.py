@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,8 @@ from operon.models.policy import ActionType, AgentAction
 
 if TYPE_CHECKING:
     from operon.environments.osworld import OSWorldExecutor
+
+logger = logging.getLogger(__name__)
 
 MAX_CONTROLS = 400
 # Typing must end well inside the runner's act timeout, leaving room for the click, the settle and the screenshot.
@@ -272,7 +275,10 @@ class OSWorldStructureBackend:
         if shot:  # keep only the newest after-screenshot of a multi-control call
             old = self.last_artifact_path
             if old and old != shot:
-                Path(old).unlink(missing_ok=True)
+                try:
+                    Path(old).unlink(missing_ok=True)
+                except OSError as exc:  # the input was sent: a clean-up that fails does not fail the control
+                    logger.warning("Could not remove an old screenshot: %s", type(exc).__name__)
             self.last_artifact_path = shot
         if not result.success:
             # KAN-439: sent and not confirmed, unless the detail can say how far a long text got.

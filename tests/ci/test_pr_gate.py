@@ -1986,6 +1986,7 @@ def test_sweep_reports_merged_in_github_output(tmp_path: Path, verdict: str, pau
         assert sum(c.startswith("pr merge") for c in calls) == 1
 
 
+PULL_PATH = "repos/o/r/pulls/7"
 REF_PATH = "repos/o/r/git/ref/heads/feat%2Fa%2Fb"
 HEAD_PULLS = "repos/o/r/pulls?state=open&per_page=100&head=o:feat%2Fa%2Fb"
 BASE_PULLS = "repos/o/r/pulls?state=open&per_page=100&base=feat%2Fa%2Fb"
@@ -2003,11 +2004,16 @@ def _ref(sha: str = HEAD, ref: str = "refs/heads/feat/a/b") -> dict[str, Any]:
     return {"ref": ref, "object": {"sha": sha}}
 
 
+def _pull_now(ref: str = "feat/a/b", sha: str = HEAD, **over: Any) -> dict[str, Any]:
+    return {"number": 7, "merged": True, "head": {"ref": ref, "sha": sha}, **over}
+
+
 def _fake_branch_gh(monkeypatch: pytest.MonkeyPatch, delete_rc: int = 0, **answers: Any) -> list[list[str]]:
-    """Fake the one ``gh`` runner. ``answers``: ``ref``, ``head`` and ``base`` (None is a failed call)."""
+    """Fake the one ``gh`` runner. ``answers``: ``pull``, ``ref``, ``head`` and ``base`` (None is a failed call)."""
     import subprocess
 
     replies = {
+        PULL_PATH: answers.get("pull", _pull_now()),
         REF_PATH: answers.get("ref", _ref()),
         HEAD_PULLS: answers.get("head", []),
         BASE_PULLS: answers.get("base", []),
@@ -2028,7 +2034,7 @@ def _fake_branch_gh(monkeypatch: pytest.MonkeyPatch, delete_rc: int = 0, **answe
 def test_a_merged_branch_is_deleted_by_its_encoded_name(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_branch_gh(monkeypatch)
     assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" deleted.'
-    assert calls == [["api", REF_PATH], ["api", HEAD_PULLS], ["api", BASE_PULLS], DELETE_ARGS]
+    assert calls == [["api", PULL_PATH], ["api", REF_PATH], ["api", HEAD_PULLS], ["api", BASE_PULLS], DELETE_ARGS]
 
 
 def test_the_merged_pr_still_listed_as_open_does_not_block(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2049,6 +2055,16 @@ def test_the_merged_pr_still_listed_as_open_does_not_block(monkeypatch: pytest.M
         (_merged_pr(ref=""), {}),
         (_merged_pr(sha="abc"), {}),
         (_merged_pr(sha=None), {}),
+        ({**_merged_pr(), "number": None}, {}),
+        ({**_merged_pr(), "number": 0}, {}),
+        (_merged_pr(), {"pull": _pull_now(merged=False, state="open")}),
+        (_merged_pr(), {"pull": None}),
+        (_merged_pr(), {"pull": {"number": 7, "head": {"ref": "feat/a/b", "sha": HEAD}}}),
+        (_merged_pr(), {"pull": _pull_now(merged="true")}),
+        (_merged_pr(), {"pull": _pull_now(number=8)}),
+        (_merged_pr(), {"pull": _pull_now(head=None)}),
+        (_merged_pr(), {"pull": _pull_now(ref="feat/other")}),
+        (_merged_pr(), {"pull": _pull_now(sha="b" * 40)}),
         (_merged_pr(), {"head": [{"number": 7}, {"number": 8}]}),
         (_merged_pr(), {"base": [{"number": 9}]}),
         (_merged_pr(), {"ref": _ref(sha="b" * 40)}),
@@ -2101,7 +2117,9 @@ def test_delete_branch_returns_0_for_an_unreadable_pr_file(
 FAKE_DELETE_GH = """#!/bin/sh
 echo "$@" >> "$FAKE_GH_LOG"
 pr() {
-  printf '{"number":%s,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$1"
+  merged=false
+  grep -q "^pr merge $1 " "$FAKE_GH_LOG" && merged=true
+  printf '{"number":%s,"merged":%s,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$merged" "$1"
   printf '"base":{"ref":"main","repo":{"full_name":"o/r","default_branch":"main"}},"mergeable_state":"clean"}\n'
 }
 case "$*" in

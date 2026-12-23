@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.core.secret_text import cut_without_fragment
+from operon.core.secret_text import cut_without_fragment, masked_for_model
 from operon.core.settings import Settings
 from operon.models.catalog import catalog
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan, SubtaskReport
@@ -123,6 +123,13 @@ def _quoted(text: str) -> str:
     return quoted
 
 
+_FILES_LINE = (
+    "The screen model can read what the person gave it directly, with its own file tools; it need not open those "
+    "files on the screen. What it reads does not show on the screen, so judge that from its report and the progress "
+    "summary."
+)
+
+
 def build_prompt(
     task: str,
     *,
@@ -134,8 +141,10 @@ def build_prompt(
     why: str,
     step: int,
     max_steps: int,
+    files_given: bool = False,
 ) -> str:
-    """The whole request. ``instructions`` None means the person said something that cannot be read."""
+    """The whole request. ``instructions`` None means the person said something that cannot be read.
+    ``files_given``: the task came with files or a folder, which the screen model reads with its own tools."""
 
     def section(title: str, lines: Sequence[str]) -> str:
         return f"{title}:\n" + ("\n".join(lines) if lines else "(none)")
@@ -147,6 +156,7 @@ def build_prompt(
     parts = [
         SUBTASK_PLANNER_PROMPT,
         f"Task: {_quoted(task)}",
+        *([_FILES_LINE] if files_given else []),
         section("Your current plan", [f"- [{s.status}] {_quoted(s.text)}" for s in plan.steps] if plan else []),
         section(
             "Finished subtasks and the screen model's reports (oldest first)",
@@ -162,7 +172,13 @@ def build_prompt(
 
 
 def _clean(value: str, limit: int) -> str:
-    return cut_without_fragment(one_line(value), limit)
+    line = one_line(value)
+    # A stored secret with a line break or two spaces no longer matches once it is on one line, so no later mask
+    # would find it: only then is it masked here.
+    masked = masked_for_model(value)
+    if masked != value and masked_for_model(line) == line:
+        line = one_line(masked)
+    return cut_without_fragment(line, limit)
 
 
 def parse_reply(raw: str) -> tuple[Verdict, RunningPlan, str] | None:

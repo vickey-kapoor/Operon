@@ -23,6 +23,7 @@ from operon.agent.subtask_planner import (
     subtask_note,
 )
 from operon.api.run_usage import summarize_run_usage
+from operon.core import secret_text, vault
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.settings import Settings
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest, StopReason
@@ -197,6 +198,33 @@ async def test_the_planner_is_told_about_given_files(monkeypatch, tmp_path: Path
     loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], planner)
     await step(loop, await start(loop, files=[{"name": "form.csv", "data": "eA=="}]))
     assert "The person gave this task these files:" in planner.prompts[0] and "form.csv" in planner.prompts[0]
+    assert "read what the person gave it directly" in planner.prompts[0]
+
+
+async def test_a_task_without_files_has_no_line_about_them(monkeypatch, tmp_path: Path) -> None:
+    planner = Planner()
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], planner)
+    await step(loop, await start(loop))
+    assert "read what the person gave it directly" not in planner.prompts[0]
+
+
+async def test_a_secret_with_a_line_break_is_masked_before_it_is_put_on_one_line(
+        monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())
+    parts = ("line1abcdef", "line2ghijkl")
+    vault.set_secret("pw", "\n".join(parts))
+    echo = f"it says {parts[0]}\n{parts[1]}"
+    planner = Planner(reply(now=f"Type what {echo}", reason=echo), reply())
+    loop, _, _ = build(monkeypatch, tmp_path, [DONE, CLICK_SAVE], planner)
+    says(loop, echo)
+    run_id = await start(loop)
+    await step(loop, run_id)
+    await step(loop, run_id)
+    assert len(planner.prompts) == 2
+    saved = [f for f in (tmp_path / run_id).rglob("*") if f.suffix in (".json", ".jsonl", ".txt")]
+    assert not [f.name for f in saved if parts[0] in f.read_text(encoding="utf-8")]
+    assert parts[0] not in planner.prompts[1]
 
 
 async def test_one_call_per_subtask_and_the_note_on_every_step(monkeypatch, tmp_path: Path) -> None:
@@ -402,7 +430,6 @@ async def test_a_restart_asks_again(monkeypatch, tmp_path: Path) -> None:
 
 
 async def test_a_restart_keeps_the_subtasks_words_though_its_saved_copy_is_masked(monkeypatch, tmp_path: Path) -> None:
-    from operon.core import vault
     from operon.store.background_writer import bg_writer
 
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))

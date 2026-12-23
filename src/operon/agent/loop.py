@@ -2157,6 +2157,7 @@ class AgentLoop:
                 why=why,
                 step=ctx.step_index,
                 max_steps=state.max_steps,
+                files_given=bool(task_files.given_line(state)),
             )
             client = self.subtask_planner_client or self._own_planner_client
             if client is None:
@@ -2258,10 +2259,12 @@ class AgentLoop:
 
     @staticmethod
     def _keep_report(planner: SubtaskPlannerState, words: str) -> None:
-        # Masked before the cut, as every saved text is (KAN-426).
+        # Masked before the cut, as every saved text is (KAN-426): as written, since a secret may hold a line break
+        # or two spaces, and again on one line.
+        line = one_line(_masked_or_withheld(words))
         report = SubtaskReport(
             subtask=planner.subtask or "the whole task",
-            report=_masked_or_withheld(one_line(words))[:MAX_REPORT_CHARS],
+            report=_masked_or_withheld(line)[:MAX_REPORT_CHARS],
         )
         planner.reports = [*planner.reports, report][-KEPT_ITEMS:]
 

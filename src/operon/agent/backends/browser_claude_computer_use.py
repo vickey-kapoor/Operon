@@ -31,7 +31,7 @@ from operon.agent.running_plan import (
     visible_words,
 )
 from operon.agent.screenshot_trim import claude_messages_for_model
-from operon.agent.short_context import claude_messages_short
+from operon.agent.short_context import claude_messages_short, dialog_stop_text
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
 from operon.clients.anthropic_computer_use import (
@@ -92,6 +92,8 @@ class _ConversationState:
     not_executed_reason: str | None = None
     # Actions of the turn that did run before a gate or dialog stopped it (a stopped batch).
     not_executed_ran: int = 0
+    # A page dialog stopped the action after those, which ran at least in part (KAN-472).
+    not_executed_part_ran: bool = False
 
 
 def encode_screenshot(path: Path, max_long_edge: int = _MAX_LONG_EDGE) -> tuple[str, str, int, int]:
@@ -174,7 +176,8 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         open_spans, open_unknown = dict(conversation.call_spans), conversation.unknown_call_ids
         open_pointer, open_pointers = conversation.pointer, dict(conversation.pending_pointers)
         not_executed_reason = conversation.not_executed_reason
-        not_executed_ran = conversation.not_executed_ran  # _next_user_message resets it
+        not_executed_ran = conversation.not_executed_ran  # _next_user_message resets both
+        not_executed_part_ran = conversation.not_executed_part_ran
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
         saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
         user_message = await self._next_user_message(
@@ -201,6 +204,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
+                conversation.not_executed_part_ran = not_executed_part_ran
                 restore_hints(self._advisory_hints, saved_hints)
                 raise BackendCompatibilityError(str(exc)) from exc
             if isinstance(usage := self.client.latest_usage(), ModelUsage):
@@ -217,6 +221,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
+                conversation.not_executed_part_ran = not_executed_part_ran
                 details = response.get("stop_details") or {}
                 category = details.get("category") or "refusal"
                 raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
@@ -375,11 +380,12 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._advisory_hints.pop(run_id, None)
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         conversation = self._conversations.get(run_id)
         if conversation is not None and conversation.pending_calls:
             conversation.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conversation.not_executed_ran = ran
+            conversation.not_executed_part_ran = part_ran
 
     async def _next_user_message(
         self,
@@ -419,15 +425,19 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         if gated:
             # A gate paused the run before these calls ran. Say so, so Claude proposes
             # the action again once the human has looked; an approval then lets it run.
+            part_ran = conversation.not_executed_part_ran
             error = (
-                f"Not executed: the run paused for a human before this action ran "
+                # Only the call on the dialog's action hears this; the calls before and after are answered below.
+                dialog_stop_text(0, conversation.not_executed_reason or "")
+                if part_ran
+                else f"Not executed: the run paused for a human before this action ran "
                 f"({conversation.not_executed_reason}). Check the screen and propose the next action again."
             )
             conversation.not_executed_reason = None
-            if conversation.not_executed_ran and conversation.call_spans:
-                # A page dialog stopped a batch part-way: the calls before it ran, answer each for itself.
+            if (part_ran or conversation.not_executed_ran) and conversation.call_spans:
+                # A page dialog stopped the turn: the calls before its action ran, answer each for itself.
                 failed_at = conversation.not_executed_ran
-            conversation.not_executed_ran = 0
+            conversation.not_executed_ran, conversation.not_executed_part_ran = 0, False
         elif recorded:
             executed = state.action_history[-1]
             ran = executed.action.action_type

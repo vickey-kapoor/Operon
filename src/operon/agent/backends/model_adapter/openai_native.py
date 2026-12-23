@@ -57,6 +57,7 @@ from operon.agent.short_context import (
     KEEP_TURNS,
     EarlierTurn,
     describe_call,
+    dialog_stop_text,
     kept_advice,
     ran_first,
     render_summary,
@@ -230,6 +231,7 @@ class _Conversation:
     invalid: str | None = None
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
+    not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
     # Per model action of the payload that runs, the action count after it (``calls_run``).
     action_ends: list[int] = field(default_factory=list)
     # Every safety check of the held reply; each call's own are acknowledged with its output.
@@ -287,12 +289,13 @@ class OpenAIComputerUseBackend(AgentBackend):
             # drop the held actions and tell the model they did not run.
             conv.held_payload, conv.held_checks = None, []
             conv.not_executed_reason = "the user declined this action and sent a correction"
+            conv.not_executed_ran, conv.not_executed_part_ran = 0, False
         self._corrected.discard(state.run_id)
         if conv.held_payload is not None:
             # The run paused on a safety check and a human resumed it: run the held
             # actions now; the next step acknowledges the checks with the outcome.
             payload, conv.held_payload = conv.held_payload, None
-            conv.not_executed_reason = None
+            conv.not_executed_reason, conv.not_executed_ran, conv.not_executed_part_ran = None, 0, False
             self._cached_decision = build_policy_decision({
                 "action": payload,
                 "rationale": "Running the action the human confirmed.",
@@ -353,7 +356,8 @@ class OpenAIComputerUseBackend(AgentBackend):
             # The conversation is left as it was, so a later step answers the same calls.
             restore_hints(self._hints, saved_hints)
             raise BackendCompatibilityError(str(exc)) from exc
-        conv.held_checks, conv.not_executed_reason, conv.not_executed_ran = [], None, 0
+        conv.held_checks, conv.not_executed_reason = [], None
+        conv.not_executed_ran, conv.not_executed_part_ran = 0, False
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         conv.previous_response_id = response["id"]
         conv.chain_replies = 1 if restart else conv.chain_replies + 1
@@ -495,7 +499,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             return
         conv.held_payload, conv.held_checks = None, []
         conv.not_executed_reason = reason.removeprefix("Not executed: ").rstrip(".")
-        conv.not_executed_ran = 0  # the reason already says what ran
+        conv.not_executed_ran, conv.not_executed_part_ran = 0, False  # the reason already says what ran
 
     def add_advisory_hints(self, hints: list[str], source: str = "", run_id: str = "") -> None:
         bucket = self._hints.setdefault(run_id, [])
@@ -507,11 +511,12 @@ class OpenAIComputerUseBackend(AgentBackend):
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._hints.pop(run_id, None)
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         conv = self._runs.get(run_id)
         if conv is not None and conv.pending:
             conv.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conv.not_executed_ran = ran
+            conv.not_executed_part_ran = part_ran
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
         conv = self._runs.get(run_id)
@@ -570,7 +575,10 @@ class OpenAIComputerUseBackend(AgentBackend):
             return f"Error: those actions could not be run ({conv.invalid}), so nothing ran."
         if conv.not_executed_reason:
             reason = conv.not_executed_reason
-            if ran := calls_run(conv.action_ends, conv.not_executed_ran):
+            ran = calls_run(conv.action_ends, conv.not_executed_ran)
+            if conv.not_executed_part_ran:
+                return dialog_stop_text(ran, reason)
+            if ran:
                 return (
                     f"Partly executed: the first {ran} action(s) of your reply DID run, so do "
                     f"not repeat them; the run then paused for a human ({reason}) and the rest did not run. "

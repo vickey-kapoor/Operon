@@ -6,7 +6,7 @@ from operon.agent.short_context import PersonNote, SummaryCache
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import ScreenPerception
-from operon.models.policy import PolicyDecision
+from operon.models.policy import AgentAction, PolicyDecision
 from operon.models.state import AgentState
 
 
@@ -147,6 +147,12 @@ class AgentBackend(ABC):
         part-way). ``action_count`` is how many actions the turn became. True when done;
         False when the held calls cannot be cut cleanly (the caller then drops them all)."""
         return False
+
+    def held_action(self, run_id: str, index: int = 0, action_count: int | None = None) -> AgentAction | None:
+        """What a yes would run from the calls held now, without changing anything; None when nothing
+        is held. With ``action_count``, only from ``index`` on, and None when
+        ``drop_held_calls_before`` would refuse the cut."""
+        return None
 
     def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         """How many calls of the open turn ran before the held or replayed ones, plus those

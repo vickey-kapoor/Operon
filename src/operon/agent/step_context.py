@@ -74,6 +74,8 @@ class StepContext:
     plan_answer: str | None = None
     # KAN-413: the plan's [>] step text, read by the trust gate only (it can ask for approval from it).
     plan_now: str | None = None
+    # KAN-396: the planner model agreed with this step's "done".
+    planner_approved: bool = False
 
     # Gates a person approved for this action, captured before the gate stage uses the approval up (KAN-207).
     approved_gates: frozenset[str] = frozenset()

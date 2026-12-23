@@ -30,6 +30,7 @@ from operon.agent.structure.runner import (
     failed_item_index,
     requested_items,
 )
+from operon.agent.subtask_planner import REPORTED_LABEL, REPORTED_REASON
 from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
@@ -473,14 +474,19 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     _remember_controls(ctx, executed)
     _note_approval(ctx, entry.step_index)
     handed_over = getattr(executed, "handed_over", None) or str(getattr(executed, "detail", "")).startswith("Paused for user:")
+    # A subtask report to the planner model (KAN-396) ended nothing, so it has no final answer.
+    reason = getattr(getattr(entry, "verification_result", None), "reason", "") or ""
+    reported = executed.action.action_type is ActionType.STOP and reason.startswith(REPORTED_REASON)
     label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
+    if reported:
+        label = REPORTED_LABEL
     channel = step_channel(entry)
     image = step_image(entry, ctx.run_dir, ctx.secret_steps)
     return {
         "label": _mask(ctx, label, LABEL_LIMIT),
         "channel": channel,
         "thought": _mask(ctx, thought, 4000),
-        "answer": _stop_answer(ctx, entry, thought),
+        "answer": "" if reported else _stop_answer(ctx, entry, thought),
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
         "environment_block": _block(ctx, channel),

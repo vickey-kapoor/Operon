@@ -103,13 +103,15 @@ class RecordingError(ValueError):
 
 
 # Settings that make the loop call a model outside the backend's own turn (the planner at the start,
-# the done checker at each done, the intent check before a risky auto-approved action). A recording holds only the backend's answers, so a replay with one on
+# the done checker at each done, the intent check before a risky auto-approved action, the planner model). A recording holds only the backend's answers, so a replay with one on
 # would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
+# and ``AnthropicHttpClient``
 # in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
 _UNRECORDED_MODEL_CALLS = {
     "OPERON_DONE_CHECK": "the done check",
     "OPERON_PLANNER": "the planner",
     "OPERON_INTENT_CHECK": "the intent check",
+    "OPERON_SUBTASK_PLANNER": "the planner model",
 }
 _ON = frozenset({"1", "true", "on", "yes"})
 

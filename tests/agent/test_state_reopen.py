@@ -157,6 +157,8 @@ NOT_ENDING = {
     "efficiency", "loop_flag",
     # The model's own last plan (KAN-388): kept across a resume, so the model sees it again.
     "running_plan",
+    # The planner model's plan position, reports and call count (KAN-396): a resumed run goes on from them.
+    "subtask_planner",
 }
 
 

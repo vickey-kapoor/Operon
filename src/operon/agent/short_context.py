@@ -50,7 +50,7 @@ class PersonNote:
 
 # First-turn notes never repeated: the person's own words are in their section already, and the answer to a
 # confirmation is one-time when it is a yes (a no is kept as a decision).
-_NOT_KEPT_ADVICE = frozenset({"task_note", "user_override", "user_note", "model_confirmation_answer"})
+_NOT_KEPT_ADVICE = frozenset({"task_note", "subtask", "user_override", "user_note", "model_confirmation_answer"})
 
 
 def kept_advice(hints: Sequence[tuple[str, str]]) -> str:

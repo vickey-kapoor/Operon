@@ -539,6 +539,17 @@ def test_clean_never_shows_a_secret_with_a_zero_padded_entity(monkeypatch, tmp_p
     assert not any(value[i : i + 6] in shown for i in range(len(value) - 5))
 
 
+def test_clean_masks_a_secret_that_holds_a_padded_entity(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    tail = "".join(random.Random(452).choices(string.ascii_letters, k=8))
+    value = "Qm4&#" + "0" * 12 + "65;" + tail
+    vault.set_secret("pw", value)
+
+    shown = runner_mod._clean(value + "b" * 200_000, 80)
+
+    assert shown.startswith("[secret]") and tail not in shown
+
+
 def test_clean_never_shows_an_all_entity_secret_across_the_window_end(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
     # 1,000 characters: a longer value has no pattern for its encoded forms

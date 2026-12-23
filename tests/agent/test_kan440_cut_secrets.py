@@ -204,6 +204,19 @@ async def test_an_all_entity_secret_across_the_window_end_leaves_no_fragment(
     assert "[cut:" in output and _shows_none(output, long_value, pieces)
 
 
+@pytest.mark.parametrize("zeros", [12, 3_000])
+@pytest.mark.parametrize("lead", ["", "&#"], ids=["whole", "zeros-first"])
+def test_a_secret_that_holds_a_padded_entity_is_still_masked(home: Path, zeros: int, lead: str) -> None:
+    # "zeros-first": the secret starts with the zeros and the "&#" before it is only the text around it
+    value = ("" if lead else VALUE[:3] + "&#") + "0" * zeros + "65;" + VALUE[3:]
+    vault.set_secret("padded", value)
+
+    for before in (0, TEXT_LIMIT - 60):
+        output = tool_runner._cut("a" * before + lead + value + "b" * 300_000, TEXT_LIMIT)
+
+        assert "[secret]" in output and "000" not in output and VALUE[3:] not in output
+
+
 @pytest.mark.parametrize("form", ["&#", "&#x"], ids=["decimal", "hex"])
 def test_a_cut_off_entity_at_the_end_of_a_partial_text_is_never_shown(form: str) -> None:
     text = "a" * 100 + VALUE[:-1] + form + "0" * 150_000  # the start of a longer text: the entity has no end

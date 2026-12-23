@@ -149,10 +149,12 @@ _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
 
 _MAX_PATTERN_VALUE = 1024
 # ``encoded_pattern`` takes any number of zeros in an entity, so an encoded copy has no longest form until a run of
-# them is cut to this many; then one character is at most ``&#x`` + 7 zeros + 6 hex digits + ``;`` = 17 characters.
+# them is cut to this many (or the longest run a stored secret itself holds, ``_entity_zeros``); then one character is at
+# most ``&#x`` + the zeros + 6 hex digits + ``;``.
 _ENTITY_ZEROS = 7
-_ENCODED_CHARS_PER_CHAR = 17
-_PADDED_ENTITY = re.compile(r"(&#[xX]?)0{%d,}" % (_ENTITY_ZEROS + 1))
+_ENTITY_CHARS_BESIDE_ZEROS = 10
+_PADDED_ENTITY = re.compile(r"(&#[xX]?)(0+)")
+_ZERO_RUN = re.compile(r"0+")
 # Encoded copies that overlap are searched for only for a short value (its pattern source is about 40 characters per
 # value character): each search costs up to the match length, so the total stays text length times about 70.
 _OVERLAP_PATTERN_SOURCE = 3000
@@ -657,21 +659,34 @@ def masked_for_model(text: str) -> str:
     return text if masked == WITHHELD else masked
 
 
+def _readable_needles() -> Needles:
+    """The stored secrets' needles, none when they cannot be read (``masked_for_model`` then masks nothing either)."""
+    from operon.core import vault
+
+    try:
+        return default_masker().needles()
+    except (vault.SecretError, OSError):
+        return Needles()
+
+
+def _entity_zeros(needles: Iterable[str]) -> int:
+    """How many zeros a shortened run keeps: never fewer than the longest run in a needle, or a secret that itself
+    holds a padded entity would be changed into text the masker no longer knows (Codex on #609)."""
+    return max([_ENTITY_ZEROS, *(len(run) for needle in needles for run in _ZERO_RUN.findall(needle))])
+
+
 def collapse_padded_entities(text: str) -> str:
-    """``text`` with each long run of zeros after ``&#`` or ``&#x`` shortened, a cut-off entity's too. An encoded
-    secret is masked the same either way. Linear time."""
-    return _PADDED_ENTITY.sub(lambda m: m.group(1) + "0" * _ENTITY_ZEROS, text)
+    """``text`` with each long run of zeros after ``&#`` or ``&#x`` shortened, a cut-off entity's too. A stored
+    secret, literal or encoded, is masked the same either way. Linear time."""
+    keep = _entity_zeros(_readable_needles())
+    return _PADDED_ENTITY.sub(lambda m: m.group(1) + m.group(2)[:keep], text)
 
 
 def longest_secret() -> int:
     """A bound on the longest match in a text ``collapse_padded_entities`` went over, 0 when there is no secret or
-    they cannot be read: the longest needle, or 17 characters each for the longest value that has a pattern for its
-    encoded forms (no needle is shorter than its value). A cut through a window of a huge text drops at least this
-    much of its end (KAN-449)."""
-    from operon.core import vault
-
-    try:
-        longest = max(map(len, default_masker().needles()), default=0)
-    except (vault.SecretError, OSError):
-        return 0
-    return max(longest, min(longest, _MAX_PATTERN_VALUE) * _ENCODED_CHARS_PER_CHAR)
+    they cannot be read: the longest needle, or the longest entity for each character of the longest value that has a
+    pattern for its encoded forms (no needle is shorter than its value). A cut through a window of a huge text drops at
+    least this much of its end (KAN-449)."""
+    needles = _readable_needles()
+    longest = max(map(len, needles), default=0)
+    return max(longest, min(longest, _MAX_PATTERN_VALUE) * (_entity_zeros(needles) + _ENTITY_CHARS_BESIDE_ZEROS))

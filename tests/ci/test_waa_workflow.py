@@ -502,7 +502,8 @@ def test_a_pywin32_line_upstream_is_replaced_and_look_alike_names_are_kept(tmp_p
     data = _with_iso(tmp_path)
     (tmp_path / "oem" / "server").mkdir(parents=True)
     (tmp_path / "oem" / "server" / "requirements.txt").write_text(
-        "flask\npywin32>=306\n  PyWin32 ; sys_platform == 'win32'\npywin32-ctypes\n", encoding="utf-8")
+        "flask\npywin32>=306\n  PyWin32 ; sys_platform == 'win32'\npywin32 @ https://example.test/p.whl\n"
+        "pywin32-ctypes\n", encoding="utf-8")
     done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
     assert done.returncode == 0, done.stdout + done.stderr
     made = (data / "oem-requirements.txt").read_text(encoding="utf-8").splitlines()

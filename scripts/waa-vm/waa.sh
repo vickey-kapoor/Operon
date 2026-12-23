@@ -482,7 +482,7 @@ import re, sys
 src, dst, pin = sys.argv[1:4]
 with open(src, encoding="utf-8") as f:
     lines = f.read().splitlines()
-keep = [line for line in lines if not re.match(r"\s*pywin32\s*($|[=<>!~;\[#])", line, re.IGNORECASE)]
+keep = [line for line in lines if not re.match(r"\s*pywin32\s*($|[=<>!~;\[#@])", line, re.IGNORECASE)]
 with open(dst, "w", encoding="utf-8") as f:
     f.write("\n".join(keep + [pin]) + "\n")
 PY

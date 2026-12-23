@@ -195,7 +195,7 @@ gate, approvals, takeover, secrets vault), evals, replay, the dashboard and CI.
 
 Checks on every pull request: tests, lint, type check, security scans, workflow lint and a
 "red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
-risk and merges low-risk and risky PRs once checks and reviews pass; PRs that touch paid runs wait for the owner.
+risk and merges low-risk and risky PRs once checks and reviews pass; it never merges PRs that touch the paid-run machinery, which are merged by hand after two more reviews, and every paid run waits for the owner's approval.
 
 Removed on 2026-11-18: parts built for an earlier product direction (the Python SDK, YAML
 task files, the MCP server, `operon setup`, the task page, the built-in browser and new PyPI

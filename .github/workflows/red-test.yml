@@ -95,7 +95,7 @@ jobs:
           OPT_OUT_FLAG=""
           if [ "$OPT_OUT" = "true" ]; then OPT_OUT_FLAG="--opt-out"; fi
           # Run main's copy of the script so a PR's edits to it don't judge that same PR. Edits to this workflow
-          # file still run from the PR, which is why workflow changes wait for Vickey.
+          # file still run from the PR, which is why workflow changes are needs-vickey (verifier and Fable review).
           CHECK="scripts/red_test_check.py"
           if git cat-file -e "$BASE_SHA:scripts/red_test_check.py" 2>/dev/null; then
             git show "$BASE_SHA:scripts/red_test_check.py" > "$RUNNER_TEMP/red_test_check.py"

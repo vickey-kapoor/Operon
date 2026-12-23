@@ -22,6 +22,7 @@ from operon.agent.done_proof import (
     read_run,
     unproven_note,
 )
+from operon.agent.subtask_planner import REPORTED_REASON
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -482,6 +483,18 @@ def test_the_last_done_step_is_the_one_that_is_checked(tmp_path: Path) -> None:
     assert proof.step_index == 5
     assert proof.message == "The screen shows the file saved."
     assert proof.proven is True
+
+
+def test_a_subtask_report_is_not_the_runs_done_or_give_up(tmp_path: Path) -> None:
+    def reported(step_index: int, rationale: str) -> dict[str, Any]:
+        row = _done(step_index, rationale)
+        row["verification_result"] = {"status": "uncertain", "reason": f"{REPORTED_REASON}; the planner gave the next one."}
+        return row
+
+    assert read_run(_write(tmp_path / "only", [reported(1, "I didn't check the list.")])) is None
+    rows = [_done(2, "The screen shows the file saved."), reported(3, GAVE_UP_PREFIX + "no list")]
+    proof = read_run(_write(tmp_path / "after", rows))
+    assert proof is not None and proof.step_index == 2
 
 
 def test_a_done_answer_beside_the_rationale_is_checked(tmp_path: Path) -> None:

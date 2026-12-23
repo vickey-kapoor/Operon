@@ -1,5 +1,5 @@
 # KAN-319: the only actionlint findings that are ignored, each for one file (tests/ci/test_pr_gate.py pins this file
-# exactly; widening it is a change to the merge check, which waits for Vickey).
+# exactly; widening it is a needs-vickey merge-check change: verifier and Fable review).
 # 1: the reusable workflows' dry_run and publish_videos inputs are type: string and callers pass the quoted
 #    "true"/"false", which actionlint reads as bool.
 # 2: osworld-bench.yml offers "" as its intended "empty = Gemini" choice, which GitHub accepts and runs.

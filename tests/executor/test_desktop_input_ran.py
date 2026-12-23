@@ -221,6 +221,28 @@ async def test_batch_keeps_no_older_screenshot_than_its_last_child(executor, mon
     assert result.artifact_path is None
 
 
+@pytest.mark.asyncio
+async def test_a_wait_whose_after_screenshot_fails_is_reported_as_run(executor) -> None:
+    result = await executor.execute(AgentAction(action_type=ActionType.WAIT, wait_ms=1))
+
+    _assert_ran(result, "wait")
+
+
+@pytest.mark.asyncio
+async def test_a_batch_ending_in_a_wait_keeps_its_click_when_the_screenshot_fails(executor, gui) -> None:
+    batch = AgentAction(
+        action_type=ActionType.BATCH,
+        actions=[AgentAction(action_type=ActionType.CLICK, **_AT), AgentAction(action_type=ActionType.WAIT, wait_ms=1)],
+    )
+
+    result = await executor.execute(batch)
+
+    gui.click.assert_called()
+    assert result.success is True, result.detail
+    assert result.detail == "Executed batch: click:ok, wait:ok"
+    assert result.artifact_path is None
+
+
 def _launch_claim(result) -> tuple[DoneFinding, ...]:
     found: list[LoggedAction] = []
     _collect_executed(result.model_dump(mode="json"), found)

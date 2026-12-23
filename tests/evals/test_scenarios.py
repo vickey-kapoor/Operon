@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
+from evals import harness
 from evals.harness import grade, run_scenario
 from evals.scenarios import SCENARIOS, cu_click_then_done
+from operon.core.settings import get_settings
 
 
 def _params():
@@ -71,6 +75,30 @@ async def test_the_thin_harness_flags_a_runaway_loop_but_never_stops_it(tmp_path
     assert plain.steps == revisit.steps == 12
     assert _flagged_steps(tmp_path / "plain") == 0
     assert _flagged_steps(tmp_path / "revisit") > 0
+
+
+async def test_an_offline_scenario_never_inherits_the_done_check_or_the_planner(monkeypatch) -> None:
+    """Both call a real model, so only the scenario itself may turn them on."""
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("a real Gemini client was built in an offline eval")
+
+    seen: list[tuple[bool, bool]] = []
+    original = harness._build_loop
+
+    def build(*args):
+        seen.append((get_settings().done_check, get_settings().planner))
+        return original(*args)
+
+    monkeypatch.setenv("OPERON_DONE_CHECK", "on")
+    monkeypatch.setenv("OPERON_PLANNER", "on")
+    monkeypatch.setattr("operon.clients.gemini.GeminiHttpClient", boom)
+    monkeypatch.setattr(harness, "_build_loop", build)
+
+    await run_scenario(cu_click_then_done())
+    await run_scenario(dataclasses.replace(cu_click_then_done(), env={"OPERON_DONE_CHECK": "on"}))
+
+    assert seen == [(False, False), (True, False)]
 
 
 async def test_an_offline_scenario_with_no_scripted_checker_never_builds_a_real_intent_checker(monkeypatch) -> None:

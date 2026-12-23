@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
+from operon.agent.subtask_planner import PlannerConfigError
 from operon.api import frontdoor as _frontdoor
 from operon.api.dependencies import (
     get_desktop_agent_loop,
@@ -60,7 +61,7 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
         return await _frontdoor.begin_run(
             request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False
         )
-    except StartUrlBlockedError as exc:
+    except (StartUrlBlockedError, PlannerConfigError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
     except _frontdoor.FrontDoorError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

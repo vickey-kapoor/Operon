@@ -13,12 +13,12 @@ EVALS = Path(__file__).resolve().parents[2] / "evals"
 
 # The model settings every runner passes to "operon run". One module sets them, so a runner cannot drift.
 MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INTENT_CHECK_MODEL",
-                  "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL",
+                  "OPERON_SUBTASK_PLANNER_MODEL", "OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL",
                   "OPENAI_API_BASE_URL", "OPERON_MODEL_PROFILE", "GEMINI_MODEL"}
 # Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE",
-    "OPERON_SHORT_CONTEXT"}
+    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER"}
 
 
 def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:

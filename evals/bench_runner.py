@@ -36,6 +36,7 @@ DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 DONE_CHECK_MODEL = "gemini-3.5-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
 INTENT_CHECK_MODEL = "gemini-3.5-flash"  # KAN-407: Operon's own default, never the runner's
+SUBTASK_PLANNER_MODEL = "claude-opus-5-5"  # KAN-396: Operon's own default, never the runner's
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
@@ -52,6 +53,7 @@ NO_MODEL_CALL = "No model call"
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
 # label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
+# KAN-396: nor does it ever run the planner model or take the shell's choice of it.
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
@@ -60,6 +62,8 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
+    "OPERON_SUBTASK_PLANNER": "off",
+    "OPERON_SUBTASK_PLANNER_MODEL": SUBTASK_PLANNER_MODEL,
     "OPERON_MODEL_REGISTRY": "",
     "GEMINI_API_BASE_URL": GEMINI_API_BASE_URL,
     "ANTHROPIC_API_BASE_URL": ANTHROPIC_API_BASE_URL,

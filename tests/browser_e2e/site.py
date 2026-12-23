@@ -266,7 +266,8 @@ document.getElementById('go').onclick=function(){
 var evq=Promise.resolve();function ev(k,v){evq=evq.then(function(){return fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}).catch(function(){})}
 document.getElementById('fa').oninput=function(){ev('a',this.value)};
 document.getElementById('fb').oninput=function(){ev('b',this.value)};
-document.getElementById('go').onclick=function(){
+document.getElementById('go').onclick=function(e){
+  if(e.shiftKey)ev('shift','held');
   if(confirm('Save changes?')){ev('confirm','accepted')}else{ev('confirm','cancelled')}};
 """
         return _page("Multi", body, script=script)

@@ -314,7 +314,7 @@ def test_an_unknown_dialog_kind_is_not_named() -> None:
         perception_service=SimpleNamespace(),
         _discard_held_actions=lambda run_id, reason: None,
         _ran_before_text=AgentLoop._ran_before_text,
-        _ran_before_held_calls=lambda run_id: 0,
+        _ran_before_held_calls=lambda run_id, actions_ran=0: actions_ran,
     )
     pause = _DialogPause("PAGE-KIND", "PAGE-MESSAGE", False, None, 1)
     AgentLoop._answer_dialog_pause(loop, "run-1", pause, approved=False)

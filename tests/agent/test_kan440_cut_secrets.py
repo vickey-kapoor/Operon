@@ -214,6 +214,19 @@ def test_a_cut_off_entity_at_the_end_of_a_partial_text_is_never_shown(form: str)
 
 
 @pytest.mark.asyncio
+async def test_a_secret_the_pdf_reader_cut_in_half_is_never_shown(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The reader stops at MAX_CHARS, here inside a padded entity that ends the secret.
+    text = ("a" * 100 + VALUE[:-1] + "&#" + "0" * tool_runner.pdf_text.MAX_CHARS)[: tool_runner.pdf_text.MAX_CHARS]
+    monkeypatch.setattr(tool_runner, "get_settings", lambda: SimpleNamespace(task_files=True))
+    monkeypatch.setattr(ToolRunner, "_pdf_text", AsyncMock(return_value=text))
+    (home / "long.pdf").write_bytes(b"%PDF-1.7")
+
+    output = await _tool("read_file", path=str(home / "long.pdf"))
+
+    assert "[cut:" in output and FRAGMENT not in output
+
+
+@pytest.mark.asyncio
 async def test_a_huge_file_is_masked_in_a_bounded_window(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sizes: list[int] = []
     real = secret_text.Masker.mask

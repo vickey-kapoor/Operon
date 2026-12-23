@@ -7,7 +7,7 @@ from pathlib import Path
 
 from evals import harness
 from evals.harness import run_scenario
-from operon.core import run_logging, vault
+from operon.core import run_logging, secret_text, vault
 from tests.secrets.test_leak import _scenario, _TypingExecutor
 
 TYPED_VALUE = "-".join(["alpha", "bravo", "charlie"])  # the stored value the run types; it must stay out of operon.log
@@ -47,10 +47,15 @@ async def test_a_value_a_log_call_carries_is_masked_in_the_file(vault_dir, tmp_p
 async def test_an_unreadable_vault_withholds_the_line(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("OPERON_SECRETS", "on")
 
-    def boom() -> list[str]:
+    reads: list[bool] = []
+
+    def boom(*, strict: bool = False) -> list[str]:
+        reads.append(strict)
         raise OSError("vault locked")
 
     monkeypatch.setattr(vault, "list_secrets", boom)
+    # KAN-465: every empty store looks the same to the shared masker, so one an earlier test left would never read this one.
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())
     run_dir = tmp_path / "r2"
     run_dir.mkdir()
     logging.getLogger("operon").setLevel(logging.INFO)
@@ -58,4 +63,5 @@ async def test_an_unreadable_vault_withholds_the_line(tmp_path: Path, monkeypatc
     with run_logging.run_log_scope("r2-run", run_dir):
         logging.getLogger("operon.test").warning("anything at all")
 
+    assert reads, "the broken store was never read"
     assert "anything at all" not in (run_dir / run_logging.LOG_FILE_NAME).read_text(encoding="utf-8")

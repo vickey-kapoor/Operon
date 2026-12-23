@@ -256,7 +256,10 @@ def normalize_computer_use_actions(
     screen_width: int,
     screen_height: int,
     key_hold: KeyHold | None = None,
+    action_ends: list[int] | None = None,
 ) -> dict[str, Any]:
+    """One turn's calls as one payload. ``action_ends`` gets, per call that runs, how many
+    actions the turn has once it is translated (see ``calls_run``)."""
     if not function_calls:
         raise BackendCompatibilityError("No Computer Use function calls were provided.")
     for function_call in function_calls:
@@ -301,9 +304,23 @@ def normalize_computer_use_actions(
             normalized.pop()
             action = {**action, "x": previous["x"], "y": previous["y"]}
         normalized.append(action)
+        if action_ends is not None:
+            action_ends.append(len(normalized))
     if len(normalized) == 1:
         return normalized[0]
     return {"action_type": "batch", "actions": normalized}
+
+
+def calls_run(action_ends: list[int], actions_ran: int) -> int:
+    """How many of the model's first calls the first ``actions_ran`` actions stand for (KAN-460).
+
+    A click merged into the type after it shares that action, and a screenshot has none of its
+    own. Without ``action_ends`` the two are taken as one to one."""
+    if actions_ran <= 0:
+        return 0
+    if not action_ends:
+        return actions_ran
+    return sum(1 for end in action_ends if end <= actions_ran)
 
 
 # Claude's key names follow xdotool ("Return", "ctrl+s", "Page_Down"); Playwright's differ.

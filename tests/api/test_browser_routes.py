@@ -74,6 +74,7 @@ def test_step_publishes_the_outcome(client: TestClient) -> None:
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
         patch(f"{ROUTES}.publish_step_outcome", new=AsyncMock()) as publish,
     ):
+        get_loop.return_value.run_store.get_run = AsyncMock(return_value=None)
         get_loop.return_value.step_run = AsyncMock(return_value=_response())
         resp = client.post("/step", json={"run_id": "run-1"})
 
@@ -84,6 +85,7 @@ def test_step_publishes_the_outcome(client: TestClient) -> None:
 
 def test_step_of_an_unknown_run_is_404(client: TestClient) -> None:
     with patch(f"{ROUTES}.get_agent_loop") as get_loop:
+        get_loop.return_value.run_store.get_run = AsyncMock(return_value=None)
         get_loop.return_value.step_run = AsyncMock(side_effect=ValueError("Run 'nope' not found"))
         resp = client.post("/step", json={"run_id": "nope"})
 
@@ -96,6 +98,7 @@ def test_a_crashing_step_marks_the_run_failed(client: TestClient) -> None:
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
         patch("operon.api.dependencies.mark_run_failed", new=AsyncMock(return_value=failed)) as mark_failed,
     ):
+        get_loop.return_value.run_store.get_run = AsyncMock(return_value=None)
         get_loop.return_value.step_run = AsyncMock(side_effect=RuntimeError("model exploded"))
         resp = client.post("/step", json={"run_id": "run-1"})
 
@@ -109,6 +112,7 @@ def test_a_crashing_step_that_cannot_be_marked_failed_is_500(client: TestClient)
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
         patch("operon.api.dependencies.mark_run_failed", new=AsyncMock(return_value=None)),
     ):
+        get_loop.return_value.run_store.get_run = AsyncMock(return_value=None)
         get_loop.return_value.step_run = AsyncMock(side_effect=RuntimeError("model exploded"))
         resp = client.post("/step", json={"run_id": "run-1"})
 
@@ -130,6 +134,7 @@ def test_a_step_crashing_on_a_validation_error_marks_the_run_failed(client: Test
         patch(f"{ROUTES}.get_agent_loop") as get_loop,
         patch("operon.api.dependencies.mark_run_failed", new=AsyncMock(return_value=failed)),
     ):
+        get_loop.return_value.run_store.get_run = AsyncMock(return_value=None)
         get_loop.return_value.step_run = AsyncMock(side_effect=crash)
         resp = client.post("/step", json={"run_id": "run-1"})
 

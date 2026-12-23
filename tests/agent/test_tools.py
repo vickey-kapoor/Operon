@@ -628,7 +628,10 @@ async def test_a_tool_call_after_a_failed_click_is_answered_as_not_run(tmp_path:
     )
     _, (_, responses) = await _answers(tmp_path, executed)
     assert responses[0]["response"] == {"output": "a,b"}
-    assert responses[2]["response"] == {"error": "Not run: Batch failed on click: missed"}
+    assert responses[2]["response"] == {
+        "error": "Not run: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. "
+        "Batch failed on click: missed"
+    }
 
 
 def test_services_declare_the_tools_and_the_loop_wraps_the_executor(monkeypatch) -> None:
@@ -669,3 +672,20 @@ async def test_the_thin_policy_passes_a_tool_call_through(tmp_path: Path) -> Non
     )
     chosen = await ThinPolicy(Delegate()).choose_action(state, perception)
     assert chosen.action.action_type is ActionType.TOOL and chosen.action.tool_args == {"path": "a.txt"}
+
+
+def test_action_ends_counts_a_merged_click_and_type_as_two_calls() -> None:
+    click = {"name": "click_at", "args": {"x": 1, "y": 1}}
+    typing = {"name": "type", "args": {"text": "hello"}}
+    ends: list[int] = []
+    normalize_computer_use_actions([click, typing, click], screen_width=100, screen_height=100, action_ends=ends)
+    assert ends == [1, 1, 2]
+
+
+def test_action_ends_stops_before_a_call_that_is_not_run() -> None:
+    click = {"name": "click_at", "args": {"x": 1, "y": 1}}
+    ends: list[int] = []
+    normalize_computer_use_actions(
+        [click, {"name": "middle_click", "args": {}}, click], screen_width=100, screen_height=100, action_ends=ends
+    )
+    assert ends == [1]

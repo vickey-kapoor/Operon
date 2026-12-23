@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from operon.agent.done_proof import step_outcome
 from operon.agent.failure_cause import note_failure
 from operon.agent.loop_flag import loop_flag_text
 from operon.api.legacy_rationale import said_summary, shown_rationale
@@ -307,7 +308,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
             kept, dropped = clean_entries(run_dir, entries)
             for arcname, data in kept:
                 bundle.writestr(arcname, data)
-            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped))
+            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped, run_dir))
 
     return buffer.getvalue()
 
@@ -388,6 +389,8 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
             "detail": entry.executed_action.detail,
             "failure_category": entry.executed_action.failure_category.value if entry.executed_action.failure_category is not None else None,
             "trace": _load_json(entry.executed_action.execution_trace_artifact_path),
+            # KAN-454: ``action`` is what was asked for; this is how far it got.
+            **step_outcome(entry.executed_action),
         },
         "verification": entry.verification_result.model_dump(mode="json"),
         "usage": {

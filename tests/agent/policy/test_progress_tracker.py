@@ -25,6 +25,7 @@ from operon.models.progress import ProgressState
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
+from tests.fixtures.batches import untyped
 
 LOG = logging.getLogger("test_progress_tracker")
 PAGE = "form_page|none|name-input:Name"
@@ -203,6 +204,25 @@ def test_a_step_with_no_after_screenshot_skips_the_screen_change_measure(tmp_pat
 
     assert trace.screen_change_ratio is None
     assert state.progress_state.last_screen_change_ratio == 0.4  # kept, not overwritten with 0.0
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_a_type_stopped_before_typing_completes_nothing(finished: bool) -> None:
+    """KAN-455: the text was never sent, so neither the target, the value nor the subgoal is done."""
+    action = AgentAction(action_type=ActionType.TYPE, target_element_id="name", text="Ada")
+    state = _state()
+
+    trace = pt.ProgressTracker().update_progress_state(
+        state=state, decision=PolicyDecision(action=action, rationale="r", confidence=0.8, active_subgoal="type name"),
+        executed_action=_executed(action) if finished else untyped(action), verification=_verification(),
+        recovery=_recovery(), step_index=1,
+    )
+
+    assert trace.progress_made  # a new subgoal, so only the completion memory differs
+    progress = state.progress_state
+    assert progress.completed_targets == (["id:name"] if finished else [])
+    assert progress.target_value_history == ({"id:name": "Ada"} if finished else {})
+    assert progress.completed_subgoals == (["type_name"] if finished else [])
 
 
 # --- RFC 0003: OPERON_PROGRESS_REVISIT ----------------------------------------------

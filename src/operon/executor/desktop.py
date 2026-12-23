@@ -1457,6 +1457,9 @@ class DesktopExecutor(Executor):
                 )
         text_sent = False
         enter_pending = False
+        # KAN-457: set once input that may have changed the field was sent. From then a failure is
+        # "Type failed:", as in the browser; before it, the refusal "type failed:".
+        type_began = False
         try:
             if action.x is not None and action.y is not None:
                 # Atomic focus+type: click then verify focus by mean-pixel delta.
@@ -1464,6 +1467,7 @@ class DesktopExecutor(Executor):
                 # (bytes always differ); compare region means with a tolerance.
                 pre_pixels = await asyncio.to_thread(self._sample_region, action.x, action.y)
                 await asyncio.to_thread(pyautogui.click, action.x, action.y)
+                type_began = True
                 first_click_at = time.monotonic()
                 await asyncio.sleep(0.15)
                 post_pixels = await asyncio.to_thread(self._sample_region, action.x, action.y)
@@ -1488,6 +1492,7 @@ class DesktopExecutor(Executor):
                         )
                         await asyncio.to_thread(pyautogui.click, action.x, action.y)
                         await asyncio.sleep(0.25)
+            type_began = True  # covers a type with no point
             if action.clear_before_typing:
                 await asyncio.to_thread(pyautogui.hotkey, 'ctrl', 'a')
                 await asyncio.sleep(0.05)
@@ -1515,7 +1520,11 @@ class DesktopExecutor(Executor):
                 )
             if text_sent:
                 return self._ran(action, exc, secret_values)
-            return self._fail(action, redact(f"Type failed: {exc}", secret_values), FailureCategory.EXECUTION_ERROR)
+            if type_began:
+                why = f"Type failed: it broke off part-way, so the field may hold part of the text: {exc}"
+            else:
+                why = f"type failed: {exc}"
+            return self._fail(action, redact(why, secret_values), FailureCategory.EXECUTION_ERROR)
 
     def _secret_problem(self, text: str) -> str | None:
         """Why ``text`` cannot be typed as a secret here (checked before any click), else None."""

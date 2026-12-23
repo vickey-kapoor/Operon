@@ -17,6 +17,7 @@ from typing import Any, NamedTuple, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
+from operon.agent import task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -96,6 +97,7 @@ from operon.agent.policy.trust_gate import (
 from operon.agent.policy.verifier import VerifierService
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
+from operon.agent.short_context import ran_first
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
@@ -112,7 +114,7 @@ from operon.core.run_logging import (
     trace_logger,
 )
 from operon.core.running_plan_switch import running_plan_on, running_plan_scope
-from operon.core.secret_text import WITHHELD, mask_then_cut, saved_text
+from operon.core.secret_text import WITHHELD, intent_for_api, mask_then_cut, saved_text
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
@@ -899,6 +901,10 @@ class AgentLoop:
             and self._should_clear_desktop(request)
         ):
             await self.executor.reset_desktop()
+        # KAN-397: a bad upload or folder is refused before any run exists.
+        given = None
+        if request.files or request.work_folder:
+            given = await asyncio.to_thread(task_files.read_request, request.files, request.work_folder)
         record = self.run_store.create_run(
             intent=request.intent,
             start_url=request.start_url,
@@ -908,7 +914,7 @@ class AgentLoop:
             max_steps=request.max_steps,
         )
         try:
-            return await self._start_saved_run(record, request, start_check)
+            return await self._start_saved_run(record, request, start_check, given)
         except asyncio.CancelledError:
             # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
             # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
@@ -931,16 +937,18 @@ class AgentLoop:
             self._recovered(run_id, "cancel_unfinished_start_cleanup", exc)
 
     async def _start_saved_run(
-        self, record, request: RunTaskRequest, start_check: TrustResult | None
+        self, record, request: RunTaskRequest, start_check: TrustResult | None,
+        given: task_files.TaskInputs | None = None,
     ) -> RunResponse:
         """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
 
         Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
         with run_log_scope(record.run_id, self._run_dir(record.run_id)):
-            return await self._start_saved_run_in_scope(record, request, start_check)
+            return await self._start_saved_run_in_scope(record, request, start_check, given)
 
     async def _start_saved_run_in_scope(
-        self, record, request: RunTaskRequest, start_check: TrustResult | None
+        self, record, request: RunTaskRequest, start_check: TrustResult | None,
+        given: task_files.TaskInputs | None = None,
     ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
@@ -949,6 +957,13 @@ class AgentLoop:
         if request.permission_mode is not None:
             # Kept on the run so every step (and its report) uses the mode it started with.
             record.permission_mode = request.permission_mode
+            await self.run_store.save_state(record)
+        if given is not None:
+            # KAN-397: saved before the planner or any step, so both see the files.
+            if given.files:
+                run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
+                record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
+            record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"
@@ -985,7 +1000,7 @@ class AgentLoop:
         return RunResponse(
             run_id=record.run_id,
             status=record.status,
-            intent=record.intent,
+            intent=intent_for_api(record.intent),
             step_count=record.step_count,
         )
 
@@ -1139,7 +1154,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, record.intent), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -1182,7 +1197,7 @@ class AgentLoop:
         return RunResponse(
             run_id=record.run_id,
             status=RunStatus.CANCELLED,
-            intent=record.intent,
+            intent=intent_for_api(record.intent),
             step_count=record.step_count,
         )
 
@@ -1416,9 +1431,8 @@ class AgentLoop:
             # A correction is not an approval: a backend holding the calls it paused
             # on (Gemini's require_confirmation) must not run them on the next step.
             ran = self._ran_before_held_calls(run_id)
-            also = f"; the first {ran} action(s) of the turn DID run and must not be repeated" if ran else ""
             self._discard_held_actions(
-                run_id, f"Not executed: the user declined this action and sent a correction{also}."
+                run_id, ran_first(ran, "Not executed: the user declined this action and sent a correction.")
             )
         if (
             approve_gated_action
@@ -1507,7 +1521,7 @@ class AgentLoop:
                 final.pending_approval = None
                 await self.run_store.save_state(final)
                 return RunResponse(
-                    run_id=final.run_id, status=final.status, intent=final.intent, step_count=final.step_count
+                    run_id=final.run_id, status=final.status, intent=intent_for_api(final.intent), step_count=final.step_count
                 )
         updated = await self.run_store.set_status(run_id, RunStatus.RUNNING)
         if updated.status is RunStatus.RUNNING:
@@ -1526,7 +1540,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -1548,7 +1562,7 @@ class AgentLoop:
         kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         # Read before the held calls are cut or discarded: a replay's child index counts only what was left.
-        ran = (child_index or 0) + self._ran_before_held_calls(run_id)
+        ran = self._ran_before_held_calls(run_id, child_index or 0)
         if approved:
             self._approve_dialog(run_id, (kind, message))
             if held and partial:
@@ -1562,15 +1576,16 @@ class AgentLoop:
                     else "the tool call may already have run, "
                     "so the model checks its result and repeats only what is still needed"
                 )
-                self._discard_held_actions(run_id, f"Not executed again: {why}" + self._ran_before_text(ran))
+                self._discard_held_actions(run_id, self._ran_before_text(ran, f"Not executed again: {why}"))
             elif held and child_index is not None:
                 # Calls before the dialog-raising one already ran: replay from it on.
                 if not self._drop_ran_held_calls(run_id, child_index, action_count):
                     held = False
                     self._discard_held_actions(
                         run_id,
-                        "Not executed again: part of the turn already ran, so the model repeats the action"
-                        + self._ran_before_text(ran),
+                        self._ran_before_text(
+                            ran, "Not executed again: part of the turn already ran, so the model repeats the action"
+                        ),
                     )
             if not held and callable(add_hints):
                 again = (
@@ -1586,8 +1601,9 @@ class AgentLoop:
             return
         self._discard_held_actions(
             run_id,
-            f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
-            + self._ran_before_text(ran),
+            self._ran_before_text(
+                ran, f"Not executed: the person declined the page's {kind} dialog and it was cancelled"
+            ),
         )
         # Fixed wording: the page wrote ``message``, so it never goes under the person's section.
         shown = f"{kind} dialog" if kind in _DIALOG_KINDS else "dialog"
@@ -1605,25 +1621,28 @@ class AgentLoop:
             )
 
     @staticmethod
-    def _ran_before_text(ran: int) -> str:
-        """What ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
+    def _ran_before_text(ran: int, why: str) -> str:
+        """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
         if not ran:
-            return "."
-        return (
-            f"; the first {ran} action(s) of the turn DID run and must not be repeated, the next one ran "
-            "but its dialog was cancelled, and the rest did not run."
+            return f"{why}."
+        # The dialog-raising action may hold two of the model's calls (a merged click and type), and it may have
+        # stopped at the focus click or after the text went in, so the text is true for both (KAN-460).
+        return ran_first(
+            ran,
+            f"{why}; the next one (a click and the typing after it count as one) ran at least in part "
+            "but its dialog was cancelled, and the rest did not run.",
         )
 
-    def _ran_before_held_calls(self, run_id: str) -> int:
+    def _ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
             read = getattr(service, "ran_before_held_calls", None)
             try:
-                count = read(run_id) if callable(read) else 0
+                count = read(run_id, actions_ran) if callable(read) else 0
                 if isinstance(count, int) and count > 0:
                     return count
             except Exception as exc:  # the message then names only what this stop saw
                 self._recovered(run_id, "ran_before_held_calls", exc)
-        return 0
+        return actions_ran
 
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
@@ -1736,7 +1755,7 @@ class AgentLoop:
                 record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
             await self.run_store.save_state(record)
             return RunResponse(
-                run_id=run_id, status=record.status, intent=record.intent, step_count=record.step_count
+                run_id=run_id, status=record.status, intent=intent_for_api(record.intent), step_count=record.step_count
             )
         if record.plan_review == "waiting":
             record.plan_review = "wanted"  # nobody answered it: continuing is not an OK (KAN-393)
@@ -1846,7 +1865,7 @@ class AgentLoop:
             return RunResponse(
                 run_id=record.run_id,
                 status=record.status,
-                intent=record.intent,
+                intent=intent_for_api(record.intent),
                 step_count=record.step_count,
             )
         # A run loaded from disk may have started in another environment provider: refuse
@@ -1862,7 +1881,7 @@ class AgentLoop:
             return RunResponse(
                 run_id=updated.run_id,
                 status=updated.status,
-                intent=updated.intent,
+                intent=intent_for_api(updated.intent),
                 step_count=updated.step_count,
             )
 
@@ -2560,7 +2579,7 @@ class AgentLoop:
                     except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
-                    result = await check_done(client, ctx.state.intent, closing, screenshot)
+                    result = await check_done(client, task_files.task_as_read(ctx.state), closing, screenshot)
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
             self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
@@ -2774,6 +2793,8 @@ class AgentLoop:
             return response
         if response.status is not RunStatus.RUNNING:
             self._hint_cancelled_dialog(ctx, asked=False)  # ended or paused for another reason
+            if response.status is RunStatus.WAITING_FOR_USER:
+                self._note_part_done_turn(ctx)
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
@@ -2815,6 +2836,23 @@ class AgentLoop:
             log_step=False,
             step_ctx=ctx,
         )
+
+    def _note_part_done_turn(self, ctx: StepContext) -> None:
+        """The person paused the run during a step that a page dialog stopped: tell the model which actions ran (KAN-461).
+
+        They were not asked about the dialog, so resuming is not a yes to it: the calls a backend holds
+        are dropped at once, and nothing runs again unless the model asks for it."""
+        if ctx.cancelled_dialog is None:
+            return
+        kind, _message, child_index = ctx.cancelled_dialog
+        children = ctx.decision.action.actions or []
+        raised = children[child_index] if child_index is not None and child_index < len(children) else ctx.decision.action
+        ran = self._ran_before_held_calls(ctx.run_id, child_index or 0)
+        why = f"the page's {kind} dialog was cancelled while the person paused the run"
+        self._note_not_executed(ctx.run_id, why, ran=child_index or 0)
+        if _holds_tool(raised):
+            why += " (the tool call may already have run: check, and repeat only what is still needed)"
+        self._discard_held_actions(ctx.run_id, self._ran_before_text(ran, f"Not executed: {why}"))
 
     def _absorb_dialog_message(self, ctx: StepContext) -> None:
         """Fold a JS dialog message the executor accepted into this step's perception summary.
@@ -3051,7 +3089,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -3195,6 +3233,7 @@ class AgentLoop:
         click_text: str | None = None,
         auto_confirmed: list[AgentAction] | None = None,
         plan_now: str | None = None,
+        work_folder: str | None = None,
     ) -> str | None:
         """Why ``decision`` must pause for a human before executing, or None to proceed.
 
@@ -3338,7 +3377,8 @@ class AgentLoop:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id)
+                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id),
+                work_folder=Path(work_folder) if work_folder else None,
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
@@ -3456,6 +3496,7 @@ class AgentLoop:
             current_url=current_url,
             permission_mode=getattr(state, "permission_mode", None),
             plan_now=plan_now,
+            work_folder=getattr(state, "work_folder", None),
             click_text=await self._click_text_for_gate(
                 decision.action, frame, run_id=record.run_id, permission_mode=getattr(state, "permission_mode", None)
             ),
@@ -3546,7 +3587,9 @@ class AgentLoop:
                 # Judging without it could answer "fits" against the person's words: ask them (KAN-407).
                 result = IntentCheckResult("error", error="a later instruction from the person was withheld")
             else:
-                result = await self._run_intent_check(state.intent, action_text, screenshot, later)
+                result = await self._run_intent_check(
+                    task_files.task_as_read(state), action_text, screenshot, later
+                )
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")
@@ -3966,7 +4009,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 
@@ -4097,7 +4140,7 @@ class AgentLoop:
         return RunResponse(
             run_id=updated.run_id,
             status=updated.status,
-            intent=updated.intent,
+            intent=intent_for_api(updated.intent),
             step_count=updated.step_count,
         )
 

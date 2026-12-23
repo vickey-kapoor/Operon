@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from pathlib import Path
@@ -150,16 +149,12 @@ async def test_a_nan_confidence_threshold_is_refused(monkeypatch: pytest.MonkeyP
     assert "error" in events[-1]
 
 
-def test_the_step_event_reads_a_computer_use_perception(tmp_path: Path) -> None:
+def test_the_step_event_reads_the_focused_element_of_a_perception() -> None:
     from operon.api.runtime import events as runtime_events
 
-    path = tmp_path / "computer_use_parsed.json"
-    path.write_text(
-        json.dumps({"perception": {"page_hint": "form", "visible_elements": [{"element_id": "e1", "primary_name": "Email"}], "focused_element_id": "e1"}}),
-        encoding="utf-8",
-    )
+    perception = {"page_hint": "form", "visible_elements": [{"element_id": "e1", "primary_name": "Email"}], "focused_element_id": "e1"}
 
-    assert runtime_events._read_perception_summary(path) == "form . focus: Email"
+    assert runtime_events._perception_summary(perception) == "form . focus: Email"
 
 
 @pytest.mark.parametrize("run_id", ["../outside", "..", "a/../../outside", "/etc", "a/b", ""])

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.agent.actions.translation import build_policy_decision
+from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -37,6 +37,7 @@ from operon.agent.short_context import (
     condensed_turns,
     describe_call,
     kept_advice,
+    ran_first,
     render_summary,
 )
 from operon.agent.task_suffix import task_suffix
@@ -255,9 +256,9 @@ class ModelAdapterBackend(AgentBackend):
                 "Look at the screen and reply again in the required format."
             )
         elif run.not_executed_reason:
-            if run.not_executed_ran:
+            if ran := calls_run(last.parsed.action_ends, run.not_executed_ran):
                 last.outcome = (
-                    f"Partly executed: the first {run.not_executed_ran} action(s) of your reply DID run, so do not "
+                    f"Partly executed: the first {ran} action(s) of your reply DID run, so do not "
                     f"repeat them; the run then paused for a human ({run.not_executed_reason}) and the rest did "
                     "not run. Check the screen and propose the next action again."
                 )
@@ -270,7 +271,10 @@ class ModelAdapterBackend(AgentBackend):
             run.not_executed_ran = 0
         elif len(state.action_history) > run.acknowledged_actions:
             executed = state.action_history[-1]
-            last.outcome = "OK" if executed.success else f"Error: {executed.detail or 'the action failed'}"
+            ran = calls_run(last.parsed.action_ends, executed.batch_failed_index or 0)
+            last.outcome = "OK" if executed.success else ran_first(
+                ran, f"Error: {executed.detail or 'the action failed'}"
+            )
         else:
             # A re-look before the action was recorded (a mid-step retry).
             last.outcome = "OK"
@@ -332,7 +336,7 @@ class ModelAdapterBackend(AgentBackend):
             return decision.model_copy(update={"running_plan": plan})
         if parsed.invalid is None:
             try:
-                payload = to_payload(parsed.actions, ctx.mapper)
+                payload = to_payload(parsed.actions, ctx.mapper, parsed.action_ends)
             except InvalidAction as exc:
                 parsed.invalid = str(exc)
             else:

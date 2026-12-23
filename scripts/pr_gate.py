@@ -40,6 +40,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import gate_common
 
@@ -2382,6 +2383,52 @@ def paused_from_file(path: str) -> bool:
     return is_paused(data)
 
 
+def delete_merged_branch(pr: dict[str, Any]) -> str:
+    """Delete the head branch of a PR the gate just merged (KAN-381). One sentence saying what happened.
+
+    GitHub's own auto-delete does not fire for a merge made with the workflow token. Every check fails closed:
+    anything unknown keeps the branch.
+    """
+    head, base = pr.get("head"), pr.get("base")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        return "Branch kept: the pull request data has no head or base."
+    head_repo, base_repo = head.get("repo"), base.get("repo")
+    if not isinstance(head_repo, dict) or not isinstance(base_repo, dict) or is_fork_pr(pr):
+        return "Branch kept: the pull request is from a fork, or its repository is unknown."
+    repo = base_repo.get("full_name")
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        return "Branch kept: the repository name is unreadable."
+    branch, sha = head.get("ref"), head.get("sha")
+    if not isinstance(branch, str) or not branch or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return "Branch kept: the head branch or sha is missing."
+    # ASCII and quoted, never at the start of a line: a branch name must not reach the log as a workflow command.
+    shown = json.dumps(branch).replace("##[", "#\\u0023[")
+    if branch in ("main", base.get("ref"), base_repo.get("default_branch")):
+        return f"Branch {shown} kept: it is the main, default or base branch."
+    enc = quote(branch, safe="")
+    ref = _gh_json(f"repos/{repo}/git/ref/heads/{enc}")
+    target = ref.get("object") if ref is not None else None
+    if ref is None or ref.get("ref") != f"refs/heads/{branch}" or not isinstance(target, dict) or not target.get("sha"):
+        return f"Branch {shown} not found or unreadable, nothing deleted."
+    if target["sha"] != sha:
+        return f"Branch {shown} kept: it moved after the merge."
+    number = gate_common.positive_id(pr.get("number"))
+    owner = quote(repo.split("/")[0], safe="")
+    # An open PR from this branch uses it; one based on it would be closed by the delete. The merged PR itself can
+    # still be listed for a moment.
+    for query in (f"head={owner}:{enc}", f"base={enc}"):
+        pulls = gate_common.gh_json(["api", f"repos/{repo}/pulls?state=open&per_page=100&{query}"])
+        if not isinstance(pulls, list) or not all(isinstance(p, dict) for p in pulls):
+            return f"Branch {shown} kept: the open pull requests could not be read."
+        if any(number is None or p.get("number") != number for p in pulls):
+            return f"Branch {shown} kept: another open pull request uses it."
+    # A successful delete answers 204 with no body, so only the exit status tells.
+    done = gate_common.run_gh(["api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{enc}"])
+    if done is None or done.returncode != 0:
+        return f"Branch {shown} was not deleted: the delete call failed."
+    return f"Branch {shown} deleted."
+
+
 def _load(path: str) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -2426,12 +2473,22 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--out", required=True)
     p = sub.add_parser("paused")
     p.add_argument("--issues", required=True)
+    d = sub.add_parser("delete-branch")
+    d.add_argument("--pr", required=True)
     a = ap.parse_args(argv)
 
     if a.cmd == "paused":
         paused = paused_from_file(a.issues)
         _report("paused" if paused else "running", [f"open issue labelled {PAUSE_LABEL}, or the lookup failed" if paused else "none"], "Auto-work")
         print("paused" if paused else "running")
+        return 0
+    if a.cmd == "delete-branch":
+        # Always 0: the PR is already merged, and a kept branch is not a failure of the sweep.
+        try:
+            pr = _load(a.pr)
+        except (OSError, ValueError):
+            pr = None
+        print(delete_merged_branch(pr) if isinstance(pr, dict) else "Branch kept: the pull request file is unreadable.")
         return 0
     if a.cmd == "classify":
         risk, reasons = classify(_files(a.files), a.fork)

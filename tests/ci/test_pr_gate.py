@@ -1986,6 +1986,193 @@ def test_sweep_reports_merged_in_github_output(tmp_path: Path, verdict: str, pau
         assert sum(c.startswith("pr merge") for c in calls) == 1
 
 
+REF_PATH = "repos/o/r/git/ref/heads/feat%2Fa%2Fb"
+HEAD_PULLS = "repos/o/r/pulls?state=open&per_page=100&head=o:feat%2Fa%2Fb"
+BASE_PULLS = "repos/o/r/pulls?state=open&per_page=100&base=feat%2Fa%2Fb"
+DELETE_ARGS = ["api", "--method", "DELETE", "repos/o/r/git/refs/heads/feat%2Fa%2Fb"]
+
+
+def _merged_pr(ref: str = "feat/a/b", head_repo: str = "o/r", **head: Any) -> dict[str, Any]:
+    return _pr(
+        head={"sha": HEAD, "ref": ref, "repo": {"full_name": head_repo}, **head},
+        base={"ref": "release", "repo": {"full_name": "o/r", "default_branch": "trunk"}},
+    )
+
+
+def _ref(sha: str = HEAD, ref: str = "refs/heads/feat/a/b") -> dict[str, Any]:
+    return {"ref": ref, "object": {"sha": sha}}
+
+
+def _fake_branch_gh(monkeypatch: pytest.MonkeyPatch, delete_rc: int = 0, **answers: Any) -> list[list[str]]:
+    """Fake the one ``gh`` runner. ``answers``: ``ref``, ``head`` and ``base`` (None is a failed call)."""
+    import subprocess
+
+    replies = {
+        REF_PATH: answers.get("ref", _ref()),
+        HEAD_PULLS: answers.get("head", []),
+        BASE_PULLS: answers.get("base", []),
+    }
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(args)
+        if "DELETE" in args:
+            return subprocess.CompletedProcess(args, delete_rc, b"", b"")
+        reply = replies.get(args[-1])
+        return subprocess.CompletedProcess(args, 1 if reply is None else 0, json.dumps(reply).encode(), b"")
+
+    monkeypatch.setattr(gate.gate_common, "run_gh", run)
+    return calls
+
+
+def test_a_merged_branch_is_deleted_by_its_encoded_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_branch_gh(monkeypatch)
+    assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" deleted.'
+    assert calls == [["api", REF_PATH], ["api", HEAD_PULLS], ["api", BASE_PULLS], DELETE_ARGS]
+
+
+def test_the_merged_pr_still_listed_as_open_does_not_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_branch_gh(monkeypatch, head=[{"number": 7}])
+    gate.delete_merged_branch(_merged_pr())
+    assert calls[-1] == DELETE_ARGS
+
+
+@pytest.mark.parametrize(
+    ("pr", "answers"),
+    [
+        (_merged_pr(head_repo="someone/r"), {}),
+        (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": None}), {}),
+        (_pr(head=None), {}),
+        (_merged_pr(ref="main"), {}),
+        (_merged_pr(ref="trunk"), {}),
+        (_merged_pr(ref="release"), {}),
+        (_merged_pr(ref=""), {}),
+        (_merged_pr(sha="abc"), {}),
+        (_merged_pr(sha=None), {}),
+        (_merged_pr(), {"head": [{"number": 7}, {"number": 8}]}),
+        (_merged_pr(), {"base": [{"number": 9}]}),
+        (_merged_pr(), {"ref": _ref(sha="b" * 40)}),
+        (_merged_pr(), {"ref": _ref(ref="refs/heads/feat/a/bc")}),
+        (_merged_pr(), {"ref": None}),
+        (_merged_pr(), {"ref": {"ref": "refs/heads/feat/a/b"}}),
+        (_merged_pr(), {"head": None}),
+        (_merged_pr(), {"base": None}),
+        (_merged_pr(), {"base": {"message": "Not Found"}}),
+    ],
+)
+def test_a_branch_that_may_still_be_needed_is_kept(
+    monkeypatch: pytest.MonkeyPatch, pr: dict[str, Any], answers: dict[str, Any]
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, **answers)
+    said = gate.delete_merged_branch(pr)
+    assert "kept" in said or "nothing deleted" in said
+    assert not any("DELETE" in c for c in calls)
+
+
+def test_a_branch_name_cannot_write_a_workflow_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_branch_gh(monkeypatch)
+    said = gate.delete_merged_branch(_merged_pr(ref="##[error]x\n::error::y"))
+    assert said.startswith("Branch ") and "\n" not in said and "##[" not in said
+
+
+def test_delete_branch_returns_0_when_the_delete_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_branch_gh(monkeypatch, delete_rc=1)
+    path = tmp_path / "pr.json"
+    path.write_text(json.dumps(_merged_pr()), encoding="utf-8")
+    assert gate.main(["delete-branch", "--pr", str(path)]) == 0
+    assert "was not deleted" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[1]", '{"head": "x", "base": 1}'])
+def test_delete_branch_returns_0_for_an_unreadable_pr_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], content: str | None
+) -> None:
+    calls = _fake_branch_gh(monkeypatch)
+    path = tmp_path / "pr.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert gate.main(["delete-branch", "--pr", str(path)]) == 0
+    assert capsys.readouterr().out.startswith("Branch kept")
+    assert calls == []
+
+
+FAKE_DELETE_GH = """#!/bin/sh
+echo "$@" >> "$FAKE_GH_LOG"
+pr() {
+  printf '{"number":%s,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$1"
+  printf '"base":{"ref":"main","repo":{"full_name":"o/r","default_branch":"main"}},"mergeable_state":"clean"}\n'
+}
+case "$*" in
+  "pr list"*"--label low-risk"*) echo 5; echo 6 ;;
+  "pr merge"*) exit "${FAKE_MERGE_RC:-0}" ;;
+  "api --method DELETE"*) exit "${FAKE_DELETE_RC:-0}" ;;
+  "api repos/o/r/pulls/5") pr 5 ;;
+  "api repos/o/r/pulls/6") pr 6 ;;
+  "api repos/o/r/git/ref/heads/feat%2Fx"*)
+    n=${2##*x}
+    printf '{"ref":"refs/heads/feat/x%s","object":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}\n' "$n" ;;
+  "api repos/o/r/pulls?state=open"*) echo '[]' ;;
+  "api"*"issues?state=open"*) echo '[]' ;;
+  "api"*"/comments"*) echo '[]' ;;
+  "api"*"/files"*) echo '[]' ;;
+  "api"*"/status") echo '{}' ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize(
+    ("verdict", "merge_rc", "delete_rc", "deletes", "merged"),
+    [("ready", 0, 0, 2, 1), ("ready", 0, 1, 2, 1), ("not-ready", 0, 0, 0, 0), ("ready", 1, 0, 0, 0)],
+)
+def test_sweep_deletes_the_branch_only_after_a_merge(
+    tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, deletes: int, merged: int
+) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    if not bash or not jq:
+        pytest.skip("needs bash and jq")
+    script = tmp_path / "sweep.sh"
+    script.write_text(_sweep_run(), encoding="utf-8")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    for name, body in (("gh", FAKE_DELETE_GH), ("python3", FAKE_SWEEP_PY)):
+        f = fakebin / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(0o755)
+    log = tmp_path / "gh.log"
+    out = tmp_path / "github_output"
+    env = {
+        "PATH": os.pathsep.join([str(fakebin), str(Path(jq).parent), str(Path(bash).parent)]),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(out),
+        "REPO": "o/r",
+        "AUTO_MERGE": "on",
+        "FAKE_VERDICT": verdict,
+        "FAKE_MERGE_RC": str(merge_rc),
+        "FAKE_DELETE_RC": str(delete_rc),
+        "FAKE_GH_LOG": str(log),
+        "REAL_PYTHON": sys.executable,
+        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+    }
+    done = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    deleted = [i for i, c in enumerate(calls) if c.startswith("api --method DELETE")]
+    assert [calls[i] for i in deleted] == [f"api --method DELETE repos/o/r/git/refs/heads/feat%2Fx{n}" for n in (5, 6)][:deletes]
+    merges = [i for i, c in enumerate(calls) if c.startswith("pr merge")]
+    assert len(merges) == (2 if verdict == "ready" else 0)  # a failed delete or merge does not stop the next PR
+    if deletes:
+        assert merges[0] < deleted[0] < merges[1] < deleted[1]
+    assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}", "updated="]
+
+
 def test_sweep_checks_the_pause_again_before_each_merge_and_note() -> None:
     loop = _sweep_run().split("while read -r n", 1)[1]
     again = loop.index('"$(pause_state)"')

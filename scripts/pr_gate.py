@@ -34,6 +34,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 import zipfile
 from collections.abc import Callable, Iterable
@@ -2383,12 +2384,18 @@ def paused_from_file(path: str) -> bool:
     return is_paused(data)
 
 
+# KAN-381: GitHub can still show a PR as open just after its merge, so the fresh read is tried this often.
+MERGED_READ_TRIES = 3
+MERGED_READ_WAIT_S = 2
+
+
 def delete_merged_branch(pr: dict[str, Any]) -> str:
     """Delete the head branch of a PR the gate just merged (KAN-381). One sentence saying what happened.
 
     GitHub's own auto-delete does not fire for a merge made with the workflow token. The caller is not trusted
-    that the PR is merged: ``pr`` was saved before the merge, so GitHub is asked again. Every check fails closed:
-    anything unknown keeps the branch.
+    that the PR is merged: ``pr`` was saved before the merge, so GitHub is asked again, a few times if it does not
+    show the merge yet. Every check fails closed: anything unknown keeps the branch. A delete call that fails is
+    worded as a ``::warning::`` workflow command, so it shows on the run.
     """
     head, base = pr.get("head"), pr.get("base")
     if not isinstance(head, dict) or not isinstance(base, dict):
@@ -2402,14 +2409,20 @@ def delete_merged_branch(pr: dict[str, Any]) -> str:
     branch, sha = head.get("ref"), head.get("sha")
     if not isinstance(branch, str) or not branch or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         return "Branch kept: the head branch or sha is missing."
-    # ASCII and quoted, never at the start of a line: a branch name must not reach the log as a workflow command.
+    # ASCII and quoted, so it stays inside its own line: a branch name must not add a workflow command to the log.
     shown = json.dumps(branch).replace("##[", "#\\u0023[")
     if branch in ("main", base.get("ref"), base_repo.get("default_branch")):
         return f"Branch {shown} kept: it is the main, default or base branch."
     number = gate_common.positive_id(pr.get("number"))
     if number is None:
         return f"Branch {shown} kept: the pull request number is missing."
-    fresh = _gh_json(f"repos/{repo}/pulls/{number}")
+    fresh = None
+    for attempt in range(MERGED_READ_TRIES):
+        if attempt:
+            time.sleep(MERGED_READ_WAIT_S)
+        fresh = _gh_json(f"repos/{repo}/pulls/{number}")
+        if fresh is not None and fresh.get("merged") is True:
+            break
     now = fresh.get("head") if fresh is not None else None
     if (
         fresh is None
@@ -2439,7 +2452,7 @@ def delete_merged_branch(pr: dict[str, Any]) -> str:
     # A successful delete answers 204 with no body, so only the exit status tells.
     done = gate_common.run_gh(["api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{enc}"])
     if done is None or done.returncode != 0:
-        return f"Branch {shown} was not deleted: the delete call failed."
+        return f"::warning::Branch {shown} was not deleted: the delete call failed."
     return f"Branch {shown} deleted."
 
 

@@ -10,6 +10,7 @@ import sys
 from functools import cache, partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 import yaml
@@ -1936,6 +1937,7 @@ exit 0
 # merge-ready answers from FAKE_VERDICT; every other pr_gate.py command (paused) runs for real.
 FAKE_SWEEP_PY = """#!/bin/sh
 if [ "$2" = merge-ready ]; then echo "$FAKE_VERDICT"; exit 0; fi
+if [ "$2" = delete-branch ] && [ -n "$FAKE_DELETE_BRANCH_CRASH" ]; then exit 1; fi
 exec "$REAL_PYTHON" "$@"
 """
 
@@ -2008,26 +2010,44 @@ def _pull_now(ref: str = "feat/a/b", sha: str = HEAD, **over: Any) -> dict[str, 
     return {"number": 7, "merged": True, "head": {"ref": ref, "sha": sha}, **over}
 
 
-def _fake_branch_gh(monkeypatch: pytest.MonkeyPatch, delete_rc: int = 0, **answers: Any) -> list[list[str]]:
-    """Fake the one ``gh`` runner. ``answers``: ``pull``, ``ref``, ``head`` and ``base`` (None is a failed call)."""
+def _fake_branch_gh(
+    monkeypatch: pytest.MonkeyPatch, pr: dict[str, Any] | None = None, delete_rc: int | None = 0, **answers: Any
+) -> list[list[str]]:
+    """Fake the one ``gh`` runner, and ``time.sleep`` (each wait is recorded as a ``["sleep", seconds]`` call).
+
+    The replies are built from ``pr``'s own repository, branch, sha and number, so only the check under test can keep
+    the branch. ``answers`` overrides ``pull``, ``ref``, ``head`` and ``base`` (None is a failed call). A list of
+    ``pulls`` answers the pull request reads one by one. ``delete_rc`` None means ``gh`` did not run.
+    """
     import subprocess
 
+    pr = _merged_pr() if pr is None else pr
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    repo = (base.get("repo") or {}).get("full_name") or "o/r"
+    branch, sha, number = head.get("ref", "feat/a/b"), head.get("sha", HEAD), pr.get("number")
+    enc = quote(str(branch), safe="")
+    owner = quote(repo.split("/")[0], safe="")
+    pull = answers.get("pull", {"number": number, "merged": True, "head": {"ref": branch, "sha": sha}})
+    pulls = list(answers.get("pulls", []))
     replies = {
-        PULL_PATH: answers.get("pull", _pull_now()),
-        REF_PATH: answers.get("ref", _ref()),
-        HEAD_PULLS: answers.get("head", []),
-        BASE_PULLS: answers.get("base", []),
+        f"repos/{repo}/git/ref/heads/{enc}": answers.get("ref", _ref(sha=sha, ref=f"refs/heads/{branch}")),
+        f"repos/{repo}/pulls?state=open&per_page=100&head={owner}:{enc}": answers.get("head", []),
+        f"repos/{repo}/pulls?state=open&per_page=100&base={enc}": answers.get("base", []),
     }
     calls: list[list[str]] = []
 
-    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes] | None:
         calls.append(args)
         if "DELETE" in args:
-            return subprocess.CompletedProcess(args, delete_rc, b"", b"")
-        reply = replies.get(args[-1])
+            return None if delete_rc is None else subprocess.CompletedProcess(args, delete_rc, b"", b"")
+        if args[-1] == f"repos/{repo}/pulls/{number}":
+            reply = pulls.pop(0) if pulls else pull
+        else:
+            reply = replies.get(args[-1])
         return subprocess.CompletedProcess(args, 1 if reply is None else 0, json.dumps(reply).encode(), b"")
 
     monkeypatch.setattr(gate.gate_common, "run_gh", run)
+    monkeypatch.setattr(gate.time, "sleep", lambda seconds: calls.append(["sleep", str(seconds)]))
     return calls
 
 
@@ -2043,46 +2063,112 @@ def test_the_merged_pr_still_listed_as_open_does_not_block(monkeypatch: pytest.M
     assert calls[-1] == DELETE_ARGS
 
 
+@pytest.mark.parametrize("late", [[_pull_now(merged=False)], [None, _pull_now(merged=False)]])
+def test_a_merge_github_does_not_show_yet_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, late: list[dict[str, Any] | None]
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, pulls=late)
+    assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" deleted.'
+    reads = [["api", PULL_PATH], ["sleep", "2"]] * len(late) + [["api", PULL_PATH]]
+    assert calls == [*reads, ["api", REF_PATH], ["api", HEAD_PULLS], ["api", BASE_PULLS], DELETE_ARGS]
+
+
+@pytest.mark.parametrize("pull", [_pull_now(merged=False, state="open"), None])
+def test_the_merge_is_read_three_times_and_no_more(
+    monkeypatch: pytest.MonkeyPatch, pull: dict[str, Any] | None
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, pull=pull)
+    assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" kept: GitHub does not show the pull request as merged.'
+    read, wait = ["api", PULL_PATH], ["sleep", "2"]
+    assert calls == [read, wait, read, wait, read]
+
+
+NO_HEAD = "Branch kept: the pull request data has no head or base."
+FORK = "Branch kept: the pull request is from a fork, or its repository is unknown."
+BAD_REPO = "Branch kept: the repository name is unreadable."
+NO_REF = "Branch kept: the head branch or sha is missing."
+PROTECTED = "kept: it is the main, default or base branch."
+NO_NUMBER = "kept: the pull request number is missing."
+NOT_MERGED = "kept: GitHub does not show the pull request as merged."
+NO_BRANCH = "not found or unreadable, nothing deleted."
+MOVED = "kept: it moved after the merge."
+NO_LIST = "kept: the open pull requests could not be read."
+IN_USE = "kept: another open pull request uses it."
+
+
+def _bad_repo_pr() -> dict[str, Any]:
+    repo = {"full_name": "o/r/extra", "default_branch": "trunk"}
+    return _pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": repo}, base={"ref": "release", "repo": repo})
+
+
+# Each of these is refused before GitHub is asked anything.
 @pytest.mark.parametrize(
-    ("pr", "answers"),
+    ("pr", "reason"),
     [
-        (_merged_pr(head_repo="someone/r"), {}),
-        (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": None}), {}),
-        (_pr(head=None), {}),
-        (_merged_pr(ref="main"), {}),
-        (_merged_pr(ref="trunk"), {}),
-        (_merged_pr(ref="release"), {}),
-        (_merged_pr(ref=""), {}),
-        (_merged_pr(sha="abc"), {}),
-        (_merged_pr(sha=None), {}),
-        ({**_merged_pr(), "number": None}, {}),
-        ({**_merged_pr(), "number": 0}, {}),
-        (_merged_pr(), {"pull": _pull_now(merged=False, state="open")}),
-        (_merged_pr(), {"pull": None}),
-        (_merged_pr(), {"pull": {"number": 7, "head": {"ref": "feat/a/b", "sha": HEAD}}}),
-        (_merged_pr(), {"pull": _pull_now(merged="true")}),
-        (_merged_pr(), {"pull": _pull_now(number=8)}),
-        (_merged_pr(), {"pull": _pull_now(head=None)}),
-        (_merged_pr(), {"pull": _pull_now(ref="feat/other")}),
-        (_merged_pr(), {"pull": _pull_now(sha="b" * 40)}),
-        (_merged_pr(), {"head": [{"number": 7}, {"number": 8}]}),
-        (_merged_pr(), {"base": [{"number": 9}]}),
-        (_merged_pr(), {"ref": _ref(sha="b" * 40)}),
-        (_merged_pr(), {"ref": _ref(ref="refs/heads/feat/a/bc")}),
-        (_merged_pr(), {"ref": None}),
-        (_merged_pr(), {"ref": {"ref": "refs/heads/feat/a/b"}}),
-        (_merged_pr(), {"head": None}),
-        (_merged_pr(), {"base": None}),
-        (_merged_pr(), {"base": {"message": "Not Found"}}),
+        (_pr(head=None), NO_HEAD),
+        (_pr(base=None), NO_HEAD),
+        (_merged_pr(head_repo="someone/r"), FORK),
+        (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": None}), FORK),
+        (_bad_repo_pr(), BAD_REPO),
+        (_merged_pr(ref=""), NO_REF),
+        (_merged_pr(sha="abc"), NO_REF),
+        (_merged_pr(sha=None), NO_REF),
+        # One row for each of the three names: the branch matches only that one.
+        (_merged_pr(ref="main"), PROTECTED),
+        (_merged_pr(ref="trunk"), PROTECTED),
+        (_merged_pr(ref="release"), PROTECTED),
+        ({**_merged_pr(), "number": None}, NO_NUMBER),
+        ({**_merged_pr(), "number": 0}, NO_NUMBER),
     ],
 )
 def test_a_branch_that_may_still_be_needed_is_kept(
-    monkeypatch: pytest.MonkeyPatch, pr: dict[str, Any], answers: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, pr: dict[str, Any], reason: str
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, pr)
+    said = gate.delete_merged_branch(pr)
+    assert said.endswith(reason), said
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        ({"pull": _pull_now(merged=False, state="open")}, NOT_MERGED),
+        ({"pull": None}, NOT_MERGED),
+        ({"pull": {"number": 7, "head": {"ref": "feat/a/b", "sha": HEAD}}}, NOT_MERGED),
+        ({"pull": _pull_now(merged="true")}, NOT_MERGED),
+        ({"pull": _pull_now(number=8)}, NOT_MERGED),
+        ({"pull": _pull_now(head=None)}, NOT_MERGED),
+        ({"pull": _pull_now(ref="feat/other")}, NOT_MERGED),
+        ({"pull": _pull_now(sha="b" * 40)}, NOT_MERGED),
+        ({"ref": None}, NO_BRANCH),
+        ({"ref": _ref(ref="refs/heads/feat/a/bc")}, NO_BRANCH),
+        ({"ref": {"ref": "refs/heads/feat/a/b"}}, NO_BRANCH),
+        ({"ref": {"ref": "refs/heads/feat/a/b", "object": {"sha": ""}}}, NO_BRANCH),
+        ({"ref": _ref(sha="b" * 40)}, MOVED),
+        ({"head": None}, NO_LIST),
+        ({"base": None}, NO_LIST),
+        ({"base": {"message": "Not Found"}}, NO_LIST),
+        ({"head": ["x"]}, NO_LIST),
+        ({"head": [{"number": 7}, {"number": 8}]}, IN_USE),
+        ({"base": [{"number": 9}]}, IN_USE),
+    ],
+)
+def test_a_branch_is_kept_when_what_github_says_does_not_allow_the_delete(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any], reason: str
 ) -> None:
     calls = _fake_branch_gh(monkeypatch, **answers)
-    said = gate.delete_merged_branch(pr)
-    assert "kept" in said or "nothing deleted" in said
+    assert gate.delete_merged_branch(_merged_pr()) == f'Branch "feat/a/b" {reason}'
     assert not any("DELETE" in c for c in calls)
+
+
+@pytest.mark.parametrize("delete_rc", [1, None])
+def test_a_delete_that_fails_is_a_workflow_warning(monkeypatch: pytest.MonkeyPatch, delete_rc: int | None) -> None:
+    pr = _merged_pr(ref="x\n::error::y")
+    _fake_branch_gh(monkeypatch, pr, delete_rc=delete_rc)
+    said = gate.delete_merged_branch(pr)
+    assert said == '::warning::Branch "x\\n::error::y" was not deleted: the delete call failed.'
+    assert "\n" not in said
 
 
 def test_a_branch_name_cannot_write_a_workflow_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2098,7 +2184,7 @@ def test_delete_branch_returns_0_when_the_delete_fails(
     path = tmp_path / "pr.json"
     path.write_text(json.dumps(_merged_pr()), encoding="utf-8")
     assert gate.main(["delete-branch", "--pr", str(path)]) == 0
-    assert "was not deleted" in capsys.readouterr().out
+    assert capsys.readouterr().out.startswith('::warning::Branch "feat/a/b" was not deleted')
 
 
 @pytest.mark.parametrize("content", [None, "not json", "[1]", '{"head": "x", "base": 1}'])
@@ -2143,11 +2229,17 @@ exit 0
 
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 @pytest.mark.parametrize(
-    ("verdict", "merge_rc", "delete_rc", "deletes", "merged"),
-    [("ready", 0, 0, 2, 1), ("ready", 0, 1, 2, 1), ("not-ready", 0, 0, 0, 0), ("ready", 1, 0, 0, 0)],
+    ("verdict", "merge_rc", "delete_rc", "crash", "deletes", "merged"),
+    [
+        ("ready", 0, 0, False, 2, 1),
+        ("ready", 0, 1, False, 2, 1),
+        ("ready", 0, 0, True, 0, 1),
+        ("not-ready", 0, 0, False, 0, 0),
+        ("ready", 1, 0, False, 0, 0),
+    ],
 )
 def test_sweep_deletes_the_branch_only_after_a_merge(
-    tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, deletes: int, merged: int
+    tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, crash: bool, deletes: int, merged: int
 ) -> None:
     import os
     import shutil
@@ -2175,6 +2267,7 @@ def test_sweep_deletes_the_branch_only_after_a_merge(
         "FAKE_VERDICT": verdict,
         "FAKE_MERGE_RC": str(merge_rc),
         "FAKE_DELETE_RC": str(delete_rc),
+        "FAKE_DELETE_BRANCH_CRASH": "1" if crash else "",
         "FAKE_GH_LOG": str(log),
         "REAL_PYTHON": sys.executable,
         "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
@@ -2188,6 +2281,8 @@ def test_sweep_deletes_the_branch_only_after_a_merge(
     assert len(merges) == (2 if verdict == "ready" else 0)  # a failed delete or merge does not stop the next PR
     if deletes:
         assert merges[0] < deleted[0] < merges[1] < deleted[1]
+    for n in (5, 6):
+        assert (f"::warning::PR {n}: merged, but its branch was not deleted" in done.stdout) == crash
     assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}", "updated="]
 
 

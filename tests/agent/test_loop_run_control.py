@@ -349,3 +349,52 @@ def test_first_failing_gate_wins(gate_loop: AgentLoop, monkeypatch: pytest.Monke
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.95)
     decision = _decision(AgentAction(action_type=ActionType.READ_TEXT, selector="main", text="/etc/hosts"), confidence=0.5)
     assert "below your threshold" in gate_loop._pre_execution_gate_text(decision, intent="x", run_id="r")
+
+
+_THREE = [
+    AgentAction(action_type=ActionType.CLICK, x=1, y=2),
+    AgentAction(action_type=ActionType.TYPE, text="hello", x=3, y=4),
+    AgentAction(action_type=ActionType.PRESS_KEY, key="enter"),
+]
+
+
+def test_the_confidence_line_names_every_action_of_a_batch(gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=_THREE)
+
+    text = gate_loop._pre_execution_gate_text(_decision(batch, confidence=0.5), intent="x", run_id="r")
+
+    assert "Planned action: batch: click at (1, 2); type text 'hello' at (3, 4); press_key key enter. " in text
+
+
+def test_the_confidence_line_masks_a_secret_typed_by_a_later_action(
+    gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    stored = "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    vault.set_secret("pw", stored)
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    typed = AgentAction(action_type=ActionType.TYPE, text=f"login {stored}", x=3, y=4)
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[_THREE[0], typed])
+
+    text = gate_loop._pre_execution_gate_text(_decision(batch, confidence=0.5), intent="x", run_id="r")
+
+    assert "; type text 'login " in text and stored not in text
+
+
+def test_the_page_changed_line_names_every_action_a_yes_runs(
+    gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPERON_SECRETS", "on")
+    gate_loop._trust_gate = TrustGate(enabled=True)
+    secret = AgentAction(action_type=ActionType.TYPE, text="{{secret:pw}}", x=3, y=4)
+    batch = _decision(AgentAction(action_type=ActionType.BATCH, actions=[secret, _THREE[2], _THREE[0]]))
+    first = gate_loop._pre_execution_gate_text(batch, intent="x", run_id="r", current_url="https://a.example/")
+    assert first is not None
+    gate_loop._scratch("r").approved_gate_action = (gate_loop._gate_fingerprint(batch.action), frozenset({"trust"}))
+
+    text = gate_loop._pre_execution_gate_text(batch, intent="x", run_id="r", current_url="https://b.example/")
+
+    assert "page changed" in text and "on b.example; then press_key key enter; then click at (1, 2)? (" in text, text

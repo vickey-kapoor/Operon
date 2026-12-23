@@ -703,3 +703,19 @@ async def test_a_typed_leafs_phrase_is_kept_when_only_another_control_carries_on
     text = await _approve_text(loop, state)
     assert ") (matched 'delete')." in text  # the shown TYPE leaf has no phrase of its own, so the overall note stays
     assert "delete this" in text
+
+
+async def test_a_confidence_pause_on_a_batch_names_the_control_and_not_the_typed_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = FakeStructureBackend([DELETE, NAME])
+    act = _act({"id": "a2", "op": "type", "value": "hunter2"})
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[AgentAction(action_type=ActionType.CLICK, x=1, y=2), act])
+    loop, state, _ = _loop(monkeypatch, [_call("read_controls"), batch], backend)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.95)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    reason = state.pause_reason or ""
+    assert "batch: click at (1, 2); tool" in reason and f'"{NAME.name}"' in reason and "hunter2" not in reason, reason

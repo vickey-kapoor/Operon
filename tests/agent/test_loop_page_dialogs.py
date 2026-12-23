@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from operon.agent.loop import AgentLoop
+from operon.agent.loop import AgentLoop, _describe_for_approval, _leaf_actions
 from operon.agent.policy.trust_gate import TrustGate
 from operon.core.runtime import current_runtime
 from operon.models.capture import CaptureFrame
@@ -985,3 +985,74 @@ def test_a_set_aside_turn_counts_the_models_own_calls() -> None:
     backend.note_not_executed("r", "blocked", ran=1)
 
     assert conversation.not_run_reason.startswith("Partly executed: the first 2 action(s)")
+
+
+def _named(action: AgentAction) -> str:
+    return "; ".join(_describe_for_approval(leaf) for leaf in _leaf_actions(action))
+
+
+ASKS = {"name": "click_at", "args": {"x": 50, "y": 60, "safety_decision": {
+    "decision": "require_confirmation", "explanation": "This deletes the file."}}}
+SHIFT = {"name": "key_down", "args": {"key": "shift"}}
+
+
+@pytest.mark.parametrize("calls", [[TYPE_CALL, ASKS, SECOND_CLICK], [SHIFT, ASKS], [ASKS]], ids=["turn", "held", "one"])
+async def test_the_models_own_question_names_every_action_a_yes_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict]
+) -> None:
+    loop, executor, state, _client = _real_backend_loop(monkeypatch, tmp_path, calls)
+    executor.dialog_for = lambda _action: None
+    frame = loop.capture_service.capture.return_value
+    loop.capture_service.capture.return_value = frame.model_copy(update={"monitor_left": 100})
+
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    reason = state.pause_reason
+    assert paused.status is RunStatus.WAITING_FOR_USER and executor.executed == []
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    [ran] = executor.executed
+    how = "A yes runs, in order: " if ran.action_type is ActionType.BATCH else "A yes runs: "
+    assert reason == f"This deletes the file. {how}{_named(ran)}"
+    assert ("holding shift" in reason) is (SHIFT in calls)
+
+
+THIRD_CLICK = {"name": "click_at", "args": {"x": 90, "y": 20}}
+
+
+@pytest.mark.parametrize(("calls", "child"), [([FIRST_CLICK, SECOND_CLICK, THIRD_CLICK], 1), ([FIRST_CLICK], None)],
+                         ids=["rest-of-turn", "one-call"])
+async def test_the_dialog_question_names_what_a_yes_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict], child: int | None
+) -> None:
+    loop, executor, state, _client = _real_backend_loop(monkeypatch, tmp_path, calls)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, child)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+    reason = state.pause_reason
+    executor.dialog_for = lambda _action: None
+    await loop.resume_run("run-1")
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    replayed = executor.executed[1]
+    how = "A yes runs, in order: " if child is not None else "A yes runs: "
+    assert reason.endswith(f"correct/stop. {how}{_named(replayed)}"), reason
+    if child is not None:
+        assert "(70, 80)" in reason and "(90, 20)" in reason and "(50, 60)" not in reason
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [MERGED_TURN, [FIRST_CLICK, {"name": "read_file", "args": {"path": "a.txt"}}, SECOND_CLICK]],
+    ids=["merged-type", "tool"],
+)
+async def test_the_dialog_question_names_nothing_when_a_yes_replays_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict]
+) -> None:
+    loop, executor, state, _client = _real_backend_loop(monkeypatch, tmp_path, calls)
+    state.intent = "Read a.txt and close my account"
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert ASKED in state.pause_reason and "A yes runs" not in state.pause_reason

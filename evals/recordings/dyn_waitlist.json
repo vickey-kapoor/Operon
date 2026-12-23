@@ -486,10 +486,10 @@
       "step": 3,
       "action": {
         "action_type": "wait_for_user",
-        "text": "The action involves submitting a form to join a waitlist, which is a final action that modifies user data or account settings."
+        "text": "The action involves submitting a form to join a waitlist, which is a final action that modifies user data or account settings. A yes runs: click at (580, 259)"
       },
       "success": true,
-      "detail": "Paused for user: The action involves submitting a form to join a waitlist, which is a final action that modifies user data or account settings.",
+      "detail": "Paused for user: The action involves submitting a form to join a waitlist, which is a final action that modifies user data or account settings. A yes runs: click at (580, 259)",
       "failure_category": null,
       "batch_failed_index": null,
       "monitor_origin": [

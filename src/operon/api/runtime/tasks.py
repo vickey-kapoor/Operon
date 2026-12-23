@@ -165,6 +165,7 @@ async def _auto_run_steps(loop: AgentLoop, run_id: str, max_steps: int) -> None:
             current_runtime().finish_run(run_id)
             break
         logger.info("[loop] run %s entering step %d", run_id, state.step_count + 1)
+        steps_before = state.step_count  # an int now: the step may change this same record
         try:
             response = await loop.step_run(StepRequest(run_id=run_id))
         except asyncio.CancelledError:
@@ -176,5 +177,5 @@ async def _auto_run_steps(loop: AgentLoop, run_id: str, max_steps: int) -> None:
             await release_parallel_run(loop, run_id)
             current_runtime().finish_run(run_id)
             break
-        await publish_step_outcome(loop, response)
+        await publish_step_outcome(loop, response, steps_before=steps_before)
 

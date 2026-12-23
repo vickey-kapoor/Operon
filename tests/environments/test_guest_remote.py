@@ -786,3 +786,59 @@ def test_a_batch_child_whose_reply_times_out_may_have_run(tmp_path):
     result = asyncio.run(_replying_remote(tmp_path, handler).execute(_batch(_click(1), _click(2), _click(3))))
     assert not result.success and result.batch_failed_index == 1 and len(sent) == 2
     assert "may have partly run" in result.detail
+
+
+# --- KAN-435: takeover input says whether it may have run ----------------------------------------------------------
+
+
+def _send_input(tmp_path, handler):
+    remote = _replying_remote(tmp_path, handler)
+    return asyncio.run(remote.user_input("run-1", input_type="type", text="typed-words"))
+
+
+@pytest.mark.parametrize(
+    ("handler", "may_have_run"),
+    [
+        (_raising(httpx.ReadTimeout), True),
+        (_raising(httpx.RemoteProtocolError), True),
+        (lambda request: httpx.Response(503), True),
+        (_raising(httpx.ConnectError), False),
+        (lambda request: httpx.Response(401), False),
+        (lambda request: httpx.Response(422), False),
+    ],
+    ids=["read_timeout", "dropped", "5xx", "connect_error", "401", "422"],
+)
+def test_takeover_input_says_whether_it_may_have_run(tmp_path, handler, may_have_run):
+    with pytest.raises(GuestUnavailableError) as caught:
+        _send_input(tmp_path, handler)
+    expected = (
+        "The run environment gave no good answer; your input may have run. Check the screen before you send it again."
+        if may_have_run else "The run environment is unreachable; your input did not run."
+    )
+    assert str(caught.value) == expected
+    assert isinstance(caught.value.__cause__, httpx.HTTPError)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [{"text": "<html>proxy error</html>"}, {"json": ["ok"]}, {"json": None}, {"json": {}}],
+    ids=["not_json", "a_list", "null", "no_ok"],
+)
+def test_an_unreadable_takeover_reply_may_have_run(tmp_path, reply):
+    with pytest.raises(GuestUnavailableError, match="your input may have run"):
+        _send_input(tmp_path, lambda request: httpx.Response(200, **reply))
+
+
+def test_a_takeover_reply_of_not_ok_is_still_false(tmp_path):
+    assert _send_input(tmp_path, lambda request: httpx.Response(200, json={"ok": False})) is False
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [{"text": "<html>bad</html>"}, {"json": ["detail"]}, {"json": {}}, {"json": {"detail": [1]}}],
+    ids=["not_json", "a_list", "no_detail", "detail_not_text"],
+)
+def test_a_takeover_400_without_a_reason_is_bad_input(tmp_path, reply):
+    with pytest.raises(ValueError) as caught:
+        _send_input(tmp_path, lambda request: httpx.Response(400, **reply))
+    assert type(caught.value) is ValueError and str(caught.value) == "bad input"

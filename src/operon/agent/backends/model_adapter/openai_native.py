@@ -8,7 +8,8 @@ carry one ``action``); they map to neutral actions and run as one batch.
 
 The model says it is done by replying with a message and no call. After it has
 acted, that is a STOP (its own "done"); before, it is nudged to go on. A call with
-pending safety checks pauses the run for a human; on resume they are acknowledged.
+pending safety checks pauses the run for a human; on resume every call of that reply
+runs, in order, and the checks are acknowledged.
 Experimental: used only through a registry profile with ``adapter: openai_native``.
 """
 
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.agent.actions.translation import build_policy_decision
+from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.app_catalog import launch_targets
 from operon.agent.backends.base import (
     AgentBackend,
@@ -51,9 +52,18 @@ from operon.agent.running_plan import (
     plan_reminder,
     visible_words,
 )
+from operon.agent.short_context import (
+    KEEP_TURNS,
+    EarlierTurn,
+    describe_call,
+    kept_advice,
+    ran_first,
+    render_summary,
+)
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -219,12 +229,19 @@ class _Conversation:
     invalid: str | None = None
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
-    # Safety checks of a held call, acknowledged when its output is sent.
+    # Per model action of the payload that runs, the action count after it (``calls_run``).
+    action_ends: list[int] = field(default_factory=list)
+    # Every safety check of the held reply; each call's own are acknowledged with its output.
     held_checks: list[dict[str, Any]] = field(default_factory=list)
-    # The held call's actions, run without a new request once the human resumes the run.
+    # The whole held reply's actions, run without a new request once the human resumes the run.
     held_payload: dict[str, Any] | None = None
     invalid_replies: int = 0
     replies: int = 0
+    # KAN-395 (OPERON_SHORT_CONTEXT): every reply so far, and how many the current chain holds.
+    history: list[EarlierTurn] = field(default_factory=list)
+    chain_replies: int = 0
+    # The first request's advisory notes, sent again on every new chain.
+    first_advice: str = ""
 
 
 class OpenAIComputerUseBackend(AgentBackend):
@@ -301,16 +318,27 @@ class OpenAIComputerUseBackend(AgentBackend):
             scroll_step=SCROLL_STEP_PX,
         )
         saved_hints = snapshot_hints(self._hints, state.run_id)
-        input_items = await self._input(conv, state, image)
+        # The server holds the history, so a short context means starting a new chain (KAN-395). Not while a
+        # safety check is open: it can only be acknowledged on the chain that asked.
+        restart = (
+            get_settings().short_context
+            and conv.previous_response_id is not None
+            and conv.chain_replies >= 2 * KEEP_TURNS
+            and not conv.held_checks
+            and conv.held_payload is None
+        )
+        # What the last turn's calls came to, recorded on its history entry once the request succeeds.
+        outcome = self._outcome(conv, state) if conv.pending else ""
+        input_items, advice = await self._input(conv, state, image, outcome, restart=restart)
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
         instructions = f"You operate a computer to complete a task. {_DONE_RULE}"
-        bg_writer.enqueue(prompt_path, json.dumps({"input": _without_images(input_items), "tools": tools}, indent=2))
+        bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
         try:
             response = await self.client.create(
                 input_items=input_items,
                 tools=tools,
-                previous_response_id=conv.previous_response_id,
+                previous_response_id=None if restart else conv.previous_response_id,
                 instructions=instructions,
             )
         except ModelTransportError as exc:
@@ -318,8 +346,13 @@ class OpenAIComputerUseBackend(AgentBackend):
             restore_hints(self._hints, saved_hints)
             raise BackendCompatibilityError(str(exc)) from exc
         conv.held_checks, conv.not_executed_reason, conv.not_executed_ran = [], None, 0
-        bg_writer.enqueue(raw_path, json.dumps(response, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         conv.previous_response_id = response["id"]
+        conv.chain_replies = 1 if restart else conv.chain_replies + 1
+        if conv.history and outcome:
+            conv.history[-1].result = outcome
+        if not conv.replies:
+            conv.first_advice = advice
         conv.replies += 1
         conv.acknowledged_actions = len(state.action_history)
 
@@ -335,31 +368,34 @@ class OpenAIComputerUseBackend(AgentBackend):
             ]
         )
         conv.pending, conv.invalid = calls, None
+        conv.action_ends = []
         actions: list[NeutralAction] = []
+        checks: list[dict[str, Any]] = []
         decision: PolicyDecision | None = None
         try:
             for call in calls:
                 if call.get("type") == "computer_call":
-                    checks = call.get("pending_safety_checks") or []
-                    if checks:
-                        conv.held_checks = checks
-                        conv.held_payload = to_payload(computer_actions(call), mapper)
-                        reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
-                        decision = build_policy_decision({
-                            "action": {"action_type": "wait_for_user", "text": f"OpenAI safety check: {reason}"[:500]},
-                            "rationale": text or "",
-                            "confidence": 0.5,
-                            "active_subgoal": "confirm a sensitive action",
-                        })
+                    checks.extend(call.get("pending_safety_checks") or [])
                     actions.extend(computer_actions(call))
                 else:
                     actions.append(_function_action(call))
-            if decision is None and actions:
+            if checks:
+                # The yes runs the whole reply, since every call of it is answered as run (KAN-462).
+                conv.held_payload, conv.held_checks = to_payload(actions, mapper, conv.action_ends), checks
                 decision = build_policy_decision({
-                    "action": to_payload(actions, mapper),
+                    "action": {"action_type": "wait_for_user", "text": _safety_question(checks, actions)},
+                    "rationale": text or "",
+                    "confidence": 0.5,
+                    "active_subgoal": "confirm a sensitive action",
+                })
+            elif actions:
+                decision = build_policy_decision({
+                    "action": to_payload(actions, mapper, conv.action_ends),
                     "rationale": text,
                     "confidence": 0.7,
-                    "active_subgoal": "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions)[:500],
+                    "active_subgoal": mask_then_cut(
+                        "; ".join(f"{a.name} {a.args}{holding_phrase(list(a.held))}" for a in actions), 500
+                    ),
                 })
         except InvalidAction as exc:
             # Nothing of this reply runs, so nothing is held for approval either.
@@ -387,16 +423,21 @@ class OpenAIComputerUseBackend(AgentBackend):
                     wait_payload["words_only"] = visible_words(text)
                 decision = build_policy_decision(wait_payload)
         self._cached_decision = decision
+        if get_settings().short_context:
+            done = [] if conv.invalid else actions
+            conv.history.append(
+                EarlierTurn(words=text, actions=[describe_call(a.name, a.args, a.held) for a in done])
+            )
 
         perception = ScreenPerception(
-            summary=visible_words(text)[:2000] or f"{self.environment.title()} screen observed",
+            summary=mask_then_cut(visible_words(text), 2000) or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
             confidence=0.5,
             elements_reported=False,
         )
-        bg_writer.enqueue(parsed_path, json.dumps({
+        bg_writer.enqueue(parsed_path, saved_json({
             "profile": self.profile.name,
             "parser": "openai_native",
             "invalid": conv.invalid is not None,
@@ -463,30 +504,43 @@ class OpenAIComputerUseBackend(AgentBackend):
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
         conv = self._runs.get(run_id)
         if conv is not None and conv.pending:
-            conv.not_executed_reason = reason.strip()[:300] or "blocked by a gate"
+            conv.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conv.not_executed_ran = ran
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
         conv = self._runs.get(run_id)
         return (conv.invalid_replies, conv.replies) if conv else (0, 0)
 
-    async def _input(self, conv: _Conversation, state: AgentState, image: SentImage) -> list[dict[str, Any]]:
+    async def _input(
+        self, conv: _Conversation, state: AgentState, image: SentImage, outcome: str, *, restart: bool = False
+    ) -> tuple[list[dict[str, Any]], str]:
+        """The request's input, and what of its notes to keep if it is the run's first."""
         screenshot_part = {"type": "input_image", "image_url": image.data_url}
-        notes = await self._notes(state.run_id)
-        if conv.previous_response_id is not None and running_plan_on():
+        notes, advice = await self._notes(state.run_id)
+        first = conv.previous_response_id is None or restart
+        if not first and running_plan_on():
             # KAN-388: later turns carry the last saved plan, as the Claude backend does.
             notes = "\n\n".join(p for p in (notes, plan_reminder(state.running_plan).strip()) if p)
-        if conv.previous_response_id is None:
+        if first:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
             ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
-            text = "\n\n".join(p for p in (task, notes) if p)
-            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
+            summary = last = ""
+            if restart:
+                history = list(conv.history)
+                if history and outcome:
+                    history[-1] = replace(history[-1], result=outcome)
+                summary = render_summary(
+                    history, self.person_notes_for(state.run_id), self.summary_cache_for(state.run_id)
+                )
+                last = outcome if outcome != "OK" else ""
+            kept = conv.first_advice if restart else ""
+            text = "\n\n".join(p for p in (task, kept, summary, last, notes) if p)
+            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}], advice
         if not conv.pending:
             text = "\n\n".join(p for p in (_CONTINUE, notes) if p)
-            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}]
+            return [{"role": "user", "content": [{"type": "input_text", "text": text}, screenshot_part]}], advice
 
-        outcome = self._outcome(conv, state)
         items: list[dict[str, Any]] = []
         for call in conv.pending:
             if call.get("type") == "computer_call":
@@ -495,24 +549,24 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "call_id": call.get("call_id"),
                     "output": {"type": "computer_screenshot", "image_url": image.data_url},
                 }
-                if conv.held_checks and call.get("pending_safety_checks"):
-                    item["acknowledged_safety_checks"] = conv.held_checks
+                if conv.held_checks and (own := call.get("pending_safety_checks")):
+                    item["acknowledged_safety_checks"] = own
                 items.append(item)
             else:
                 items.append({"type": "function_call_output", "call_id": call.get("call_id"), "output": outcome})
         extra = "\n\n".join(p for p in ((outcome if outcome != "OK" else ""), notes) if p)
         if extra:
             items.append({"role": "user", "content": [{"type": "input_text", "text": extra}]})
-        return items
+        return items, advice
 
     def _outcome(self, conv: _Conversation, state: AgentState) -> str:
         if conv.invalid:
             return f"Error: those actions could not be run ({conv.invalid}), so nothing ran."
         if conv.not_executed_reason:
             reason = conv.not_executed_reason
-            if conv.not_executed_ran:
+            if ran := calls_run(conv.action_ends, conv.not_executed_ran):
                 return (
-                    f"Partly executed: the first {conv.not_executed_ran} action(s) of your reply DID run, so do "
+                    f"Partly executed: the first {ran} action(s) of your reply DID run, so do "
                     f"not repeat them; the run then paused for a human ({reason}) and the rest did not run. "
                     "Check the screen and propose the next action again."
                 )
@@ -523,10 +577,11 @@ class OpenAIComputerUseBackend(AgentBackend):
         if len(state.action_history) > conv.acknowledged_actions:
             executed = state.action_history[-1]
             if not executed.success:
-                return f"Error: {executed.detail or 'the action failed'}"
+                ran = calls_run(conv.action_ends, executed.batch_failed_index or 0)
+                return ran_first(ran, f"Error: {executed.detail or 'the action failed'}")
         return "OK"
 
-    async def _notes(self, run_id: str) -> str:
+    async def _notes(self, run_id: str) -> tuple[str, str]:
         parts = []
         if self.environment == "browser" and self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
             try:
@@ -537,7 +592,25 @@ class OpenAIComputerUseBackend(AgentBackend):
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
             parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
-        return "\n".join(parts)
+        return "\n".join(parts), kept_advice(hints)
+
+
+def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction]) -> str:
+    """What the person is asked. A reply of several actions also names all it runs."""
+    reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
+    # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
+    prefix = "OpenAI safety check: "
+    asked = prefix + mask_then_cut(reason, 500 - len(prefix))
+    if len(actions) < 2:
+        return asked
+    return f"{asked} A yes runs, in order: {'; '.join(_named_for_person(a) for a in actions)}"
+
+
+def _named_for_person(action: NeutralAction) -> str:
+    """An action as the pause names it: arguments masked, then as JSON, so typed text is quoted and stays on one line."""
+    args = json.dumps(json.loads(saved_json(action.args or {})), ensure_ascii=False)
+    shown = args if len(args) <= 500 else f"{args[:500]}... ({len(args) - 500} more characters)"
+    return f"{action.name} {shown}{holding_phrase(list(action.held))}"
 
 
 def _function_action(call: dict[str, Any]) -> NeutralAction:

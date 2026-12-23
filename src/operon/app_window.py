@@ -39,19 +39,20 @@ def _run_command() -> str:
 
 def _open_log_file_when_headless() -> None:
     """Under pythonw (autostart) stdout and stderr go nowhere, so a failed start would be silent: send
-    them to an owner-only file under the runtime folder. This module never prints the key."""
+    them to an owner-only file under the runtime folder, stored secrets masked. This module never prints the key."""
     if sys.stderr is not None and sys.stdout is not None:
         return
     import logging
     import os
 
     from operon.core.paths import runtime_dir
+    from operon.core.run_logging import MaskedLogStream
 
     path = runtime_dir() / "operon-app.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     os.chmod(path, 0o600)  # also tightens a file that already existed
-    log = os.fdopen(fd, "a", encoding="utf-8", buffering=1)  # lives as long as the process
+    log = MaskedLogStream(os.fdopen(fd, "a", encoding="utf-8", buffering=1))  # lives as long as the process
     sys.stdout = sys.stderr = log
     logging.basicConfig(stream=log, level=logging.INFO, force=True)
 

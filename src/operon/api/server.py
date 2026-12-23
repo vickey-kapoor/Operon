@@ -4,13 +4,16 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from dotenv import find_dotenv, load_dotenv
-from fastapi import Depends, FastAPI
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from operon import __version__
-from operon.core.paths import browser_artifacts_dir, runs_dir
+from operon.core.paths import browser_artifacts_dir, dotenv_file, runs_dir
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import check_startup_settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -105,6 +108,21 @@ def _starts_at_boot() -> bool:
     return True
 
 
+async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    """The 422 answer without what was sent (KAN-430): FastAPI's own repeats ``input`` and ``ctx``, which
+    can hold a typed password or hint. ``loc`` can name a key the client chose, so it is masked too."""
+    assert isinstance(exc, RequestValidationError)
+    detail = [
+        {
+            "type": error["type"],
+            "loc": [mask_for_api(part) if isinstance(part, str) else part for part in error["loc"]],
+            "msg": error_for_api(error["msg"]),
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     from operon.core.paths import real_environment
@@ -112,7 +130,7 @@ def create_app() -> FastAPI:
 
     ensure_console_tag()  # KAN-257: console lines carry the run tag under plain `python -m uvicorn` too
     real = real_environment()  # the first snapshot of this process when `operon serve` already loaded
-    load_dotenv(find_dotenv(usecwd=True), override=True)
+    load_dotenv(dotenv_file(), override=True)
     from operon.core.paths import load_stored_keys, load_user_env
 
     load_user_env()  # the optional per-user key file (~/.operon/operon.env); never overrides .env or the environment
@@ -135,6 +153,7 @@ def create_app() -> FastAPI:
         description="Operate any interface with a vision-driven computer-use engine.",
         lifespan=_lifespan,
     )
+    app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=sorted(configured_cors_origins()),

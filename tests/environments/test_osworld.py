@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from evals import bench_runner, osworld
+from operon.agent.done_proof import check_done, read_rows
 from operon.core.key_names import KNOWN_KEYS, UNKNOWN_KEY_MESSAGE, unknown_key_message
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
@@ -74,11 +75,13 @@ def test_setting_read(monkeypatch):
          "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
          "pyautogui.press('enter')"),
-        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
-        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-800), "pyautogui.scroll(-8, x=5, y=6)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300),
+         "import time\nfor _ in range(2):\n    pyautogui.scroll(-1, x=5, y=6, _pause=False)\n    time.sleep(0.03)\n"
+         "pyautogui.scroll(-1, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=30), "pyautogui.scroll(1, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=200, horizontal=True),
-         "pyautogui.hscroll(2, x=5, y=6)"),
+         "import time\nfor _ in range(1):\n    pyautogui.hscroll(1, x=5, y=6, _pause=False)\n    time.sleep(0.03)\n"
+         "pyautogui.hscroll(1, x=5, y=6)"),
     ],
 )
 def test_snippets(action, expected):
@@ -133,7 +136,26 @@ def test_a_ctrl_scroll_snippet_runs_the_wheel_with_ctrl_held():
     snippet = _snippet(
         AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300, modifiers=["Control"]))
 
-    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", "scroll(-3,)", "keyUp('ctrl',)"]
+    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", *["scroll(-1,)"] * 3, "keyUp('ctrl',)"]
+
+
+@pytest.mark.parametrize("pixels, notch", [(800, 1), (-800, -1)])
+@pytest.mark.parametrize("name", ["scroll", "hscroll"])
+def test_linux_wheel_clicks_are_sent_one_at_a_time_with_a_pause(monkeypatch, name, pixels, notch):
+    """KAN-463: wheel clicks sent back to back can lose one while the window manager activates the window."""
+    import time
+    from unittest.mock import MagicMock, call
+
+    from operon.executor import desktop
+
+    log = MagicMock()
+    monkeypatch.setattr(time, "sleep", log.sleep)
+    exec(_snippet(AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=pixels,
+                              horizontal=name == "hscroll")), {"pyautogui": log})
+
+    pause = call.sleep(desktop._NOTCH_GAP_S)  # the same pause as on the desktop (KAN-451)
+    turn = getattr(call, name)
+    assert log.mock_calls == [*[turn(notch, x=5, y=6, _pause=False), pause] * 7, turn(notch, x=5, y=6)]
 
 
 def test_a_failed_click_snippet_still_releases_its_keys():
@@ -838,6 +860,20 @@ def test_kan_301_a_refusal_echoing_the_script_shows_no_part_of_a_secret_at_the_c
         AgentAction(action_type=ActionType.TYPE, text="a" * 150 + "{{secret:pw}}")))
     assert not result.success and "VM refused" in result.detail
     assert "Zq9w" not in result.detail and "wwTAIL" not in result.detail and "TAIL" not in result.detail
+
+
+def test_kan_433_a_stored_secret_across_the_refusal_cut_leaves_no_fragment(tmp_path, monkeypatch):
+    # Stored but not typed by this action, so only the stored-secret mask knows it.
+    secret = "Zq9" + "w" * 80
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": "e" * 220 + secret})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=1, y=1)))
+    assert not result.success and "VM refused" in result.detail and "Zq9w" not in result.detail
 
 
 def test_kan_301_a_secret_with_quote_and_backslash_is_masked_in_a_refusal(tmp_path, monkeypatch):
@@ -1706,6 +1742,54 @@ def test_kan_301_a_refused_type_on_the_first_command_still_counts_as_input(tmp_p
     assert not result.success and "VM refused" in result.detail and did_input is True
 
 
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("text", ["hello", LONG_CHINESE])
+def test_kan_432_a_type_refused_on_the_first_command_confirms_no_text(tmp_path, text, batch):
+    executor = _vm_refusal_executor(tmp_path)
+    action = AgentAction(action_type=ActionType.TYPE, text=text, x=3, y=4)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
+    result = asyncio.run(executor.execute(action))
+    assert not result.success and "VM refused type: " in result.detail and result.typed_prefix_chars == 0
+    # The done check reads this result: the focus click ran, the text is not proven.
+    logged, _ = read_rows([{"step_index": 1, "executed_action": result.model_dump(mode="json")}])
+    assert check_done("I clicked the field.", logged) == ()
+    assert [f.kind for f in check_done(f'I typed "{text[:5]}".', logged)] == ["unlogged_action"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_kan_457_a_type_refused_on_the_first_command_says_the_field_may_be_half_filled(tmp_path, batch):
+    action = AgentAction(action_type=ActionType.TYPE, text="hello", x=3, y=4)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(action))
+    assert "VM refused type: the field may hold part of the text: " in result.detail
+    assert result.typed_prefix_chars == 0
+
+
+def test_kan_457_a_refused_click_does_not_speak_of_a_half_filled_field(tmp_path):
+    action = AgentAction(action_type=ActionType.CLICK, x=3, y=4)
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(action))
+    assert not result.success and "may hold part of the text" not in result.detail
+
+
+def test_kan_432_a_refused_key_press_has_no_typed_count(tmp_path):
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and result.typed_prefix_chars is None
+
+
+@pytest.mark.parametrize(("text", "count"), [("hello", None), (LONG_CHINESE, 0)])
+def test_kan_432_no_good_answer_to_the_first_of_many_commands_confirms_no_text(tmp_path, text, count):
+    """One command may have typed it all; with more to send, the whole text was surely not typed."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        raise httpx.ReadTimeout("timed out")
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert not result.success and "gave no good answer" in result.detail and result.typed_prefix_chars == count
+
+
 def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):
     executor = _vm_refusal_executor(tmp_path)
     result, did_input = asyncio.run(executor._execute_one(
@@ -1861,6 +1945,8 @@ def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkey
     httpx.ReadError("connection reset"),
     httpx.ReadTimeout("timed out"),
     httpx.WriteTimeout("timed out"),
+    httpx.WriteError("broken pipe"),
+    httpx.CloseError("reset on close"),
     httpx.DecodingError("bad gzip"),
     "status500",
     "not_json",

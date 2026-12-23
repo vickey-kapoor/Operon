@@ -265,3 +265,85 @@ async def test_a_linux_launch_that_failed_is_not_proof(linux_executor, monkeypat
     assert result.success is False
     assert result.detail.startswith(prefix), result.detail
     assert _launch_claim(result) == _UNPROVEN
+
+
+def _break_after_click(ex: DesktopExecutor, gui: MagicMock, monkeypatch: pytest.MonkeyPatch, where: str) -> AgentAction:
+    error = RuntimeError("broke here")
+    samples: list[object] = [b"\x00", b"\xff"]  # the region changes, so there is no second click
+    if where == "focus_check":
+        samples[1] = error
+    else:
+        gui.hotkey.side_effect = error
+    monkeypatch.setattr(ex, "_sample_region", MagicMock(side_effect=samples))
+    return AgentAction(action_type=ActionType.TYPE, text="hello", clear_before_typing=where == "clear", **_AT)
+
+
+def _done_types(result) -> list[str]:
+    found: list[LoggedAction] = []
+    _collect_executed(result.model_dump(mode="json"), found)
+    return [a.action_type for a in found]
+
+
+def _batched(action: AgentAction, batch: bool) -> AgentAction:
+    return AgentAction(action_type=ActionType.BATCH, actions=[action]) if batch else action
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True], ids=["alone", "batch"])
+@pytest.mark.parametrize("where", ["focus_check", "clear", "paste"])
+async def test_a_type_that_breaks_off_after_its_click_says_the_field_may_be_half_filled(
+    executor, gui, monkeypatch, where, batch
+) -> None:
+    action = _break_after_click(executor, gui, monkeypatch, where)
+
+    result = await executor.execute(_batched(action, batch))
+
+    gui.click.assert_called_once()
+    assert result.success is False
+    assert "Type failed: " in result.detail and "may hold part of the text" in result.detail
+    assert "broke here" in result.detail
+    assert _done_types(result) == ["click", "clipboard_lost"]
+
+
+@pytest.mark.asyncio
+async def test_a_linux_type_that_breaks_off_after_its_click_says_so_too(linux_executor, gui, monkeypatch) -> None:
+    action = _break_after_click(linux_executor, gui, monkeypatch, "paste")
+    monkeypatch.setattr(linux_desktop, "_write_ascii", MagicMock(side_effect=RuntimeError("broke here")))
+
+    result = await linux_executor.execute(action)
+
+    assert "may hold part of the text" in result.detail, result.detail
+    assert _done_types(result) == ["click", "clipboard_lost"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True], ids=["alone", "batch"])
+@pytest.mark.parametrize("where", ["screen_look", "click"])
+async def test_a_type_that_breaks_before_its_click_counts_no_click(executor, gui, monkeypatch, where, batch) -> None:
+    look = MagicMock(return_value=b"\x00")
+    if where == "screen_look":
+        look.side_effect = RuntimeError("broke here")
+    else:
+        gui.click.side_effect = RuntimeError("broke here")
+    monkeypatch.setattr(executor, "_sample_region", look)
+
+    result = await executor.execute(_batched(AgentAction(action_type=ActionType.TYPE, text="hello", **_AT), batch))
+
+    assert result.success is False
+    assert "type failed: broke here" in result.detail
+    assert "Type failed" not in result.detail
+    if not batch:
+        assert result.detail.startswith("type failed:")
+    gui.hotkey.assert_not_called()
+    _desktop.pyperclip.copy.assert_not_called()
+    assert _done_types(result) == []
+
+
+@pytest.mark.asyncio
+async def test_a_type_with_no_point_that_breaks_off_says_the_field_may_be_half_filled(executor, gui) -> None:
+    gui.hotkey.side_effect = RuntimeError("broke here")
+
+    result = await executor.execute(AgentAction(action_type=ActionType.TYPE, text="hello"))
+
+    assert result.detail.startswith("Type failed: ") and "may hold part of the text" in result.detail
+    assert _done_types(result) == ["clipboard_lost"]

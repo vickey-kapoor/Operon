@@ -22,6 +22,10 @@ from operon.agent.done_proof import (
     read_run,
     unproven_note,
 )
+from operon.models.common import FailureCategory
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
 
 
 def _row(
@@ -1359,6 +1363,67 @@ def _read_claim(run_dir: Path, executed: dict[str, Any], claim: str) -> DoneProo
     return proof
 
 
+@pytest.mark.parametrize("batch", [False, True], ids=["standalone", "batch"])
+def test_an_old_row_of_a_refused_type_counts_no_text(tmp_path: Path, batch: bool) -> None:
+    # KAN-432: saved before typed_prefix_chars, so only the detail says the VM refused it.
+    action: dict[str, Any] = {"action_type": "type", "text": "hello", "x": 10, "y": 20}
+    executed: dict[str, Any] = {"action": action, "success": False, "detail": "VM refused type: {'status': 'error'}"}
+    if batch:
+        executed["action"] = {"action_type": "batch", "actions": [action]}
+        executed["detail"] = f"Batch failed on type: {executed['detail']}"
+        executed["batch_failed_index"] = 0
+    typed = _read_claim(tmp_path / "typed", executed, 'I typed "hello".')
+    assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
+    assert _read_claim(tmp_path / "clicked", executed, "I clicked the field.").findings == ()
+
+
+_NOTHING_CONFIRMED = {
+    "count_zero": ("OSWorld VM gave no good answer, the type may have partly run: timed out", 0),
+    "secret_part_way": ("Stopped after typing part of the text: the run was stopped", 0),
+    "old_row": ("Stopped after typing part of the text: the run was stopped", None),
+}
+
+
+@pytest.mark.parametrize("case", list(_NOTHING_CONFIRMED))
+@pytest.mark.parametrize("shape", ["standalone", "batch", "nested"])
+def test_a_type_with_no_text_confirmed_is_not_a_type(tmp_path: Path, shape: str, case: str) -> None:
+    # KAN-438: it used to stay as an empty type action, so an unquoted claim passed.
+    detail, count = _NOTHING_CONFIRMED[case]
+    action: dict[str, Any] = {"action_type": "type", "text": "hello", "x": 10, "y": 20}
+    executed: dict[str, Any] = {"action": action, "success": False, "detail": detail}
+    if count is not None:
+        executed["typed_prefix_chars"] = count
+    if shape != "standalone":
+        executed["action"] = {"action_type": "batch", "actions": [action]}
+        executed["detail"] = f"Batch failed on type: {detail}"
+        executed["batch_failed_index"] = 0
+    if shape == "nested":
+        executed["action"] = {"action_type": "batch", "actions": [executed["action"]]}
+        executed["detail"] = f"Batch failed on batch: {executed['detail']}; inner batch failed at 0"
+    typed = _read_claim(tmp_path / "typed", executed, "I typed the text.")
+    assert typed.findings == (DoneFinding("unlogged_action", "claimed typed"),)
+    assert _read_claim(tmp_path / "clicked", executed, "I clicked the field.").findings == ()
+    if count is not None:
+        sent = {**executed, "typed_prefix_chars": 5}
+        assert _read_claim(tmp_path / "sent", sent, "I typed the text.").findings == ()
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["standalone", "batch"])
+@pytest.mark.parametrize("count", [5, None], ids=["count", "old_row"])
+def test_a_part_sent_type_masked_from_its_start_is_still_typing(tmp_path: Path, count: int | None, batch: bool) -> None:
+    # KAN-438 with KAN-433: the saved copy shows none of the text, but 5 characters were confirmed.
+    detail = "Stopped after typing at least 5 of 12 characters: the run was stopped"
+    action: dict[str, Any] = {"action_type": "type", "text": "[secret]-more"}
+    executed: dict[str, Any] = {"action": action, "success": False, "detail": detail, "typed_prefix_chars": count}
+    if batch:
+        executed["action"] = {"action_type": "batch", "actions": [action]}
+        executed["detail"] = f"Batch failed on type: {detail}"
+        executed["batch_failed_index"] = 0
+    assert _read_claim(tmp_path / "typed", executed, "I typed the text.").findings == ()
+    quoted = _read_claim(tmp_path / "quoted", executed, 'I typed "more".')
+    assert quoted.findings == (DoneFinding("unlogged_action", 'claimed typed "more"'),)
+
+
 def test_a_structure_act_that_ran_is_read_from_the_tool_output(tmp_path: Path) -> None:
     executed = {
         "action": {"action_type": "tool", "tool": "act_on_controls"},
@@ -1818,3 +1883,135 @@ def test_a_focus_click_dialog_three_batches_deep_counts_neither_the_type_nor_the
     saved = _read_claim(tmp_path / "saved", executed, "I saved the file.")
     assert typed.findings == (DoneFinding("unlogged_action", 'claimed typed "hello"'),)
     assert saved.findings == (DoneFinding("unlogged_action", "claimed saved"),)
+
+
+def _keyed(key: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.PRESS_KEY, key=key)
+
+
+def _typed(text: str = "hello") -> AgentAction:
+    return AgentAction(action_type=ActionType.TYPE, text=text, x=10, y=20)
+
+
+def _nested_stop() -> ExecutedAction:
+    """[a, [b, type (stopped before typing), c], d]."""
+    inner = batch(_keyed("b"), _typed(), _keyed("c"))
+    return stopped_batch(batch(_keyed("a"), inner, _keyed("d")), 1, stopped_batch(inner, 1, untyped(inner.actions[1])))
+
+
+def _names(leaves: list[Any]) -> list[str]:
+    return [leaf["key"] if isinstance(leaf, dict) else leaf.key for leaf in leaves]
+
+
+def test_ran_leaves_follows_a_nested_dialog_stop() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    executed = _nested_stop()
+    assert executed.batch_failed_index == 1 and executed.inner_stopped_indexes == [1]
+
+    got = ran_leaves(executed)
+
+    assert [leaf.action_type for leaf in got.ran] == [ActionType.PRESS_KEY, ActionType.PRESS_KEY, ActionType.TYPE]
+    assert (got.unrun, got.untyped) == (2, True)
+
+
+def test_ran_leaves_reads_three_levels_of_stops_and_failures() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    deep = batch(_keyed("c"), _keyed("d"), _keyed("e"))
+    middle = batch(_keyed("b"), deep, _keyed("f"))
+    outer = batch(_keyed("a"), middle, _keyed("g"))
+
+    stopped = stopped_batch(outer, 1, stopped_batch(middle, 1, stopped_batch(deep, 1)))
+    failed = failed_batch(outer, 1, failed_batch(middle, 1, failed_batch(deep, 1)))
+
+    assert _names(ran_leaves(stopped).ran) == ["a", "b", "c", "d"] and ran_leaves(stopped).unrun == 3
+    assert _names(ran_leaves(failed).ran) == ["a", "b", "c"] and ran_leaves(failed).unrun == 4
+    assert not ran_leaves(stopped).untyped and not ran_leaves(failed).untyped
+
+
+def test_ran_leaves_names_the_leaf_a_failed_batch_stopped_on() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    deep = batch(_keyed("c"), _keyed("d"))
+    middle = batch(_keyed("b"), deep)
+    outer = batch(_keyed("a"), middle, _keyed("e"))
+    failed = failed_batch(outer, 1, failed_batch(middle, 1, failed_batch(deep, 1)))
+
+    assert ran_leaves(failed).unfinished.key == "d"
+    assert ran_leaves(failed.model_dump(mode="json")).unfinished["key"] == "d"
+    assert ran_leaves(stopped_batch(outer, 0)).unfinished is None
+    # A nested batch with no deeper index does not say which of its actions it was.
+    assert ran_leaves(failed_batch(outer, 1)).unfinished is None
+
+
+def test_ran_leaves_reads_a_saved_row_like_the_object() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    executed = _nested_stop()
+    saved = ran_leaves(executed.model_dump(mode="json"))
+    live = ran_leaves(executed)
+
+    assert [leaf["action_type"] for leaf in saved.ran] == [leaf.action_type.value for leaf in live.ran]
+    assert (saved.unrun, saved.untyped) == (live.unrun, live.untyped)
+
+
+def test_ran_leaves_reads_an_old_row_with_only_the_detail_text() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    row = _nested_stop().model_dump(mode="json")
+    for field in ("inner_stopped_indexes", "stopped_before_typing"):
+        del row[field]
+
+    got = ran_leaves(row)
+
+    assert len(got.ran) == 3 and got.unrun == 2 and got.untyped
+
+
+def test_ran_leaves_of_a_skipped_or_single_action() -> None:
+    from operon.agent.done_proof import ran_leaves
+
+    skipped = ExecutedAction(
+        action=_keyed("a"), success=False, detail="skipped", failure_category=FailureCategory.STALE_TARGET_BEFORE_ACTION
+    )
+    failed = ExecutedAction(action=_keyed("a"), success=False, detail="nope")
+
+    assert ran_leaves(skipped) == ([], 1, False, None)
+    assert ran_leaves(failed) == ([failed.action], 0, False, None)
+    assert ran_leaves(untyped(_typed())).untyped
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_failed_upload_that_clicked_proves_the_click(tmp_path: Path, depth: int) -> None:
+    action = AgentAction(action_type=ActionType.UPLOAD_FILE, x=10, y=20, text="/tmp/f.txt")
+    result = ExecutedAction(
+        action=action,
+        success=False,
+        detail="upload_file failed: the upload control was clicked, but the file may not have been chosen: gone",
+        failure_category=FailureCategory.EXECUTION_ERROR,
+    )
+    for _ in range(depth):
+        action = batch(action)
+        result = failed_batch(action, 0, result)
+    rows = [_executed_row(1, result.model_dump(mode="json")), _done(2, "I clicked the upload button.")]
+    proof = read_run(_write(tmp_path / "upload", rows))
+    assert proof is not None and proof.findings == ()
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_key_press_that_failed_after_its_click_proves_only_the_click(tmp_path: Path, depth: int) -> None:
+    action = AgentAction(action_type=ActionType.PRESS_KEY, x=10, y=20, key="ctrl+s")
+    result = ExecutedAction(
+        action=action,
+        success=False,
+        detail="press_key failed: the point was clicked, but the key may not have been pressed: gone",
+        failure_category=FailureCategory.EXECUTION_ERROR,
+    )
+    for _ in range(depth):
+        action = batch(action)
+        result = failed_batch(action, 0, result)
+    row = _executed_row(1, result.model_dump(mode="json"))
+    clicked = read_run(_write(tmp_path / "click", [row, _done(2, "I clicked the field.")]))
+    assert clicked is not None and clicked.findings == ()
+    saved = read_run(_write(tmp_path / "save", [row, _done(2, "I saved the file.")]))
+    assert saved is not None and saved.findings != ()

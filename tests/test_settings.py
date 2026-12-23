@@ -186,6 +186,7 @@ def test_expect_check_flag_defaults_off_and_parses_on():
 # Every Settings field must be in exactly one list below, so adding a setting forces a
 # conscious choice: experimental (off), plain switch (off), graduated (on), or plain config.
 _EXPERIMENTAL_OFF = [
+    ("task_files", False),
     ("claude_zoom", False),
     ("progress_revisit", False),
     ("settle_detect", False),
@@ -210,6 +211,7 @@ _EXPERIMENTAL_OFF = [
     ("done_proof", False),
     ("batch_hint", False),
     ("keep_screenshots", 0),
+    ("short_context", False),
     ("model_profile", ""),
     ("parallel_runs", 1),
 ]

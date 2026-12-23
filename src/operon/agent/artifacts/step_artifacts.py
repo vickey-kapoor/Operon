@@ -19,6 +19,7 @@ from pathlib import Path
 from operon.core.paths import runs_dir, safe_run_dir
 from operon.models.progress import ProgressTrace
 from operon.store.background_writer import bg_writer
+from operon.store.masked import run_row_json
 
 
 class StepArtifactsManager:
@@ -66,14 +67,14 @@ class StepArtifactsManager:
         # Step dir already created by prepare() — no mkdir needed.
         step_dir = Path(self.before_path(run_id, step_index)).resolve().parent
         trace_path = step_dir / "execution_trace.json"
-        bg_writer.enqueue(trace_path, executed_action.execution_trace.model_dump_json())
+        bg_writer.enqueue(trace_path, run_row_json(executed_action.execution_trace))
         return executed_action.model_copy(update={"execution_trace_artifact_path": str(trace_path)})
 
     def persist_progress_trace(self, run_id: str, step_index: int, progress_trace: ProgressTrace) -> str:
         # Step dir already created by prepare() — no mkdir needed.
         step_dir = Path(self.before_path(run_id, step_index)).resolve().parent
         trace_path = step_dir / "progress_trace.json"
-        bg_writer.enqueue(trace_path, progress_trace.model_dump_json())
+        bg_writer.enqueue(trace_path, run_row_json(progress_trace))
         return str(trace_path)
 
     def persist_recovery_reset(

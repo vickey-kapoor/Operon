@@ -10,10 +10,16 @@ or upload any file the operator can reach.
 Always on (a security boundary, not an experiment). A path is allowed when it:
 
 - appears verbatim in the run's intent — the user asked for that file;
-- resolves inside the run's own artifact directory; or
+- resolves inside the run's own artifact directory;
+- is used by a file tool or ``read_text`` and resolves inside the run's work folder
+  (KAN-397, ``OPERON_TASK_FILES``); ``upload_file*`` never counts the work folder, so a file
+  from it goes to a web page only when the task names its path; or
 - resolves under a root listed in ``OPERON_ALLOWED_FILE_ROOTS``.
 
 Anything else pauses the run for a human instead of executing.
+
+Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
+them to a page without their path being named: attaching a file is naming it. Other gates still apply.
 
 Config:
     OPERON_ALLOWED_FILE_ROOTS   comma-separated directories file actions may
@@ -69,7 +75,9 @@ def allowed_file_roots() -> list[Path]:
     return [Path(p).expanduser().resolve() for p in get_settings().allowed_file_roots]
 
 
-def blocked_file_path(action: object, *, intent: str, run_dir: Path) -> str | None:
+def blocked_file_path(
+    action: object, *, intent: str, run_dir: Path, work_folder: Path | None = None
+) -> str | None:
     """Return the offending path if ``action`` uses a file path it may not, else None."""
     action_type = getattr(action, "action_type", None)
     if action_type not in FILE_PATH_ACTIONS:
@@ -88,6 +96,13 @@ def blocked_file_path(action: object, *, intent: str, run_dir: Path) -> str | No
         resolved = Path(path).expanduser().resolve()
     if _named_in_intent(path, intent):
         return None
-    if any(_under(resolved, root) for root in [run_dir.resolve(), *allowed_file_roots()]):
+    roots = [run_dir.resolve(), *allowed_file_roots()]
+    if (
+        work_folder is not None
+        and action_type in (ActionType.TOOL, ActionType.READ_TEXT)  # TOOL here is a file tool
+        and get_settings().task_files
+    ):
+        roots.append(work_folder)  # saved resolved; not resolved again, so a swapped link does not move it
+    if any(_under(resolved, root) for root in roots):
         return None
     return path

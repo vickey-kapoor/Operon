@@ -18,6 +18,7 @@ import pytest
 
 from operon.agent.tools import DEFAULT_TOOLS, TOOL_NAMES
 from operon.agent.tools.runner import ToolRunner
+from operon.core import vault
 from operon.environments import osworld_tools
 from operon.environments.osworld import OSWorldExecutor, OSWorldProvider
 from operon.environments.osworld_tools import OSWorldToolRunner
@@ -133,7 +134,7 @@ def test_vm_failures_become_tool_output_not_exceptions(tmp_path):
     runner = OSWorldToolRunner(TOOL_NAMES, OSWorldExecutor(
         "http://vm", artifact_dir=tmp_path, transport=httpx.MockTransport(down))._shell)
     out = asyncio.run(runner.run("read_file", {"path": "a"}))
-    assert not out.ok and out.output.startswith("read_file failed: OSWorld VM gave no good answer")
+    assert not out.ok and out.output.startswith("read_file failed: OSWorld VM unreachable: ")
 
     for reply in ({"status": "error", "returncode": 1}, {"status": "success", "returncode": 0, "output": "junk"}):
         runner = OSWorldToolRunner(TOOL_NAMES, OSWorldExecutor(
@@ -301,3 +302,94 @@ def test_a_new_large_file_is_written_and_the_temp_file_is_private(vm):
     out = asyncio.run(runner.run("write_file", {"path": "n/new.txt", "content": "w" * 200_000}))
     assert out.ok and (vm.home / "n" / "new.txt").read_bytes() == b"w" * 200_000
     assert modes and set(modes[:-1] or modes) == {0o600}  # the temp file was never readable by others
+
+
+# --- KAN-435: a lost reply is not "unreachable" --------------------------------------------------------------------
+
+
+def _replying_runner(tmp_path, handler):
+    executor = OSWorldExecutor("http://vm", artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    return OSWorldToolRunner(TOOL_NAMES, executor._shell)
+
+
+def _raising(error):
+    def handler(request):
+        raise error("simulated", request=request)
+
+    return handler
+
+
+_CALLS = [("write_file", {"path": "a", "content": "x"}), ("run_shell", {"command": "true"})]
+
+
+@pytest.mark.parametrize(("name", "args"), _CALLS)
+@pytest.mark.parametrize(
+    ("handler", "may_have_run"),
+    [
+        (_raising(httpx.ReadTimeout), True),
+        (lambda request: httpx.Response(500), True),
+        (lambda request: httpx.Response(200, json=["not", "an", "object"]), True),
+        (_raising(httpx.ConnectError), False),
+        (lambda request: httpx.Response(403), False),
+    ],
+    ids=["read_timeout", "5xx", "a_list", "connect_error", "4xx"],
+)
+def test_a_lost_reply_is_not_called_unreachable(tmp_path, name, args, handler, may_have_run):
+    out = asyncio.run(_replying_runner(tmp_path, handler).run(name, args))
+    expected = (f"{name} failed: OSWorld VM gave no good answer, the call may have partly run: " if may_have_run
+                else f"{name} failed: OSWorld VM unreachable: ")
+    assert not out.ok and out.output.startswith(expected)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"status": "error", "returncode": 1},
+        {"status": "success", "returncode": -9},
+        {"status": "success", "returncode": 0, "output": "junk"},
+        {"status": "success", "returncode": 0, "output": "[1]"},
+    ],
+    ids=["status_error", "killed", "junk", "not_an_object"],
+)
+def test_an_answer_that_cannot_be_trusted_may_have_partly_run(tmp_path, reply):
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("run_shell", {"command": "true"}))
+    assert not out.ok and "the call may have partly run" in out.output
+
+
+def test_a_scripts_own_error_is_a_definite_answer(tmp_path):
+    reply = {"status": "success", "returncode": 0, "output": json.dumps({"error": "failed: no such file"})}
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("read_file", {"path": "a"}))
+    assert out.output == "read_file failed: no such file"
+
+
+def test_a_write_that_cannot_be_encoded_says_nothing_about_the_vm(tmp_path):
+    sent = []
+    runner = _replying_runner(tmp_path, lambda request: sent.append(request) or httpx.Response(200, json={}))
+    out = asyncio.run(runner.run("write_file", {"path": "a", "content": "bad \ud800"}))
+    assert not out.ok and out.output.startswith("write_file failed: ")
+    assert "OSWorld" not in out.output and "VM" not in out.output
+    assert sent == []
+
+
+def test_a_failed_http_get_says_nothing_about_the_vm(vm, monkeypatch):
+    async def fake(self, args):
+        raise httpx.ReadTimeout("slow site")
+
+    monkeypatch.setattr(ToolRunner, "_http_get", fake)
+    out = run(vm, "http_get", {"url": "http://example.com"})
+    assert not out.ok and out.output == "http_get failed: slow site"
+
+
+@pytest.mark.parametrize("status", ["error", "success"], ids=["an_error", "unreadable"])
+def test_a_stored_secret_across_the_cut_of_a_vm_reply_leaves_no_fragment(monkeypatch, tmp_path, status):
+    """KAN-433: the reply is cut to 300 characters; the masker no longer knows a value the cut has split."""
+    stored = "Zq7-" + "hunter-gather-" * 4
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", stored)
+    reply = {"status": status, "returncode": 0, "output": "x" * 245 + stored}
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("run_shell", {"command": "true"}))
+    assert not out.ok and "the call may have partly run" in out.output
+    assert "Zq7-" not in out.output and "xxx" in out.output

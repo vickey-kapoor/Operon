@@ -212,6 +212,18 @@ a file of its own.
   `qmp.log` (QEMU's replies, or the error if QMP could not be reached) and `shots.log` (each `docker exec`'s own output and
   exit status). WAA's pinned LibreOffice links all return 404 (checked 2026-12-21), so the build
   mounts a `tools_config.json` that points LibreOffice 24.8.2 at The Document Foundation's archive.
+- Each screenshot is followed by a probe line in `shots.log` (`<time> probe 20.20.20.21:5000 from operon-waa-build: curl
+  exit N, http CODE`; curl exit 7 is refused, 28 timed out), and the first shot adds the container's `ip -br addr` and
+  `ip route`. Once the build is past `DIAG_AFTER` seconds (default 7200) and the probe still is not http 200, `waa.sh`
+  runs `windows_diag` one time: it starts a small receiver in the container (port 8099, three paths, 5 MB limit, stops
+  after 15 minutes) and types one PowerShell command into Windows' Run box through QMP (Esc first, to close a box or dialog an earlier try left open, then Win+R and a wait of `DIAG_RUN_WAIT`, 8 s, for the box). The command posts WAA's setup
+  log `C:\oem\ps_script_log.txt` (read with `Get-Content`, because install.bat still has it open for writing), `netstat -ano`
+  and the state of WAA's `WindowsArena_OnLogon` task (last run time and result), which land in the `waa-build-screens` artifact as
+  `diag-log.txt`, `diag-net.txt` and `diag-task.txt` (plus `diag-receiver.log`, the receiver's own output: a listening line, then one line per request), next to a last screenshot and a `shots.log` line listing which of
+  them arrived. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
+  past 1024) never fills. If `diag-task.txt` is still missing at the next shot, the command is typed once more (once only).
+  It never fails or changes the build (not checked on a real build yet). `waa.sh start` does the same when
+  its wait runs out with the container still up, so `waa-start-screens` also holds the `diag-*.txt` files.
 - WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks
   every mirror of every tool in that `tools_config.json` from the VM (one line per mirror, ok or dead) and stops, naming
   the tool, if one has no working mirror.

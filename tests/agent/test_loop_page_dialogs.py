@@ -8,6 +8,8 @@ Auto permission mode accepts the dialog and never pauses.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,6 +27,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
+from tests.fixtures.part_done import record_line
 from tests.fixtures.paths import unique_artifact_dir
 
 CLICK = AgentAction(action_type=ActionType.CLICK, x=50, y=60)
@@ -563,3 +566,422 @@ async def test_a_dialog_stopped_act_on_controls_call_is_never_replayed(monkeypat
     policy.discard_held_actions.assert_called_once()  # nothing replays: the first control is never run twice
     policy.drop_held_calls_before.assert_not_called()
     assert any("Repeat the action" in h for h in _hints(hints, "dialog_answer"))
+
+
+PLAIN_TOOL = AgentAction(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": "a.txt"})
+
+
+async def test_a_mixed_turn_replays_from_the_click_that_raised_the_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
+    act = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={"actions": []})
+    batch = AgentAction(action_type=ActionType.BATCH, actions=[act, CLICK])
+    loop, executor, state, hints, policy = _loop(monkeypatch, [batch])
+    executor.dialog_for = lambda action: ("confirm", ASKED, 1) if action.action_type is ActionType.BATCH else None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.drop_held_calls_before.assert_called_once_with("run-1", 1, 2)  # the controls ran: skipped
+    policy.discard_held_actions.assert_not_called()
+
+
+@pytest.mark.parametrize("batched", [True, False], ids=["child", "lone"])
+async def test_a_dialog_during_a_tool_call_is_never_replayed(monkeypatch: pytest.MonkeyPatch, batched: bool) -> None:
+    action = AgentAction(action_type=ActionType.BATCH, actions=[CLICK, PLAIN_TOOL, CLICK]) if batched else PLAIN_TOOL
+    loop, executor, state, hints, policy = _loop(monkeypatch, [action])
+    state.intent = "Read a.txt and close my account"  # names the file, so the file guard lets it run
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1 if batched else None)  # e.g. a page timer
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await loop.resume_run("run-1")
+
+    policy.discard_held_actions.assert_called_once()
+    policy.drop_held_calls_before.assert_not_called()
+    reason = policy.discard_held_actions.call_args.args[1]
+    assert "the tool call may already have run" in reason and ".;" not in reason
+    assert ("first 1 action(s) of the turn DID run" in reason) is batched
+    assert any("may already have run" in h for h in _hints(hints, "dialog_answer"))
+
+
+@pytest.mark.parametrize(
+    ("action", "says"),
+    [(PLAIN_TOOL, "Resume to accept it; the tool call is not run again,"),
+     (CLICK, "Resume to accept it and run the action again,")],
+    ids=["tool", "click"],
+)
+async def test_the_pause_says_whether_a_yes_runs_the_action_again(
+    monkeypatch: pytest.MonkeyPatch, action: AgentAction, says: str
+) -> None:
+    loop, executor, state, _hints_seen, _policy = _loop(monkeypatch, [action])
+    state.intent = "Read a.txt and close my account"
+    executor.dialog_for = lambda _action: ("confirm", ASKED, None)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert says in state.pause_reason
+
+
+SECOND = "Leave without saving?"
+TYPE_CALL = {"name": "type_text_at", "args": {"x": 1, "y": 1, "text": "hello", "press_enter": False}}
+FIRST_CLICK = {"name": "click_at", "args": {"x": 50, "y": 60}}
+SECOND_CLICK = {"name": "click_at", "args": {"x": 70, "y": 80}}
+
+
+def _real_backend_loop(monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict]):
+    """The loop with the real Gemini backend and a scripted model that makes ``calls`` in one turn."""
+    from operon.agent.backends.desktop_computer_use import DesktopComputerUseBackend
+    from operon.core.paths import prompts_dir
+    from tests.agent.test_tools import ScriptedClient, _frame
+
+    loop, executor, state, _hints_mock, _policy = _loop(monkeypatch, [])
+    client = ScriptedClient(calls)
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=()
+    )
+    loop.perception_service = loop.policy_service = backend
+    loop.capture_service.capture = AsyncMock(return_value=_frame(tmp_path, "f.png"))
+    return loop, executor, state, client
+
+
+async def _told(loop: AgentLoop, client) -> str:
+    """What the model hears about its first turn: the error on the next turn's answers."""
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert len(client.turns) == 2
+    answers = [p["function_response"]["response"] for p in client.turns[1][-1]["parts"] if "function_response" in p]
+    return answers[0]["error"]
+
+
+@pytest.mark.parametrize(
+    ("calls", "second_child", "ran"),
+    [([TYPE_CALL, FIRST_CLICK, SECOND_CLICK], 1, 2), ([TYPE_CALL, FIRST_CLICK], None, 1)],
+    ids=["later-call", "last-call-alone"],
+)
+async def test_a_second_dialog_in_one_turn_counts_every_action_that_ran(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, calls: list[dict], second_child: int | None, ran: int
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, calls)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, second_child)
+    replay = await loop.step_run(StepRequest(run_id="run-1"))
+    assert replay.status is RunStatus.WAITING_FOR_USER and SECOND in (state.pause_reason or "")
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+
+    assert f"the first {ran} action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+async def test_a_declined_gate_on_a_replay_says_what_ran_before_the_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    state.permission_mode = "ask"  # the replay is gate-paused
+    gated = await loop.step_run(StepRequest(run_id="run-1"))
+    assert gated.status is RunStatus.WAITING_FOR_USER and len(executor.executed) == 1
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+
+    state.permission_mode = None
+    assert "the first 1 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+@pytest.mark.parametrize(("failed_index", "ran"), [(None, 1), (0, 1), (1, 2)])
+async def test_a_failed_replay_says_what_ran_before_the_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, failed_index: int | None, ran: int
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    working = executor.execute
+
+    async def fail(action: AgentAction) -> ExecutedAction:
+        return ExecutedAction(action=action, success=False, detail="click failed", batch_failed_index=failed_index)
+
+    executor.execute = fail
+    await loop.step_run(StepRequest(run_id="run-1"))
+    executor.execute = working
+
+    told = await _told(loop, client)
+
+    assert told == f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. click failed"
+
+
+async def test_the_count_of_what_ran_starts_again_with_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1", approve_gated_action=False)
+    executor.dialog_for = lambda _action: ("confirm", "Third question?", 1)
+    # The next turn answers the first one, and its own actions are stopped by a dialog.
+    assert "the first 2 action(s)" in await _told(loop, client)
+
+    await loop.resume_run("run-1", approve_gated_action=False)
+    executor.dialog_for = lambda _action: None
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    answers = [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
+    assert len(client.turns) == 3
+    assert "the first 1 action(s) of the turn DID run and must not be repeated" in answers[0]["error"]
+
+
+@pytest.mark.parametrize("answer", ["declined-dialog", "failed-replay", "declined-gate"])
+async def test_what_ran_is_still_said_once_the_turn_is_condensed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, answer: str
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    working = executor.execute
+    if answer == "declined-dialog":
+        await loop.resume_run("run-1", approve_gated_action=False)
+    elif answer == "declined-gate":
+        await loop.resume_run("run-1")
+        state.permission_mode = "ask"  # the replay is gate-paused
+        await loop.step_run(StepRequest(run_id="run-1"))
+        await loop.resume_run("run-1", approve_gated_action=False)
+        state.permission_mode = None
+    else:
+        await loop.resume_run("run-1")
+
+        async def fail(action: AgentAction) -> ExecutedAction:
+            return ExecutedAction(action=action, success=False, detail="click failed " * 30)
+
+        executor.execute = fail
+        await loop.step_run(StepRequest(run_id="run-1"))
+        executor.execute = working
+
+    line = record_line(await _told(loop, client))
+
+    said = "failed: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated."
+    assert "asked for: click_at" in line and f"result: {said}" in line
+
+
+def _pause_during_the_step(loop: AgentLoop, executor: DialogExecutor, how: str) -> list:
+    """Press Pause, or Take over, while the executor runs the step's action."""
+    run_action, takeovers = executor.execute, []
+
+    async def execute(action: AgentAction) -> ExecutedAction:
+        if how == "pause":
+            await loop.pause_run("run-1")
+        else:  # waits for the step to end
+            takeovers.append(asyncio.create_task(loop.take_over("run-1")))
+            await asyncio.sleep(0)
+        executor.execute = run_action
+        return await run_action(action)
+
+    executor.execute = execute
+    return takeovers
+
+
+async def _go_on(loop: AgentLoop, takeovers: list) -> None:
+    if takeovers:
+        await takeovers[0]
+        await loop.hand_back("run-1")
+    else:
+        await loop.resume_run("run-1")
+
+
+@pytest.mark.parametrize("how", ["pause", "take-over"])
+async def test_a_pause_during_a_dialog_stopped_turn_says_what_ran_and_replays_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, how: str
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    takeovers = _pause_during_the_step(loop, executor, how)
+    paused = await loop.step_run(StepRequest(run_id="run-1"))
+    assert paused.status is RunStatus.WAITING_FOR_USER and len(executor.executed) == 1
+
+    await _go_on(loop, takeovers)
+    told = await _told(loop, client)  # fails if the held calls were replayed without a new model turn
+
+    assert told.startswith("Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. Not executed")
+    assert "the rest did not run" in told
+
+
+async def test_a_pause_during_a_dialog_on_a_replay_counts_every_action_that_ran(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [TYPE_CALL, FIRST_CLICK, SECOND_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await loop.resume_run("run-1")
+    executor.dialog_for = lambda _action: ("confirm", SECOND, 1)
+    takeovers = _pause_during_the_step(loop, executor, "pause")
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await _go_on(loop, takeovers)
+
+    assert "the first 2 action(s) of the turn DID run and must not be repeated" in await _told(loop, client)
+
+
+async def test_a_pause_during_a_dialog_on_a_confirmed_replay_keeps_the_persons_confirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The API rejects the answer to a confirmed call without the acknowledgement."""
+    confirm = {**FIRST_CLICK, "args": {**FIRST_CLICK["args"], "safety_decision": {"decision": "require_confirmation"}}}
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, [confirm])
+    asked = await loop.step_run(StepRequest(run_id="run-1"))
+    assert asked.status is RunStatus.WAITING_FOR_USER and not executor.executed
+    await loop.resume_run("run-1")
+    takeovers = _pause_during_the_step(loop, executor, "pause")
+    await loop.step_run(StepRequest(run_id="run-1"))
+    assert len(executor.executed) == 1
+
+    await _go_on(loop, takeovers)
+
+    assert "dialog was cancelled" in await _told(loop, client)
+    answer = next(p["function_response"] for p in client.turns[1][-1]["parts"] if "function_response" in p)
+    assert answer["response"]["safety_acknowledgement"] == "true"
+
+
+async def test_a_pause_during_a_dialog_a_tool_raised_says_the_tool_may_have_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, executor, state, _hints_mock, policy = _loop(monkeypatch, [PLAIN_TOOL])
+    state.intent = "Read a.txt and close my account"
+    executor.dialog_for = lambda _action: ("confirm", ASKED, None)
+    _pause_during_the_step(loop, executor, "pause")
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert "the tool call may already have run" in policy.discard_held_actions.call_args.args[1]
+
+
+async def test_a_stop_during_a_dialog_stopped_turn_leaves_no_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop, executor, state, _hints_mock, policy = _loop(monkeypatch, [CLICK])
+    run_action = executor.execute
+
+    async def stopped(action: AgentAction) -> ExecutedAction:
+        state.status = RunStatus.CANCELLED
+        return await run_action(action)
+
+    executor.execute = stopped
+    ended = await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert ended.status is RunStatus.CANCELLED
+    policy.note_not_executed.assert_not_called()
+
+
+async def _pause_in_a_dialog_stopped_turn(monkeypatch: pytest.MonkeyPatch, frame, backend) -> None:
+    """Key, click with a question, click, with Pause pressed during the step; then the model's next turn."""
+    loop, executor, _state, _hints_mock, _policy = _loop(monkeypatch, [])
+    loop.perception_service = loop.policy_service = backend
+    loop.capture_service.capture = AsyncMock(return_value=frame)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    takeovers = _pause_during_the_step(loop, executor, "pause")
+    await loop.step_run(StepRequest(run_id="run-1"))
+    await _go_on(loop, takeovers)
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+
+async def test_claude_hears_which_calls_ran_after_a_pause_during_a_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from tests.agent.backends import test_browser_claude_computer_use as claude
+
+    def call(call_id: str, name: str, **args) -> dict:
+        return {"type": "tool_use", "id": call_id, "name": name, "toolset_name": "computer", "input": args}
+
+    calls = [
+        call("t1", "key", text="Tab"),
+        call("t2", "left_click", coordinate=[50, 60]),
+        call("t3", "left_click", coordinate=[70, 80]),
+    ]
+    client = claude.ScriptedClient([{"content": calls, "stop_reason": "tool_use"}])
+    await _pause_in_a_dialog_stopped_turn(monkeypatch, claude._frame(tmp_path), claude._backend(client))
+
+    results = [c for c in client.requests[1][-1]["content"] if c["type"] == "tool_result"]
+    assert [r.get("is_error", False) for r in results] == [False, True, True]
+    assert "dialog was cancelled" in results[1]["content"]
+
+
+async def test_gpt_hears_which_actions_ran_after_a_pause_during_a_dialog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from tests.agent.backends import test_browser_claude_computer_use as claude
+    from tests.agent.backends.model_adapter import test_openai_native as gpt
+
+    clicks = [{"type": "click", "x": 50, "y": 60}, {"type": "click", "x": 70, "y": 80}]
+    turn = gpt._computer("c1", {"type": "keypress", "keys": ["TAB"]}, *clicks)
+    client = gpt.ScriptedResponses([gpt._response("r1", turn)])
+    await _pause_in_a_dialog_stopped_turn(monkeypatch, claude._frame(tmp_path), gpt._backend(client))
+
+    assert "the first 1 action(s) of your reply DID run" in json.dumps(client.requests[1])
+
+
+PLAIN_TYPE = {"name": "type", "args": {"text": "hello"}}
+# The click and the type are one batch action, so the dialog's child 1 is the third call (KAN-460).
+MERGED_TURN = [FIRST_CLICK, PLAIN_TYPE, SECOND_CLICK]
+
+
+@pytest.mark.parametrize("approve", [False, True], ids=["declined", "approved-uncuttable"])
+async def test_a_dialog_after_a_merged_type_counts_the_models_own_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, approve: bool
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, MERGED_TURN)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    await loop.step_run(StepRequest(run_id="run-1"))
+    executor.dialog_for = lambda _action: None
+
+    await loop.resume_run("run-1", approve_gated_action=approve)
+
+    told = await _told(loop, client)
+
+    assert "the first 2 action(s) of the turn DID run" in told
+    # The dialog-raising action is Operon's, and it may hold two of the model's calls (a click and a type).
+    assert told.endswith(
+        "; the next one (a click and the typing after it count as one) ran at least in part "
+        "but its dialog was cancelled, and the rest did not run."
+    )
+
+
+async def test_a_pause_during_a_dialog_after_a_merged_type_counts_the_models_own_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, MERGED_TURN)
+    executor.dialog_for = lambda _action: ("confirm", ASKED, 1)
+    takeovers = _pause_during_the_step(loop, executor, "pause")
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    await _go_on(loop, takeovers)
+
+    assert "the first 2 action(s) of the turn DID run" in await _told(loop, client)
+
+
+async def test_a_failure_after_a_merged_type_counts_the_models_own_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, client = _real_backend_loop(monkeypatch, tmp_path, MERGED_TURN)
+
+    async def fail(action: AgentAction) -> ExecutedAction:
+        return ExecutedAction(action=action, success=False, detail="click failed", batch_failed_index=1)
+
+    executor.execute = fail
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    told = await _told(loop, client)
+
+    assert told == "Partly executed: the first 2 action(s) of the turn DID run and must not be repeated. click failed"
+
+
+def test_a_set_aside_turn_counts_the_models_own_calls() -> None:
+    from operon.agent.backends.browser_computer_use import (
+        BrowserComputerUseBackend,
+        _ConversationState,
+    )
+
+    backend = BrowserComputerUseBackend.__new__(BrowserComputerUseBackend)
+    conversation = _ConversationState(pending_function_names=["click_at", "type", "click_at"])
+    conversation.action_ends = [1, 1, 2]
+    backend._conversations = {"r": conversation}
+
+    backend.note_not_executed("r", "blocked", ran=1)
+
+    assert conversation.not_run_reason.startswith("Partly executed: the first 2 action(s)")

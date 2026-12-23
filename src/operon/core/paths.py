@@ -89,6 +89,13 @@ def user_config_dir() -> Path:
     return _env_path("OPERON_CONFIG_DIR", Path.home() / ".operon")
 
 
+def dotenv_file() -> str:
+    """The ``.env`` the server loads: the nearest one from the working folder upwards, or "" when there is none."""
+    from dotenv import find_dotenv
+
+    return find_dotenv(usecwd=True)
+
+
 def user_env_file() -> Path:
     """Return the per-user settings file (``~/.operon/operon.env``), which is optional: it can hold the model key."""
     return user_config_dir() / "operon.env"

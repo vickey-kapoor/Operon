@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.agent.actions.translation import build_policy_decision
+from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -33,8 +32,17 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
+from operon.agent.short_context import (
+    EarlierTurn,
+    condensed_turns,
+    describe_call,
+    kept_advice,
+    ran_first,
+    render_summary,
+)
 from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -61,6 +69,8 @@ class _Run:
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     invalid_replies: int = 0
     replies: int = 0
+    # The first turn's advisory notes, repeated once that turn is condensed (KAN-395).
+    first_advice: str = ""
 
 
 class ModelAdapterBackend(AgentBackend):
@@ -113,17 +123,17 @@ class ModelAdapterBackend(AgentBackend):
         image = prepare_image(Path(screenshot.artifact_path), self.profile.image)
         ctx = self._context(state, image, screenshot)
         saved_hints = snapshot_hints(self._hints, state.run_id)
-        note = await self._note(state.run_id)
-        messages = self._messages(run, ctx, image, note)
+        note, advice = await self._note(state.run_id)
+        messages = self._messages(run, ctx, image, note, state.run_id)
         tools = self.format.tools(ctx)
-        bg_writer.enqueue(prompt_path, json.dumps({"messages": _without_images(messages), "tools": tools}, indent=2))
+        bg_writer.enqueue(prompt_path, saved_json({"messages": _without_images(messages), "tools": tools}, indent=2))
 
         try:
             response = await self.client.chat(messages, tools=tools)
         except ModelTransportError as exc:
             restore_hints(self._hints, saved_hints)
             raise BackendCompatibilityError(str(exc)) from exc
-        bg_writer.enqueue(raw_path, json.dumps(response, indent=2))
+        bg_writer.enqueue(raw_path, saved_json(response, indent=2))
         message = response["choices"][0]["message"]
         parsed = self.format.parse(message, ctx)
         if response["choices"][0].get("finish_reason") == "length":
@@ -134,6 +144,8 @@ class ModelAdapterBackend(AgentBackend):
         if parsed.invalid:
             run.invalid_replies += 1
             logger.info("run %s: invalid reply from %s: %s", state.run_id[:8], self.profile.name, parsed.invalid)
+        if not run.turns:
+            run.first_advice = advice
         run.turns.append(Turn(image=image, assistant=message, parsed=parsed, note=note))
         # Only the last history_screens images are ever sent again; free the older ones.
         for old_turn in run.turns[: max(0, len(run.turns) - self.profile.history_screens)]:
@@ -141,7 +153,7 @@ class ModelAdapterBackend(AgentBackend):
         self._cached_decision = decision
 
         perception = ScreenPerception(
-            summary=visible_words(parsed.thought)[:2000] or f"{self.environment.title()} screen observed",
+            summary=mask_then_cut(visible_words(parsed.thought), 2000) or f"{self.environment.title()} screen observed",
             page_hint=PageHint.UNKNOWN,
             visible_elements=[],
             capture_artifact_path=screenshot.artifact_path,
@@ -150,7 +162,7 @@ class ModelAdapterBackend(AgentBackend):
         )
         bg_writer.enqueue(
             parsed_path,
-            json.dumps(
+            saved_json(
                 {
                     "profile": self.profile.name,
                     "parser": self.format.name,
@@ -208,7 +220,7 @@ class ModelAdapterBackend(AgentBackend):
     def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
         run = self._runs.get(run_id)
         if run is not None and run.turns:
-            run.not_executed_reason = reason.strip()[:300] or "blocked by a gate"
+            run.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             run.not_executed_ran = ran
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
@@ -244,9 +256,9 @@ class ModelAdapterBackend(AgentBackend):
                 "Look at the screen and reply again in the required format."
             )
         elif run.not_executed_reason:
-            if run.not_executed_ran:
+            if ran := calls_run(last.parsed.action_ends, run.not_executed_ran):
                 last.outcome = (
-                    f"Partly executed: the first {run.not_executed_ran} action(s) of your reply DID run, so do not "
+                    f"Partly executed: the first {ran} action(s) of your reply DID run, so do not "
                     f"repeat them; the run then paused for a human ({run.not_executed_reason}) and the rest did "
                     "not run. Check the screen and propose the next action again."
                 )
@@ -259,13 +271,18 @@ class ModelAdapterBackend(AgentBackend):
             run.not_executed_ran = 0
         elif len(state.action_history) > run.acknowledged_actions:
             executed = state.action_history[-1]
-            last.outcome = "OK" if executed.success else f"Error: {executed.detail or 'the action failed'}"
+            ran = calls_run(last.parsed.action_ends, executed.batch_failed_index or 0)
+            last.outcome = "OK" if executed.success else ran_first(
+                ran, f"Error: {executed.detail or 'the action failed'}"
+            )
         else:
             # A re-look before the action was recorded (a mid-step retry).
             last.outcome = "OK"
         run.acknowledged_actions = len(state.action_history)
 
-    def _messages(self, run: _Run, ctx: PromptContext, image: SentImage, note: str) -> list[dict[str, Any]]:
+    def _messages(
+        self, run: _Run, ctx: PromptContext, image: SentImage, note: str, run_id: str
+    ) -> list[dict[str, Any]]:
         keep_images_from = len(run.turns) - (self.profile.history_screens - 1)
         if self.format.system_as_user:
             # The format's prompt already carries the task.
@@ -276,7 +293,13 @@ class ModelAdapterBackend(AgentBackend):
                 {"role": "user", "content": ctx.task_prompt},
             ]
         carry = ""
-        for index, turn in enumerate(run.turns):
+        # KAN-395: replay only the latest turns; the summary of the older ones joins the first of them.
+        first = condensed_turns(len(run.turns)) if get_settings().short_context else 0
+        if first:
+            earlier = [_earlier(turn) for turn in run.turns[:first]]
+            summary = render_summary(earlier, self.person_notes_for(run_id), self.summary_cache_for(run_id))
+            carry = _join(run.first_advice, summary)
+        for index, turn in enumerate(run.turns[first:], first):
             messages.append(
                 _user_message(turn.image if index >= keep_images_from else None, _join(carry, turn.note))
             )
@@ -285,7 +308,8 @@ class ModelAdapterBackend(AgentBackend):
         messages.append(_user_message(image, _join(carry, note)))
         return messages
 
-    async def _note(self, run_id: str) -> str:
+    async def _note(self, run_id: str) -> tuple[str, str]:
+        """This turn's note, and what of it to keep if it is the first turn (no URL, which goes stale)."""
         parts = []
         if self.environment == "browser" and self.browser_runtime is not None and hasattr(self.browser_runtime, "get_current_url"):
             try:
@@ -296,7 +320,7 @@ class ModelAdapterBackend(AgentBackend):
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
             parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
-        return "\n".join(parts)
+        return "\n".join(parts), kept_advice(hints)
 
     def _decide(self, parsed: ParsedReply, ctx: PromptContext) -> PolicyDecision:
         thought = parsed.thought.strip()
@@ -312,7 +336,7 @@ class ModelAdapterBackend(AgentBackend):
             return decision.model_copy(update={"running_plan": plan})
         if parsed.invalid is None:
             try:
-                payload = to_payload(parsed.actions, ctx.mapper)
+                payload = to_payload(parsed.actions, ctx.mapper, parsed.action_ends)
             except InvalidAction as exc:
                 parsed.invalid = str(exc)
             else:
@@ -331,7 +355,7 @@ class ModelAdapterBackend(AgentBackend):
                 "rationale": f"{INVALID_PREFIX}{parsed.invalid}",
                 "confidence": 0.3,
                 "active_subgoal": "reply in the required format",
-                "words_only": thought[:2000] if parsed.no_action else None,
+                "words_only": mask_then_cut(thought, 2000) if parsed.no_action else None,
             }
         )
         return decision.model_copy(update={"running_plan": plan})
@@ -343,7 +367,7 @@ def _stop(rationale: str, answer: str | None, proof_steps: list[int] | None = No
     plan = parse_plan_block(rationale) if running_plan_on() else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
-        rationale=visible_words(rationale)[:2000],
+        rationale=mask_then_cut(visible_words(rationale), 2000),
         running_plan=plan,
         confidence=0.7,
         active_subgoal="complete task",
@@ -356,7 +380,18 @@ def _describe(parsed: ParsedReply) -> str:
     for action in parsed.actions:
         args = " ".join(f"{k}={action.args[k]}" for k in sorted(action.args or {}))
         parts.append(f"{action.name} {args}".strip())
-    return "; ".join(parts)[:500] or "model step"
+    return mask_then_cut("; ".join(parts), 500) or "model step"
+
+
+def _earlier(turn: Turn) -> EarlierTurn:
+    """A turn as the summary records it. Nothing of an invalid reply ran, so it lists only its outcome."""
+    parsed = turn.parsed
+    ran = [] if parsed.invalid else [*parsed.actions, *([parsed.terminal] if parsed.terminal else [])]
+    return EarlierTurn(
+        words=parsed.thought,
+        actions=[describe_call(a.name, a.args, a.held) for a in ran],
+        result=turn.outcome or "",
+    )
 
 
 def _join(*parts: str) -> str:

@@ -35,6 +35,12 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
   decides again from it. `decline` asks for another plan. OKing a plan approves no action: gates and
   permission modes work as usual. Without the option nothing changes.
+- **Files or a folder (KAN-397, `OPERON_TASK_FILES=on`).** A start may carry `files`
+  (`[{"name": "a.csv", "data": "<base64>"}]`, at most 10 and 20 MB in total) or `work_folder` (a folder on the
+  computer running Operon), not both. The same fields work on `/run-task` and `/desktop/run-task`. A refusal
+  answers 400 (413 when too big, 422 for more than 10 files or a name over 255 characters) before any run exists. The status names them (`files`, `work_folder`).
+  `GET /app/api/task-files` says whether it is on and the limits; `GET /app/api/folders?path=` lists one
+  folder's subfolders.
 - **Take over.** `takeover` pauses the run. While you are in control, Operon takes no
   screenshots and makes no model calls. A step already in flight finishes its action first.
   For a browser run, `input` sends clicks, scrolls and keys to the browser. For a desktop run,
@@ -120,7 +126,9 @@ GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the 
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless}
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, files, work_folder}
+GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
+GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report
@@ -145,6 +153,11 @@ resume or stop it between steps. `/run-task` with `"mode": "observable"` attache
 over CDP and streams JPEG frames on `/ws/stream`. Both `run-task` routes start the run through the
 front door (`operon.api.frontdoor.begin_run`), the same code as `POST /app/api/runs` and `operon run`
 (KAN-200); new clients should prefer `/app/api/runs`.
+
+A `step` event on `/ws/stream` says what the model asked for and, once the step is logged, how far it got:
+`action_ok` (null when the step was handed to a person), `actions_ran`, `actions_total`,
+`stopped_before_typing` and `failed_on` (the action type a failed batch stopped on, which may have sent
+input). A scroll's `action_target` is `up` for a positive amount, or `right` when the scroll is horizontal.
 
 ## Examples
 

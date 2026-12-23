@@ -19,6 +19,8 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
+from operon.agent import task_files
+from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import AgentLoop, RunStartFailed
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
@@ -28,6 +30,7 @@ from operon.agent.running_plan import (
     clip_plan_text,
     render_plan,
 )
+from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
@@ -37,12 +40,19 @@ from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
 from operon.api.runtime.events import fail_saved_run, fail_started_run
+from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
-from operon.core.secret_text import clean_text, default_masker, mask_for_api
+from operon.core.secret_text import (
+    clean_text,
+    default_masker,
+    error_for_api,
+    mask_for_api,
+)
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError
+from operon.environments.base import EnvironmentUnavailableError
 from operon.models.common import (
     MAX_INTENT_CHARS,
     RunResponse,
@@ -50,6 +60,7 @@ from operon.models.common import (
     RunTaskRequest,
     StopReason,
     StrictModel,
+    TaskFile,
 )
 from operon.models.logs import StepLog
 from operon.models.plan import PlanStep, RunningPlan
@@ -77,6 +88,9 @@ class FrontDoorTask(StrictModel):
     max_steps: int = Field(default=25, ge=1, le=200)
     headless: bool | None = None
     review_plan: bool = False  # KAN-393: show the plan and wait for an OK before the first action
+    # KAN-397 (OPERON_TASK_FILES): uploaded files, or one folder on this computer the run may use.
+    files: list[TaskFile] = Field(default_factory=list, max_length=task_files.MAX_FILES)
+    work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class FrontDoorError(Exception):
@@ -150,7 +164,7 @@ async def _require_run(
             try:
                 _loops.check_saved_run_environment(saved)
             except ValueError as exc:  # the run started in another environment provider
-                raise FrontDoorError(str(exc)) from exc
+                raise FrontDoorError(error_for_api(exc)) from exc
         await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
     loop = _loop_of(run_id)
     record = await loop.run_store.get_run(run_id)
@@ -159,7 +173,9 @@ async def _require_run(
     return loop, record
 
 
-async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: bool = True) -> dict[str, Any]:
+async def start_task(
+    task: FrontDoorTask, *, auto_run: bool = True, live_view: bool = True, files_checked: bool = False
+) -> dict[str, Any]:
     """Create the run and, unless ``auto_run`` is False (offline tests), start stepping it.
 
     A browser run with ``live_view`` runs in observable mode: one headless Chromium on
@@ -172,10 +188,39 @@ async def start_task(task: FrontDoorTask, *, auto_run: bool = True, live_view: b
         max_steps=task.max_steps,
         permission_mode=task.permission_mode,
         review_plan=task.review_plan,
+        files=task.files,
+        work_folder=task.work_folder,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
-    response = await begin_run(request, task.environment, auto_run=auto_run)
+    response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
     return await run_status(response.run_id)
+
+
+async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
+    """Refuse files or a folder a run cannot use (KAN-397), before anything is started or saved.
+
+    ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``)."""
+    if not (task.files or task.work_folder):
+        return
+    if task.files and task.work_folder:
+        raise FrontDoorError("Upload files or work in a folder, not both.", 400)
+    if not get_settings().task_files:
+        raise FrontDoorError("Giving a task files or a folder is off (set OPERON_TASK_FILES=on).", 400)
+    config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
+    needed = {READ_FILE, LIST_DIR} if task.work_folder else {READ_FILE}
+    if not needed <= set(_loops.model_tools(config)):
+        raise FrontDoorError(
+            "This run's model cannot read files: it needs the computer_use backend with "
+            f"{' and '.join(sorted(needed))} on (OPERON_TOOLS).", 400,
+        )
+    if environment == "desktop" and not _loops.desktop_runs_on_host():
+        raise FrontDoorError(
+            "This desktop run happens on another machine, which does not have your files.", 400
+        )
+    try:
+        await asyncio.to_thread(task_files.read_request, task.files, task.work_folder)
+    except task_files.TaskFilesError as exc:
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
 
 
 async def begin_run(
@@ -185,6 +230,7 @@ async def begin_run(
     auto_run: bool = True,
     loop_factory: Callable[[], AgentLoop] | None = None,
     close_apps_when_done: bool = True,
+    files_checked: bool = False,
 ) -> RunResponse:
     """The one place a run is created and started (KAN-200). ``start_task`` (the front door's routes and
     ``operon run``) and the two older routes (``/run-task``, ``/desktop/run-task``) all come here, so they
@@ -193,24 +239,29 @@ async def begin_run(
     ``loop_factory`` builds the shared loop to start on (called after a billed desktop is up); None picks the
     environment's own. ``close_apps_when_done`` (default on) makes a desktop run close the apps it opened
     when it ends; the older routes pass False because their caller grades the screen first and then calls
-    ``/desktop/cleanup``. Returns the RunResponse.
+    ``/desktop/cleanup``. ``files_checked`` says the route already ran ``check_task_files``, which decodes the
+    uploads, so it is not run twice. Returns the RunResponse.
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
+    if not files_checked:
+        await check_task_files(request, environment)
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):
             try:
                 loop, response = await _loops.start_parallel_browser_run(request)
             except _loops.RunSlotsFull as exc:
-                raise FrontDoorError(str(exc), 429) from exc
+                raise FrontDoorError(error_for_api(exc), 429) from exc
         else:
             if environment == "desktop":
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
+    except task_files.TaskFilesError as exc:  # changed since the check above; no run was created
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except RunStartFailed as exc:
         # KAN-358: the run was saved, so it fails with its cause instead of staying "running".
         detail = await fail_started_run(loop if loop is not None else _loop_for_environment(environment), exc)
-        raise FrontDoorError(detail, 500) from exc
+        raise FrontDoorError(error_for_api(detail), 500) from exc
     try:
         close_apps = getattr(loop.executor, "close_apps_when_done", None) if close_apps_when_done else None
         if close_apps is not None:
@@ -221,7 +272,7 @@ async def begin_run(
         _ws_stream.publish_event({
             "type": "run_started",
             "run_id": response.run_id,
-            "intent": request.intent,
+            "intent": mask_for_api(request.intent),
             "status": response.status.value,
             "environment": environment,
         })
@@ -230,7 +281,7 @@ async def begin_run(
     except Exception as exc:
         # KAN-358: a crash after the start saved the run fails it too, and closes what the start opened.
         detail = await fail_saved_run(loop, response.run_id, exc)
-        raise FrontDoorError(detail, 500) from exc
+        raise FrontDoorError(error_for_api(detail), 500) from exc
     return response
 
 
@@ -309,10 +360,12 @@ class _MaskedStep:
     def screenshot(self, path: str | None) -> str | None:
         return step_feed.public_screenshot(self._feed, self._step, path)
 
-    def action(self, action) -> str:
+    def action(self, action, executed) -> str:
         """``_action_summary`` of an action whose text, url and key are masked before the summary cuts the typed
-        text to 80 characters (a secret cut in half would no longer match)."""
-        return self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+        text to 80 characters (a secret cut in half would no longer match). ``executed`` says when a type was
+        stopped by a page dialog before any text was sent (KAN-447)."""
+        shown = self.text(_action_summary(_MaskedAction(action, self.text))) or ""
+        return f"{shown} (stopped before typing)" if shown and ran_leaves(executed).untyped else shown
 
 
 def _steps(loop, run_id: str) -> list[dict[str, Any]]:
@@ -339,7 +392,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             # failed, and the step went on with another action (the row after it).
             steps.append({
                 "step": entry.step_index,
-                "action": masked.action(attempt.action),
+                "action": masked.action(attempt.action, attempt),
                 "action_type": attempt.action.action_type.value,
                 "ok": attempt.success,
                 "detail": masked.text(attempt.detail),
@@ -355,7 +408,7 @@ def _steps_and_feed(loop, run_id: str) -> tuple[list[dict[str, Any]], step_feed.
             feed.batch_typed[entry.step_index] = step_feed.batch_typed_values(entry.executed_action)
         steps.append({
             "step": entry.step_index,
-            "action": masked.action(entry.executed_action.action),
+            "action": masked.action(entry.executed_action.action, entry.executed_action),
             "action_type": entry.executed_action.action.action_type.value,
             "ok": entry.executed_action.success,
             "detail": masked.text(entry.executed_action.detail),
@@ -478,6 +531,8 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "latest_screenshot": latest,
         "recent_steps": steps[-recent:],
         "plan": plan_field(record),
+        "files": [mask_for_api(Path(path).name) for path in getattr(record, "task_files", [])],
+        "work_folder": mask_for_api(getattr(record, "work_folder", None)),
     }
 
 
@@ -487,7 +542,7 @@ def _check_environment(loop, record) -> None:
         try:
             check(record)
         except ValueError as exc:  # the run started in another environment provider
-            raise FrontDoorError(str(exc)) from exc
+            raise FrontDoorError(error_for_api(exc)) from exc
 
 
 async def _resume(loop, record, *, approve: bool) -> None:
@@ -495,7 +550,7 @@ async def _resume(loop, record, *, approve: bool) -> None:
     try:
         await _tasks.resume_and_schedule(loop, record.run_id, approve_gated_action=approve)
     except ValueError as exc:
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
 
 
 MAX_PLAN_LINE_CHARS = 500
@@ -591,7 +646,7 @@ async def resume_interrupted(run_id: str) -> dict[str, Any]:
     try:
         await _tasks.resume_interrupted_and_schedule(loop, run_id)
     except ValueError as exc:  # e.g. the run started in another environment provider
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
     _ws_stream.set_active_run(run_id, loop=loop)
     return await run_status(run_id)
 
@@ -685,7 +740,7 @@ async def take_over(run_id: str) -> dict[str, Any]:
     try:
         await loop.take_over(run_id)
     except ValueError as exc:
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
     _ws_stream.publish_event({"type": "control_ack", "action": "takeover", "run_id": run_id})
     return await run_status(run_id)
 
@@ -698,7 +753,7 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     try:
         await loop.hand_back(run_id, note)
     except ValueError as exc:
-        raise FrontDoorError(str(exc)) from exc
+        raise FrontDoorError(error_for_api(exc)) from exc
     _tasks.schedule_auto_run(loop, run_id, record.max_steps)
     _ws_stream.publish_event({"type": "control_ack", "action": "handback", "run_id": run_id})
     return await run_status(run_id)
@@ -747,7 +802,9 @@ async def user_input(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             delta_y=int(payload.get("delta_y", 300)),
         )
     except ValueError as exc:
-        raise FrontDoorError(str(exc), 400) from exc
+        raise FrontDoorError(error_for_api(exc), 400) from exc
+    except EnvironmentUnavailableError as exc:
+        raise FrontDoorError(error_for_api(exc), 502) from exc
     if not delivered:
         raise FrontDoorError("The run has no open browser")
     return {"ok": True}

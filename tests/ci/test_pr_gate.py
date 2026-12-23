@@ -2023,7 +2023,8 @@ def _fake_branch_gh(
 
     pr = _merged_pr() if pr is None else pr
     head, base = pr.get("head") or {}, pr.get("base") or {}
-    repo = (base.get("repo") or {}).get("full_name") or "o/r"
+    base_repo = base.get("repo")
+    repo = (base_repo.get("full_name") if isinstance(base_repo, dict) else None) or "o/r"
     branch, sha, number = head.get("ref", "feat/a/b"), head.get("sha", HEAD), pr.get("number")
     enc = quote(str(branch), safe="")
     owner = quote(repo.split("/")[0], safe="")
@@ -2109,10 +2110,15 @@ def _bad_repo_pr() -> dict[str, Any]:
         (_pr(base=None), NO_HEAD),
         (_merged_pr(head_repo="someone/r"), FORK),
         (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": None}), FORK),
+        # A repository that is not an object, on either side.
+        (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": "o/r"}), FORK),
+        (_pr(base={"ref": "release", "repo": None}), FORK),
+        (_pr(base={"ref": "release", "repo": "o/r"}), FORK),
         (_bad_repo_pr(), BAD_REPO),
         (_merged_pr(ref=""), NO_REF),
         (_merged_pr(sha="abc"), NO_REF),
         (_merged_pr(sha=None), NO_REF),
+        (_merged_pr(sha=5), NO_REF),
         # One row for each of the three names: the branch matches only that one.
         (_merged_pr(ref="main"), PROTECTED),
         (_merged_pr(ref="trunk"), PROTECTED),
@@ -2167,8 +2173,15 @@ def test_a_delete_that_fails_is_a_workflow_warning(monkeypatch: pytest.MonkeyPat
     pr = _merged_pr(ref="x\n::error::y")
     _fake_branch_gh(monkeypatch, pr, delete_rc=delete_rc)
     said = gate.delete_merged_branch(pr)
-    assert said == '::warning::Branch "x\\n::error::y" was not deleted: the delete call failed.'
+    assert said == '::warning::Branch "x\\n::error::y" may not have been deleted: the delete call failed.'
     assert "\n" not in said
+
+
+def test_a_percent_in_a_branch_name_is_not_decoded_in_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = _merged_pr(ref="x%0A::error::x")
+    _fake_branch_gh(monkeypatch, pr, delete_rc=1)
+    said = gate.delete_merged_branch(pr)
+    assert said == '::warning::Branch "x%250A::error::x" may not have been deleted: the delete call failed.'
 
 
 def test_a_branch_name_cannot_write_a_workflow_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2184,7 +2197,7 @@ def test_delete_branch_returns_0_when_the_delete_fails(
     path = tmp_path / "pr.json"
     path.write_text(json.dumps(_merged_pr()), encoding="utf-8")
     assert gate.main(["delete-branch", "--pr", str(path)]) == 0
-    assert capsys.readouterr().out.startswith('::warning::Branch "feat/a/b" was not deleted')
+    assert capsys.readouterr().out.startswith('::warning::Branch "feat/a/b" may not have been deleted')
 
 
 @pytest.mark.parametrize("content", [None, "not json", "[1]", '{"head": "x", "base": 1}'])
@@ -2227,19 +2240,29 @@ exit 0
 """
 
 
+# Records the time limit and the command it wraps; FAKE_TIMEOUT_CUT makes it act like a call that was cut off.
+FAKE_TIMEOUT = """#!/bin/sh
+echo "$1 $4" >> "$FAKE_TIMEOUT_LOG"
+[ -n "$FAKE_TIMEOUT_CUT" ] && exit 124
+shift
+exec "$@"
+"""
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
 @pytest.mark.parametrize(
-    ("verdict", "merge_rc", "delete_rc", "crash", "deletes", "merged"),
+    ("verdict", "merge_rc", "delete_rc", "failure", "deletes", "merged"),
     [
-        ("ready", 0, 0, False, 2, 1),
-        ("ready", 0, 1, False, 2, 1),
-        ("ready", 0, 0, True, 0, 1),
-        ("not-ready", 0, 0, False, 0, 0),
-        ("ready", 1, 0, False, 0, 0),
+        ("ready", 0, 0, "", 2, 1),
+        ("ready", 0, 1, "", 2, 1),
+        ("ready", 0, 0, "crash", 0, 1),
+        ("ready", 0, 0, "cut-off", 0, 1),
+        ("not-ready", 0, 0, "", 0, 0),
+        ("ready", 1, 0, "", 0, 0),
     ],
 )
 def test_sweep_deletes_the_branch_only_after_a_merge(
-    tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, crash: bool, deletes: int, merged: int
+    tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, failure: str, deletes: int, merged: int
 ) -> None:
     import os
     import shutil
@@ -2252,7 +2275,7 @@ def test_sweep_deletes_the_branch_only_after_a_merge(
     script.write_text(_sweep_run(), encoding="utf-8")
     fakebin = tmp_path / "bin"
     fakebin.mkdir()
-    for name, body in (("gh", FAKE_DELETE_GH), ("python3", FAKE_SWEEP_PY)):
+    for name, body in (("gh", FAKE_DELETE_GH), ("python3", FAKE_SWEEP_PY), ("timeout", FAKE_TIMEOUT)):
         f = fakebin / name
         f.write_text(body, encoding="utf-8")
         f.chmod(0o755)
@@ -2267,7 +2290,9 @@ def test_sweep_deletes_the_branch_only_after_a_merge(
         "FAKE_VERDICT": verdict,
         "FAKE_MERGE_RC": str(merge_rc),
         "FAKE_DELETE_RC": str(delete_rc),
-        "FAKE_DELETE_BRANCH_CRASH": "1" if crash else "",
+        "FAKE_DELETE_BRANCH_CRASH": "1" if failure == "crash" else "",
+        "FAKE_TIMEOUT_CUT": "1" if failure == "cut-off" else "",
+        "FAKE_TIMEOUT_LOG": str(tmp_path / "timeout.log"),
         "FAKE_GH_LOG": str(log),
         "REAL_PYTHON": sys.executable,
         "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
@@ -2282,7 +2307,12 @@ def test_sweep_deletes_the_branch_only_after_a_merge(
     if deletes:
         assert merges[0] < deleted[0] < merges[1] < deleted[1]
     for n in (5, 6):
-        assert (f"::warning::PR {n}: merged, but its branch was not deleted" in done.stdout) == crash
+        assert (f"::warning::PR {n}: merged, but its branch may not have been deleted" in done.stdout) == bool(failure)
+    limits = tmp_path / "timeout.log"
+    # Every delete, and nothing else, runs under the 60 s limit.
+    assert (limits.read_text(encoding="utf-8").splitlines() if limits.exists() else []) == (
+        ["60 delete-branch"] * 2 if merged else []
+    )
     assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}", "updated="]
 
 

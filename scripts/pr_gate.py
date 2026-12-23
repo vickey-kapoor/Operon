@@ -2452,7 +2452,9 @@ def delete_merged_branch(pr: dict[str, Any]) -> str:
     # A successful delete answers 204 with no body, so only the exit status tells.
     done = gate_common.run_gh(["api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{enc}"])
     if done is None or done.returncode != 0:
-        return f"::warning::Branch {shown} was not deleted: the delete call failed."
+        # GitHub decodes %0A, %0D and %25 in a workflow command's text, so a ``%`` in the name is escaped here.
+        escaped = shown.replace("%", "%25")
+        return f"::warning::Branch {escaped} may not have been deleted: the delete call failed."
     return f"Branch {shown} deleted."
 
 

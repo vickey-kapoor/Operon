@@ -19,7 +19,8 @@
 # finished CI, Security or Red test run on a PR, a verifier or top-review PASS, a trusted Real check comment, or a
 # Codex review receipt. The timer is a backup.
 # KAN-381: after a merge the sweep deletes the PR's head branch (scripts/pr_gate.py delete-branch), because
-# GitHub's own auto-delete does not fire for a merge made with GITHUB_TOKEN.
+# GitHub's own auto-delete does not fire for a merge made with GITHUB_TOKEN. The call is cut off after 60 s, so slow
+# GitHub calls cannot use up the sweep's time limit.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI).
 # After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
 # starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
@@ -344,7 +345,7 @@ jobs:
               if gh pr merge "$n" --repo "$REPO" --squash --match-head-commit "$sha"; then
                 merged=1
                 gh pr edit "$n" --repo "$REPO" --add-label auto-merged || echo "::warning::PR $n: merged, but adding the auto-merged label failed"
-                python3 scripts/pr_gate.py delete-branch --pr "$d/pr.json" || echo "::warning::PR $n: merged, but its branch was not deleted"
+                timeout 60 python3 scripts/pr_gate.py delete-branch --pr "$d/pr.json" || echo "::warning::PR $n: merged, but its branch may not have been deleted"
               else
                 echo "::warning::PR $n: merge refused (head moved or branch rules); next sweep retries"
               fi

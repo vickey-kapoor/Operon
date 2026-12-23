@@ -954,6 +954,7 @@ dependencies = [
     { name = "playwright" },
     { name = "pyautogui" },
     { name = "pydantic" },
+    { name = "pypdf" },
     { name = "pyperclip" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -1005,6 +1006,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'dashboard'", specifier = ">=3.3" },
     { name = "pyautogui", specifier = ">=0.9.54,<1.0.0" },
     { name = "pydantic", specifier = ">=2.14.3,<3.0.0" },
+    { name = "pypdf", specifier = ">=6.0.0,<8.0.0" },
     { name = "pyperclip", specifier = ">=1.8.0,<2.0.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0,<10.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4.1.post1,<2.0.0" },
@@ -1428,6 +1430,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/7f/98/6373d02bc5dd9653207f1f766e55c2659aa01b65bf94b9d00584e7142312/pyobjc_framework_webkit-12.2-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:43a18df9a8d6b6f1f003a732eee0a0fcd01c2d31566be2b2ba8ee732c1a32cf9", size = 50938, upload-time = "2026-05-30T12:28:40.942Z" },
     { url = "https://files.pythonhosted.org/packages/bb/22/22d4b3d39d41fa94aa8bb904ec546199d940edcdbc9594c4ad3517d49692/pyobjc_framework_webkit-12.2-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:50dbd5210f80c7834b1af2b675712f6134217d713f2b2a8d9f96cf29be6ec8f0", size = 50469, upload-time = "2026-05-30T12:28:45.058Z" },
     { url = "https://files.pythonhosted.org/packages/22/1b/09cb42c5ede2a5025c4695b2beb37216a4d200511aa3eb4b9faadf1a517d/pyobjc_framework_webkit-12.2-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:e8895b2cbc8b5d4c1475a3094771d3b8e6dbbd19ec3200922b1cd91d649e8043", size = 50936, upload-time = "2026-05-30T12:28:49.013Z" },
+]
+
+[[package]]
+name = "pypdf"
+version = "7.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/eb/29d0fc2724ebf0d78be78e6d3f48b2eb3bb44440136b666a0becc2ce99b9/pypdf-7.4.2.tar.gz", hash = "sha256:f1051628b0743fbbb547b7d2a2cfac8a66dafd038605502b8a0f5fd815ce9f59", size = 7301874, upload-time = "2026-12-19T09:25:11.256Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl", hash = "sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7", size = 441183, upload-time = "2026-12-19T09:25:08.781Z" },
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from operon.agent.actions.translation import key_action
+from operon.agent.actions.translation import calls_run, key_action
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.actions import (
     CoordinateMapper,
@@ -274,3 +274,27 @@ def test_key_translation_retains_literal_plus_in_key_list() -> None:
     assert to_payload([NeutralAction("key", {"keys": ["ctrl", "+", "a"]})], _mapper()) == {
         "action_type": "hotkey", "key": "Control+plus+a",
     }
+
+
+def test_action_ends_has_one_entry_per_call_the_model_made() -> None:
+    ends: list[int] = []
+    to_payload(
+        [
+            NeutralAction("screenshot"),
+            NeutralAction("click", {"x": 100, "y": 50}),
+            NeutralAction("type", {"text": "hello"}),
+            NeutralAction("screenshot"),
+            NeutralAction("type", {"text": "", "press_enter": True}),
+        ],
+        _mapper(),
+        ends,
+    )
+    assert ends == [0, 1, 1, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("ends", "ran", "calls"),
+    [([1, 1, 1, 2], 0, 0), ([0, 1, 2], 0, 0), ([1, 1, 1, 2], 1, 3), ([0, 1, 2], 1, 2), ([1, 1, 2], 2, 3), ([], 2, 2)],
+)
+def test_calls_run_counts_the_models_calls(ends: list[int], ran: int, calls: int) -> None:
+    assert calls_run(ends, ran) == calls

@@ -73,6 +73,11 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
             check_usage = _usage_from_path(path)
             if check_usage is not None:
                 _merge_usage(aggregate, check_usage)
+        # The planner model's calls (KAN-396) are in no step log either.
+        for path in run_dir.glob("step_*/subtask_planner_*_usage.json"):
+            planner_call_usage = _usage_from_path(path)
+            if planner_call_usage is not None:
+                _merge_usage(aggregate, planner_call_usage)
     step_dir = latest_step_dir(run_dir) if run_dir.exists() else None
     if step_dir is not None:
         step_index = int(step_dir.name.split("_", 1)[1])

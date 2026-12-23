@@ -40,11 +40,19 @@ LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/2
 # While the image builds, a screenshot of the Windows VM every SHOT_EVERY seconds (at most 30), so a build that
 # hangs shows where. Tests set SHOT_EVERY small.
 SHOT_EVERY="${SHOT_EVERY:-600}"
-# A build still running after DIAG_AFTER seconds (120 minutes; Windows and the apps install in about 45) and whose
-# server does not answer once asks Windows itself for WAA's setup log (windows_diag). Tests set these small.
-DIAG_AFTER="${DIAG_AFTER:-7200}"
+# A build still running after DIAG_AFTER seconds (60 minutes; in run 51085641610 WAA's setup had finished at about 43)
+# and whose server does not answer once asks Windows itself for its logs (windows_diag). If the server is still silent
+# GIVE_UP_AFTER_DIAG seconds after that time, the build is stopped: about 85 minutes (about $0.30 of VM time at about
+# $0.20 an hour) instead of the 170-minute limit (about $0.60). Tests set these small.
+# What this costs a good build: one whose server first answers later than about 85 minutes is now stopped (setup had
+# finished at about 43, so the margin is about 2x). Keys are typed into Windows at 60 minutes, so a setup that is still
+# installing could be disturbed. And a build where the diagnostics ran is never installed as the golden image.
+DIAG_AFTER="${DIAG_AFTER:-3600}"
+GIVE_UP_AFTER_DIAG="${GIVE_UP_AFTER_DIAG:-1500}"
+REMOVE_RECHECK="${REMOVE_RECHECK:-10}"   # giving up: how long before asking again whether the container is gone
+DIAG_PRINT_LINES="${DIAG_PRINT_LINES:-400}"   # a diagnosed build: how many lines of each diag file go into the job log
 DIAG_SETTLE="${DIAG_SETTLE:-2}"          # wait after the receiver starts, before the first key
-DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait for Windows to post its files, before the last screenshot
+DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait after each typed command for Windows to post its files
 # Pause after each typed key, on top of a floor the snippet adds itself: QEMU holds every press and release for 30 ms
 # and drops key events once 1024 are queued (qmp_send_key), so each send-key is followed by at least
 # keys x 2 x 0.03 s + DIAG_KEY_DELAY.
@@ -204,16 +212,35 @@ read -r -d '' DIAG_COMMAND <<'CMD' || true
 powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body (gc C:\oem\ps_script_log.txt -Raw) ($u+'log');irm -Me Post -Body (netstat -ano|Out-String) ($u+'net');irm -Me Post -Body (Get-ScheduledTaskInfo WindowsArena_OnLogon|fl|Out-String) ($u+'task')"
 CMD
 
-# The python run inside WAA's container (docker exec -d): a tiny HTTP receiver for what the command above posts.
-# POST /log, /net and /task only (anything else is 404), a body of at most 5 MB with a Content-Length (413 above
-# that, 411 without), written to <folder>/diag-<name>.txt. Stops by itself after 900 s. Optional argv: port, folder,
-# seconds. Python 3.9 compatible, standard library only.
+# The second command: the server's own log (WAA's main.py writes server.log, uncaught errors too, in the task's working
+# folder C:\oem) and the file the logon task's catch writes. The brackets keep the body non-empty when a file is
+# missing, so the receiver (which needs a Content-Length) still writes a file that says so.
+read -r -d '' DIAG_COMMAND2 <<'CMD' || true
+powershell -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body ('['+(gc C:\oem\server.log -Raw -ea 0)+']') ($u+'srv');irm -Me Post -Body ('['+(gc C:\oem\WindowsArena_OnLogon_Log.txt -Raw -ea 0)+']') ($u+'tasklog')"
+CMD
+
+# The third command: which python a PowerShell with the profile loaded runs, the python processes, and then one start of
+# the logon task (a second one if the retry types the commands again). That restart is deliberate: if another start
+# of the server answers, the cause is the first start's timing. The following screenshots and probes show which it is;
+# the build may then finish, but its image is not installed (build_image). -ep Bypass, as WAA's logon task runs: a
+# client's default execution policy refuses to load the profile, where WAA's `Set-Alias python` is.
+read -r -d '' DIAG_COMMAND3 <<'CMD' || true
+powershell -ep Bypass -c "$u='http://20.20.20.1:8099/';irm -Me Post -Body ('['+(Get-Command python -ea 0|fl|Out-String)+(Get-Process python -ea 0|fl Id,Path|Out-String)+']') ($u+'py');Start-ScheduledTask WindowsArena_OnLogon"
+CMD
+
+# The python run inside WAA's container (docker exec -d): a tiny HTTP receiver for what the commands above post.
+# POST /log, /net, /task, /srv, /tasklog and /py only (anything else is 404), a body of at most 5 MB with a Content-Length (413 above
+# that, 411 without), written to <folder>/diag-<name>.txt. A path posted again (the retry's commands) goes to
+# diag-<name>-2.txt and keeps the first; a third time is refused (409). Stops by itself after 600 s: longer than typing the three
+# commands takes (about 5 minutes) and gone before the retry's receiver starts (at least one SHOT_EVERY later).
+# Optional argv: port, folder, seconds. Python 3.9 compatible, standard library only.
 read -r -d '' DIAG_RECEIVER <<'PY' || true
 import http.server, os, sys, threading
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 folder = sys.argv[2] if len(sys.argv) > 2 else "/shots"
-lifetime = float(sys.argv[3]) if len(sys.argv) > 3 else 900.0
-NAMES = {"/log": "diag-log.txt", "/net": "diag-net.txt", "/task": "diag-task.txt"}
+lifetime = float(sys.argv[3]) if len(sys.argv) > 3 else 600.0
+NAMES = {"/log": "diag-log.txt", "/net": "diag-net.txt", "/task": "diag-task.txt", "/srv": "diag-srv.txt",
+         "/tasklog": "diag-tasklog.txt", "/py": "diag-py.txt"}
 LIMIT = 5 * 1024 * 1024
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 30
@@ -236,9 +263,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if size > LIMIT:
             return self.reply(413)
         body = self.rfile.read(size)
-        with open(os.path.join(folder, name), "wb") as out:
-            out.write(body)
-        self.reply(200)
+        for target in (name, name.replace(".txt", "-2.txt")):
+            try:
+                with open(os.path.join(folder, target), "xb") as out:
+                    out.write(body)
+            except FileExistsError:
+                continue
+            return self.reply(200)
+        self.reply(409)
     def do_GET(self):
         self.reply(404)
     do_PUT = do_DELETE = do_HEAD = do_PATCH = do_GET
@@ -269,16 +301,19 @@ probe_server() {
 }
 
 # windows_diag CONTAINER SHOTSDIR: a build that is far past its install time but whose server never answers: start the
-# receiver in the container, type DIAG_COMMAND into Windows' Run box through QMP, wait, take a last screenshot and list
-# which diag-*.txt files arrived (in SHOTSDIR, the host side of /shots). Never fails.
+# receiver in the container, type the three DIAG_COMMANDs into Windows' Run box through QMP, waiting after each, take a
+# last screenshot and list which diag-*.txt files arrived (in SHOTSDIR, the host side of /shots). Never fails.
 windows_diag() {
-  local log="$2/shots.log"
-  echo "$(date -u +%FT%TZ) windows diagnostics: starting the receiver and typing the command" >>"$log" 2>&1 || true
+  local log="$2/shots.log" command
+  echo "$(date -u +%FT%TZ) windows diagnostics: starting the receiver and typing the commands" >>"$log" 2>&1 || true
   # Its own output (the listening line, or why it could not start) goes to /shots/diag-receiver.log.
   docker exec -d "$1" sh -c 'exec python3 -c "$1" >>/shots/diag-receiver.log 2>&1' sh "$DIAG_RECEIVER" >>"$log" 2>&1 || true
   sleep "$DIAG_SETTLE" || true
-  docker exec "$1" python3 -c "$QMP_TYPE" "$DIAG_COMMAND" "$DIAG_KEY_DELAY" "$DIAG_RUN_WAIT" >>"$log" 2>&1 || true
-  sleep "$DIAG_REPLY_WAIT" || true
+  for command in "$DIAG_COMMAND" "$DIAG_COMMAND2" "$DIAG_COMMAND3"; do
+    docker exec "$1" python3 -c "$QMP_TYPE" "$command" "$DIAG_KEY_DELAY" "$DIAG_RUN_WAIT" >>"$log" 2>&1 || true
+    # Also keeps a PowerShell window that opens late from taking the focus off the next command's Run box.
+    sleep "$DIAG_REPLY_WAIT" || true
+  done
   qmp_shot "$1" "$log"
   { echo "$(date -u +%FT%TZ) diag files in $1:"; docker exec "$1" sh -c 'ls -la /shots/diag-* 2>&1'; } >>"$log" 2>&1 || true
 }
@@ -300,9 +335,10 @@ fresh_shots() {  # fresh_shots NAME
 
 # Background loop of build_image: a screenshot of the Windows VM every SHOT_EVERY seconds, at most 30. A failed shot
 # never stops the build or the loop. Its own output is dropped (see the call), so a sleep left behind never holds the
-# step's output open; qmp_shot writes to shots.log itself.
+# step's output open; qmp_shot writes to shots.log itself. A server still silent GIVE_UP_AFTER_DIAG after DIAG_AFTER
+# ends the build: the marker build-shots/gave-up is written, then the container is removed, so `docker run` returns.
 take_shots() {
-  local n=0 begun=$SECONDS diagnosed=no log="$DATA/build-shots/shots.log"
+  local n=0 begun=$SECONDS diagnosed=no answered=no stuck=no log="$DATA/build-shots/shots.log" reason
   while [ "$n" -lt 30 ]; do
     sleep "$SHOT_EVERY"
     qmp_shot "$BUILD_CONTAINER" "$log"
@@ -310,16 +346,60 @@ take_shots() {
     if [ "$n" -eq 0 ]; then  # once: how the container is wired, to compare with where Windows is
       { docker exec "$BUILD_CONTAINER" ip -br addr; docker exec "$BUILD_CONTAINER" ip route; } >>"$log" 2>&1 || true
     fi
-    if [ "$diagnosed" = no ] && [ $((SECONDS - begun)) -ge "$DIAG_AFTER" ] && [ "$PROBE_CODE" != 200 ]; then
+    # Once the server has answered, entry.sh shuts Windows down, so later probes fail on a good build too. A shot can
+    # miss that short window: entry_setup.sh's own line in the container's log counts as an answer as well.
+    if [ "$PROBE_CODE" = 200 ] || docker logs "$BUILD_CONTAINER" 2>/dev/null | grep 'Server is ready to use' >/dev/null; then
+      answered=yes
+    fi
+    if [ "$answered" = no ] && [ "$diagnosed" = no ] && [ $((SECONDS - begun)) -ge "$DIAG_AFTER" ]; then
       diagnosed=yes
       windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
-    elif [ "$diagnosed" = yes ] && [ "$PROBE_CODE" != 200 ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
+    elif [ "$answered" = no ] && [ "$stuck" = no ] && [ $((SECONDS - begun)) -ge $((DIAG_AFTER + GIVE_UP_AFTER_DIAG)) ]; then
+      reason="gave up: WAA's server stayed silent for $((SECONDS - begun)) s of the build"
+      echo "$reason" >"$DATA/build-shots/gave-up" || true
+      echo "$(date -u +%FT%TZ) $reason: removing $BUILD_CONTAINER" >>"$log" 2>&1 || true
+      # The marker goes first, so it is there when docker run returns. If the container cannot be removed, the build runs
+      # on to its 170-minute limit, so the marker is taken back, that limit's own message stays true, and the loop goes on
+      # taking screenshots until then. Whether it is still there decides, not rm's exit status: rm can fail ("removal
+      # already in progress") while it is being killed.
+      docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1 || true
+      if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
+        sleep "$REMOVE_RECHECK" || true
+        if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
+          rm -f "$DATA/build-shots/gave-up" || true
+          echo "$(date -u +%FT%TZ) could not remove $BUILD_CONTAINER; the 170-minute limit will stop it" >>"$log" 2>&1 || true
+          stuck=yes
+        fi
+      fi
+      if [ "$stuck" = no ]; then
+        return 0
+      fi
+    elif [ "$answered" = no ] && [ "$diagnosed" = yes ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
       # The command was typed but its last file never arrived (a slow Run box, a typo): one more try, once. The first
       # receiver may still be listening (then the new one fails to bind, and says so in diag-receiver.log).
       diagnosed=retried
       windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
     fi
     n=$((n + 1))
+  done
+}
+
+# print_diag SHOTSDIR: shots.log and every diag-*.txt, into the job log. A carriage return becomes a space (the runner
+# also ends a line at a lone \r, which would start a new line without the prefix), each line gets a prefix and "##["
+# is broken up, so text from inside Windows is never read as a GitHub workflow command. Only the last DIAG_PRINT_LINES
+# lines of each file are printed (the receiver takes up to 5 MB a file); the whole files are in the uploaded artifact.
+# Never fails.
+print_diag() {
+  local file lines
+  for file in "$1/shots.log" "$1"/diag-*.txt; do
+    [ -f "$file" ] || continue
+    lines=$(wc -l <"$file" 2>/dev/null || echo 0)
+    if [ "$lines" -gt "$DIAG_PRINT_LINES" ]; then
+      echo "----- ${file##*/} (last $DIAG_PRINT_LINES of $lines lines; the whole file is in the artifact)"
+    else
+      echo "----- ${file##*/}"
+    fi
+    tail -n "$DIAG_PRINT_LINES" "$file" | awk '{ gsub(/\r/, " "); gsub(/##\[/, "## ["); print "| " $0 }' || true
   done
 }
 
@@ -439,11 +519,28 @@ PY
   # even a good build exits 127, and it also carries on when the shutdown request fails. So 0 and 127 are allowed,
   # a time-limit stop (124 or 137) and every other status fail, and what the build leaves decides: windows.boot,
   # which upstream names as the sign that the install was saved.
+  # Where the diagnostics ran, their evidence goes to the job log before anything can stop this: the screenshots
+  # artifact is uploaded only when the job fails.
+  local diagnosed=no
+  if grep -q 'windows diagnostics' "$DATA/build-shots/shots.log" 2>/dev/null \
+      || compgen -G "$DATA/build-shots/diag-*.txt" >/dev/null; then
+    diagnosed=yes
+    print_diag "$DATA/build-shots"
+  fi
+  # First: a build take_shots gave up on also ends with 137 (its container was removed). A build that finished anyway
+  # (0 or 127) while the give-up was racing it was not given up on.
+  if [ -e "$DATA/build-shots/gave-up" ] && [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
+    die "gave up: WAA's server stayed silent $(( (GIVE_UP_AFTER_DIAG + 59) / 60 )) minutes after the diagnostics; see the diag files; the old golden image, if any, is untouched"
+  fi
   if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
     die "the image build hit its 170-minute limit; the old golden image, if any, is untouched"
   fi
   if [ "$status" -ne 0 ] && [ "$status" -ne 127 ]; then
     die "the image build did not finish (status $status); the old golden image, if any, is untouched"
+  fi
+  # Keys were typed into Windows and its server's logon task may have been started again: never install that silently.
+  if [ "$diagnosed" = yes ]; then
+    die "the build ended (status $status) only after the diagnostics were run in Windows (they type into it and restart its logon task); this image is not installed, see the diag files above; the old golden image, if any, is untouched"
   fi
   [ -f "$DATA/golden.new/windows.boot" ] || die "the build (status $status) left no windows.boot: not a finished WAA image; the old golden image, if any, is untouched"
   as_root "$DATA:/data" bash -c 'rm -rf /data/golden.old; if [ -d /data/golden ]; then mv /data/golden /data/golden.old; fi; mv /data/golden.new /data/golden; rm -rf /data/golden.old'

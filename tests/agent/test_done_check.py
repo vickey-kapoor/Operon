@@ -18,6 +18,7 @@ from operon.agent.done_check import (
     rejection_note,
 )
 from operon.api.run_usage import summarize_run_usage
+from operon.models.common import RunTaskRequest
 from operon.models.usage import ModelUsage
 
 ACCEPT = json.dumps({"done": True, "reason": "The page shows the result."})
@@ -335,3 +336,21 @@ def test_a_checker_that_cannot_be_built_is_a_recorded_error(monkeypatch, tmp_pat
     assert state["verification_history"][-1]["unchecked"] is True
     (path,) = _check_files(tmp_path)
     assert "no project" in json.loads(path.read_text(encoding="utf-8"))["error"]
+
+
+def test_the_checker_is_told_about_given_files(monkeypatch, tmp_path: Path) -> None:
+    original = harness._build_loop
+
+    def build(scn, world, root):
+        loop, executor, client = original(scn, world, root)
+        start = loop.start_run
+        given = [{"name": "form.csv", "data": "eA=="}]
+        loop.start_run = lambda request: start(RunTaskRequest(**{**request.model_dump(), "files": given}))
+        return loop, executor, client
+
+    monkeypatch.setattr(harness, "_build_loop", build)
+    scenario = _scenario()
+    scenario.env["OPERON_TASK_FILES"] = "on"
+    checker = FakeChecker(ACCEPT, usage=_usage())
+    _run(monkeypatch, tmp_path, scenario, checker)
+    assert 'Submit the form The person gave this task these files: "form.csv".' in checker.calls[0][0]

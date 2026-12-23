@@ -37,6 +37,16 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
             hints.setdefault(key, [])[:0] = before
 
 
+# Notes where only the newest counts: a queued one is replaced, never stacked, when no model turn ran.
+REPLACED_SOURCES = frozenset({"task_note", "subtask"})
+
+
+def drop_replaced(bucket: list[tuple[str, str]], source: str) -> None:
+    """Before queueing a note of ``source``: drop the queued one it replaces."""
+    if source in REPLACED_SOURCES:
+        bucket[:] = [(h, s) for h, s in bucket if s != source]
+
+
 class AgentBackend(ABC):
     # What the person told or decided for each run, oldest first. Kept in memory only, so OPERON_SHORT_CONTEXT
     # (KAN-395) can repeat it after it condenses the turns that held it.
@@ -111,6 +121,12 @@ class AgentBackend(ABC):
         actions of a stopped batch that did run (a page dialog stopped it)."""
         return None
 
+    def refuse_last_call(self, run_id: str, reason: str) -> None:
+        """The loop did not accept the last reply's call (a give-up the planner model overruled, KAN-396):
+        answer it as not run with ``reason``, and never hold it for a replay."""
+        self.note_not_executed(run_id, reason)
+        self.discard_held_actions(run_id, f"Not executed: {reason}")
+
     # Per-run caches the backends keep, keyed by run_id.
     _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches")
 
@@ -132,9 +148,10 @@ class AgentBackend(ABC):
         False when the held calls cannot be cut cleanly (the caller then drops them all)."""
         return False
 
-    def ran_before_held_calls(self, run_id: str) -> int:
-        """How many calls of the open turn ran before the held or replayed ones."""
-        return 0
+    def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
+        """How many calls of the open turn ran before the held or replayed ones, plus those
+        the first ``actions_ran`` of the held actions stand for."""
+        return actions_ran
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         """The user resumed a confirmation pause with a correction instead of an

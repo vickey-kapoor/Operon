@@ -10,7 +10,7 @@ from pydantic import Field
 from operon.models.common import RunFailureCause, RunStatus, StopReason, StrictModel
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
-from operon.models.plan import RunningPlan
+from operon.models.plan import RunningPlan, SubtaskPlannerState
 from operon.models.progress import ProgressState
 from operon.models.verification import VerificationResult
 
@@ -45,6 +45,8 @@ class AgentState(StrictModel):
     current_subgoal: str | None = Field(default=None, min_length=1)
     # KAN-388 (OPERON_RUNNING_PLAN): the model's own last plan, saved as it wrote it. Nothing acts on it.
     running_plan: RunningPlan | None = None
+    # KAN-396 (OPERON_SUBTASK_PLANNER): None when the planner model is off.
+    subtask_planner: SubtaskPlannerState | None = None
     # KAN-393 (a run started with review_plan): "wanted" until a decision is held for the person, "waiting"
     # while they look at the plan, "done" once they OK it. None: not asked for. Not None also keeps the
     # running plan on for this run.
@@ -105,6 +107,10 @@ class AgentState(StrictModel):
     # Front door (KAN-89). The run's permission mode (ask | risky | auto); None means
     # the server default (OPERON_PERMISSION_MODE).
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
+    # KAN-397: the absolute paths of the files the person uploaded with the task, and the one folder they
+    # let the run work in. Saved raw: a resumed run reads and guards by them.
+    task_files: list[str] = Field(default_factory=list)
+    work_folder: str | None = None
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

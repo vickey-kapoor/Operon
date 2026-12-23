@@ -22,6 +22,7 @@ from operon.agent.done_proof import (
     read_run,
     unproven_note,
 )
+from operon.agent.subtask_planner import REPORTED_REASON
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -482,6 +483,18 @@ def test_the_last_done_step_is_the_one_that_is_checked(tmp_path: Path) -> None:
     assert proof.step_index == 5
     assert proof.message == "The screen shows the file saved."
     assert proof.proven is True
+
+
+def test_a_subtask_report_is_not_the_runs_done_or_give_up(tmp_path: Path) -> None:
+    def reported(step_index: int, rationale: str) -> dict[str, Any]:
+        row = _done(step_index, rationale)
+        row["verification_result"] = {"status": "uncertain", "reason": f"{REPORTED_REASON}; the planner gave the next one."}
+        return row
+
+    assert read_run(_write(tmp_path / "only", [reported(1, "I didn't check the list.")])) is None
+    rows = [_done(2, "The screen shows the file saved."), reported(3, GAVE_UP_PREFIX + "no list")]
+    proof = read_run(_write(tmp_path / "after", rows))
+    assert proof is not None and proof.step_index == 2
 
 
 def test_a_done_answer_beside_the_rationale_is_checked(tmp_path: Path) -> None:
@@ -1979,3 +1992,39 @@ def test_ran_leaves_of_a_skipped_or_single_action() -> None:
     assert ran_leaves(skipped) == ([], 1, False, None)
     assert ran_leaves(failed) == ([failed.action], 0, False, None)
     assert ran_leaves(untyped(_typed())).untyped
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_failed_upload_that_clicked_proves_the_click(tmp_path: Path, depth: int) -> None:
+    action = AgentAction(action_type=ActionType.UPLOAD_FILE, x=10, y=20, text="/tmp/f.txt")
+    result = ExecutedAction(
+        action=action,
+        success=False,
+        detail="upload_file failed: the upload control was clicked, but the file may not have been chosen: gone",
+        failure_category=FailureCategory.EXECUTION_ERROR,
+    )
+    for _ in range(depth):
+        action = batch(action)
+        result = failed_batch(action, 0, result)
+    rows = [_executed_row(1, result.model_dump(mode="json")), _done(2, "I clicked the upload button.")]
+    proof = read_run(_write(tmp_path / "upload", rows))
+    assert proof is not None and proof.findings == ()
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_key_press_that_failed_after_its_click_proves_only_the_click(tmp_path: Path, depth: int) -> None:
+    action = AgentAction(action_type=ActionType.PRESS_KEY, x=10, y=20, key="ctrl+s")
+    result = ExecutedAction(
+        action=action,
+        success=False,
+        detail="press_key failed: the point was clicked, but the key may not have been pressed: gone",
+        failure_category=FailureCategory.EXECUTION_ERROR,
+    )
+    for _ in range(depth):
+        action = batch(action)
+        result = failed_batch(action, 0, result)
+    row = _executed_row(1, result.model_dump(mode="json"))
+    clicked = read_run(_write(tmp_path / "click", [row, _done(2, "I clicked the field.")]))
+    assert clicked is not None and clicked.findings == ()
+    saved = read_run(_write(tmp_path / "save", [row, _done(2, "I saved the file.")]))
+    assert saved is not None and saved.findings != ()

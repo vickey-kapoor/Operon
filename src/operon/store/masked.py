@@ -31,13 +31,14 @@ _MEMORY_TEXT_MAX = 200
 # words load back. A field whose name ends in ``_path`` or ``_paths`` is kept too.
 _STRUCTURAL = frozenset({
     "run_id", "step_id", "record_type", "outcome", "environment", "mode", "status", "tool", "decision_source",
-    "modifiers", "provider", "action_channels", "structure_problems",
+    "modifiers", "provider", "action_channels", "structure_problems", "verdict",
 })
 # The parts of state.json that are masked. ``intent``, ``start_url`` and ``running_plan`` are not: a resumed run
-# works from them. ``person_instructions`` and the pause fields are masked where they are set.
+# works from them (the planner model's current subtask is read back from the plan, so its own copy is masked).
+# ``person_instructions`` and the pause fields are masked where they are set.
 _STATE_FIELDS = (
     "action_history", "observation_history", "verification_history", "progress_state", "current_subgoal",
-    "failure_detail",
+    "failure_detail", "subtask_planner",
 )
 
 

@@ -321,7 +321,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
             kept, dropped = clean_entries(run_dir, entries)
             for arcname, data in kept:
                 bundle.writestr(arcname, data)
-            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped))
+            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped, run_dir))
 
     return buffer.getvalue()
 

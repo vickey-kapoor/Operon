@@ -140,7 +140,7 @@ NOT_ENDING = {
     # What the run is and how it was started.
     "plan_review",
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
-    "max_steps", "started_at",
+    "max_steps", "started_at", "task_files", "work_folder",
     "person_instructions", "person_instruction_ids",
     # Progress and history that a resumed run carries on from.
     "status", "current_subgoal", "step_count", "observation_history", "action_history",
@@ -157,6 +157,8 @@ NOT_ENDING = {
     "efficiency", "loop_flag",
     # The model's own last plan (KAN-388): kept across a resume, so the model sees it again.
     "running_plan",
+    # The planner model's plan position, reports and call count (KAN-396): a resumed run goes on from them.
+    "subtask_planner",
 }
 
 

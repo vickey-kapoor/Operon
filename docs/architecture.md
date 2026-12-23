@@ -269,6 +269,22 @@ premature-stop guard). Benchmark-specific behavior must not be hardcoded into co
 
 No second model judges a "done". The benchmark graders (app state, request logs) decide success.
 
+## Planner model (`OPERON_SUBTASK_PLANNER`, off)
+
+A strong Claude model (`OPERON_SUBTASK_PLANNER_MODEL`, default `claude-opus-5-5`) sits over the acting model
+(KAN-396, `agent/subtask_planner.py`). It sees the task, its plan, the acting model's reports, a progress
+summary, the person's later instructions and decisions, and the latest screenshot, and gives one subtask at a
+time. The subtask is a note the acting model gets with every model turn; its action is never replaced, retried
+or edited. It is asked at the start, when the acting model says done, gives up or replies in words only, after a
+person's correction, message or decision, after 10 steps on one subtask, after two failed actions in a row, and
+after a restart. A done or give-up about a subtask does not end the run unless the planner agrees. While it is
+in charge the Run room shows its subtasks as the plan, the acting model is not asked for a plan of its own
+(`OPERON_RUNNING_PLAN`), `OPERON_PLANNER` is skipped, and the trust gate and intent check also read the current
+subtask (it can only make the trust gate ask; the intent check reads it as the agent's own words). At most 40
+calls a run; after 3 failures in a row, or the 40th call, the planner is dropped and the acting model finishes
+the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
+is refused before it is created otherwise. Each call is billed and counted in the run's cost.
+
 ## Recovery
 
 `ThinRecovery` (`src/operon/agent/policy/thin.py`) is the only recovery manager: it advances after
@@ -295,6 +311,8 @@ Two browser upload actions exist, both on `NativeBrowserExecutor`:
 primitives internally to drive the native file dialog. Failure signals include
 `PICKER_NOT_DETECTED`, `FILE_NOT_REFLECTED`, and `EXECUTION_ERROR` (which covers the
 headed-mode requirement).
+When an upload fails after its control was clicked, the result says so, and the done check counts
+that click.
 
 ## Tool Actions
 
@@ -356,16 +374,17 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
   host.json              os, home, cwd (the replay contract)
   displays.json          Windows only: DPI awareness and per-monitor scale
   owner.json             pid, process creation time, host of the owning process
-  plan.json              when OPERON_PLANNER ran
+  plan.json              when OPERON_PLANNER ran (never with OPERON_SUBTASK_PLANNER on)
   efficiency.json        step-efficiency score at the end of the run
   trust_gate_urls.jsonl  URLs the gate judged (only with a domain allowlist)
   step_N/
     before.png  after.png
     computer_use_prompt.txt  computer_use_raw.json  computer_use_parsed.json
     computer_use_answers.json  computer_use_usage.json
-    policy_decision.json  verification_result.json  perception_parsed.json
     execution_trace.json  progress_trace.json  step_timing.json
     task_note.txt   (when that feature is on)
+    subtask_planner_<call>.json, _prompt.txt, _raw.txt, _usage.json
+                     (when OPERON_SUBTASK_PLANNER asked the planner model at this step)
     intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json
                      (when OPERON_INTENT_CHECK checked a risky action auto mode let through)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
@@ -437,8 +456,10 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
 | `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
+| `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
+| `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-opus-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
 | `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |

@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from operon.agent.actions.translation import build_policy_decision
+from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
+    drop_replaced,
     restore_hints,
     snapshot_hints,
 )
@@ -67,6 +68,7 @@ class _Run:
     acknowledged_actions: int = 0
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
+    refused_reason: str | None = None  # KAN-396: the loop did not accept the last call
     invalid_replies: int = 0
     replies: int = 0
     # The first turn's advisory notes, repeated once that turn is condensed (KAN-395).
@@ -206,9 +208,7 @@ class ModelAdapterBackend(AgentBackend):
 
     def add_advisory_hints(self, hints: list[str], source: str = "", run_id: str = "") -> None:
         bucket = self._hints.setdefault(run_id, [])
-        if source == "task_note":
-            # One running note at a time: a stale one must not stack up when no model turn ran.
-            bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
+        drop_replaced(bucket, source)
         bucket.extend((h, source) for h in hints if h)
 
     def clear_advisory_hints(self, run_id: str = "") -> None:
@@ -222,6 +222,11 @@ class ModelAdapterBackend(AgentBackend):
         if run is not None and run.turns:
             run.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             run.not_executed_ran = ran
+
+    def refuse_last_call(self, run_id: str, reason: str) -> None:
+        run = self._runs.get(run_id)
+        if run is not None and run.turns:
+            run.refused_reason = reason.strip()[:300]
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
         """(invalid replies, all replies) so far in a run."""
@@ -255,10 +260,13 @@ class ModelAdapterBackend(AgentBackend):
                 f"Error: your reply could not be used ({last.parsed.invalid}), so nothing ran. "
                 "Look at the screen and reply again in the required format."
             )
+        elif run.refused_reason:
+            last.outcome = f"Not executed: {run.refused_reason}"
+            run.refused_reason = None
         elif run.not_executed_reason:
-            if run.not_executed_ran:
+            if ran := calls_run(last.parsed.action_ends, run.not_executed_ran):
                 last.outcome = (
-                    f"Partly executed: the first {run.not_executed_ran} action(s) of your reply DID run, so do not "
+                    f"Partly executed: the first {ran} action(s) of your reply DID run, so do not "
                     f"repeat them; the run then paused for a human ({run.not_executed_reason}) and the rest did "
                     "not run. Check the screen and propose the next action again."
                 )
@@ -271,8 +279,9 @@ class ModelAdapterBackend(AgentBackend):
             run.not_executed_ran = 0
         elif len(state.action_history) > run.acknowledged_actions:
             executed = state.action_history[-1]
+            ran = calls_run(last.parsed.action_ends, executed.batch_failed_index or 0)
             last.outcome = "OK" if executed.success else ran_first(
-                executed.batch_failed_index or 0, f"Error: {executed.detail or 'the action failed'}"
+                ran, f"Error: {executed.detail or 'the action failed'}"
             )
         else:
             # A re-look before the action was recorded (a mid-step retry).
@@ -331,11 +340,14 @@ class ModelAdapterBackend(AgentBackend):
                 reason = str(args.get("reason") or thought or "no reason given")
                 return _stop(f"{GAVE_UP_PREFIX}{reason}", None).model_copy(update={"running_plan": plan})
             answer = str(args.get("answer") or "").strip() or None
+            if answer and answer.startswith(GAVE_UP_PREFIX):
+                # A format with a done action but no advertised fail (UI-TARS) gives up this way (KAN-396).
+                return _stop(answer, None).model_copy(update={"running_plan": plan})
             decision = _stop(thought or answer or "", answer, clean_proof_steps(args.get("proof_steps")))
             return decision.model_copy(update={"running_plan": plan})
         if parsed.invalid is None:
             try:
-                payload = to_payload(parsed.actions, ctx.mapper)
+                payload = to_payload(parsed.actions, ctx.mapper, parsed.action_ends)
             except InvalidAction as exc:
                 parsed.invalid = str(exc)
             else:

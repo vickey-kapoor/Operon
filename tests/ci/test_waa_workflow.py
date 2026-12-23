@@ -189,8 +189,27 @@ if args[:1] == ["exec"] and os.environ.get("FAKE_EXEC_FAIL"):
 if args[:2] == ["exec", "-d"] and os.environ.get("FAKE_DIAG_FILE"):
     open(os.environ["FAKE_DIAG_FILE"], "w").close()  # Windows posted its logon task state to the receiver
 if args[:1] == ["exec"] and "curl" in args and os.environ.get("FAKE_PROBE_CODE"):
-    print(os.environ["FAKE_PROBE_CODE"], end="")  # WAA's server answering the probe with this http code
-    sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
+    code, status = os.environ["FAKE_PROBE_CODE"], int(os.environ.get("FAKE_PROBE_EXIT", "0"))
+    if os.environ.get("FAKE_PROBE_ONCE"):  # this answer to the first probe only, then refused
+        if os.path.exists(log + ".probed"):
+            code, status = "000", 7
+        open(log + ".probed", "a").close()
+    print(code, end="")  # WAA's server answering the probe with this http code
+    sys.exit(status)
+if args[:1] == ["logs"]:
+    print(os.environ.get("FAKE_LOGS", ""))
+if args[:2] == ["rm", "-f"] and "operon-waa-build" in args:
+    if os.environ.get("FAKE_RM_FAILS"):
+        sys.exit(1)  # rm itself fails; `container inspect` below says whether the container is still there
+    open(log + ".removed", "w").close()
+if args[:2] == ["container", "inspect"]:
+    # The container is still there for the first FAKE_INSPECT_EXISTS looks (default none), then it is gone.
+    with open(log + ".inspects", "a") as f:
+        f.write("x")
+    if os.path.getsize(log + ".inspects") <= int(os.environ.get("FAKE_INSPECT_EXISTS", "0")):
+        sys.exit(0)
+    open(log + ".removed", "w").close()
+    sys.exit(1)
 if args[:1] == ["ps"] and os.environ.get("FAKE_CONTAINER_UP"):
     print("abc123")  # the start container is up
     sys.exit(0)
@@ -227,6 +246,15 @@ if name == "operon-waa-build":
     until = json.loads(os.environ.get("FAKE_BUILD_UNTIL", "[]"))
     shots_log = os.path.join(dict(mounts)["/shots"], "shots.log")
     deadline = time.time() + 40
+    if os.environ.get("FAKE_BUILD_UNTIL_REMOVED"):
+        # Ends only when something removes the running container (waa.sh's own rm -f before the run does not count).
+        if os.path.exists(log + ".removed"):
+            os.remove(log + ".removed")
+        while time.time() < deadline and not os.path.exists(log + ".removed"):
+            time.sleep(0.05)
+        if os.path.exists(log + ".removed"):
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("removed while running\n")
     while until and time.time() < deadline:
         try:
             text = open(shots_log, encoding="utf-8").read()
@@ -833,13 +861,18 @@ def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
     probe.close()
     proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
                             stdout=(tmp / f"receiver-{port}.log").open("w"), stderr=subprocess.STDOUT)
+    # HTTPServer listens before the receiver prints its line, so a connection alone can win that race (CI run 51146896571):
+    # wait for both.
+    log = tmp / f"receiver-{port}.log"
     deadline = time.time() + 10
     while time.time() < deadline:
         try:
             socket.create_connection(("127.0.0.1", port), 1).close()
-            return proc, port
+            if "diag receiver listening" in log.read_text(encoding="utf-8"):
+                return proc, port
         except OSError:
-            time.sleep(0.05)
+            pass
+        time.sleep(0.05)
     proc.kill()
     raise AssertionError("the receiver never started")
 
@@ -917,6 +950,21 @@ def _diag_runs(tmp: Path) -> list[str]:
             if line.startswith("exec -d operon-waa-build sh -c ")]
 
 
+REFUSED = "this image is not installed, see the diag files above"
+
+
+def _old_golden(data: Path) -> None:
+    (data / "golden").mkdir()
+    (data / "golden" / ".operon-golden").write_text("old", encoding="utf-8")
+
+
+def _assert_refused(done: subprocess.CompletedProcess[str], data: Path) -> None:
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and REFUSED in out and "the old golden image, if any, is untouched" in out, out
+    assert (data / "golden" / ".operon-golden").read_text(encoding="utf-8") == "old"
+    assert (data / "golden.new" / "windows.boot").exists()  # built, but never swapped in
+
+
 def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2]], DIAG_AFTER="9999"))
@@ -933,10 +981,10 @@ def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Pa
 
 def test_windows_diag_runs_once_after_diag_after_when_the_server_does_not_answer(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
+    _old_golden(data)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2], ["diag files in operon-waa-build", 1]],
                                                     FAKE_DIAG_FILE=str(data / "build-shots" / "diag-task.txt")))
-    assert done.returncode == 0, done.stdout + done.stderr  # the build is not touched
-    assert (data / "golden" / "windows.boot").exists()
+    _assert_refused(done, data)  # the build ran to its end, and its image is not installed
     assert len(_diag_runs(tmp_path)) == 1  # at least two shots ran, the diagnostics only once
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
     # the typing snippet got the command, then the pacing arguments (DIAG_KEY_DELAY and DIAG_RUN_WAIT defaults)
@@ -958,9 +1006,9 @@ def test_windows_diag_never_runs_when_the_server_answers(tmp_path: Path) -> None
 
 def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
+    _old_golden(data)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["screenshot in operon-waa-build", 4], ["diag files in operon-waa-build", 2]], FAKE_EXEC_FAIL="1"))
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert (data / "golden" / "windows.boot").exists()
+    _assert_refused(done, data)  # refused for the diagnostics, not stopped by the failing calls
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     assert len(re.findall(r"screenshot in operon-waa-build: exit 1", log)) >= 4  # the loop went on after the diagnostics
     assert "curl exit 1, http none" in log
@@ -1007,7 +1055,7 @@ def test_a_start_whose_container_stopped_runs_no_windows_diag(tmp_path: Path) ->
 def test_the_receiver_runs_with_its_output_kept_in_the_shots_folder(tmp_path: Path) -> None:
     _with_iso(tmp_path)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["diag files in operon-waa-build", 1]]))
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert REFUSED in done.stdout + done.stderr, done.stdout + done.stderr
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
     assert "sh -c exec python3 -c \"$1\" >>/shots/diag-receiver.log 2>&1 sh import http.server" in docker
 
@@ -1042,7 +1090,7 @@ def test_the_receiver_logs_one_line_per_request(tmp_path: Path) -> None:
 def test_the_command_is_typed_once_more_when_the_task_file_never_arrived(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 4], ["diag files in operon-waa-build", 2]]))
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert REFUSED in done.stdout + done.stderr, done.stdout + done.stderr
     assert len(_diag_runs(tmp_path)) == 2  # the first try and exactly one retry, though more shots followed
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     assert log.count("windows diagnostics") == 2
@@ -1052,6 +1100,241 @@ def test_the_command_is_not_typed_again_when_the_task_file_arrived(tmp_path: Pat
     data = _with_iso(tmp_path)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 3], ["diag files in operon-waa-build", 1]],
                                                           FAKE_DIAG_FILE=str(tmp_path / "home" / "waa-data" / "build-shots" / "diag-task.txt")))
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert REFUSED in done.stdout + done.stderr, done.stdout + done.stderr
     assert len(_diag_runs(tmp_path)) == 1
     assert (data / "build-shots" / "shots.log").read_text(encoding="utf-8").count("windows diagnostics") == 1
+
+
+# --- KAN-184: collect WAA's server log too, and give up a silent build soon after the diagnostics ---
+
+
+def _commands() -> list[str]:
+    return [_snippet(name) for name in ("DIAG_COMMAND", "DIAG_COMMAND2", "DIAG_COMMAND3")]
+
+
+def test_every_typed_command_fits_the_run_box_and_every_character_has_a_key() -> None:
+    code = _snippet("QMP_TYPE")
+    namespace: dict = {}
+    exec(code[code.index("PLAIN = "):code.index("plan = ")], namespace)
+    for command in _commands():
+        assert 0 < len(command) <= 259, len(command)
+        assert command.startswith("powershell ") and ' -c "' in command and "\n" not in command and "-InFile" not in command
+        assert [ch for ch in command if namespace["keys_for"](ch) is None] == []
+        assert command.count('"') == 2  # an inner double quote would be lost on the way into PowerShell
+    second, third = _commands()[1:]
+    assert r"'['+(gc C:\oem\server.log -Raw -ea 0)+']'" in second and "($u+'srv')" in second
+    assert r"'['+(gc C:\oem\WindowsArena_OnLogon_Log.txt -Raw -ea 0)+']'" in second and "($u+'tasklog')" in second
+    assert "Get-Command python" in third and "Get-Process python" in third and "($u+'py')" in third
+    assert third.endswith('Start-ScheduledTask WindowsArena_OnLogon"') and "-NoProfile" not in third
+    # A client's default execution policy refuses to load $PROFILE; WAA's logon task runs with Bypass.
+    assert third.startswith('powershell -ep Bypass -c "')
+
+
+def test_the_diag_receiver_also_writes_the_server_log_task_log_and_python_paths(tmp_path: Path) -> None:
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, port = _start_receiver(tmp_path, folder)
+    try:
+        for path in ("/srv", "/tasklog", "/py"):
+            assert _post(port, path, b"[]", "2") == 200
+            assert (folder / f"diag-{path[1:]}.txt").read_bytes() == b"[]"
+        assert _post(port, "/other", b"x", "1") == 404
+        assert len(list(folder.iterdir())) == 3
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_windows_diag_types_all_three_commands_in_order(tmp_path: Path) -> None:
+    _start_setup(tmp_path)
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0",
+                   DIAG_REPLY_WAIT="0")
+    assert done.returncode != 0
+    docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    places = [docker.index(f"{command} 0.05 8\n") for command in _commands()]
+    assert places == sorted(places) and places[-1] < docker.rindex('"screendump"')
+
+
+def test_a_silent_server_after_the_diagnostics_ends_the_build_early(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "golden").mkdir()
+    (data / "golden" / ".operon-golden").write_text("old", encoding="utf-8")
+    # 137 is what `docker run` returns when its container is removed, the same status as the 170-minute limit's kill.
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", FAKE_BUILD_UNTIL_REMOVED="1",
+                                                    FAKE_BUILD_STATUS="137", FAKE_BUILD_BOOT="0"))
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "gave up: WAA's server stayed silent 1 minutes after the diagnostics" in out, out
+    assert "170-minute" not in out
+    assert "removed while running" in (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert (data / "build-shots" / "gave-up").read_text(encoding="utf-8").startswith("gave up: ")
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert log.index("windows diagnostics") < log.index("gave up: ")
+    assert (data / "golden" / ".operon-golden").read_text(encoding="utf-8") == "old"
+
+
+def test_a_give_up_whose_container_cannot_be_removed_keeps_the_time_limit_message(tmp_path: Path) -> None:
+    # The container stays up, so the build really ends at its time limit (124 here): the gave-up marker is taken back.
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["could not remove operon-waa-build", 1]], GIVE_UP_AFTER_DIAG="1",
+                                                    REMOVE_RECHECK="0", FAKE_RM_FAILS="1", FAKE_INSPECT_EXISTS="99",
+                                                    FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="0"))
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "170-minute" in out and "::error::gave up" not in out, out
+    assert not (data / "build-shots" / "gave-up").exists()
+    assert "could not remove operon-waa-build" in (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+
+
+def test_a_container_that_cannot_be_removed_still_gets_screenshots_until_its_time_limit(tmp_path: Path) -> None:
+    """After a failed give-up the build runs on to its 170-minute limit: the loop keeps taking screenshots, and does not
+    try to give up again."""
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["could not remove operon-waa-build", 1],
+                                                     ["screenshot in operon-waa-build", 6]], GIVE_UP_AFTER_DIAG="1",
+                                                    REMOVE_RECHECK="0", FAKE_RM_FAILS="1", FAKE_INSPECT_EXISTS="99",
+                                                    FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="0"))
+    assert done.returncode != 0 and "170-minute" in done.stdout + done.stderr
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    after = log.split("could not remove operon-waa-build", 1)[1]
+    assert "screenshot in operon-waa-build" in after, log
+    assert log.count("gave up: WAA's server stayed silent") == 1, log
+
+
+def test_only_the_tail_of_a_long_diag_file_goes_into_the_job_log(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    _old_golden(data)
+    bin_dir = _fake_bin(tmp_path)
+    docker = bin_dir / "docker"
+    docker.write_text(docker.read_text(encoding="utf-8").replace(
+        'if os.environ.get("FAKE_BUILD_BOOT") == "1":',
+        'open(os.path.join(dict(mounts)["/shots"], "diag-log.txt"), "w").write("".join("line %d\\n" % i for i in range(1, 21)))\n'
+        '    if os.environ.get("FAKE_BUILD_BOOT") == "1":', 1), encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", DIAG_PRINT_LINES="5")
+    lines = done.stdout.splitlines()
+    assert "----- diag-log.txt (last 5 of 20 lines; the whole file is in the artifact)" in lines, done.stdout
+    assert "| line 20" in lines and "| line 16" in lines and "| line 15" not in lines
+    _assert_refused(done, data)
+
+
+@pytest.mark.parametrize("looks_before_gone", [0, 1])
+def test_a_give_up_whose_rm_fails_but_whose_container_goes_is_still_a_give_up(tmp_path: Path,
+                                                                               looks_before_gone: int) -> None:
+    """rm can fail with "removal already in progress": the container being gone decides, at once or at the second look."""
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", REMOVE_RECHECK="0",
+                                                    FAKE_BUILD_UNTIL_REMOVED="1", FAKE_RM_FAILS="1",
+                                                    FAKE_INSPECT_EXISTS=str(looks_before_gone),
+                                                    FAKE_BUILD_STATUS="137", FAKE_BUILD_BOOT="0"))
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and "gave up: WAA's server stayed silent" in out and "170-minute" not in out, out
+    assert (data / "build-shots" / "gave-up").exists()
+    assert "could not remove" not in (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("status", ["0", "127"])
+def test_a_build_that_finished_as_it_was_given_up_on_is_not_called_given_up(tmp_path: Path, status: str) -> None:
+    data = _with_iso(tmp_path)
+    _old_golden(data)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", FAKE_BUILD_UNTIL_REMOVED="1",
+                                                    FAKE_BUILD_STATUS=status))
+    assert (data / "build-shots" / "gave-up").exists()  # the give-up did race the finished build
+    assert "::error::gave up" not in done.stdout + done.stderr
+    _assert_refused(done, data)  # still not installed: the diagnostics ran
+
+
+@pytest.mark.parametrize("status", ["127", "137"])
+def test_the_diagnostics_evidence_is_printed_to_the_job_log_before_the_build_stops(tmp_path: Path, status: str) -> None:
+    data = _with_iso(tmp_path)
+    _old_golden(data)
+    task = data / "build-shots" / "diag-task.txt"
+    bin_dir = _fake_bin(tmp_path)
+    docker = bin_dir / "docker"
+    # Windows posts a log whose lines look like GitHub workflow commands, and no newline at the end.
+    docker.write_text(docker.read_text(encoding="utf-8").replace(
+        'open(os.environ["FAKE_DIAG_FILE"], "w").close()',
+        'open(os.environ["FAKE_DIAG_FILE"], "w").write("LastTaskResult : 1\\n::error::from windows\\nok\\r::add-mask::x\\n##[error]x")\n'
+        '    open(os.environ["FAKE_DIAG_FILE"].replace("task", "py-2"), "w").write("python.exe")', 1), encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["diag files in operon-waa-build", 1]], FAKE_DIAG_FILE=str(task),
+                                                        FAKE_BUILD_STATUS=status))
+    assert done.returncode != 0, done.stdout
+    lines = done.stdout.splitlines()
+    for line in ("----- shots.log", "----- diag-task.txt", "| LastTaskResult : 1", "| ::error::from windows",
+                 "| ## [error]x", "| ok ::add-mask::x", "----- diag-py-2.txt", "| python.exe"):
+        assert line in lines, line
+    assert any(line.startswith("| ") and "windows diagnostics: starting the receiver" in line for line in lines)
+    assert not [line for line in lines if line.lstrip().startswith("::") or "##[" in line]
+    # The runner also ends a line at a lone carriage return (.NET ReadLine), so no \r may reach the job log.
+    assert "\r" not in done.stdout
+
+
+def test_diag_files_alone_still_refuse_the_image(tmp_path: Path) -> None:
+    """shots.log is the usual sign the diagnostics ran; a diag file is one too."""
+    data = _with_iso(tmp_path)
+    _old_golden(data)
+    bin_dir = _fake_bin(tmp_path)
+    docker = bin_dir / "docker"
+    docker.write_text(docker.read_text(encoding="utf-8").replace(
+        'if os.environ.get("FAKE_BUILD_BOOT") == "1":',
+        'open(os.path.join(dict(mounts)["/shots"], "diag-log.txt"), "w").write("setup log")\n'
+        '    if os.environ.get("FAKE_BUILD_BOOT") == "1":', 1), encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    _assert_refused(done, data)
+    assert "| setup log" in done.stdout.splitlines()
+
+
+def test_a_server_that_answered_once_is_remembered(tmp_path: Path) -> None:
+    """entry.sh shuts Windows down after the answer, so every later probe fails on a good build too."""
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 4]], GIVE_UP_AFTER_DIAG="0",
+                                                    FAKE_PROBE_CODE="200", FAKE_PROBE_EXIT="0", FAKE_PROBE_ONCE="1"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (data / "golden" / "windows.boot").exists()
+    assert not (data / "build-shots" / "gave-up").exists() and _diag_runs(tmp_path) == []
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    assert log.count("http 200") == 1 and "curl exit 7, http 000" in log
+
+
+def test_the_diag_receiver_keeps_the_first_post_when_a_retry_posts_again(tmp_path: Path) -> None:
+    folder = tmp_path / "shots"
+    folder.mkdir()
+    proc, port = _start_receiver(tmp_path, folder)
+    try:
+        assert _post(port, "/log", b"first", "5") == 200
+        assert _post(port, "/log", b"second", "6") == 200
+        assert _post(port, "/log", b"third", "5") == 409
+        assert (folder / "diag-log.txt").read_bytes() == b"first"
+        assert (folder / "diag-log-2.txt").read_bytes() == b"second"
+        assert sorted(p.name for p in folder.iterdir()) == ["diag-log-2.txt", "diag-log.txt"]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.parametrize("env", [
+    {"FAKE_PROBE_CODE": "200", "FAKE_PROBE_EXIT": "0"},
+    # Answered between two shots: Windows is already shutting down, only entry_setup.sh's line tells.
+    {"FAKE_LOGS": "VM is up and running, and the Windows Arena Server is ready to use!"},
+])
+def test_a_server_that_answered_is_never_given_up_on(tmp_path: Path, env: dict[str, str]) -> None:
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 4]], GIVE_UP_AFTER_DIAG="0", **env))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (data / "golden" / "windows.boot").exists()
+    assert not (data / "build-shots" / "gave-up").exists() and _diag_runs(tmp_path) == []
+
+
+def test_an_earlier_runs_gave_up_marker_is_cleared(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (data / "build-shots").mkdir()
+    (data / "build-shots" / "gave-up").write_text("gave up: earlier", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (data / "build-shots" / "gave-up").exists()
+
+
+def test_the_defaults_give_up_inside_the_shot_loop_and_well_before_the_limit() -> None:
+    text = _script()
+    after, give_up = (int(re.search(rf'^{name}="\$\{{{name}:-(\d+)\}}"$', text, re.M).group(1))
+                      for name in ("DIAG_AFTER", "GIVE_UP_AFTER_DIAG"))
+    assert (after, give_up) == (3600, 1500)
+    assert after + give_up < 30 * 600 and after + give_up < 170 * 60
+    assert "timeout -k 2m 170m " in text

@@ -134,7 +134,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   flaky results, the Substack and LinkedIn drafts, and one line "daily 7 AM check ran N of 7 days" (it
   counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
   open threads and nothing waiting on her. The daily 7 AM check (7 AM Chicago, every day, weekends too) is
-  the one regular place for what needs her now. "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or raise a cost cap), specs waiting for
+  the one regular place for what needs her now. "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
   "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that
   look finished (she OKs every resolve), and anything in the project file `right-away.md` still unanswered. Below
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no

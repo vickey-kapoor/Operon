@@ -3,7 +3,6 @@ and in the backend checks that run before the loop sees the decision."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,26 +83,18 @@ async def test_the_loop_strips_the_plan_once_so_nothing_downstream_reads_it(
 @pytest.mark.parametrize("flag", ["on", "off"])
 def test_the_ws_step_event_rationale_has_no_plan_block(monkeypatch, tmp_path: Path, flag: str) -> None:
     monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
-    step = tmp_path / "run-1" / "step_1"
-    step.mkdir(parents=True)
     saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": f"Click Save.\n{PLAN}"}
-    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
-    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
     response = SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1)
-    event = runtime_events._build_step_event(loop, response)
+    event = runtime_events._build_step_event(response, {"policy_decision": saved})
     # a run saved with the flag on and read after it is turned off must not show the plan either (Fable on #540)
     assert event["rationale"] == "Click Save."
 
 
 def test_a_ws_step_event_for_text_with_no_plan_is_the_same_flag_off(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("OPERON_RUNNING_PLAN", "off")
-    step = tmp_path / "run-1" / "step_1"
-    step.mkdir(parents=True)
     saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": "  Click Save.\n\nnote plan: go "}
-    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
-    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
     response = SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1)
-    assert runtime_events._build_step_event(loop, response)["rationale"] == saved["rationale"]
+    assert runtime_events._build_step_event(response, {"policy_decision": saved})["rationale"] == saved["rationale"]
 
 
 @pytest.mark.parametrize("flag", ["on", "off"])
@@ -243,12 +234,10 @@ def test_the_action_intent_event_rationale_has_no_plan_block(monkeypatch, tmp_pa
     monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
     published: list[dict] = []
     monkeypatch.setattr(runtime_events._ws_stream, "publish_event", published.append)
-    step = tmp_path / "run-1" / "step_1"
-    step.mkdir(parents=True)
     saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": f"Click Save.\n{PLAN}"}
-    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
-    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
-    runtime_events._build_step_event(loop, SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1))
+    runtime_events._build_step_event(
+        SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1), {"policy_decision": saved}
+    )
     [intent] = [e for e in published if e["type"] == "action_intent"]
     assert intent["rationale"] == "Click Save."  # saved with the flag on, read with it off: still no plan
 
@@ -441,12 +430,10 @@ def test_flag_off_keeps_a_stored_none_as_none(monkeypatch, tmp_path: Path, flag:
     monkeypatch.setenv("OPERON_RUNNING_PLAN", flag)
     published: list[dict] = []
     monkeypatch.setattr(runtime_events._ws_stream, "publish_event", published.append)
-    step = tmp_path / "run-1" / "step_1"
-    step.mkdir(parents=True)
     saved = {"action": {"action_type": "click", "x": 1, "y": 2}, "confidence": 0.9, "rationale": None}
-    (step / "policy_decision.json").write_text(json.dumps(saved), encoding="utf-8")
-    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path), executor=SimpleNamespace())
-    event = runtime_events._build_step_event(loop, SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1))
+    event = runtime_events._build_step_event(
+        SimpleNamespace(run_id="run-1", status=RunStatus.RUNNING, step_count=1), {"policy_decision": saved}
+    )
     [intent] = [e for e in published if e["type"] == "action_intent"]
     assert event["rationale"] is None and intent["rationale"] is None
 

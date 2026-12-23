@@ -17,6 +17,7 @@ from typing import Any, NamedTuple, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
+from operon.agent import task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -100,6 +101,25 @@ from operon.agent.short_context import ran_first
 from operon.agent.step_context import StepContext
 from operon.agent.structure import ACT_ON_CONTROLS, STRUCTURE_TOOL_NAMES
 from operon.agent.structure.runner import MAX_ITEMS, ControlAction, is_control_action
+from operon.agent.subtask_planner import (
+    KEPT_ITEMS,
+    MAX_FAILURES,
+    MAX_PLANNER_CALLS,
+    MAX_REPORT_CHARS,
+    REPORTED_REASON,
+    SUBTASK_PLANNER_DEADLINE_S,
+    SUBTASK_STEP_BUDGET,
+    PlannerResult,
+    ask_planner,
+    build_prompt,
+    check_planner_config,
+    current_subtask,
+    done_note,
+    impossible_note,
+    one_line,
+    solo_note,
+    subtask_note,
+)
 from operon.agent.task_note import build_task_note
 from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
@@ -112,8 +132,20 @@ from operon.core.run_logging import (
     set_log_step,
     trace_logger,
 )
-from operon.core.running_plan_switch import running_plan_on, running_plan_scope
-from operon.core.secret_text import WITHHELD, intent_for_api, mask_then_cut, saved_text
+from operon.core.running_plan_switch import (
+    plan_saved,
+    planner_owns_plan,
+    planner_owns_plan_scope,
+    running_plan_on,
+    running_plan_scope,
+)
+from operon.core.secret_text import (
+    WITHHELD,
+    intent_for_api,
+    mask_then_cut,
+    saved_json,
+    saved_text,
+)
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
 from operon.core.vault import (
@@ -145,6 +177,7 @@ from operon.models.logs import (
     PreStepFailureLog,
     StepLog,
 )
+from operon.models.plan import SubtaskPlannerState, SubtaskReport
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
@@ -771,6 +804,11 @@ class RunScratch:
     expect_reminded: int = 0
     # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
     plan_steps: list[str] | None = None
+    # KAN-396, the planner model: why it is to be asked (kept until an ask succeeds), whether it has
+    # answered in this process, and whether the current run of failed actions already made it ask.
+    planner_reason: str | None = None
+    planner_given: bool = False
+    planner_fail_asked: bool = False
 
     def release_backend_state(self) -> None:
         """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
@@ -782,6 +820,16 @@ class RunScratch:
         self.dialog_pause = None
         self.dialog_approved = None
         self.dialog_skipped_fp = None
+        self.planner_given = False
+        self.planner_fail_asked = False
+
+
+def _planner_active(record) -> bool:
+    """Whether the planner model is in charge of this run (KAN-396, OPERON_SUBTASK_PLANNER)."""
+    if not get_settings().subtask_planner:
+        return False
+    planner = getattr(record, "subtask_planner", None)
+    return planner is None or not planner.solo
 
 
 class AgentLoop:
@@ -807,6 +855,7 @@ class AgentLoop:
         planner_client: Any = None,
         done_check_client: Any = None,
         intent_check_client: Any = None,
+        subtask_planner_client: Any = None,
         environment: UnifiedEnvironment = UnifiedEnvironment.BROWSER,
     ) -> None:
         self.capture_service = capture_service
@@ -821,6 +870,9 @@ class AgentLoop:
         self.planner_client = planner_client
         self.done_check_client = done_check_client
         self.intent_check_client = intent_check_client
+        # KAN-396: an injected planner client (tests), and the one built once from the settings.
+        self.subtask_planner_client = subtask_planner_client
+        self._own_planner_client: Any = None
         self.environment = environment
         self._artifacts = StepArtifactsManager(run_store)
         self._progress = ProgressTracker()
@@ -874,6 +926,8 @@ class AgentLoop:
 
     async def start_run(self, request: RunTaskRequest) -> RunResponse:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
+        if get_settings().subtask_planner and self.subtask_planner_client is None:
+            check_planner_config(get_settings())  # KAN-396: refused before anything is made or opened
         start_check: TrustResult | None = None
         if request.start_url:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
@@ -900,6 +954,10 @@ class AgentLoop:
             and self._should_clear_desktop(request)
         ):
             await self.executor.reset_desktop()
+        # KAN-397: a bad upload or folder is refused before any run exists.
+        given = None
+        if request.files or request.work_folder:
+            given = await asyncio.to_thread(task_files.read_request, request.files, request.work_folder)
         record = self.run_store.create_run(
             intent=request.intent,
             start_url=request.start_url,
@@ -909,7 +967,7 @@ class AgentLoop:
             max_steps=request.max_steps,
         )
         try:
-            return await self._start_saved_run(record, request, start_check)
+            return await self._start_saved_run(record, request, start_check, given)
         except asyncio.CancelledError:
             # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
             # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
@@ -932,16 +990,18 @@ class AgentLoop:
             self._recovered(run_id, "cancel_unfinished_start_cleanup", exc)
 
     async def _start_saved_run(
-        self, record, request: RunTaskRequest, start_check: TrustResult | None
+        self, record, request: RunTaskRequest, start_check: TrustResult | None,
+        given: task_files.TaskInputs | None = None,
     ) -> RunResponse:
         """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
 
         Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
         with run_log_scope(record.run_id, self._run_dir(record.run_id)):
-            return await self._start_saved_run_in_scope(record, request, start_check)
+            return await self._start_saved_run_in_scope(record, request, start_check, given)
 
     async def _start_saved_run_in_scope(
-        self, record, request: RunTaskRequest, start_check: TrustResult | None
+        self, record, request: RunTaskRequest, start_check: TrustResult | None,
+        given: task_files.TaskInputs | None = None,
     ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
@@ -950,6 +1010,13 @@ class AgentLoop:
         if request.permission_mode is not None:
             # Kept on the run so every step (and its report) uses the mode it started with.
             record.permission_mode = request.permission_mode
+            await self.run_store.save_state(record)
+        if given is not None:
+            # KAN-397: saved before the planner or any step, so both see the files.
+            if given.files:
+                run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
+                record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
+            record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"
@@ -1129,7 +1196,7 @@ class AgentLoop:
         ``plan.json`` in the run folder so a benchmark can count them.
         """
         settings = get_settings()
-        if not settings.planner:
+        if not settings.planner or settings.subtask_planner:  # KAN-396: the planner model writes the plan
             return
         try:
             client = self.planner_client
@@ -1140,7 +1207,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, record.intent), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -1548,7 +1615,7 @@ class AgentLoop:
         kind, message, held, child_index, action_count, partial, controls = pause
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         # Read before the held calls are cut or discarded: a replay's child index counts only what was left.
-        ran = (child_index or 0) + self._ran_before_held_calls(run_id)
+        ran = self._ran_before_held_calls(run_id, child_index or 0)
         if approved:
             self._approve_dialog(run_id, (kind, message))
             if held and partial:
@@ -1611,18 +1678,24 @@ class AgentLoop:
         """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
         if not ran:
             return f"{why}."
-        return ran_first(ran, f"{why}; the next one ran but its dialog was cancelled, and the rest did not run.")
+        # The dialog-raising action may hold two of the model's calls (a merged click and type), and it may have
+        # stopped at the focus click or after the text went in, so the text is true for both (KAN-460).
+        return ran_first(
+            ran,
+            f"{why}; the next one (a click and the typing after it count as one) ran at least in part "
+            "but its dialog was cancelled, and the rest did not run.",
+        )
 
-    def _ran_before_held_calls(self, run_id: str) -> int:
+    def _ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
             read = getattr(service, "ran_before_held_calls", None)
             try:
-                count = read(run_id) if callable(read) else 0
+                count = read(run_id, actions_ran) if callable(read) else 0
                 if isinstance(count, int) and count > 0:
                     return count
             except Exception as exc:  # the message then names only what this stop saw
                 self._recovered(run_id, "ran_before_held_calls", exc)
-        return 0
+        return actions_ran
 
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
@@ -1823,6 +1896,13 @@ class AgentLoop:
         self._consume_override_hint(ctx)
         self._add_task_note(ctx)
         self._add_secrets_hint(ctx)
+        if (early := await self._planner_stage(ctx)) is not None:
+            return early
+        with planner_owns_plan_scope(_planner_active(ctx.record)):
+            return await self._run_model_stages(ctx)
+
+    async def _run_model_stages(self, ctx: StepContext) -> RunResponse:
+        """The step from the acting model's look at the screen to its end."""
         if (early := await self._perceive_stage(ctx)) is not None:
             return early
         await self._decide_stage(ctx)
@@ -1963,12 +2043,326 @@ class AgentLoop:
         for _seq, _rank, said, note_it in sorted(noted, key=lambda item: item[:2]):
             if callable(note_it):
                 note_it(said, run_id=ctx.run_id, step=ctx.step_index)
-        if get_settings().intent_check:  # nothing is kept (or saved in state.json) with the check off
+        if _planner_active(ctx.record) and (arrived or decisions):
+            planner = self._planner_of(ctx.record)
+            kept = [f"step {ctx.step_index}: {sentence}" for _, sentence in sorted(decisions)]
+            planner.decisions = [*planner.decisions, *kept][-KEPT_ITEMS:]
+            self._scratch(ctx.run_id).planner_reason = "The person sent a correction, a message or a decision."
+        # Nothing is kept (or saved in state.json) with both readers off.
+        if get_settings().intent_check or get_settings().subtask_planner:
             for _, said in arrived:  # oldest first: the checker treats the newest as the one that wins
                 _remember_person_instruction(ctx.record, run_control.person_words(said))
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
+
+    @staticmethod
+    def _planner_of(record) -> SubtaskPlannerState:
+        if record.subtask_planner is None:
+            record.subtask_planner = SubtaskPlannerState()
+        return record.subtask_planner
+
+    def _queue_planner_note(self, run_id: str, note: str, source: str = "subtask") -> None:
+        add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+        if callable(add_hints):
+            add_hints([note], source=source, run_id=run_id)
+
+    async def _planner_stage(self, ctx: StepContext) -> RunResponse | None:
+        """Ask the planner model when it is due, then give the acting model its subtask as a note.
+
+        The note goes with every step's model turn. Nothing here ends a run or touches an action."""
+        record = ctx.record
+        if not _planner_active(record):
+            return None
+        planner = self._planner_of(record)
+        if planner.subtask and not self._scratch(ctx.run_id).planner_given and record.running_plan is not None:
+            # After a restart the saved subtask is a masked copy (KAN-433); the plan holds its words as given.
+            planner.subtask = current_subtask(record.running_plan) or planner.subtask
+        why = self._planner_due(ctx, planner)
+        if why is not None:
+            self._scratch(ctx.run_id).planner_reason = why
+            # Calls waiting to be replayed run first: no new plan until they have.
+            if not self._has_held_actions(ctx.run_id):
+                result = await self._ask_subtask_planner(ctx, record, planner, why, ctx.frame.artifact_path)
+                if await self._run_cancelled(ctx.run_id):
+                    _trace("  2 PLANNER -> CANCELLED", "run was stopped while the planner was asked")
+                    await self._save_efficiency(record)
+                    return self._cancelled_response(record)
+                if result is not None:
+                    self._apply_planner_result(ctx.run_id, record, planner, result, ctx.step_index)
+        if planner.solo:
+            return None
+        if planner.verdict == "continue" and planner.subtask:
+            self._queue_planner_note(ctx.run_id, subtask_note(planner.subtask))
+        elif planner.verdict == "done":
+            self._queue_planner_note(ctx.run_id, done_note())
+        elif planner.verdict == "impossible":
+            self._queue_planner_note(ctx.run_id, impossible_note(planner.reason))
+        return None
+
+    def _planner_due(self, ctx: StepContext, planner: SubtaskPlannerState) -> str | None:
+        """Why the planner model is to be asked at the start of this step, or None."""
+        record = ctx.record
+        scratch = self._scratch(ctx.run_id)
+        recent = record.action_history[-2:]
+        failing = len(recent) == 2 and not any(done.success for done in recent)
+        if not failing:
+            scratch.planner_fail_asked = False
+        why = scratch.planner_reason
+        if why is None:
+            if not planner.verdict:
+                why = "This is the start of the run: make the plan."
+            elif not scratch.planner_given:
+                why = "Operon restarted: look at the screen and give the plan again."
+            elif record.words_only_streak > 0:
+                why = "The screen model replied in words only; its words are the last report."
+            elif planner.subtask and ctx.step_index - planner.subtask_step >= SUBTASK_STEP_BUDGET:
+                why = f"{SUBTASK_STEP_BUDGET} steps on this subtask with no report."
+            elif failing and not scratch.planner_fail_asked:
+                why = "The last two actions failed."
+        if why is not None and failing:
+            scratch.planner_fail_asked = True
+        return why
+
+    async def _ask_subtask_planner(
+        self,
+        ctx: StepContext,
+        state: AgentState,
+        planner: SubtaskPlannerState,
+        why: str,
+        screenshot: str | None,
+    ) -> PlannerResult | None:
+        """One planner call, its files saved. None when the run's calls are used up (the planner is dropped)."""
+        if planner.calls >= MAX_PLANNER_CALLS:
+            self._drop_planner(ctx.run_id, state, planner)
+            return None
+        planner.calls += 1
+        t0 = time.perf_counter()
+        settings = get_settings()
+        prompt = ""
+        try:
+            prompt = build_prompt(
+                task_files.task_as_read(state),
+                plan=state.running_plan,
+                reports=planner.reports,
+                progress=build_task_note(
+                    state.intent,
+                    state.step_count,
+                    state.action_history,
+                    state.verification_history,
+                    max_items=settings.task_note_max_items,
+                ),
+                instructions=_instructions_for_checker(state),
+                decisions=planner.decisions,
+                why=why,
+                step=ctx.step_index,
+                max_steps=state.max_steps,
+                files_given=bool(task_files.given_line(state)),
+            )
+            client = self.subtask_planner_client or self._own_planner_client
+            if client is None:
+                from operon.clients.anthropic import AnthropicHttpClient
+
+                check_planner_config(settings)
+                # Just under the call's overall deadline, so the HTTP call ends first.
+                client = self._own_planner_client = AnthropicHttpClient(
+                    model=settings.subtask_planner_model,
+                    timeout_seconds=SUBTASK_PLANNER_DEADLINE_S - 2,
+                    max_retries=0,
+                )
+            result = await ask_planner(client, prompt, screenshot)
+        except asyncio.CancelledError:
+            # A Stop during the call: it may still be billed, so it is saved as a call with no answer (a cost gap).
+            try:
+                self._save_planner_call(
+                    ctx, planner.calls, PlannerResult("error", prompt, error="the run was stopped during the call")
+                )
+            except OSError as exc:
+                self._recovered(ctx.run_id, "subtask_planner_save", exc)
+            raise
+        except Exception as exc:  # a planner problem must never fail a step
+            self._recovered(ctx.run_id, "subtask_planner", exc)
+            result = PlannerResult("error", prompt, error=f"{type(exc).__name__}: {exc}", sent=False)
+        ctx.record_stage("subtask_planner", t0)
+        _trace("  PLANNER", f"call={planner.calls}  verdict={result.verdict!r}")
+        try:
+            self._save_planner_call(ctx, planner.calls, result)
+        except OSError as exc:
+            self._recovered(ctx.run_id, "subtask_planner_save", exc)
+        return result
+
+    def _save_planner_call(self, ctx: StepContext, number: int, result: PlannerResult) -> None:
+        """``step_N/subtask_planner_<call>.json``, the prompt, and for a sent request the answer and its cost."""
+        step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
+        step_dir.mkdir(parents=True, exist_ok=True)
+        name = f"subtask_planner_{number}"
+        usage = result.usage.model_dump(mode="json") if result.usage is not None else None
+        (step_dir / f"{name}.json").write_text(
+            saved_json(
+                {
+                    "when": datetime.now(UTC).isoformat(),
+                    "step_index": ctx.step_index,
+                    "call": number,
+                    "model": get_settings().subtask_planner_model,
+                    "verdict": result.verdict,
+                    "plan": result.plan.model_dump(mode="json") if result.plan is not None else None,
+                    "reason": result.reason,
+                    "error": result.error,
+                    "usage": usage,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        (step_dir / f"{name}_prompt.txt").write_text(saved_text(result.prompt), encoding="utf-8")
+        if not result.sent:
+            return  # no request was made: nothing for the run's cost accounting to count
+        # A sent call with no answer leaves this file and no usage, which the cost report counts as a gap.
+        raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
+        (step_dir / f"{name}_raw.txt").write_text(saved_text(raw), encoding="utf-8")
+        if result.usage is not None:
+            (step_dir / f"{name}_usage.json").write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+
+    def _apply_planner_result(
+        self, run_id: str, state: AgentState, planner: SubtaskPlannerState, result: PlannerResult, step: int
+    ) -> None:
+        """Take the planner's answer into the run. A failed call keeps the reason to ask, for the next step."""
+        if result.verdict == "error" or result.plan is None:
+            planner.failures += 1
+            if planner.failures >= MAX_FAILURES:
+                self._drop_planner(run_id, state, planner)
+            return
+        plan = result.plan
+        if not plan.steps and state.running_plan is not None:
+            kept = state.running_plan.steps
+            if result.verdict == "done":
+                kept = [item.model_copy(update={"status": "done"}) for item in kept]
+            plan = plan.model_copy(update={"steps": kept})
+        state.running_plan = plan
+        planner.failures = 0
+        planner.verdict = result.verdict
+        planner.reason = result.reason
+        planner.subtask = current_subtask(plan) if result.verdict == "continue" else None
+        planner.subtask_step = step
+        scratch = self._scratch(run_id)
+        scratch.planner_reason = None
+        scratch.planner_given = True
+
+    def _drop_planner(self, run_id: str, state: AgentState, planner: SubtaskPlannerState) -> None:
+        """Too many failures or calls: the acting model has the whole task from here, as with the planner off."""
+        planner.solo = True
+        planner.subtask = None
+        _trace("  PLANNER -> SOLO", f"calls={planner.calls}  failures={planner.failures}")
+        self._queue_planner_note(run_id, solo_note(state.running_plan), source="subtask_solo")
+        # The note carried the plan; keeping it would leave the views on a "now" subtask nobody is doing.
+        state.running_plan = None
+
+    @staticmethod
+    def _keep_report(planner: SubtaskPlannerState, words: str) -> None:
+        # Masked before the cut, as every saved text is (KAN-426): as written, since a secret may hold a line break
+        # or two spaces, and again on one line.
+        line = one_line(_masked_or_withheld(words))
+        report = SubtaskReport(
+            subtask=planner.subtask or "the whole task",
+            report=_masked_or_withheld(line)[:MAX_REPORT_CHARS],
+        )
+        planner.reports = [*planner.reports, report][-KEPT_ITEMS:]
+
+    async def _planner_report(self, ctx: StepContext) -> bool:
+        """The acting model said done or gave up: that is about its subtask, so the planner model decides.
+
+        Only the verification changes. A "done" the planner agrees with stands, still unchecked (the planner is
+        not an independent check); any other answer, or none, means the run goes on. True when the run was stopped
+        during the call: no other check may be paid for then."""
+        if ctx.decision.action.action_type is not ActionType.STOP or not _planner_active(ctx.state):
+            return False
+        state = ctx.state
+        verification = ctx.verification
+        done_claim = (
+            verification.status is VerificationStatus.SUCCESS
+            and verification.stop_condition_met
+            and verification.stop_reason is StopReason.TASK_COMPLETED
+        )
+        gave_up = (
+            verification.status is VerificationStatus.FAILURE
+            and verification.stop_reason is StopReason.COMPLETION_UNVERIFIED
+        )
+        if not (done_claim or gave_up):
+            return False
+        planner = self._planner_of(state)
+        words = ctx.decision.rationale or ""
+        text = ctx.decision.action.text
+        if text and text not in words:
+            words = f"{words} {text}".strip()
+        self._keep_report(planner, words or "done")
+        why = (
+            "The screen model gave up on its subtask; its words are the last report."
+            if gave_up
+            else "The screen model says its subtask is done; its words are the last report."
+        )
+        self._scratch(ctx.run_id).planner_reason = why
+        screenshot = next(
+            (
+                path
+                for path in (ctx.last_attempt.artifact_path, ctx.frame.artifact_path, ctx.before_artifact_path)
+                if path and Path(path).exists()
+            ),
+            None,
+        )
+        result = await self._ask_subtask_planner(ctx, state, planner, why, screenshot)
+        if await self._run_cancelled(ctx.run_id):
+            return True  # the stop wins; the step's end records it
+        verdict = None
+        if result is not None:
+            self._apply_planner_result(ctx.run_id, state, planner, result, ctx.step_index + 1)
+            verdict = result.verdict
+        if gave_up and verdict in ("done", "impossible"):
+            return False  # the give-up stands
+        if done_claim and verdict == "done":
+            ctx.planner_approved = True
+            ctx.plan_answer = state.running_plan.answer if state.running_plan is not None else None
+            ctx.verification = verification.model_copy(
+                update={"reason": f"{verification.reason} The planner agrees the task is done."}
+            )
+            return False
+        outcome = {
+            "continue": "the planner gave the next one",
+            "impossible": "the planner judges the task cannot be done",
+        }.get(verdict or "", "the planner gave no answer" if result is not None else "its calls are used up")
+        ctx.verification = VerificationResult(
+            status=VerificationStatus.UNCERTAIN,
+            expected_outcome_met=False,
+            stop_condition_met=False,
+            reason=f"{REPORTED_REASON}; {outcome}.",
+        )
+        if gave_up:
+            self._refuse_last_call(
+                ctx.run_id, "giving up was about your current subtask and did not end the run; follow the next note."
+            )
+        return False
+
+    def _refuse_last_call(self, run_id: str, reason: str) -> None:
+        refuse = getattr(self.policy_service, "refuse_last_call", None)
+        if refuse is None:
+            return
+        try:
+            refuse(run_id, reason)
+        except Exception as exc:  # a courtesy to the backend, never a blocker
+            self._recovered(run_id, "refuse_last_call", exc)
+
+    def _planner_after_checks(self, ctx: StepContext) -> None:
+        """A done the planner agreed with that a final check sent back: the planner is asked again."""
+        if ctx.decision.action.action_type is not ActionType.STOP or not ctx.planner_approved:
+            return
+        if ctx.verification.status is not VerificationStatus.UNCERTAIN:
+            return
+        self._planner_of(ctx.state).verdict = ""
+        why = ctx.verification.reason
+        self._scratch(ctx.run_id).planner_reason = f"A final check sent the done back: {why}"
+        # The run goes on, so the views must not show this stop as the final answer.
+        ctx.verification = ctx.verification.model_copy(
+            update={"reason": f"{REPORTED_REASON}; a final check sent the done back. {why}"}
+        )
 
     async def _perceive_stage(self, ctx: StepContext) -> RunResponse | None:
         """Hints, then perceive the captured frame and store the observation."""
@@ -2019,6 +2413,13 @@ class AgentLoop:
         ctx.decision = decision
         words = getattr(decision, "words_only", None)
         ctx.state.words_only_streak = ctx.state.words_only_streak + 1 if isinstance(words, str) else 0
+        if planner_owns_plan():
+            planner = self._planner_of(ctx.state)
+            # The trust gate reads the subtask under way and it can only make it ask; the intent check's model
+            # reads it as the agent's own words, never as the person's.
+            ctx.plan_now = planner.subtask
+            if isinstance(words, str):
+                self._keep_report(planner, words)
         _trace("  3 POLICY OK", f"{ctx.record_stage('policy', _t0):.2f}s  action={decision.action.action_type.value!r}  target={decision.action.target_element_id!r}  rationale={mask_then_cut(decision.rationale, 80)!r}")
         ctx.policy_debug = self._resolve_model_debug_artifacts(ctx.run_id, ctx.step_index, "policy", self.policy_service)
         ctx.state.current_subgoal = decision.active_subgoal
@@ -2157,8 +2558,10 @@ class AgentLoop:
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
         await self._verify_attempt(ctx)
-        await self._check_done_proof(ctx)
-        await self._check_done_claim(ctx)
+        if not await self._planner_report(ctx):
+            await self._check_done_proof(ctx)
+            await self._check_done_claim(ctx)
+            self._planner_after_checks(ctx)
         self._check_expected_change(ctx)
 
     async def _execute_attempt(self, ctx: StepContext) -> None:
@@ -2559,7 +2962,7 @@ class AgentLoop:
                     except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
-                    result = await check_done(client, ctx.state.intent, closing, screenshot)
+                    result = await check_done(client, task_files.task_as_read(ctx.state), closing, screenshot)
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
             self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
@@ -2773,6 +3176,8 @@ class AgentLoop:
             return response
         if response.status is not RunStatus.RUNNING:
             self._hint_cancelled_dialog(ctx, asked=False)  # ended or paused for another reason
+            if response.status is RunStatus.WAITING_FOR_USER:
+                self._note_part_done_turn(ctx)
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
@@ -2814,6 +3219,23 @@ class AgentLoop:
             log_step=False,
             step_ctx=ctx,
         )
+
+    def _note_part_done_turn(self, ctx: StepContext) -> None:
+        """The person paused the run during a step that a page dialog stopped: tell the model which actions ran (KAN-461).
+
+        They were not asked about the dialog, so resuming is not a yes to it: the calls a backend holds
+        are dropped at once, and nothing runs again unless the model asks for it."""
+        if ctx.cancelled_dialog is None:
+            return
+        kind, _message, child_index = ctx.cancelled_dialog
+        children = ctx.decision.action.actions or []
+        raised = children[child_index] if child_index is not None and child_index < len(children) else ctx.decision.action
+        ran = self._ran_before_held_calls(ctx.run_id, child_index or 0)
+        why = f"the page's {kind} dialog was cancelled while the person paused the run"
+        self._note_not_executed(ctx.run_id, why, ran=child_index or 0)
+        if _holds_tool(raised):
+            why += " (the tool call may already have run: check, and repeat only what is still needed)"
+        self._discard_held_actions(ctx.run_id, self._ran_before_text(ran, f"Not executed: {why}"))
 
     def _absorb_dialog_message(self, ctx: StepContext) -> None:
         """Fold a JS dialog message the executor accepted into this step's perception summary.
@@ -2936,8 +3358,8 @@ class AgentLoop:
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
-            running_plan=state.running_plan if running_plan_on() else None,
-            plan_answer=ctx.plan_answer if running_plan_on() else None,
+            running_plan=state.running_plan if plan_saved() else None,
+            plan_answer=ctx.plan_answer if plan_saved() else None,
             **ctx.timing_fields(),
         )
         append_step_log(self._run_log_path(ctx.run_id), step_log)
@@ -3194,6 +3616,7 @@ class AgentLoop:
         click_text: str | None = None,
         auto_confirmed: list[AgentAction] | None = None,
         plan_now: str | None = None,
+        work_folder: str | None = None,
     ) -> str | None:
         """Why ``decision`` must pause for a human before executing, or None to proceed.
 
@@ -3337,7 +3760,8 @@ class AgentLoop:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id)
+                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id),
+                work_folder=Path(work_folder) if work_folder else None,
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
@@ -3455,6 +3879,7 @@ class AgentLoop:
             current_url=current_url,
             permission_mode=getattr(state, "permission_mode", None),
             plan_now=plan_now,
+            work_folder=getattr(state, "work_folder", None),
             click_text=await self._click_text_for_gate(
                 decision.action, frame, run_id=record.run_id, permission_mode=getattr(state, "permission_mode", None)
             ),
@@ -3545,7 +3970,9 @@ class AgentLoop:
                 # Judging without it could answer "fits" against the person's words: ask them (KAN-407).
                 result = IntentCheckResult("error", error="a later instruction from the person was withheld")
             else:
-                result = await self._run_intent_check(state.intent, action_text, screenshot, later)
+                result = await self._run_intent_check(
+                    task_files.task_as_read(state), action_text, screenshot, later
+                )
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")
@@ -3927,7 +4354,7 @@ class AgentLoop:
                 recovery_decision=recovery,
                 decision_source=self._decision_source(decision, policy_debug, perception_debug),
                 action_channels=handover,
-                running_plan=state.running_plan if running_plan_on() else None,
+                running_plan=state.running_plan if plan_saved() else None,
                 **timing_kwargs,
             )
             append_step_log(self._run_log_path(record.run_id), handover_log)

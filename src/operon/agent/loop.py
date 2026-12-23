@@ -2142,7 +2142,7 @@ class AgentLoop:
         prompt = ""
         try:
             prompt = build_prompt(
-                state.intent,
+                task_files.task_as_read(state),
                 plan=state.running_plan,
                 reports=planner.reports,
                 progress=build_task_note(

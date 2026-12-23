@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from operon.agent import control
+from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.policy.thin import OwnDoneVerifier, ThinRecovery
 from operon.agent.policy.trust_gate import TrustGate
 from operon.agent.subtask_planner import (
@@ -156,30 +157,46 @@ def test_the_notes_ask_for_the_done_action_before_words_alone() -> None:
     for note in (subtask_note("Click Save"), done_note()):
         assert "your done action if you have one, otherwise by replying in words" in note
     for note in (subtask_note("Click Save"), impossible_note("no such page")):
-        assert "your fail or give-up action if you have one, otherwise by replying in words only" in note
+        assert "your fail or give-up action if you have one, otherwise with your done action, or in words only" in note
 
 
-@pytest.mark.parametrize("native", ["claude", "gpt"])
-async def test_a_native_backend_that_follows_the_note_is_read_as_giving_up(tmp_path: Path, native: str) -> None:
+@pytest.mark.parametrize("model", ["claude", "gpt", "ui_tars"])
+async def test_a_model_with_no_fail_action_that_follows_the_note_is_read_as_giving_up(
+        tmp_path: Path, model: str) -> None:
     # Claude and GPT have no fail action, and any other words from them after an action are a done.
+    # UI-TARS is told of no fail action either, and must answer with an action.
     from tests.agent.backends import test_browser_claude_computer_use as claude
+    from tests.agent.backends.model_adapter import conftest as adapter
+    from tests.agent.backends.model_adapter import test_backend as adapter_tests
     from tests.agent.backends.model_adapter import test_openai_native as gpt
 
     for note in (subtask_note("Click Save"), impossible_note("no such page")):
-        opening = note.split('your reply starting with "')[1].split('"')[0]
+        opening = note.split('your text starting with "')[1].split('"')[0]
         words = f"{opening}the page is gone."
         state = claude._state((ActionType.CLICK, True))
-        if native == "claude":
+        if model == "claude":
             backend = claude._backend(claude.ScriptedClient([
                 claude._reply({"type": "text", "text": words}, stop_reason="end_turn")]))
-        else:
+        elif model == "gpt":
             backend = gpt._backend(gpt.ScriptedResponses([gpt._response("r1", gpt._message(words))]))
+        else:
+            backend = adapter_tests._backend(
+                adapter.ScriptedChat([adapter.chat_reply(f"Thought: Give up.\nAction: finished(content='{words}')")]),
+                profile=ModelProfile(name="ui-tars", adapter="openai_compat", parser="ui_tars", model="ui-tars"))
         decision = await backend.choose_action(state, await backend.perceive(claude._frame(tmp_path), state))
         assert decision.action.action_type is ActionType.STOP
         verdict = await OwnDoneVerifier().verify(
             state, decision, ExecutedAction(action=decision.action, success=True, detail="stop"))
         assert verdict.status is VerificationStatus.FAILURE
         assert verdict.stop_reason is StopReason.COMPLETION_UNVERIFIED
+
+
+async def test_the_planner_is_told_about_given_files(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    planner = Planner()
+    loop, _, _ = build(monkeypatch, tmp_path, [CLICK_SAVE], planner)
+    await step(loop, await start(loop, files=[{"name": "form.csv", "data": "eA=="}]))
+    assert "The person gave this task these files:" in planner.prompts[0] and "form.csv" in planner.prompts[0]
 
 
 async def test_one_call_per_subtask_and_the_note_on_every_step(monkeypatch, tmp_path: Path) -> None:

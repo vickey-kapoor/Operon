@@ -340,6 +340,9 @@ class ModelAdapterBackend(AgentBackend):
                 reason = str(args.get("reason") or thought or "no reason given")
                 return _stop(f"{GAVE_UP_PREFIX}{reason}", None).model_copy(update={"running_plan": plan})
             answer = str(args.get("answer") or "").strip() or None
+            if answer and answer.startswith(GAVE_UP_PREFIX):
+                # A format with a done action but no advertised fail (UI-TARS) gives up this way (KAN-396).
+                return _stop(answer, None).model_copy(update={"running_plan": plan})
             decision = _stop(thought or answer or "", answer, clean_proof_steps(args.get("proof_steps")))
             return decision.model_copy(update={"running_plan": plan})
         if parsed.invalid is None:

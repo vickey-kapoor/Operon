@@ -264,6 +264,25 @@ def test_structure_act_keeps_the_last_after_screenshot(structure_on, tmp_path):
     assert after == {Path(result.artifact_path)}  # the first control's screenshot was removed
 
 
+def test_a_locked_old_screenshot_does_not_fail_the_control(structure_on, tmp_path, monkeypatch, caplog):
+    img = Image.effect_noise((800, 600), 80).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    _, wrapped = make(tmp_path, FakeVM(SAMPLE, shot=buf.getvalue()))
+    call(wrapped, "read_controls", {})
+
+    def locked(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    result = call(wrapped, "act_on_controls", {"actions": [
+        {"id": "a1", "op": "click"}, {"id": "a2", "op": "type", "value": "abc"}]})
+
+    assert result.success, result.detail
+    assert result.artifact_path and Path(result.artifact_path).is_file()
+    assert "PermissionError" in caplog.text
+
+
 def test_full_control_name_reaches_the_gate():
     from operon.agent.structure.runner import ControlRef, control_action
 

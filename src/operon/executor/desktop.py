@@ -1868,7 +1868,10 @@ class DesktopExecutor(Executor):
     async def _exec_wait(self, action: AgentAction) -> ExecutedAction:
         wait_s = (action.wait_ms or 1000) / 1000.0
         await asyncio.sleep(wait_s)
-        after_path = await self._capture_after()
+        try:
+            after_path = await self._capture_after()
+        except Exception as exc:
+            return self._ran(action, exc)
         return self._ok(action, f"Waited {wait_s:.1f}s", after_path)
 
     async def _execute_batch(self, action: AgentAction) -> ExecutedAction:

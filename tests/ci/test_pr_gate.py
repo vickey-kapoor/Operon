@@ -1325,7 +1325,7 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
     ],
 )
 def test_rules_files_are_risky_not_needs_vickey(path: str) -> None:
-    """KAN-231: the rules files merge after the top review; they no longer wait for Vickey."""
+    """KAN-231: the rules files are risky, so the gate may merge them itself once CI and Codex are clean."""
     assert not gate.is_paid_run_path(path)
     assert gate.classify([CF(path)], is_fork=False)[0] == "risky"
 

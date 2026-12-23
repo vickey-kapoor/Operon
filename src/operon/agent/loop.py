@@ -267,16 +267,9 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
-def _held_in_batch(action: AgentAction) -> str:
-    """For a batch, name the keys its children hold ("batch" alone hides a shift-click); empty otherwise."""
-    if action.action_type is not ActionType.BATCH:
-        return ""
-    held = [
-        _describe_for_approval(leaf)
-        for leaf in _leaf_actions(action)
-        if leaf.modifiers
-    ]
-    return f" ({'; '.join(held)})" if held else ""
+def _yes_runs(named: list[str]) -> str:
+    """What a yes will run, for the end of a question."""
+    return f"A yes runs{', in order' if len(named) > 1 else ''}: {'; '.join(named)}"
 
 
 def _shorten(text: str, limit: int = 80) -> str:
@@ -430,10 +423,14 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
     return False
 
 
-def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
-    """One line a person can approve: the action type, its target and what it types.
+_APPROVAL_TEXT_LIMIT = 500
 
-    ``full`` keeps the whole typed text (the intent check's line)."""
+
+def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
+    """One line a person can approve: the action type, its target and everything it does.
+
+    ``full`` is the start of the intent check's line: the whole typed text, and nothing that line adds itself
+    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -443,16 +440,29 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         parts.append(f"'{name}'")
     if action.url:
         parts.append(action.url)
+    if action.action_type is ActionType.SCROLL and not full:
+        amount = action.scroll_amount or 0
+        forward, back = ("right", "left") if action.horizontal else ("up", "down")
+        parts.append(f"{forward if amount > 0 else back} {abs(amount)}")
     if action.text:
-        parts.append(f"text '{action.text if full else action.text[:80]}'")
+        text = action.text
+        if not full and len(text) > _APPROVAL_TEXT_LIMIT:
+            text = f"{text[:_APPROVAL_TEXT_LIMIT]}… ({len(text) - _APPROVAL_TEXT_LIMIT} more characters)"
+        parts.append(f"text '{text}'")
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
         parts.append(f"at ({action.x}, {action.y})")
+    if not full:
+        if action.x_end is not None and action.y_end is not None:
+            parts.append(f"to ({action.x_end}, {action.y_end})")
+        if action.action_type is ActionType.TYPE and action.press_enter:
+            parts.append("and press Enter")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
-    return " ".join(parts)
+    line = " ".join(parts)
+    return line if full else _one_line(line)
 
 
 def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
@@ -1707,6 +1717,17 @@ class AgentLoop:
                 self._recovered(run_id, "drop_held_calls", exc)
         return False
 
+    def _held_action(self, run_id: str, index: int = 0, action_count: int | None = None) -> AgentAction | None:
+        for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
+            read = getattr(service, "held_action", None)
+            try:
+                held = read(run_id, index, action_count) if callable(read) else None
+                if isinstance(held, AgentAction):
+                    return held
+            except Exception as exc:  # the question then names no held action
+                self._recovered(run_id, "held_action", exc)
+        return None
+
     @staticmethod
     def _should_clear_desktop(request: RunTaskRequest) -> bool:
         """Whether a desktop run starts by hiding every open window (KAN-205).
@@ -2452,6 +2473,8 @@ class AgentLoop:
         pause_decision = await self._gate_pause_decision(
             ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
         )
+        if pause_decision is ctx.decision:  # the model's own question
+            pause_decision = self._naming_held_actions(ctx, pause_decision)
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
             # meanwhile must still keep this action from running.
@@ -2483,6 +2506,16 @@ class AgentLoop:
             before_artifact_path=ctx.before_artifact_path,
             step_ctx=ctx,
         )
+
+    def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:
+        """The model's question plus the calls a backend holds for a yes (Gemini's require_confirmation);
+        unchanged when it holds none."""
+        held = self._held_action(ctx.run_id)
+        if held is None:
+            return decision
+        held = self._apply_monitor_origin(held, ctx.perception)
+        text = f"{_masked_or_withheld(decision.action.text or '')} {_yes_runs(self._named_actions(ctx.run_id, held))}"
+        return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
 
     @staticmethod
     def _plan_needs_review(ctx: StepContext) -> bool:
@@ -3194,12 +3227,21 @@ class AgentLoop:
         self._note_not_executed(
             ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
         )
+        count = len(children) if children else 1
+        # Named only when the held calls really are replayed (not a tool call, not an unclean cut).
+        replayed = None
+        if not from_tool:
+            replayed = self._held_action(ctx.run_id, child_index or 0, None if child_index is None else count)
+        if replayed is not None:
+            rest = children[child_index or 0 :] if children else [ctx.decision.action]
+            named = [text for action in rest for text in self._named_actions(ctx.run_id, action)]
+            gate_text = f"{gate_text} {_yes_runs(named)}"
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
             self._has_held_actions(ctx.run_id),
             child_index,
-            len(children) if children else 1,
+            count,
             from_tool,
             _acts_on_controls(raised),
         )
@@ -3656,7 +3698,8 @@ class AgentLoop:
             self._scratch(run_id).pending_gate = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {_describe_for_approval(_masked_fields(action))}{_held_in_batch(action)}. "
+                f"Planned action: {'batch: ' if action.action_type is ActionType.BATCH else ''}"
+                f"{'; '.join(self._named_actions(run_id, action))}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -3750,9 +3793,10 @@ class AgentLoop:
             self._trust_approved[run_id] = False
             self._scratch(run_id).secret_site_approved = site_of(current_url)
             self._scratch(run_id).pending_gate = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
+            first, *rest = self._named_actions(run_id, action)
             return (
-                f"Account: approve {_describe_for_approval(_masked_fields(leaves[0]))}"
-                f"{self._secret_site_suffix(leaves[0], current_url)}? "
+                f"Account: approve {first}{self._secret_site_suffix(leaves[0], current_url)}"
+                f"{''.join(f'; then {text}' for text in rest)}? "
                 "(the page changed since you approved). Resume to approve, or correct/stop."
             )
 
@@ -3863,7 +3907,8 @@ class AgentLoop:
                         f"Coordinate thrashing detected: the target at ({thrash_x}, {thrash_y}) "
                         f"has failed {times} times this run. The element may have shifted, be obscured, "
                         "or be unreachable at these coordinates. Please manually verify the target "
-                        "location and click Resume when ready."
+                        "location and click Resume when ready. "
+                        f"{_yes_runs(self._named_actions(record.run_id, decision.action))}"
                     ),
                 )
             })
@@ -4131,6 +4176,13 @@ class AgentLoop:
         if not isinstance(self.executor, ToolExecutor):
             return []
         return [self._with_typed_marker(c) for c in self.executor.structure_control_actions(call, run_id)]
+
+    def _named_actions(self, run_id: str, action: AgentAction) -> list[str]:
+        """One text per action a yes runs, in order: secrets masked, controls named, no typed control value."""
+        return [
+            _approval_text(leaf, [leaf, *self._structure_call_controls(run_id, leaf)], hide=True)
+            for leaf in _leaf_actions(action)
+        ]
 
     def _with_typed_marker(self, control: AgentAction) -> AgentAction:
         """``control`` with the operator's deny or confirm phrase its typed text contains (if any) added

@@ -17,6 +17,7 @@ from operon.agent.actions.translation import (
     build_policy_decision,
     calls_run,
     normalize_computer_use_actions,
+    translate_computer_use_action,
 )
 from operon.agent.backends.base import (
     AgentBackend,
@@ -51,7 +52,7 @@ from operon.models.capture import CaptureFrame
 from operon.models.execution import ToolOutput
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
-from operon.models.policy import ActionType, PolicyDecision
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 from operon.models.usage import NO_MODEL_CALL, ModelUsage
 from operon.store.background_writer import bg_writer
@@ -182,6 +183,11 @@ def _hold_after(calls: list[dict], hold: KeyHold) -> KeyHold:
         [_without_safety_decision(call) for call in calls], screen_width=1000, screen_height=1000, key_hold=after
     )
     return KeyHold(keys=after.keys)
+
+
+def _cuts_cleanly(held_calls: list[dict], index: int, action_count: int) -> bool:
+    """Whether held calls and actions are one to one, so ``index`` means the same in both."""
+    return len(held_calls) == action_count and 0 <= index < action_count
 
 
 class BrowserComputerUseBackend(AgentBackend):
@@ -418,11 +424,26 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation = self._conversations.get(run_id)
         if conversation is None or not conversation.held_calls:
             return False
-        if len(conversation.held_calls) != action_count or not 0 <= index < action_count:
+        if not _cuts_cleanly(conversation.held_calls, index, action_count):
             return False
         conversation.held_calls = conversation.held_calls[index:]
         conversation.turn_ran += index
         return True
+
+    def held_action(self, run_id: str, index: int = 0, action_count: int | None = None) -> AgentAction | None:
+        conversation = self._conversations.get(run_id)
+        frame = self._last_frames.get(run_id)
+        if conversation is None or frame is None or not conversation.held_calls:
+            return None
+        if action_count is not None and not _cuts_cleanly(conversation.held_calls, index, action_count):
+            return None
+        payload = normalize_computer_use_actions(
+            [_without_safety_decision(call) for call in conversation.held_calls[index:]],
+            screen_width=frame.width,
+            screen_height=frame.height,
+            key_hold=conversation.key_hold.copy(),
+        )
+        return translate_computer_use_action(payload)
 
     def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         conversation = self._conversations.get(run_id)

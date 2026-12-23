@@ -17,6 +17,7 @@ from typing import Any, NamedTuple, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
+from operon.agent import task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -900,6 +901,10 @@ class AgentLoop:
             and self._should_clear_desktop(request)
         ):
             await self.executor.reset_desktop()
+        # KAN-397: a bad upload or folder is refused before any run exists.
+        given = None
+        if request.files or request.work_folder:
+            given = await asyncio.to_thread(task_files.read_request, request.files, request.work_folder)
         record = self.run_store.create_run(
             intent=request.intent,
             start_url=request.start_url,
@@ -909,7 +914,7 @@ class AgentLoop:
             max_steps=request.max_steps,
         )
         try:
-            return await self._start_saved_run(record, request, start_check)
+            return await self._start_saved_run(record, request, start_check, given)
         except asyncio.CancelledError:
             # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
             # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
@@ -932,16 +937,18 @@ class AgentLoop:
             self._recovered(run_id, "cancel_unfinished_start_cleanup", exc)
 
     async def _start_saved_run(
-        self, record, request: RunTaskRequest, start_check: TrustResult | None
+        self, record, request: RunTaskRequest, start_check: TrustResult | None,
+        given: task_files.TaskInputs | None = None,
     ) -> RunResponse:
         """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
 
         Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
         with run_log_scope(record.run_id, self._run_dir(record.run_id)):
-            return await self._start_saved_run_in_scope(record, request, start_check)
+            return await self._start_saved_run_in_scope(record, request, start_check, given)
 
     async def _start_saved_run_in_scope(
-        self, record, request: RunTaskRequest, start_check: TrustResult | None
+        self, record, request: RunTaskRequest, start_check: TrustResult | None,
+        given: task_files.TaskInputs | None = None,
     ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
@@ -950,6 +957,13 @@ class AgentLoop:
         if request.permission_mode is not None:
             # Kept on the run so every step (and its report) uses the mode it started with.
             record.permission_mode = request.permission_mode
+            await self.run_store.save_state(record)
+        if given is not None:
+            # KAN-397: saved before the planner or any step, so both see the files.
+            if given.files:
+                run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
+                record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
+            record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"
@@ -1140,7 +1154,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, record.intent), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -2565,7 +2579,7 @@ class AgentLoop:
                     except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
-                    result = await check_done(client, ctx.state.intent, closing, screenshot)
+                    result = await check_done(client, task_files.task_as_read(ctx.state), closing, screenshot)
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
             self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
@@ -3219,6 +3233,7 @@ class AgentLoop:
         click_text: str | None = None,
         auto_confirmed: list[AgentAction] | None = None,
         plan_now: str | None = None,
+        work_folder: str | None = None,
     ) -> str | None:
         """Why ``decision`` must pause for a human before executing, or None to proceed.
 
@@ -3362,7 +3377,8 @@ class AgentLoop:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id)
+                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id),
+                work_folder=Path(work_folder) if work_folder else None,
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
@@ -3480,6 +3496,7 @@ class AgentLoop:
             current_url=current_url,
             permission_mode=getattr(state, "permission_mode", None),
             plan_now=plan_now,
+            work_folder=getattr(state, "work_folder", None),
             click_text=await self._click_text_for_gate(
                 decision.action, frame, run_id=record.run_id, permission_mode=getattr(state, "permission_mode", None)
             ),
@@ -3570,7 +3587,9 @@ class AgentLoop:
                 # Judging without it could answer "fits" against the person's words: ask them (KAN-407).
                 result = IntentCheckResult("error", error="a later instruction from the person was withheld")
             else:
-                result = await self._run_intent_check(state.intent, action_text, screenshot, later)
+                result = await self._run_intent_check(
+                    task_files.task_as_read(state), action_text, screenshot, later
+                )
         except Exception as exc:  # fail closed: ask the person
             self._recovered(run_id, "intent_check", exc)
             result = IntentCheckResult("error", error=f"{type(exc).__name__}: {exc}")

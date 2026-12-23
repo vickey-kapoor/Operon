@@ -172,6 +172,13 @@ class ResumeRequest(StrictModel):
 MAX_INTENT_CHARS = 4000
 
 
+class TaskFile(StrictModel):
+    """One file uploaded with a task (KAN-397): its name and its content in base64."""
+
+    name: str = Field(min_length=1, max_length=255)
+    data: str = Field(repr=False)
+
+
 class RunTaskRequest(StrictModel):
     intent: str = Field(min_length=1, max_length=MAX_INTENT_CHARS)
     start_url: str | None = Field(default=None, min_length=1)
@@ -186,6 +193,9 @@ class RunTaskRequest(StrictModel):
     clear_desktop: bool | None = None
     # KAN-393: pause before the first action so the person can check, edit or replace the model's plan.
     review_plan: bool = False
+    # KAN-397 (OPERON_TASK_FILES): files saved into the run's own folder, or one folder the run may use.
+    files: list[TaskFile] = Field(default_factory=list, max_length=10)
+    work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
 
     @field_validator("intent", mode="before")
     @classmethod

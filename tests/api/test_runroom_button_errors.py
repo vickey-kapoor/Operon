@@ -31,6 +31,7 @@ let reply, calls, seen, fields;
 const field = () => ({ value: "", textContent: "", hidden: true, disabled: false, checked: false });
 const ctx = {
   settings: { maxSteps: 5 },
+  given: { files: [], folder: null }, renderGiven: () => {},
   currentRunId: "run-a",
   lastRun: { done: false },
   control: { queue: Promise.resolve(), busy: false },

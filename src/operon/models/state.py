@@ -105,6 +105,10 @@ class AgentState(StrictModel):
     # Front door (KAN-89). The run's permission mode (ask | risky | auto); None means
     # the server default (OPERON_PERMISSION_MODE).
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
+    # KAN-397: the absolute paths of the files the person uploaded with the task, and the one folder they
+    # let the run work in. Saved raw: a resumed run reads and guards by them.
+    task_files: list[str] = Field(default_factory=list)
+    work_folder: str | None = None
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

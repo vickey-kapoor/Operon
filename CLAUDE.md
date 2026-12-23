@@ -560,8 +560,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - **Needs-vickey PRs merge without Vickey (Vickey, 2026-12-21: "needs-vickey can be merged too without me").** Only her
   "merge" step is gone; every check and review stays. The gate still never merges these, so the story thread merges the
   PR by hand under the conditions above. Right before that it must post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336).
-  This replaces her per-PR "merge" everywhere it is still written (the pipeline skill, `CODEOWNERS`, the gate's label and
-  messages). Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
+  This replaces her per-PR "merge" everywhere it is still written.
+  Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
   waits for her own "merge", because it is about paid runs: one that removes or weakens that Approve step or the no-paid-run
   rule, or raises a cost cap. The verifier and Fable each say in their verdict whether the PR does that.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are the review before the story thread merges those. The auto-merge gate for a low-risk or risky PR does not require the operon-verifier app's check runs. A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A comment does not count as that review. The needs-vickey review is in a fresh session that is
@@ -601,8 +601,8 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
     and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
     PR with 3000 or more changed files (the file list may be cut short).
-  - No `.claude/` file is read or judged by its text: every one waits for Vickey since KAN-343, because CODEOWNERS owns the folder
-    and GitHub would refuse a merge the gate allowed.
+  - No `.claude/` file is read or judged by its text: every one is `needs-vickey` since KAN-343, because CODEOWNERS owns the
+    folder and the gate stays in step with it.
   - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, issue and PR
     templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), and the free

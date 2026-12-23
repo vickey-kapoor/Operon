@@ -97,7 +97,7 @@ GitHub App (done once, KAN-260):
 7. The App ID (5966259) is pinned in `scripts/pr_gate.py` as `VERIFIER_APP_ID`, next to the slug.
 
 If the app is ever recreated, it gets a new App ID (and possibly another slug). Then `VERIFIER_APP_ID` and
-`VERIFIER_APP_SLUG` in `scripts/pr_gate.py` must change to match (that file needs Vickey's merge).
+`VERIFIER_APP_SLUG` in `scripts/pr_gate.py` must change to match (a needs-vickey change: verifier and Fable review).
 
 The PC verifier (KAN-379), in an administrator PowerShell. The setup script always comes from `main` on GitHub, into a fresh
 folder (never run it from a checkout or a branch, because the coding agent can edit those). Do the steps in this order:

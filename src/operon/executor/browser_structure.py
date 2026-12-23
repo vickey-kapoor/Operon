@@ -162,7 +162,7 @@ _ENUMERATE_JS = """
     } else if (tag === 'input' && (type === 'checkbox' || type === 'radio' || BUTTON_TYPES.has(type))) {
       value = null;
     } else if (tag === 'input' || tag === 'textarea') {
-      value = el.value === '' ? null : String(el.value).slice(0, 200);
+      value = el.value === '' ? null : String(el.value);  // uncut: the runner masks secrets before it cuts
     }
     const r = el.getBoundingClientRect();
     const inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;

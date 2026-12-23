@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 from operon.agent.structure.backend import RawControl
+from operon.core import vault
 from operon.environments.osworld import OSWorldExecutor, OSWorldProvider
 from operon.environments.osworld_structure import (
     OSWorldStructureBackend,
@@ -426,3 +427,20 @@ def test_typing_a_short_text_with_a_lost_reply_keeps_the_may_have_acted_warning(
     monkeypatch.setattr("operon.environments.osworld_structure.TYPE_LIMIT_S", 1000.0)
     stopped = typed("long text " * 30, None, httpx.ConnectError)
     assert "after typing at least" in stopped and UNCERTAIN_ACT_NOTE not in stopped
+
+
+def test_a_long_or_padded_field_value_leaves_no_secret_fragment(tmp_path, structure_on, monkeypatch):
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    long_secret, short_secret = "Zq7" + "x" * 237, "Qm4" + "Rt8wk" * 3
+    vault.set_secret("long", long_secret)
+    vault.set_secret("short", short_secret)
+    fields = (("Long", long_secret), ("Padded", " " * 190 + short_secret), ("Plain", "  hello   there "))
+    xml = tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children="".join(
+        node("entry", name, at=(20, 60 * i), size=(300, 30), text=text, enabled="true", showing="true")
+        for i, (name, text) in enumerate(fields, start=1))))
+    executor, tools = make(tmp_path, FakeVM(xml))
+
+    shown = call(tools, "read_controls", {}).tool_outputs[0].output
+
+    assert "Zq7" not in shown and "xxxx" not in shown and "Qm4" not in shown
+    assert 'textbox "Plain" value="hello there"' in shown

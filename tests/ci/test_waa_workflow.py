@@ -304,6 +304,8 @@ TOOLS_CONFIG = {
     "LibreOffice": {"mirrors": ["https://mirror.example/a.msi", "https://other.example/b.msi"], "name": "LibreOffice"},
     "VLC": {"mirrors": ["https://vlc.example/vlc.exe"]},
 }
+# A cut-down copy of the image's /oem/server/requirements.txt (WAA's pinned commit).
+REQUIREMENTS = "PyAutoGUI==0.9.54\nPillow==10.3.0\n# a comment\nrequests\nflask\n"
 ARCHIVE_URL = "https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi"
 
 
@@ -318,6 +320,9 @@ def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[
     oem.mkdir(exist_ok=True)
     if not (oem / "tools_config.json").exists():
         (oem / "tools_config.json").write_text(json.dumps(TOOLS_CONFIG), encoding="utf-8")
+    (oem / "server").mkdir(exist_ok=True)
+    if not (oem / "server" / "requirements.txt").exists():
+        (oem / "server" / "requirements.txt").write_text(REQUIREMENTS, encoding="utf-8")
     path = f"{_fake_bin(tmp) if not (tmp / 'bin').exists() else tmp / 'bin'}:/usr/bin:/bin"
     return subprocess.run(["bash", str(SCRIPT), command], cwd=tmp, capture_output=True, text=True, timeout=60,
                           check=False, env={"PATH": path, "HOME": str(home), "GITHUB_WORKSPACE": str(tmp / "ws"),
@@ -479,6 +484,41 @@ def test_the_tools_config_gets_the_archive_libreoffice_link_and_nothing_else_cha
     assert json.loads((tmp_path / "oem" / "tools_config.json").read_text(encoding="utf-8")) == TOOLS_CONFIG
 
 
+def test_the_build_mounts_a_requirements_file_that_pins_pywin32_311(tmp_path: Path) -> None:
+    # pywin32 312 dropped mfc140u.dll, so WAA's server crashed on `import win32ui` (run 51339960890).
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    build = _build_run(tmp_path)
+    assert (f"--mount type=bind,source={data}/oem-requirements.txt,target=/oem/server/requirements.txt,readonly"
+            in build)
+    made = (data / "oem-requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert made == [*REQUIREMENTS.splitlines(), "pywin32==311"]
+    # The image's own file is only read, never changed.
+    assert (tmp_path / "oem" / "server" / "requirements.txt").read_text(encoding="utf-8") == REQUIREMENTS
+
+
+def test_a_pywin32_line_upstream_is_replaced_and_look_alike_names_are_kept(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    (tmp_path / "oem" / "server").mkdir(parents=True)
+    (tmp_path / "oem" / "server" / "requirements.txt").write_text(
+        "flask\npywin32>=306\n  PyWin32 ; sys_platform == 'win32'\npywin32-ctypes\n", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    made = (data / "oem-requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert made == ["flask", "pywin32-ctypes", "pywin32==311"]
+
+
+def test_a_missing_requirements_file_stops_before_the_build(tmp_path: Path) -> None:
+    _with_iso(tmp_path)
+    # A folder in its place: _waa_sh leaves it alone, and the build cannot read it as a file.
+    (tmp_path / "oem" / "server" / "requirements.txt").mkdir(parents=True)
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode != 0
+    assert "pywin32 pin: nothing was built" in done.stdout + done.stderr
+    assert "operon-waa-build" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
+
+
 def test_a_tools_config_without_libreoffice_stops_before_the_build(tmp_path: Path) -> None:
     _with_iso(tmp_path)
     (tmp_path / "oem").mkdir()
@@ -529,15 +569,17 @@ def test_a_failed_build_uploads_its_screenshots_before_cleanup() -> None:
 def test_cleanup_deletes_the_tools_config_but_keeps_the_screenshots(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
     (data / "oem-tools_config.json").write_text("{}", encoding="utf-8")
+    (data / "oem-requirements.txt").write_text("flask\n", encoding="utf-8")
     (data / "build-shots").mkdir()
     (data / "build-shots" / "1200.png").write_bytes(b"png")
     (tmp_path / "ws").mkdir()
     done = _waa_sh(tmp_path, "cleanup")
     assert done.returncode == 0, done.stdout + done.stderr
     assert not (data / "oem-tools_config.json").exists()
+    assert not (data / "oem-requirements.txt").exists()
     assert (data / "build-shots" / "1200.png").exists()
     rm = next(line for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines() if "-rf /data/run" in line)
-    assert "/data/oem-tools_config.json" in rm and "build-shots" not in rm
+    assert "/data/oem-tools_config.json" in rm and "/data/oem-requirements.txt" in rm and "build-shots" not in rm
 
 
 QMP_PORT = 7200  # the port waa.sh's snippet connects to inside the container

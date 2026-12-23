@@ -212,6 +212,10 @@ a file of its own.
   `qmp.log` (QEMU's replies, or the error if QMP could not be reached) and `shots.log` (each `docker exec`'s own output and
   exit status). WAA's pinned LibreOffice links all return 404 (checked 2026-12-21), so the build
   mounts a `tools_config.json` that points LibreOffice 24.8.2 at The Document Foundation's archive.
+- WAA's setup installs `pywinauto` unpinned, which pulls the newest `pywin32`. pywin32 312 no longer bundles
+  `mfc140u.dll` and the bare Windows has no MFC runtime, so the server crashed on `import win32ui` (server.log of run
+  51339960890). The build mounts a copy of WAA's `server/requirements.txt` with `pywin32==311` added (`PYWIN32_PIN` in
+  `waa.sh`); setup installs that file after pywinauto, so 311 replaces 312.
 - Each screenshot is followed by a probe line in `shots.log` (`<time> probe 20.20.20.21:5000 from operon-waa-build: curl
   exit N, http CODE`; curl exit 7 is refused, 28 timed out), and the first shot adds the container's `ip -br addr` and
   `ip route`. Once the build is past `DIAG_AFTER` seconds (default 3600) and the probe still is not http 200, `waa.sh`

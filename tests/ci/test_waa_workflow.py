@@ -503,14 +503,14 @@ def test_a_pywin32_line_upstream_is_replaced_and_look_alike_names_are_kept(tmp_p
     (tmp_path / "oem" / "server").mkdir(parents=True)
     (tmp_path / "oem" / "server" / "requirements.txt").write_text(
         "flask\npywin32>=306\n  PyWin32 ; sys_platform == 'win32'\npywin32 @ https://example.test/p.whl\n"
-        "pywin32-ctypes\n", encoding="utf-8")
+        "pywin32 \\\n    --hash=sha256:00\nnumpy \\\n    --hash=sha256:11\npywin32-ctypes\n", encoding="utf-8")
     done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
     assert done.returncode == 0, done.stdout + done.stderr
     made = (data / "oem-requirements.txt").read_text(encoding="utf-8").splitlines()
-    assert made == ["flask", "pywin32-ctypes", "pywin32==311"]
+    assert made == ["flask", "numpy \\", "    --hash=sha256:11", "pywin32-ctypes", "pywin32==311"]
 
 
-def test_a_missing_requirements_file_stops_before_the_build(tmp_path: Path) -> None:
+def test_an_unreadable_requirements_file_stops_before_the_build(tmp_path: Path) -> None:
     _with_iso(tmp_path)
     # A folder in its place: _waa_sh leaves it alone, and the build cannot read it as a file.
     (tmp_path / "oem" / "server" / "requirements.txt").mkdir(parents=True)

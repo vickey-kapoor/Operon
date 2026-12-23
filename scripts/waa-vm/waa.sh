@@ -37,7 +37,7 @@ UV_VERSION=0.11.32
 # returned 404 on 2026-12-21 (the stable/24.8.2 links), and setup.ps1 skips a failed download, so LibreOffice would
 # be missing. Same version, from The Document Foundation's archive (HTTP 200 on that day).
 LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi
-# WAA's setup.ps1 installs pywinauto unpinned, which pulls the newest pywin32. pywin32 312 (2026-06) no longer bundles
+# WAA's setup.ps1 installs pywinauto unpinned, which pulls the newest pywin32. pywin32 312 (on PyPI 2026-06-04) no longer bundles
 # mfc140u.dll (311 and earlier do, checked in the PyPI wheels on 2026-12-23), the bare Windows in the VM has no MFC
 # runtime, so `import win32ui` failed and WAA's server crashed at start (server.log of run 51339960890). setup.ps1
 # then installs WAA's server/requirements.txt, so our copy of that file with this pin puts 311 back.
@@ -482,7 +482,16 @@ import re, sys
 src, dst, pin = sys.argv[1:4]
 with open(src, encoding="utf-8") as f:
     lines = f.read().splitlines()
-keep = [line for line in lines if not re.match(r"\s*pywin32\s*($|[=<>!~;\[#@])", line, re.IGNORECASE)]
+# pip joins a line ending in a backslash with the next one, so a pywin32 entry is dropped with its continued lines.
+keep, drop = [], False
+for line in lines:
+    starts = not drop and re.match(r"\s*pywin32\s*($|[=<>!~;\[#@\\])", line, re.IGNORECASE)
+    if not (drop or starts):
+        keep.append(line)
+    elif starts:
+        drop = True
+    if drop and not line.endswith("\\"):
+        drop = False
 with open(dst, "w", encoding="utf-8") as f:
     f.write("\n".join(keep + [pin]) + "\n")
 PY

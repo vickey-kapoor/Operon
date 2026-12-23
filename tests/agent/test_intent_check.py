@@ -558,7 +558,9 @@ async def test_the_checker_line_tells_filling_a_field_from_submitting_it(monkeyp
     assert sent == before  # the executed action is unchanged
     from operon.agent.loop import _approval_text
 
-    assert "Enter" not in _approval_text(sent, [sent])  # the person-facing text is unchanged
+    # The person is told about Enter too (KAN-474), in the approval's own words.
+    assert _approval_text(sent, [sent]).endswith("and press Enter")
+    assert "Enter" not in _approval_text(filled, [filled])
 
 
 async def test_the_plan_doing_now_line_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:

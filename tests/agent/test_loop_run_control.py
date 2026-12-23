@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from operon.agent.loop import AgentLoop
+from operon.agent.loop import AgentLoop, _describe_for_approval, _intent_check_line
 from operon.agent.policy.trust_gate import TrustGate
 from operon.core.runtime import current_runtime
 from operon.models.capture import CaptureFrame
@@ -398,3 +398,40 @@ def test_the_page_changed_line_names_every_action_a_yes_runs(
     text = gate_loop._pre_execution_gate_text(batch, intent="x", run_id="r", current_url="https://b.example/")
 
     assert "page changed" in text and "on b.example; then press_key key enter; then click at (1, 2)? (" in text, text
+
+
+_LONG_SHELL = "echo " + "a" * 120 + "; rm -rf /tmp/x"
+
+
+@pytest.mark.parametrize(
+    ("action", "line"),
+    [
+        (AgentAction(action_type=ActionType.TYPE, text="hi", x=3, y=4, press_enter=True), "type text 'hi' at (3, 4) and press Enter"),
+        (AgentAction(action_type=ActionType.TYPE, text="a\n; click", x=3, y=4), "type text 'a\\n; click' at (3, 4)"),
+        (AgentAction(action_type=ActionType.TYPE, text="b" * 507, x=3, y=4), f"type text '{'b' * 500}… (7 more characters)' at (3, 4)"),
+        (AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40), "drag at (1, 2) to (30, 40)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=300), "scroll up 300 at (1, 2)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=-300), "scroll down 300 at (1, 2)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=300, horizontal=True), "scroll right 300 at (1, 2)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=-300, horizontal=True), "scroll left 300 at (1, 2)"),
+    ],
+    ids=["enter", "line-break", "long", "drag", "up", "down", "right", "left"],
+)
+def test_the_approval_line_leaves_nothing_of_an_action_out(action: AgentAction, line: str) -> None:
+    assert _describe_for_approval(action) == line
+
+
+def test_a_long_shell_command_is_shown_past_80_characters() -> None:
+    action = AgentAction(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": _LONG_SHELL}, text=_LONG_SHELL)
+
+    assert "; rm -rf /tmp/x'" in _describe_for_approval(action)
+
+
+def test_the_intent_check_line_is_unchanged() -> None:
+    typed = AgentAction(action_type=ActionType.TYPE, text="c" * 600, x=3, y=4, press_enter=True)
+    drag = AgentAction(action_type=ActionType.DRAG, x=1, y=2, x_end=30, y_end=40)
+    scroll = AgentAction(action_type=ActionType.SCROLL, x=1, y=2, scroll_amount=300)
+
+    assert _intent_check_line(typed, None) == f"- type text '{'c' * 600}' at (3, 4) (then presses Enter, which submits)"
+    assert _intent_check_line(drag, None) == "- drag at (1, 2) to (30, 40)"
+    assert _intent_check_line(scroll, None) == "- scroll at (1, 2)"

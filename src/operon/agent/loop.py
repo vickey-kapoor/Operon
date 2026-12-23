@@ -423,10 +423,14 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
     return False
 
 
-def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
-    """One line a person can approve: the action type, its target and what it types.
+_APPROVAL_TEXT_LIMIT = 500
 
-    ``full`` keeps the whole typed text (the intent check's line)."""
+
+def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
+    """One line a person can approve: the action type, its target and everything it does.
+
+    ``full`` is the start of the intent check's line: the whole typed text, and nothing that line adds itself
+    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -436,16 +440,29 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         parts.append(f"'{name}'")
     if action.url:
         parts.append(action.url)
+    if action.action_type is ActionType.SCROLL and not full:
+        amount = action.scroll_amount or 0
+        forward, back = ("right", "left") if action.horizontal else ("up", "down")
+        parts.append(f"{forward if amount > 0 else back} {abs(amount)}")
     if action.text:
-        parts.append(f"text '{action.text if full else action.text[:80]}'")
+        text = action.text
+        if not full and len(text) > _APPROVAL_TEXT_LIMIT:
+            text = f"{text[:_APPROVAL_TEXT_LIMIT]}… ({len(text) - _APPROVAL_TEXT_LIMIT} more characters)"
+        parts.append(f"text '{text}'")
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
         parts.append(f"at ({action.x}, {action.y})")
+    if not full:
+        if action.x_end is not None and action.y_end is not None:
+            parts.append(f"to ({action.x_end}, {action.y_end})")
+        if action.action_type is ActionType.TYPE and action.press_enter:
+            parts.append("and press Enter")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
-    return " ".join(parts)
+    line = " ".join(parts)
+    return line if full else _one_line(line)
 
 
 def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
@@ -3890,7 +3907,8 @@ class AgentLoop:
                         f"Coordinate thrashing detected: the target at ({thrash_x}, {thrash_y}) "
                         f"has failed {times} times this run. The element may have shifted, be obscured, "
                         "or be unreachable at these coordinates. Please manually verify the target "
-                        "location and click Resume when ready."
+                        "location and click Resume when ready. "
+                        f"{_yes_runs(self._named_actions(record.run_id, decision.action))}"
                     ),
                 )
             })

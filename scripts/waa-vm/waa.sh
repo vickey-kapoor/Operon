@@ -37,9 +37,9 @@ UV_VERSION=0.11.32
 # returned 404 on 2026-12-21 (the stable/24.8.2 links), and setup.ps1 skips a failed download, so LibreOffice would
 # be missing. Same version, from The Document Foundation's archive (HTTP 200 on that day).
 LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi
-# WAA's setup.ps1 installs pywinauto unpinned, which pulls the newest pywin32. pywin32 312 (on PyPI 2026-06-04) no longer bundles
-# mfc140u.dll (311 and earlier do, checked in the PyPI wheels on 2026-12-23), the bare Windows in the VM has no MFC
-# runtime, so `import win32ui` failed and WAA's server crashed at start (server.log of run 51339960890). setup.ps1
+# WAA's setup.ps1 installs pywinauto unpinned, which pulls the newest pywin32. pywin32 312 (on PyPI 2026-06-04)
+# no longer bundles mfc140u.dll (311 and earlier do, checked in the PyPI wheels on 2026-12-23), the bare Windows in
+# the VM has no MFC runtime, so `import win32ui` failed and WAA's server crashed at start (server.log of run 51339960890). setup.ps1
 # then installs WAA's server/requirements.txt, so our copy of that file with this pin puts 311 back.
 PYWIN32_PIN=pywin32==311
 # While the image builds, a screenshot of the Windows VM every SHOT_EVERY seconds (at most 30), so a build that
@@ -482,16 +482,21 @@ import re, sys
 src, dst, pin = sys.argv[1:4]
 with open(src, encoding="utf-8") as f:
     lines = f.read().splitlines()
-# pip joins a line ending in a backslash with the next one, so a pywin32 entry is dropped with its continued lines.
-keep, drop = [], False
+# pip joins a line ending in a backslash with the next one, so a pywin32 entry is dropped with its continued lines,
+# and a line that continues another entry is never read as the start of a pywin32 entry.
+keep, drop, cont = [], False, False
 for line in lines:
-    starts = not drop and re.match(r"\s*pywin32\s*($|[=<>!~;\[#@\\])", line, re.IGNORECASE)
-    if not (drop or starts):
-        keep.append(line)
-    elif starts:
+    starts = not cont and re.match(r"\s*pywin32\s*($|[=<>!~;\[#@\\])", line, re.IGNORECASE)
+    if starts:
         drop = True
-    if drop and not line.endswith("\\"):
+    if not drop:
+        keep.append(line)
+    cont = line.endswith("\\")
+    if not cont:
         drop = False
+# A backslash on the last kept line would join that entry with the pin.
+if keep and keep[-1].endswith("\\"):
+    keep[-1] = keep[-1][:-1]
 with open(dst, "w", encoding="utf-8") as f:
     f.write("\n".join(keep + [pin]) + "\n")
 PY

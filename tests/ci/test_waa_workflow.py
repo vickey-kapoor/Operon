@@ -304,8 +304,9 @@ TOOLS_CONFIG = {
     "LibreOffice": {"mirrors": ["https://mirror.example/a.msi", "https://other.example/b.msi"], "name": "LibreOffice"},
     "VLC": {"mirrors": ["https://vlc.example/vlc.exe"]},
 }
-# A cut-down copy of the image's /oem/server/requirements.txt (WAA's pinned commit).
-REQUIREMENTS = "PyAutoGUI==0.9.54\nPillow==10.3.0\n# a comment\nrequests\nflask\n"
+# A cut-down copy of the image's /oem/server/requirements.txt (WAA's pinned commit). Upstream's file has no newline
+# at the end, so neither does this one.
+REQUIREMENTS = "PyAutoGUI==0.9.54\nPillow==10.3.0\n# a comment\nrequests\nsend2trash"
 ARCHIVE_URL = "https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi"
 
 
@@ -508,6 +509,19 @@ def test_a_pywin32_line_upstream_is_replaced_and_look_alike_names_are_kept(tmp_p
     assert done.returncode == 0, done.stdout + done.stderr
     made = (data / "oem-requirements.txt").read_text(encoding="utf-8").splitlines()
     assert made == ["flask", "numpy \\", "    --hash=sha256:11", "pywin32-ctypes", "pywin32==311"]
+
+
+def test_a_continued_line_that_looks_like_pywin32_is_kept_and_a_dangling_backslash_never_joins_the_pin(
+    tmp_path: Path,
+) -> None:
+    data = _with_iso(tmp_path)
+    (tmp_path / "oem" / "server").mkdir(parents=True)
+    (tmp_path / "oem" / "server" / "requirements.txt").write_text(
+        "numpy \\\n    pywin32>=1 \\\n    --hash=sha256:11\nflask\\", encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    made = (data / "oem-requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert made == ["numpy \\", "    pywin32>=1 \\", "    --hash=sha256:11", "flask", "pywin32==311"]
 
 
 def test_an_unreadable_requirements_file_stops_before_the_build(tmp_path: Path) -> None:

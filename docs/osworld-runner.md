@@ -227,10 +227,12 @@ a file of its own.
   PowerShell is started with `-ep Bypass`, as the logon task is, so the profile loads. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
   past 1024) never fills. If `diag-task.txt` is still missing at the next shot, the commands are typed once more (once only).
   If the server is still silent `GIVE_UP_AFTER_DIAG` seconds (default 1500) after `DIAG_AFTER`, `waa.sh`
-  writes `build-shots/gave-up`, removes the build container and fails the job: a failed build ends at about 85 minutes (about 90 if the commands are typed twice)
+  writes `build-shots/gave-up`, removes the build container and fails the job (if the container cannot be removed, the
+  marker is taken back and screenshots go on until the 170-minute limit stops it): a failed build ends at about 85 minutes (about 90 if the commands are typed twice)
   instead of 170, about $0.30 of VM time instead of about $0.60 (at about $0.20 an hour; estimated, not measured). It never
   gives up once the server has answered (an http 200 probe, or the "Server is ready to use" line in the container's log).
-  Where the diagnostics ran, `shots.log` and every `diag-*.txt` are also printed in the job log, and the build is
+  Where the diagnostics ran, `shots.log` and every `diag-*.txt` are also printed in the job log (the last `DIAG_PRINT_LINES`
+  lines of each, default 400; the whole files are in `waa-build-screens`), and the build is
   never installed: even if it then finishes, the job fails, `golden.new` is not swapped in and an earlier golden image
   stays. A path posted again by the second try is kept as `diag-<name>-2.txt`.
   What this costs: a good build whose server first answers later than about 85 minutes is now stopped (setup had finished

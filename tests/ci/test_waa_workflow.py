@@ -861,13 +861,18 @@ def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
     probe.close()
     proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
                             stdout=(tmp / f"receiver-{port}.log").open("w"), stderr=subprocess.STDOUT)
+    # HTTPServer listens before the receiver prints its line, so a connection alone can win that race (CI run 51146896571):
+    # wait for both.
+    log = tmp / f"receiver-{port}.log"
     deadline = time.time() + 10
     while time.time() < deadline:
         try:
             socket.create_connection(("127.0.0.1", port), 1).close()
-            return proc, port
+            if "diag receiver listening" in log.read_text(encoding="utf-8"):
+                return proc, port
         except OSError:
-            time.sleep(0.05)
+            pass
+        time.sleep(0.05)
     proc.kill()
     raise AssertionError("the receiver never started")
 
@@ -1177,6 +1182,37 @@ def test_a_give_up_whose_container_cannot_be_removed_keeps_the_time_limit_messag
     assert done.returncode != 0 and "170-minute" in out and "::error::gave up" not in out, out
     assert not (data / "build-shots" / "gave-up").exists()
     assert "could not remove operon-waa-build" in (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+
+
+def test_a_container_that_cannot_be_removed_still_gets_screenshots_until_its_time_limit(tmp_path: Path) -> None:
+    """After a failed give-up the build runs on to its 170-minute limit: the loop keeps taking screenshots, and does not
+    try to give up again."""
+    data = _with_iso(tmp_path)
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["could not remove operon-waa-build", 1],
+                                                     ["screenshot in operon-waa-build", 6]], GIVE_UP_AFTER_DIAG="1",
+                                                    REMOVE_RECHECK="0", FAKE_RM_FAILS="1", FAKE_INSPECT_EXISTS="99",
+                                                    FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="0"))
+    assert done.returncode != 0 and "170-minute" in done.stdout + done.stderr
+    log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
+    after = log.split("could not remove operon-waa-build", 1)[1]
+    assert "screenshot in operon-waa-build" in after, log
+    assert log.count("gave up: WAA's server stayed silent") == 1, log
+
+
+def test_only_the_tail_of_a_long_diag_file_goes_into_the_job_log(tmp_path: Path) -> None:
+    data = _with_iso(tmp_path)
+    _old_golden(data)
+    bin_dir = _fake_bin(tmp_path)
+    docker = bin_dir / "docker"
+    docker.write_text(docker.read_text(encoding="utf-8").replace(
+        'if os.environ.get("FAKE_BUILD_BOOT") == "1":',
+        'open(os.path.join(dict(mounts)["/shots"], "diag-log.txt"), "w").write("".join("line %d\\n" % i for i in range(1, 21)))\n'
+        '    if os.environ.get("FAKE_BUILD_BOOT") == "1":', 1), encoding="utf-8")
+    done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", DIAG_PRINT_LINES="5")
+    lines = done.stdout.splitlines()
+    assert "----- diag-log.txt (last 5 of 20 lines; the whole file is in the artifact)" in lines, done.stdout
+    assert "| line 20" in lines and "| line 16" in lines and "| line 15" not in lines
+    _assert_refused(done, data)
 
 
 @pytest.mark.parametrize("looks_before_gone", [0, 1])

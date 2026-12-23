@@ -50,6 +50,7 @@ SHOT_EVERY="${SHOT_EVERY:-600}"
 DIAG_AFTER="${DIAG_AFTER:-3600}"
 GIVE_UP_AFTER_DIAG="${GIVE_UP_AFTER_DIAG:-1500}"
 REMOVE_RECHECK="${REMOVE_RECHECK:-10}"   # giving up: how long before asking again whether the container is gone
+DIAG_PRINT_LINES="${DIAG_PRINT_LINES:-400}"   # a diagnosed build: how many lines of each diag file go into the job log
 DIAG_SETTLE="${DIAG_SETTLE:-2}"          # wait after the receiver starts, before the first key
 DIAG_REPLY_WAIT="${DIAG_REPLY_WAIT:-60}" # wait after each typed command for Windows to post its files
 # Pause after each typed key, on top of a floor the snippet adds itself: QEMU holds every press and release for 30 ms
@@ -337,7 +338,7 @@ fresh_shots() {  # fresh_shots NAME
 # step's output open; qmp_shot writes to shots.log itself. A server still silent GIVE_UP_AFTER_DIAG after DIAG_AFTER
 # ends the build: the marker build-shots/gave-up is written, then the container is removed, so `docker run` returns.
 take_shots() {
-  local n=0 begun=$SECONDS diagnosed=no answered=no log="$DATA/build-shots/shots.log" reason
+  local n=0 begun=$SECONDS diagnosed=no answered=no stuck=no log="$DATA/build-shots/shots.log" reason
   while [ "$n" -lt 30 ]; do
     sleep "$SHOT_EVERY"
     qmp_shot "$BUILD_CONTAINER" "$log"
@@ -353,22 +354,26 @@ take_shots() {
     if [ "$answered" = no ] && [ "$diagnosed" = no ] && [ $((SECONDS - begun)) -ge "$DIAG_AFTER" ]; then
       diagnosed=yes
       windows_diag "$BUILD_CONTAINER" "$DATA/build-shots" || true
-    elif [ "$answered" = no ] && [ $((SECONDS - begun)) -ge $((DIAG_AFTER + GIVE_UP_AFTER_DIAG)) ]; then
+    elif [ "$answered" = no ] && [ "$stuck" = no ] && [ $((SECONDS - begun)) -ge $((DIAG_AFTER + GIVE_UP_AFTER_DIAG)) ]; then
       reason="gave up: WAA's server stayed silent for $((SECONDS - begun)) s of the build"
       echo "$reason" >"$DATA/build-shots/gave-up" || true
       echo "$(date -u +%FT%TZ) $reason: removing $BUILD_CONTAINER" >>"$log" 2>&1 || true
       # The marker goes first, so it is there when docker run returns. If the container cannot be removed, the build runs
-      # on to its 170-minute limit, so the marker is taken back and that limit's own message stays true. Whether it is
-      # still there decides, not rm's exit status: rm can fail ("removal already in progress") while it is being killed.
+      # on to its 170-minute limit, so the marker is taken back, that limit's own message stays true, and the loop goes on
+      # taking screenshots until then. Whether it is still there decides, not rm's exit status: rm can fail ("removal
+      # already in progress") while it is being killed.
       docker rm -f "$BUILD_CONTAINER" >>"$log" 2>&1 || true
       if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
         sleep "$REMOVE_RECHECK" || true
         if docker container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
           rm -f "$DATA/build-shots/gave-up" || true
           echo "$(date -u +%FT%TZ) could not remove $BUILD_CONTAINER; the 170-minute limit will stop it" >>"$log" 2>&1 || true
+          stuck=yes
         fi
       fi
-      return 0
+      if [ "$stuck" = no ]; then
+        return 0
+      fi
     elif [ "$answered" = no ] && [ "$diagnosed" = yes ] && [ ! -e "$DATA/build-shots/diag-task.txt" ]; then
       # The command was typed but its last file never arrived (a slow Run box, a typo): one more try, once. The first
       # receiver may still be listening (then the new one fails to bind, and says so in diag-receiver.log).
@@ -381,13 +386,20 @@ take_shots() {
 
 # print_diag SHOTSDIR: shots.log and every diag-*.txt, into the job log. A carriage return becomes a space (the runner
 # also ends a line at a lone \r, which would start a new line without the prefix), each line gets a prefix and "##["
-# is broken up, so text from inside Windows is never read as a GitHub workflow command. Never fails.
+# is broken up, so text from inside Windows is never read as a GitHub workflow command. Only the last DIAG_PRINT_LINES
+# lines of each file are printed (the receiver takes up to 5 MB a file); the whole files are in the uploaded artifact.
+# Never fails.
 print_diag() {
-  local file
+  local file lines
   for file in "$1/shots.log" "$1"/diag-*.txt; do
     [ -f "$file" ] || continue
-    echo "----- ${file##*/}"
-    awk '{ gsub(/\r/, " "); gsub(/##\[/, "## ["); print "| " $0 }' "$file" || true
+    lines=$(wc -l <"$file" 2>/dev/null || echo 0)
+    if [ "$lines" -gt "$DIAG_PRINT_LINES" ]; then
+      echo "----- ${file##*/} (last $DIAG_PRINT_LINES of $lines lines; the whole file is in the artifact)"
+    else
+      echo "----- ${file##*/}"
+    fi
+    tail -n "$DIAG_PRINT_LINES" "$file" | awk '{ gsub(/\r/, " "); gsub(/##\[/, "## ["); print "| " $0 }' || true
   done
 }
 

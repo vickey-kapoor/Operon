@@ -1326,19 +1326,22 @@ def test_a_webarena_drop_is_flagged_like_an_osworld_one() -> None:
     assert DROP_POINTS["webarena"] == 8.0
 
 
-@pytest.mark.parametrize("folder,kept", [("grounding-cell1", False), ("osworld-report-cell2", False),
-                                         ("bench-1", False), ("webarena-report-cell3", True)])
+@pytest.mark.parametrize("folder,kept", [
+    ("grounding-cell1", False), ("grounding-cell1/.var/bench", False), ("osworld-report-cell2/.var/bench", False),
+    ("mind2web-report/a/b", False), ("bench-1", False),
+    ("webarena-report-cell3", True), ("webarena-report-cell3/webarena-out/20261224", True)])
 def test_a_webarena_report_is_not_imported_from_another_benchmarks_artifact(tmp_path, monkeypatch, capsys, folder,
                                                                          kept) -> None:
     """Fable on #642: a PR's code writes a grounding artifact, so a WebArena score in it is not the checker's."""
     import evals.dashboard as dashboard
 
-    path = tmp_path / folder / "webarena-20261224T101500.json"
-    path.parent.mkdir()
+    root = tmp_path / "bench-reports"  # the imported folder's own name says nothing
+    path = root / folder / "webarena-20261224T101500.json"
+    path.parent.mkdir(parents=True)
     path.write_text(json.dumps(_webarena_report()), encoding="utf-8")
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
-    assert import_reports([tmp_path], _NoConn(), {}) == (["key"] if kept else [])
+    assert import_reports([root], _NoConn(), {}) == (["key"] if kept else [])
     assert ("another benchmark's artifact" in capsys.readouterr().err) is not kept
 
 

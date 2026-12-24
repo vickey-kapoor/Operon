@@ -209,7 +209,14 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 
 
 # The artifacts of the other benchmarks that the dashboard-data workflow downloads (``mind2web-*`` has its own rule).
-OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report")
+OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report", "mind2web-")
+
+
+def from_another_benchmarks_artifact(path: Path, roots: list[Path]) -> bool:
+    """Whether ``path`` lies in an artifact that no WebArena run uploads. The artifact is any folder below the imported
+    one, not only the last: an artifact keeps the folders it was uploaded with, such as ``.var/bench/``."""
+    below = [path.relative_to(root).parts[:-1] for root in roots if root.is_dir() and path.is_relative_to(root)]
+    return any(part.startswith(OTHER_ARTIFACTS) for parts in below for part in parts)
 
 
 def from_a_mind2web_run_artifact(path: Path) -> bool:
@@ -1367,7 +1374,7 @@ def import_reports(
                 print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a Mind2Web artifact",
                       file=sys.stderr)
                 continue
-            if is_webarena_report(data) and path.parent.name.startswith(OTHER_ARTIFACTS):
+            if is_webarena_report(data) and from_another_benchmarks_artifact(path, paths):
                 # The same rule the other way round: an artifact of another benchmark, which a PR's code may have
                 # written, never gives a WebArena score (KAN-496, Fable on #642).
                 print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "

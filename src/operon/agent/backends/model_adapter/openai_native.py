@@ -65,7 +65,12 @@ from operon.agent.short_context import (
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
+from operon.core.secret_text import (
+    cut_without_fragment,
+    mask_then_cut,
+    saved_json,
+    saved_text,
+)
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -614,7 +619,8 @@ def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction])
     reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
     # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
     prefix = "OpenAI safety check: "
-    asked = prefix + mask_then_cut(reason, 500 - len(prefix))
+    # On one line, so it cannot draw a list of its own; masked first, as a secret may span lines (KAN-486).
+    asked = prefix + "\\n".join(saved_text(reason).splitlines())[: 500 - len(prefix)]
     if not actions:
         return asked
     order = ", in order" if len(actions) > 1 else ""

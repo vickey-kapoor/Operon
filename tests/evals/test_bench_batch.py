@@ -398,7 +398,8 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     assert gem["type"] == "choice" and gem["default"] == bench_runner.DEFAULT_GEMINI_MODEL, fix
     assert gem["options"] == list(bench_runner.GEMINI_MODELS), fix
     text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml").read_text(encoding="utf-8")
-    allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS]) + ")"
+    # The old names still pass (a saved command or a pinned call, KAN-510); the choice menu lists only real models.
+    allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS, *bench_runner.GEMINI_ALIASES]) + ")"
     assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 4, fix  # start-vm and the OSWorld, OSWorld 2.0 and WAA jobs
     assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": bench_runner.DEFAULT_GEMINI_MODEL}
     jobs = _workflow("benchmark.yml")["jobs"]
@@ -419,6 +420,7 @@ def test_mind2web_workflow_models_match_the_registry_and_the_gemini_list() -> No
     """The allow-lists of mind2web.yml are the registry profiles and the Gemini models the runner accepts (as osworld's)."""
     import re
 
+    from evals.bench_runner import GEMINI_ALIASES
     from evals.mind2web import GEMINI_MODELS, MODEL_LABELS
     text = (WORKFLOWS / "mind2web.yml").read_text(encoding="utf-8")
     profiles = re.findall(r'case "\$MODEL" in \(([^)]*)\)', text)
@@ -427,7 +429,7 @@ def test_mind2web_workflow_models_match_the_registry_and_the_gemini_list() -> No
     for allowed in profiles:
         assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(MODEL_LABELS)
     for allowed in gemini:
-        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(GEMINI_MODELS)
+        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == [*GEMINI_MODELS, *GEMINI_ALIASES]
 
 
 def test_the_donecheck_word_turns_the_done_check_on_for_an_osworld_cell() -> None:
@@ -587,10 +589,10 @@ def test_a_gemini_model_goes_in_its_own_field_and_label() -> None:
     cell = parse_line("osworld model=gemini-3.8-flash limit=5", 1)
     assert (cell.model, cell.gemini_model, cell.label) == ("", "gemini-3.8-flash", "Gemini 3.8 Flash · OSWorld · 5 tasks")
     assert parse_line("osworld model=gemini-4-carbon", 1).label == "Gemini 4 Carbon · OSWorld · 25 tasks"
-    default = parse_line("osworld model=gemini-3.5-flash", 1)
+    default = parse_line("osworld model=gemini-3.6-flash", 1)
     assert default.gemini_model == "" and default.label == "Gemini · OSWorld · 25 tasks"
     with pytest.raises(BatchError, match="twice"):
-        parse_batch("osworld model=gemini-3.5-flash\nosworld", 0)
+        parse_batch("osworld model=gemini-3.6-flash\nosworld", 0)
     with pytest.raises(BatchError, match="model= must be one of"):
         parse_line("osworld model=gemini-9", 1)
 
@@ -602,13 +604,13 @@ def test_a_line_with_two_model_words_is_refused() -> None:
         parse_line("osworld model=claude-sonnet-5-5 model=claude-opus-5-5", 1)
 
 
-@pytest.mark.parametrize(("value", "ok"), [("", True), ("gemini-3.5-flash", True), ("gemini-3.8-flash", True),
-                                           ("gemini-4-carbon", True), ("gemini-9", False), ("gemini-3.8-flash ", False)])
+@pytest.mark.parametrize(("value", "ok"), [("", True), ("gemini-3.6-flash", True), ("gemini-3.5-flash", True),
+                                           ("gemini-3.8-flash", True), ("gemini-4-carbon", True), ("gemini-9", False), ("gemini-3.8-flash ", False)])
 def test_start_vm_refuses_an_unknown_gemini_model_before_the_vm_starts(value, ok) -> None:
     done = _start_vm_step("Check the keys (and the runner token outside a dry run)", OSWORLD_GEMINI_MODEL=value)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     if not ok:
-        assert "::error::gemini_model must be gemini-3.5-flash" in done.stdout
+        assert "::error::gemini_model must be gemini-3.6-flash" in done.stdout
 
 
 def test_the_matrix_carries_the_gemini_model_and_hybrid_is_allowed_with_it() -> None:
@@ -621,8 +623,8 @@ def test_the_matrix_carries_the_gemini_model_and_hybrid_is_allowed_with_it() -> 
 
 
 @pytest.mark.parametrize(("model", "gemini_model", "ok"), [
-    ("", "", True), ("", "gemini-3.5-flash", True), ("", "gemini-3.8-flash", True), ("", "gemini-4-carbon", True),
-    ("claude-fable-5-2", "gemini-3.5-flash", True), ("gpt-6.3-astra", "", True), ("gpt-6.2-sol", "gemini-3.5-flash", True),
+    ("", "", True), ("", "gemini-3.6-flash", True), ("", "gemini-3.5-flash", True), ("", "gemini-3.8-flash", True), ("", "gemini-4-carbon", True),
+    ("claude-fable-5-2", "gemini-3.6-flash", True), ("gpt-6.3-astra", "", True), ("gpt-6.2-sol", "gemini-3.6-flash", True),
     ("claude-sonnet-5-5", "gemini-3.8-flash", False), ("gpt-6.2-sol", "gemini-4-carbon", False),
     ("", "gemini-9", False), ("gpt-9", "", False),
 ])
@@ -632,7 +634,7 @@ def test_the_osworld_workflow_checks_the_model_and_the_gemini_model(model, gemin
 
 
 @pytest.mark.parametrize(("model", "gemini_model", "ok"), [
-    ("", "gemini-3.8-flash", True), ("gpt-6.3-astra", "gemini-3.5-flash", True), ("claude-opus-5-5", "gemini-4-carbon", False),
+    ("", "gemini-3.8-flash", True), ("gpt-6.3-astra", "gemini-3.6-flash", True), ("claude-opus-5-5", "gemini-4-carbon", False),
 ])
 def test_a_gemini_model_with_a_registry_model_is_refused_before_the_vm_starts(model, gemini_model, ok) -> None:
     done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model,
@@ -669,7 +671,7 @@ def test_a_mind2web_cell_and_its_defaults() -> None:
     assert "Claude" in parse_line("mind2web model=claude-sonnet-5-5", 1).label
     gem = parse_line("mind2web model=gemini-3.8-flash", 1)
     assert gem.gemini_model == "gemini-3.8-flash" and gem.model == ""
-    assert parse_line("mind2web model=gemini-3.5-flash", 1).gemini_model == ""  # the default is no model=
+    assert parse_line("mind2web model=gemini-3.6-flash", 1).gemini_model == ""  # the default is no model=
 
 
 @pytest.mark.parametrize("line", ["mind2web pr=12", "mind2web ref=Main", "mind2web ref=abcdef1234567890 limit=5"])
@@ -776,7 +778,7 @@ def test_a_bad_webarena_cell_is_refused(line, message) -> None:
 def test_webarena_workflow_models_and_inputs_match_the_batch_and_the_registry() -> None:
     import re
 
-    from evals.bench_runner import GEMINI_MODELS, MODEL_LABELS
+    from evals.bench_runner import GEMINI_ALIASES, GEMINI_MODELS, MODEL_LABELS
 
     text = (WORKFLOWS / "webarena.yml").read_text(encoding="utf-8")
     profiles = re.findall(r'case "\$MODEL" in \(([^)]*)\)', text)
@@ -785,7 +787,7 @@ def test_webarena_workflow_models_and_inputs_match_the_batch_and_the_registry() 
     for allowed in profiles:
         assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(MODEL_LABELS)
     for allowed in gemini:
-        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(GEMINI_MODELS)
+        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == [*GEMINI_MODELS, *GEMINI_ALIASES]
     inputs = _workflow("webarena.yml")[True]["workflow_call"]["inputs"]
     assert inputs["max_cost_usd"]["default"] == "3" and inputs["steps"]["default"] == "30"
 
@@ -801,7 +803,16 @@ def test_the_webarena_workflow_checks_its_inputs(name, value, ok) -> None:
     if sys.platform == "win32" or not shutil.which("bash"):
         pytest.skip("needs bash")
     script = _workflow("webarena.yml")["jobs"]["check-inputs"]["steps"][0]["run"]
-    env = {"PATH": "/usr/bin:/bin", "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.5-flash", "LIMIT": "", "ONLY": "",
+    env = {"PATH": "/usr/bin:/bin", "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.6-flash", "LIMIT": "", "ONLY": "",
            "STEPS": "30", "MAX_RUN_COST_USD": "3", name: value}
     done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("kind", ["osworld", "mind2web", "webarena"])
+def test_kan_510_a_cell_with_the_old_model_name_is_the_default_cell(kind: str) -> None:
+    old = parse_line(f"{kind} model=gemini-3.5-flash", 1)
+    assert old == parse_line(f"{kind} model=gemini-3.6-flash", 1)
+    assert old.gemini_model == "" and old.label.startswith("Gemini · ")
+    with pytest.raises(BatchError, match="in the batch twice"):
+        parse_batch(f"{kind} model=gemini-3.5-flash\n{kind}", 0)

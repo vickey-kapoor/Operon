@@ -620,3 +620,12 @@ def test_the_checkers_exact_pins_are_kept_and_dependabot_leaves_them_alone() -> 
     [entry] = [u for u in config["updates"] if u["package-ecosystem"] == "pip" and u["directory"] == "/evals"]
     # An ignore covers every file of the folder, so a package the Mind2Web grader also uses keeps its security fixes.
     assert entry["ignore"] == [{"dependency-name": name} for name in sorted(CHECKER_EXACT.keys() - other_grader.keys())]
+
+
+def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path, private_tmp: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    fake = FakeRun()
+    code, report, _ = run_main(tmp_path, fake, None, "--gemini-model", "gemini-3.5-flash")
+    assert code == 0 and fake.operon_env["OPERON_BROWSER_MODEL"] == "gemini-3.6-flash"
+    assert report["model_id"] == "gemini-3.6-flash"
+    assert report["label"] == "Gemini · WebArena-Verified (shop admin)"

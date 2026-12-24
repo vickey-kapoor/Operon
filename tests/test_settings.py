@@ -47,7 +47,7 @@ def test_only_settings_and_the_named_tools_read_operon_variables_directly() -> N
 def test_defaults_match_the_old_call_sites() -> None:
     s = Settings.from_env({})
     assert s.desktop_backend == s.browser_backend == "computer_use"
-    assert s.browser_model == "gemini-3.5-flash"
+    assert s.browser_model == "gemini-3.6-flash"
     assert s.browser_thinking == "low"
     assert s.trust_gate is True and s.trust_confirm == ()
     assert s.permission_mode == "" and s.tools is None
@@ -81,7 +81,7 @@ def test_values_parse_as_before() -> None:
     assert s.api_keys == ("a", "b")
     assert s.allowed_hosts == ("box.local",)
     assert s.browser_thinking is None  # blank turns thinking off; unset means "low"
-    assert s.browser_model == "gemini-3.5-flash"
+    assert s.browser_model == "gemini-3.6-flash"
     assert s.desktop_backend == "computer_use"
     assert s.trust_gate is False
     assert s.trust_deny == ("rm -rf", "format")

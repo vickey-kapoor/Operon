@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Hashable
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -135,18 +136,34 @@ class CatalogPricing(_Strict):
     cached_input_per_mtok: float = Field(ge=0)
 
 
+class PriceChange(_Strict):
+    """A later list price and the first day (UTC) it applies; ``from:`` is an unquoted YAML date."""
+
+    from_date: date = Field(alias="from", strict=True)
+    pricing: CatalogPricing
+
+
 class CatalogEntry(_Strict):
-    """A model id the cost cap prices that is not a registry profile (``catalog:`` in models.yaml)."""
+    """A model id the cost cap prices that is not a registry profile (``catalog:`` in models.yaml).
+
+    ``alias_of``: the provider serves this id as that other entry, so it always has that entry's price."""
 
     model_id: str = Field(min_length=1)
     provider: Literal["anthropic", "gemini"]
-    pricing: CatalogPricing
+    pricing: CatalogPricing | None = None
+    price_change: PriceChange | None = None
+    alias_of: str | None = Field(default=None, min_length=1)
     label: str | None = Field(default=None, min_length=1)
     osworld: bool = False
     osworld_default: bool = False
 
     @model_validator(mode="after")
     def _check_osworld(self) -> "CatalogEntry":
+        if self.alias_of:
+            if self.pricing or self.price_change or self.label or self.osworld or self.osworld_default:
+                raise ValueError("an alias has no pricing, price_change, label or osworld flags of its own")
+        elif self.pricing is None:
+            raise ValueError("a catalog entry needs pricing (or alias_of)")
         if (self.osworld or self.osworld_default) and not self.label:
             raise ValueError("an osworld model needs a label")
         if (self.osworld or self.osworld_default) and self.provider != "gemini":
@@ -289,6 +306,16 @@ def _load_catalog(path: str) -> tuple[tuple[str, CatalogEntry], ...]:
             entries.append((str(model_id), CatalogEntry(model_id=str(model_id), **fields)))
         except ValidationError as exc:
             raise ModelRegistryError(f"catalog entry {model_id!r} in {path} is invalid: {exc}") from exc
+    by_id = {model_id.lower(): entry for model_id, entry in entries}
+    for model_id, entry in entries:
+        if not entry.alias_of:
+            continue
+        target = by_id.get(entry.alias_of.lower())
+        problem = ("names an unknown model" if target is None else "names a model that is itself an alias"
+                   if target.alias_of else "must have the same provider as its target"
+                   if target.provider != entry.provider else None)
+        if problem:
+            raise ModelRegistryError(f"catalog entry {model_id!r} in {path}: alias_of {entry.alias_of!r} {problem}")
     defaults = [model_id for model_id, entry in entries if entry.osworld_default]
     if entries and any(entry.osworld for _, entry in entries) and len(defaults) != 1:
         raise ModelRegistryError(f"{path}: exactly one catalog entry must be osworld_default, found {len(defaults)}")

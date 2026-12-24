@@ -61,7 +61,7 @@ submit forms that a model may ask to confirm one by one (``--approve-pauses N``
 sets the number, ``--no-approve`` turns approval off). A run that pauses again
 after that ends as ``failure``. Every run's results are saved under
 ``.var/bench/`` and the report compares them with the previous saved run.
-The judge model is ``OPERON_BENCH_JUDGE_MODEL`` (default ``gemini-3.5-flash``).
+The judge model is ``OPERON_BENCH_JUDGE_MODEL`` (default ``gemini-3.6-flash``).
 
 ``--model PROFILE`` names the model registry profile (``src/operon/agent/backends/model_adapter/models.yaml``: Claude, GPT)
 the server runs (``OPERON_*_BACKEND=model``, ``OPERON_MODEL_PROFILE``; KAN-168). The
@@ -291,7 +291,7 @@ def _backends_used(run_id: str) -> tuple[int, int]:
 
 
 # Operon's model (operon.api.runtime_config), which also judges the browser suites.
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.6-flash"
 
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd")
 

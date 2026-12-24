@@ -227,7 +227,7 @@ def main(argv: list[str]) -> int:
     run = commands.add_parser("run", help="judge every labelled line and compare")
     run.add_argument("labels", type=Path)
     run.add_argument("--repeat", type=int, default=1, help="judge each screenshot this many times")
-    run.add_argument("--judge-model", default=os.getenv("OPERON_BENCH_JUDGE_MODEL", "gemini-3.5-flash"))
+    run.add_argument("--judge-model", default=os.getenv("OPERON_BENCH_JUDGE_MODEL", "gemini-3.6-flash"))
     run.add_argument("--json", action="store_true")
     run.add_argument("--save", action="store_true", help="record the result in the benchmark database (DATABASE_URL)")
     args = parser.parse_args(argv)

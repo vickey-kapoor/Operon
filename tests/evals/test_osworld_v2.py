@@ -1119,3 +1119,11 @@ def test_setup_checks_the_free_space_when_the_image_is_already_there(tmp_path: P
 def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
     assert runner.MIN_RUN_FREE_GB * 1_000_000_000 > runner.ASSET_LIMIT_BYTES
     assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()
+
+
+@posix
+def test_kan_510_the_old_model_name_runs_as_3_6_flash(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    assert world.run("--gemini-model", "gemini-3.5-flash", "--only", "001") == 0
+    operon_env = json.loads((world.fake / "operon_env").read_text())
+    assert operon_env["OPERON_DESKTOP_MODEL"] == operon_env["GEMINI_MODEL"] == "gemini-3.6-flash"
+    assert world.report()[0]["label"].startswith("Gemini · ")

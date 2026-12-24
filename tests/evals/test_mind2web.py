@@ -1266,3 +1266,13 @@ def test_a_failed_artifact_listing_never_adds_a_cost_only_copy(tmp_path: Path, s
     assert "::warning::Could not list the artifacts of run 7" in done.stdout
     assert not (tmp_path / "downloaded.txt").exists()
     assert not (tmp_path / "rt" / "artifacts" / "7" / "mind2web-run").exists()
+
+
+def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path) -> None:
+    seen: list = []
+    out = tmp_path / "out"
+    assert m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 1)), "--out-dir", str(out), "--gemini-model",
+                   "gemini-3.5-flash", "--max-cost-usd", "0"], run=fake_operon(tmp_path, seen)) == 0
+    assert [env["OPERON_BROWSER_MODEL"] for _, env in seen] == ["gemini-3.6-flash"]
+    report = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · Mind2Web"

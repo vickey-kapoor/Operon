@@ -24,7 +24,7 @@ failure and its fix. It is not a consumer product.
 
 - **Pixels by default.** Every GUI action targets screen coordinates, so the same agent drives web
   pages, native Windows apps and a Linux desktop.
-- **Gemini computer use.** Runs use Gemini 3.5 Flash by default, which has computer use built in.
+- **Gemini computer use.** Runs use Gemini 3.6 Flash by default, which has computer use built in.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
 - **One thin harness.** The model makes every decision and its own "done" ends the run; no rules,
   guards or retries replace its action (the earlier Full harness was removed, KAN-183).
@@ -162,7 +162,7 @@ model credits.
 - **Subset rule.** 25 tasks drawn from the OSWorld-Verified task list with seed `20261115`,
   stratified by domain, skipping proxy, Google-account, infeasible and Thunderbird tasks. The
   list was fixed before any run ([`evals/osworld_subset.json`](evals/osworld_subset.json)).
-- **Settings.** Gemini computer use (`gemini-3.5-flash`, the default), thin harness, tools off,
+- **Settings.** Gemini computer use (asked for as `gemini-3.5-flash`, then the default), thin harness, tools off,
   auto-confirm on, 50-step cap per task, one full run (no best-of-N).
 - **Caveats.** A single run on a small subset, so treat it as a snapshot rather than a
   leaderboard entry. In an earlier one-task test run a Chrome task scored 0, most likely because

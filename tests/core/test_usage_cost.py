@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
 import yaml
 
 from evals.bench_runner import GEMINI_MODELS
+from operon.models import usage
+from operon.models.catalog import catalog
 from operon.models.usage import estimate_usage_cost
 
 
@@ -21,9 +24,10 @@ def test_gemini_cost_discounts_cached_prompt_tokens_and_bills_thinking_as_output
         output_tokens=100,
         cache_read_input_tokens=4_000,
         thoughts_tokens=400,
+        on=date(2027, 1, 1),
     )
     assert input_cost == pytest.approx((6_000 * 1.5 + 4_000 * 0.15) / 1_000_000)
-    assert output_cost == pytest.approx(500 * 9 / 1_000_000)
+    assert output_cost == pytest.approx(500 * 7.5 / 1_000_000)
 
 
 @pytest.mark.parametrize("model", ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"])
@@ -58,7 +62,7 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     accepted = set(GEMINI_MODELS) | set(options)
     for allowed in case_lists:
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
-    assert {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"} <= accepted
+    assert {"gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"} <= accepted
     mind2web = (workflow.parent / "mind2web.yml").read_text(encoding="utf-8")
     m2w_lists = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', mind2web)
     assert m2w_lists, "mind2web.yml's Gemini allow-list must be found"
@@ -72,3 +76,46 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     for model in sorted(accepted):
         cost = estimate_usage_cost(provider="gemini", model=model, input_tokens=1, output_tokens=1)[2]
         assert cost is not None, f"{model} is accepted by a benchmark runner but has no price in models.yaml (add the model there)"
+
+
+def _dec_15_bill(model: str, **kw) -> float:
+    # Token counts from Google's bill for the Dec 15 run (KAN-510). The prompt count includes the cached tokens.
+    total = estimate_usage_cost(provider="gemini", model=model, input_tokens=2_102_147 + 8_353_036,
+                                cache_read_input_tokens=8_353_036, output_tokens=111_258, **kw)[2]
+    assert total is not None
+    return total
+
+
+@pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-3.5-flash"])
+def test_kan_510_the_dec_15_bill_at_the_2026_and_2027_prices(model: str) -> None:
+    at_2026 = _dec_15_bill(model, on=date(2026, 12, 15))
+    assert at_2026 == pytest.approx((2_102_147 * 0.75 + 8_353_036 * 0.075 + 111_258 * 3.75) / 1_000_000)
+    assert round(at_2026, 2) == 2.62
+    assert _dec_15_bill(model, on=date(2027, 1, 1)) == pytest.approx(
+        (2_102_147 * 1.50 + 8_353_036 * 0.15 + 111_258 * 7.50) / 1_000_000)
+
+
+def test_kan_510_the_price_changes_on_new_year_in_a_running_process(monkeypatch) -> None:
+    catalog()  # built and cached before the clock moves
+    def cost() -> float | None:
+        return estimate_usage_cost(provider="gemini", model="gemini-3.6-flash", input_tokens=1_000_000,
+                                   output_tokens=1_000_000)[2]
+
+    monkeypatch.setattr(usage, "price_date", lambda: date(2026, 12, 31))
+    assert cost() == pytest.approx(0.75 + 3.75)
+    monkeypatch.setattr(usage, "price_date", lambda: date(2027, 1, 1))
+    assert cost() == pytest.approx(1.50 + 7.50)
+
+
+def test_kan_510_the_price_date_is_the_utc_date(monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # 2026-12-31 20:00 in Chicago is already 2027 in UTC.
+            moment = datetime(2027, 1, 1, 2, 0, tzinfo=timezone.utc)
+            return moment if tz is timezone.utc else datetime(2026, 12, 31, 20, 0)
+
+    monkeypatch.setattr(usage, "datetime", Clock)
+    assert usage.price_date() == date(2027, 1, 1)

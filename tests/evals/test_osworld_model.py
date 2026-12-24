@@ -455,7 +455,7 @@ def test_every_model_label_is_a_registry_profile_and_the_new_ones_are_listed() -
     assert set(bench_runner.MODEL_LABELS) <= set(load_registry())
     assert {"claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"} <= set(bench_runner.MODEL_LABELS)
     assert bench_runner.MODEL_LABELS["openai-computer-use"] == "GPT computer use"  # the old cell keeps its name
-    assert set(bench_runner.GEMINI_MODELS) == {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"}
+    assert set(bench_runner.GEMINI_MODELS) == {"gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-carbon"}
 
 
 def test_gemini_model_sets_the_desktop_model_and_nothing_else_does(monkeypatch) -> None:
@@ -521,7 +521,8 @@ def test_main_refuses_a_wrong_gemini_model_before_anything_runs(tmp_path, capsys
 
 @pytest.mark.parametrize(("extra", "saved"), [
     ([], True),
-    (["--gemini-model", "gemini-3.5-flash"], True),
+    (["--gemini-model", "gemini-3.5-flash"], True),  # the old name of the default (KAN-510)
+    (["--gemini-model", "gemini-3.6-flash"], True),
     (["--gemini-model", "gemini-4-carbon"], False),
     (["--gemini-model", "gemini-3.8-flash"], False),
 ])
@@ -546,7 +547,7 @@ def test_kan_373_every_model_setting_is_set_not_inherited(monkeypatch) -> None:
         monkeypatch.setenv(name, "inherited-from-the-runner")
     env = osworld.operon_env("http://vm:5000", "/runs")
     assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == bench_runner.DEFAULT_GEMINI_MODEL
-    assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.5-flash" == bench_runner.DONE_CHECK_MODEL
+    assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.6-flash" == bench_runner.DONE_CHECK_MODEL
     assert env["OPERON_PLANNER_MODEL"] == "gemini-3.5-flash-lite" == bench_runner.PLANNER_MODEL
     assert env["OPERON_INTENT_CHECK"] == "off" and env["OPERON_INTENT_CHECK_MODEL"] == bench_runner.INTENT_CHECK_MODEL
     clean = Settings.from_env({})
@@ -570,3 +571,20 @@ def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypa
         assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
         assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
         assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
+
+
+def test_kan_510_the_old_model_name_runs_and_is_labelled_as_3_6_flash(tmp_path, monkeypatch) -> None:
+    ran_with = []
+
+    def fake_run(cmd, env=None, **kw):
+        ran_with.append((env["OPERON_DESKTOP_MODEL"], env["GEMINI_MODEL"]))
+        return _Done(stdout=env["OPERON_DESKTOP_MODEL"] + "\n")
+
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(osworld, "save_recordings", lambda *a, **kw: 0)
+    _stub_task(monkeypatch)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py",
+                         "--gemini-model", "gemini-3.5-flash"], env_factory=lambda repo: _FakeEnv(), run=fake_run)
+    assert code == 0 and ran_with and set(ran_with) == {("gemini-3.6-flash", "gemini-3.6-flash")}
+    report = _read_report(tmp_path)
+    assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · OSWorld"

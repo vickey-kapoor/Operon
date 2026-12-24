@@ -19,7 +19,7 @@ expensive tasks, wasted spend, spend by suite, and each run's spend by model and
 task. Spend is the agent's model calls, the judge and a self-hosted model's GPU
 time; months are calendar months in UTC. The Evals tab and the
 Leaderboard show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile (Claude Sonnet 5.5, Opus 5.5 and Fable 5.2; GPT, GPT-6.2 Sol and GPT-6.3 Astra; KAN-168, KAN-361), each as its own
-configuration, side by side; Online-Mind2Web runs (KAN-263: 25 fixed tasks on live sites, graded by the benchmark's own WebJudge; a run the grader did not score, or left any task without a label, is imported flagged, for its spend only) are the Environment "Mind2Web", with the same model profiles; earlier runs of any other model still in the
+configuration, side by side; Online-Mind2Web runs (KAN-263: 25 fixed tasks on live sites, graded by the benchmark's own WebJudge; a run the grader did not score, or left any task without a label, is imported flagged, for its spend only) are the Environment "Mind2Web", with the same model profiles; WebGames runs (KAN-483: 52 fixed browser puzzles, a task passes only when the model names the password the solved page shows) are the Environment "WebGames", with the same model profiles, and no screenshot or trace of them is ever uploaded; earlier runs of any other model still in the
 database count only toward spend on the Cost tab. The Leaderboard's thin-against-full grid shows each cell's score with a 95% range and an Improved /
 Regressed / No clear change badge against the previous run of that cell; clicking a cell
 lists the tasks that flipped (`summary.score_range` and `summary.change`, written by the
@@ -88,7 +88,7 @@ Grounding evals (`evals.grounding`) are stored as runs with mode and suite
 Leaderboard leave them out.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
-every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)")
+every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebGames browser puzzles (engine)")
 run, cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`) or reports committed at a git ref (`backfill_ref`).

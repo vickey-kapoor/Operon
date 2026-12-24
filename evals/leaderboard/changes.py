@@ -90,7 +90,10 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
 # A drop worth flagging, in percentage points of the pass rate or grounding accuracy (KAN-258). OSWorld has 25
 # tasks (so does Mind2Web, KAN-263), so one task is 4 points and two tasks (8) is the smallest move that is not one task's luck; grounding
 # scores hundreds of samples, so 5 points is a real move. ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets both.
-DROP_POINTS = {"osworld": 8.0, "mind2web": 8.0, "grounding": 5.0}
+# WebGames (KAN-483) has 52, so 8 points is about four tasks.
+DROP_POINTS = {"osworld": 8.0, "mind2web": 8.0, "webgames": 8.0, "grounding": 5.0}
+# The benchmarks whose name is not just the mode capitalised.
+CATEGORY_NAMES = {"osworld": "OSWorld", "mind2web": "Mind2Web", "webgames": "WebGames"}
 
 
 def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:
@@ -168,7 +171,8 @@ def cell_name(report: Mapping) -> str:
     """"computer_use · desktop · full" style name of a prepared report's cell."""
     config = report.get("config") or {}
     model = config.get("model_profile") or config.get("model") or config.get("backend") or "unknown model"
-    category = str(report.get("mode") or "browser").capitalize()
+    mode = str(report.get("mode") or "browser")
+    category = CATEGORY_NAMES.get(mode, mode.capitalize())
     return f"{model} · {category} · {(config.get('harness_profile') or 'full').capitalize()} ({report.get('suite')})"
 
 

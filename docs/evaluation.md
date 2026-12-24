@@ -149,7 +149,7 @@ with code 3. Prices, where the money goes and the levers to cut it are in [cost.
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld and Online-Mind2Web. Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, Online-Mind2Web and WebGames. Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
@@ -164,7 +164,7 @@ commit (PRs from forks are refused):
 |---|---|
 | `/bench grounding` | Grounding eval, 300 samples on Gemini |
 | `/bench grounding zoom` | The same with `OPERON_ZOOM=dense` (KAN-82) |
-| `/bench batch` (cells below) | A queue of grounding, OSWorld and Mind2Web cells in one run |
+| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web and WebGames cells in one run |
 
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
@@ -190,7 +190,10 @@ osworld only=2c1ebcd7 cap=1
 `grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
 (overrides limit) and `steps=<1..200>` (default 50), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.5-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 4.4x to 5.3x the per-token price of gemini-3.5-flash ($1.50/$9), claude-opus-5-5 and gemini-4-carbon ($4/$20) about 2.2x to 2.7x: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
-Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
+`mind2web` cells (KAN-263) take `limit=<0..25>`, `only=`, `steps=` (default 30), `model=` and `cap=` (default $4). `webgames` cells (KAN-483, 52 fixed
+browser puzzles, a task passes only when the answer names the password the solved page shows) take `limit=<0..52>`, `only=<task id prefix>`,
+`steps=` (default 30), `model=` and `cap=` (default $2). Both run the default branch only, on hosted runners. What a WebGames run costs is not measured yet.
+`grounding` and `osworld` cells take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
 (the OSWorld workflow starts and stops the Google Cloud VM). `evals/bench_batch.py` reads and checks the cells.

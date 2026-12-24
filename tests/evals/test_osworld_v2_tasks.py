@@ -1,0 +1,389 @@
+"""KAN-497: the free list of OSWorld 2.0 tasks we can run. Made-up tasks and checkout; no network."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import urllib.error
+import urllib.request
+from email.message import Message
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from evals import osworld_v2_tasks as tool
+
+ROOT = Path(__file__).resolve().parents[2]
+TOKEN = "hf_made_up_value_for_tests"
+MARKER = "ZZMARKER"
+
+CHECKOUT = {
+    "desktop_env/__init__.py": "",
+    "desktop_env/task_base.py": "class BaseTask(dict):\n    pass\nclass MultiPhaseTask(BaseTask):\n    pass\n",
+    "desktop_env/file_source.py": "def asset(path):\n    return path\n",
+    "desktop_env/controllers/website.py": "def prepare_urls():\n    pass\n",
+    "desktop_env/controllers/gitlab.py": "def make_user():\n    pass\n",
+    "desktop_env/controllers/moodle.py": "def call():\n    pass\n",
+    "desktop_env/controllers/setup.py": (
+        "class SetupController:\n"
+        "    def download(self, files):\n        pass\n"
+        "    def open_site(self):\n        self._open_site_setup()\n"
+        "    def _open_site_setup(self):\n"
+        "        from desktop_env.controllers.website import prepare_urls\n        prepare_urls()\n"
+    ),
+    "desktop_env/user_simulator.py": "def create_user_simulator(config):\n    pass\n",
+    "desktop_env/evaluators/model_client.py": "def generate_text(prompt):\n    pass\n",
+    "desktop_env/evaluators/backends/__init__.py": "def create_backend():\n    pass\n",
+    "desktop_env/evaluators/metrics/__init__.py": (
+        "from .plain import compare_files, shared_name\nfrom .judge import judge_answer, compare_pdf\n"
+        "from .video import is_playing, check_watermark\n"
+    ),
+    "desktop_env/evaluators/metrics/plain.py": "def compare_files(a, b):\n    return 1\ndef shared_name():\n    pass\n",
+    "desktop_env/evaluators/metrics/judge.py": (
+        "from desktop_env.evaluators.model_client import generate_text\n"
+        "def _ask(a):\n    return generate_text(a)\n"
+        "def judge_answer(a):\n    return _ask(a)\n"
+        "def compare_pdf(a):\n    return judge_answer(a)\n"
+    ),
+    "desktop_env/evaluators/metrics/video.py": (
+        "from openai import OpenAI\n"
+        "def is_playing(a):\n    return 1\n"
+        "def check_watermark(a):\n    return OpenAI()\n"
+    ),
+    "desktop_env/evaluators/getters/__init__.py": "from .file import get_vm_file, get_judged_file\n",
+    "desktop_env/evaluators/getters/file.py": (
+        "from desktop_env.evaluators.metrics.judge import judge_answer\n"
+        "def get_vm_file(env, spec):\n    pass\n"
+        "def get_judged_file(env, spec):\n    return judge_answer(spec)\n"
+    ),
+    "evaluation_examples/task_class/generated_task_utils.py": (
+        "def evaluate_metric(env, *, metric_name):\n"
+        "    from desktop_env.evaluators import metrics\n    return getattr(metrics, metric_name)\n"
+    ),
+}
+
+HEAD = (
+    "from __future__ import annotations\n"
+    "from typing import TYPE_CHECKING\n"
+    "from desktop_env.task_base import BaseTask\n"
+    "from desktop_env.evaluators import getters, metrics\n"
+    "from desktop_env.file_source import asset\n"
+    "if TYPE_CHECKING:\n    from desktop_env.desktop_env import DesktopEnv\n"
+)
+
+
+def task(body: str = "", attrs: str = "", top: str = "", head: str = HEAD) -> str:
+    return (
+        f"{head}{top}\nclass Task001(BaseTask):\n    id = '001'\n    instruction = '{MARKER}'\n{attrs}"
+        "    def setup(self, setup_controller, use_proxy=False):\n"
+        "        setup_controller.download(files=[{'url': asset('a'), 'path': '/home/user/a'}])\n"
+        "    def evaluate(self, env: 'DesktopEnv') -> float:\n"
+        f"        {body or 'pass'}\n"
+        "        return metrics.compare_files(getters.get_vm_file(env, {'path': 'x'}), 'y')\n"
+        "TASK_CLASS = Task001\n"
+    )
+
+
+@pytest.fixture()
+def repo(tmp_path: Path) -> Path:
+    for name, text in CHECKOUT.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture()
+def index(repo: Path) -> tool.Index:
+    return tool.Index(repo)
+
+
+def reasons(index: tool.Index, source: str) -> set[str]:
+    return tool.classify(source.encode(), index)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        task(),
+        task("metrics.is_playing(1)"),  # its module imports openai, this function does not use it
+        task("metrics.shared_name()"),
+        task(attrs="    instance_type = 't3.large'\n    volume_size = 64\n    platform = 'linux'\n    user_simulator = None\n"),
+        task("import os\n        os.environ.get('OSWORLD_FILE_BASE_URL')"),
+        task("x = 3000"),  # a number with no reach into the machine
+        task(top="from evaluation_examples.task_class.generated_task_utils import evaluate_metric\n",
+             body="evaluate_metric(env, metric_name='compare_files')"),
+    ],
+)
+def test_a_task_with_nothing_we_lack_can_run(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == set()
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (task(top="from desktop_env.controllers.website import prepare_urls\n"), "website"),
+        (task("u = 'https://a.hku.icu'"), "website"),
+        (task("x = 'WEBSITE_HOST_SUFFIX'"), "website"),
+        (task("env.setup_controller.open_site()"), "website"),
+        (task("env.setup_controller._open_site_setup()"), "website"),
+        (task("env.setup_controller.setup([{'type': 'open_site', 'parameters': {}}])"), "website"),
+        (task(top="from desktop_env.controllers import gitlab\n"), "gitlab"),
+        (task("from desktop_env.controllers.moodle import call\n        call()"), "moodle"),
+        (task(attrs="    user_simulator = {'type': 'llm'}\n"), "ai_model"),
+        (task(top="from desktop_env.evaluators.model_client import generate_text\n"), "ai_model"),
+        (task(top="from desktop_env.evaluators.backends import create_backend\n"), "ai_model"),
+        (task(top="import openai\n"), "ai_model"),
+        (task("import google.generativeai as g"), "ai_model"),
+        (task("from google import genai"), "ai_model"),
+        (task("metrics.judge_answer(1)"), "ai_model"),
+        (task("metrics.compare_pdf(1)"), "ai_model"),  # two calls away from the model
+        (task("metrics.check_watermark(1)"), "ai_model"),
+        (task("getters.get_judged_file(env, {})"), "ai_model"),
+        (task("env.run({'func': 'judge_answer'})"), "ai_model"),
+        (task("env.run({'result': {'type': 'judged_file'}})"), "ai_model"),
+        (task(top="from evaluation_examples.task_class.generated_task_utils import evaluate_metric\n",
+              body="evaluate_metric(env, metric_name='judge_answer')"), "ai_model"),
+        (task(attrs="    platform = 'windows'\n"), "windows"),
+        (task(head=HEAD + "from desktop_env.task_base import MultiPhaseTask\n",
+              top="class P(MultiPhaseTask):\n    pass\n"), "phases"),
+        (task(attrs="    def get_phases(self):\n        return []\n"), "phases"),
+        (task(attrs="    image = 'ami-1'\n"), "machine"),
+        (task(attrs="    instance_type = 'g4dn.xlarge'\n"), "machine"),
+        (task(attrs="    volume_size = 100\n"), "machine"),
+        (task("url = f'http://{env.vm_ip}:3000/x'"), "ports"),
+        (task("url = (env.vm_ip, 8000)"), "ports"),
+    ],
+)
+def test_each_reason(index: tool.Index, source: str, reason: str) -> None:
+    assert reasons(index, source) == {reason}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def (:",
+        "",
+        task("exec('x')"),
+        task("eval('x')"),
+        task("__import__('os')"),
+        task("import importlib"),
+        task("getattr(metrics, env.name)(1)"),
+        task("m = metrics"),
+        task(top="from desktop_env.evaluators.metrics import not_there\n"),
+        task(top="from desktop_env.nothing import x\n"),
+        task(top="from evaluation_examples.task_class.task_002 import x\n"),
+        task("metrics.not_there(1)"),
+        task("import os\n        os.environ['SOME_KEY']"),
+        task("import os\n        os.getenv(env.name)"),
+        task("from os import environ\n        dict(environ)"),
+        task(attrs="    image = IMAGE\n", top="IMAGE = None\n"),
+        task(attrs="    platform = pick()\n"),
+        task(attrs="    volume_size = '30'\n"),
+    ],
+)
+def test_what_cannot_be_read_surely_is_unclear(index: tool.Index, source: str) -> None:
+    assert "unclear" in reasons(index, source)
+
+
+def test_the_pick_rule(index: tool.Index) -> None:
+    numbers = [f"{n:03d}" for n in range(1, 21)]
+    expected = sorted(numbers, key=lambda n: hashlib.sha256(f"osworld-v2.1:{n}".encode()).hexdigest())[:5]
+    assert tool.pick(numbers) == expected == tool.pick(list(reversed(numbers)))
+    assert tool.pick(["002", "001"]) == tool.pick(["001", "002"])
+
+
+# --- the run -----------------------------------------------------------------------------------------
+
+
+class Reply:
+    def __init__(self, body: bytes, link: str = "") -> None:
+        self.status, self._body, self.headers = 200, body, {"Link": link}
+
+    def read(self, limit: int) -> bytes:
+        return self._body[:limit]
+
+    def __enter__(self) -> Reply:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+
+class Opener:
+    """Answers by URL part; the first matching route wins. A route is bytes, a status, a Reply or an exception."""
+
+    def __init__(self, routes: dict[str, Any]) -> None:
+        self.routes = routes
+        self.requests: list[urllib.request.Request] = []
+
+    def open(self, request: urllib.request.Request, timeout: float) -> Reply:
+        self.requests.append(request)
+        assert request.get_header("Authorization") == f"Bearer {TOKEN}" and timeout > 0
+        for part, answer in self.routes.items():
+            if part in request.full_url:
+                if isinstance(answer, list):
+                    answer = answer.pop(0) if len(answer) > 1 else answer[0]
+                if isinstance(answer, int):
+                    raise urllib.error.HTTPError(request.full_url, answer, MARKER, Message(), io.BytesIO())
+                if isinstance(answer, BaseException):
+                    raise answer
+                return answer if isinstance(answer, Reply) else Reply(answer)
+        raise urllib.error.HTTPError(request.full_url, 404, MARKER, Message(), io.BytesIO())
+
+
+def release(repo: Path, monkeypatch: pytest.MonkeyPatch, tasks: dict[str, str]) -> dict[str, Any]:
+    """Write the hash list and offline list for these tasks; return the routes that serve them."""
+    files = {
+        f"task_{n}.py": {"sha256": hashlib.sha256(text.encode()).hexdigest(), "size": len(text.encode())}
+        for n, text in tasks.items()
+    }
+    raw = json.dumps({"files": files}).encode()
+    (repo / "benchmark_releases").mkdir(exist_ok=True)
+    (repo / "benchmark_releases" / "osworld-v2.1.task_hashes.json").write_bytes(raw)
+    (repo / "evaluation_examples" / "test_v2_offline_no_internet.json").write_text(
+        json.dumps({"tasks": list(tasks)}), encoding="utf-8"
+    )
+    monkeypatch.setattr(tool, "HASHES_SHA256", hashlib.sha256(raw).hexdigest())
+    routes: dict[str, Any] = {".gitattributes": b"x"}
+    routes.update({f"task_{n}.py": text.encode() for n, text in tasks.items()})
+    routes["/tree/"] = json.dumps(
+        [{"type": "file", "size": 200_000_000, "path": f"{MARKER}.bin"}, {"type": "directory", "size": 0}]
+    ).encode()
+    return routes
+
+
+@pytest.fixture()
+def run(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    def _run(opener: Opener) -> tuple[int, str]:
+        code = tool.main(["--osworld-repo", str(repo)], opener=opener, sleep=lambda _s: None)
+        out, err = capfd.readouterr()
+        everything = out + err + (summary.read_text(encoding="utf-8") if summary.exists() else "")
+        assert TOKEN not in everything and MARKER not in everything
+        return code, out
+
+    return _run
+
+
+def test_the_report(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    tasks = {f"{n:03d}": task() for n in range(1, 8)}
+    tasks["008"] = task(attrs="    platform = 'windows'\n")
+    # A syntax error and a bad escape: both would quote the source line if anything printed a warning or error.
+    tasks["009"] = f"def {MARKER} (:"
+    tasks["010"] = task(f"x = '{MARKER} \\d'")
+    routes = release(repo, monkeypatch, tasks)
+    code, out = run(Opener(routes))
+    assert code == 0
+    assert "  windows: 1\n" in out and "  unclear: 1\n" in out and "  website: 0\n" in out
+    can = ["001", "002", "003", "004", "005", "006", "007", "010"]
+    assert f"Can run first: 8 tasks: {' '.join(can)}\n" in out
+    assert f"Picked by the written rule: {' '.join(tool.pick(can))}\n" in out
+    assert "Assets of the picked tasks: 1.00 GB\n" in out
+    assert "fewer than" not in out
+
+
+def test_fewer_than_five_and_an_unknown_size(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    routes = release(repo, monkeypatch, {"001": task(), "002": task(attrs="    platform = 'windows'\n")})
+    routes["/tree/"] = 404
+    code, out = run(Opener(routes))
+    assert code == 0
+    assert "Only 1 tasks can run, fewer than 5.\n" in out and "size not known" in out
+
+
+def test_tree_pages_are_followed_on_the_same_host_only(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    routes = release(repo, monkeypatch, {"001": task()})
+    page = json.dumps([{"type": "file", "size": 1_000_000_000}]).encode()
+    del routes["/tree/"]
+    routes.update({"cursor=2": page, "/tree/": Reply(page, f'<{tool.HUB}/api/tree/x?cursor=2>; rel="next"')})
+    assert "2.00 GB" in run(Opener(routes))[1]
+    elsewhere = Opener({**routes, "/tree/": Reply(page, '<https://example.org/next>; rel="next"')})
+    assert "size not known" in run(elsewhere)[1]
+    assert not any("example.org" in r.full_url for r in elsewhere.requests)
+
+
+def test_no_token_touches_no_network(monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    monkeypatch.setenv("HF_TOKEN", "")
+    opener = Opener({})
+    code, out = run(opener)
+    assert code == 1 and "HF_TOKEN is missing from the paid-runs environment" in out and not opener.requests
+
+
+@pytest.mark.parametrize("repo_name", [tool.TASKS_REPO, tool.ASSETS_REPO])
+@pytest.mark.parametrize(("status", "words"), [(401, "token was refused"), (403, "not accepted"), (404, "status 404")])
+def test_a_refused_dataset_is_named(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, repo_name: str, status: int, words: str
+) -> None:
+    routes = {f"{repo_name}/resolve": status, **release(repo, monkeypatch, {"001": task()})}
+    opener = Opener(routes)
+    code, out = run(opener)
+    assert code == 1
+    [line] = [x for x in out.splitlines() if "is not readable" in x]
+    assert line.startswith(f"https://huggingface.co/datasets/{repo_name} is not readable") and words in line
+    assert "can be read" in out and len(opener.requests) == 2  # both asked, no task downloaded
+
+
+@pytest.mark.parametrize("answer", [b"other bytes", 404, 500])
+def test_a_bad_download_names_only_the_task(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, answer: Any) -> None:
+    routes = release(repo, monkeypatch, {"001": task(), "002": task()})
+    routes["task_002.py"] = answer
+    opener = Opener(routes)
+    code, out = run(opener)
+    assert code == 1 and "stopped: task 002 " in out
+    assert sum("task_002.py" in r.full_url for r in opener.requests) == (tool.TRIES if answer == 500 else 1)
+
+
+def test_a_busy_server_is_tried_again(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    routes = release(repo, monkeypatch, {"001": task()})
+    routes["task_001.py"] = [429, TimeoutError(), Reply(task().encode())]
+    assert run(Opener(routes))[0] == 0
+
+
+def test_an_unexpected_error_prints_no_message(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    routes = release(repo, monkeypatch, {"001": task()})
+    monkeypatch.setattr(tool, "classify", lambda *_: (_ for _ in ()).throw(RecursionError(MARKER)))
+    code, out = run(Opener(routes))
+    assert code == 1 and "stopped: RecursionError (stage classify, task 001)\n" in out
+
+
+def test_a_changed_hash_list_stops_the_run(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
+    routes = release(repo, monkeypatch, {"001": task()})
+    monkeypatch.setattr(tool, "HASHES_SHA256", "0" * 64)
+    assert "not the released one" in run(Opener(routes))[1]
+
+
+def test_a_redirect_to_another_host_drops_the_token() -> None:
+    def follow(url: str) -> urllib.request.Request:
+        first = urllib.request.Request(f"{tool.HUB}/a", headers={"Authorization": f"Bearer {TOKEN}"})
+        new = tool.Redirects().redirect_request(first, io.BytesIO(), 307, "moved", Message(), url)
+        assert new is not None
+        return new
+
+    assert follow(f"{tool.HUB}/b").has_header("Authorization")
+    assert not follow("https://cdn.example.org/b").has_header("Authorization")
+    with pytest.raises(tool.Stopped):
+        follow("http://huggingface.co/b")
+
+
+def test_the_workflow() -> None:
+    text = (ROOT / ".github" / "workflows" / "osworld-v2-tasks.yml").read_text(encoding="utf-8")
+    wf = yaml.safe_load(text)
+    assert list(wf[True]) == ["workflow_dispatch"] and not wf[True]["workflow_dispatch"]
+    assert wf["permissions"] == {}
+    [job] = wf["jobs"].values()
+    assert job["environment"] == "paid-runs" and job["runs-on"] == "ubuntu-latest"
+    assert job["permissions"] == {"contents": "read"} and "default_branch" in job["if"]
+    assert job["env"]["OSWORLD_COMMIT"] == tool.CODE_COMMIT
+    [with_token] = [s for s in job["steps"] if "HF_TOKEN" in json.dumps(s)]
+    assert with_token["env"] == {"HF_TOKEN": "${{ secrets.HF_TOKEN }}"} and "secrets." not in with_token["run"]
+    assert text.count("secrets.") == 1
+    [checkout] = [s for s in job["steps"] if "actions/checkout" in s.get("uses", "")]
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    assert [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s] == ["actions/checkout"]
+    assert "API_KEY" not in text and "pip install" not in text

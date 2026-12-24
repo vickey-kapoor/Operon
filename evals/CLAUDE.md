@@ -156,6 +156,18 @@ with no label again on its own, marks a task with no screenshot or no label as f
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
 
+## OSWorld 2.0 tasks (KAN-497)
+
+The first step toward OSWorld 2.0 (release `osworld-v2.1`): a free check of which of its 82 "offline" tasks we can run at
+first. Run it by hand: Actions > "List the OSWorld 2.0 tasks we can run (free)" (`osworld-v2-tasks.yml`). It costs $0 and
+calls no model, but it waits for Vickey's Approve because `HF_TOKEN` is a `paid-runs` secret. The token's account must have
+accepted access to both gated datasets (`xlangai/osworld_v2_tasks`, `xlangai/osworld_v2_assets_gated`).
+
+The task files are secret and our logs are public, so it prints only task numbers, counts and fixed reason words
+(website, gitlab, moodle, ai_model, windows, phases, machine, ports, unclear). It never runs task code. The five tasks to
+start with are picked by a rule written before anyone read a task (see `evals/osworld_v2_tasks.py`). Keep it that way: never
+print task text, file names or error messages from the datasets.
+
 ## Free evaluation (KAN-245, $0)
 
 The nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.

@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent import channels
-from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
+from operon.agent.done_proof import (
+    ran_leaves,
+    sent_back,
+    sent_chars,
+    typed_part_uncounted,
+)
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
 from operon.agent.structure.runner import (
@@ -50,6 +55,8 @@ RAN_LIMIT = 200
 RESULT_LIMIT = 300
 LABEL_LIMIT = 160
 ANSWER_LIMIT = 4000
+# A "done" the done proof or done check sent back (KAN-442): the run went on, so it has no final answer.
+SENT_BACK_LABEL = "Done not accepted"
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _FIELD_ROLES = frozenset({
     "textbox", "text", "entry", "edit", "input", "textarea", "searchbox", "password", "password_text", "combobox",
@@ -477,16 +484,30 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     # A subtask report to the planner model (KAN-396) ended nothing, so it has no final answer.
     reason = getattr(getattr(entry, "verification_result", None), "reason", "") or ""
     reported = executed.action.action_type is ActionType.STOP and reason.startswith(REPORTED_REASON)
+    # A report is UNCERTAIN too, so it goes first.
+    rejected = (
+        not reported
+        and executed.action.action_type is ActionType.STOP
+        and sent_back(getattr(entry, "verification_result", None))
+    )
     label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
     if reported:
         label = REPORTED_LABEL
+    elif rejected:
+        label = SENT_BACK_LABEL
+    answer = "" if reported or rejected else _stop_answer(ctx, entry, thought)
+    if rejected:  # no answer line shows the stop's own words or the plan's ANSWER, and the thought is another text
+        said = getattr(executed.action, "text", None)
+        if said and said not in thought:
+            thought = f"{thought} {said}".strip()
+        thought = with_plan_answer(thought, getattr(entry, "plan_answer", None)) or thought
     channel = step_channel(entry)
     image = step_image(entry, ctx.run_dir, ctx.secret_steps)
     return {
         "label": _mask(ctx, label, LABEL_LIMIT),
         "channel": channel,
         "thought": _mask(ctx, thought, 4000),
-        "answer": "" if reported else _stop_answer(ctx, entry, thought),
+        "answer": answer,
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
         "environment_block": _block(ctx, channel),

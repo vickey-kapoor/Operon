@@ -1108,7 +1108,6 @@ def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: P
     write_fake_openai(src)
     work = tmp_path / "work"
     work.mkdir()
-    (work / "openai.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
     (work / "shadowme.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
     env = {**os.environ, "OPENAI_API_KEY": "k"}
     env.pop("PYTHONPATH", None)

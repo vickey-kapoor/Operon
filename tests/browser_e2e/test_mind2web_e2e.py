@@ -142,6 +142,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     assert graded["graded"] is True and graded["grader"]["commit"] == m.GRADER_COMMIT
     assert graded["summary"]["tasks"] == 1 and graded["summary"]["passed"] == 1 and graded["summary"]["success_rate"] == 1.0
     assert graded["results"][0]["passed"] is True and graded["grader"]["model"] == "gpt-6-luna"
+    assert "max_completion_tokens 25000" in graded["grader"]["call_change"]
     assert judge.refused == 0  # every grader call carried the real key and only settings the model accepts
     assert len(judge.requests) >= 3  # key points, at least one image, the verdict
     assert any(p.endswith("/chat/completions") for p, _ in judge.requests)

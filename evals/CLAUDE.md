@@ -148,6 +148,10 @@ made by `freeze` from the official dataset revision named in the file; CC-BY-4.0
 WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads it at one upstream commit and checks every file's sha256
 (a mismatch aborts before grading). It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
 Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
+GPT-6 refuses two settings the official code sends, so for a `gpt-6*` grader the launcher changes them in memory: `max_completion_tokens`
+25,000 (thinking counts against it) in place of `max_tokens` 512, and no `temperature`. Prompts and scoring stay the official ones, and the report's
+`grader.call_change` says so (KAN-508). How long GPT-6 Luna takes per task is not measured yet, and all grading shares 20 minutes
+(`GRADE_BUDGET_S`): read the grading time of a 5-task run before starting all 25.
 
 ```
 python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--gemini-base-url URL] [--max-cost-usd X] [--list]

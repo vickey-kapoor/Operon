@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -94,10 +95,10 @@ async def test_a_correction_typed_at_the_prompt_declines(monkeypatch, tmp_path) 
 
     real_resume = loop.resume_run
 
-    async def resume(run_id: str, *, approve_gated_action: bool = True):
+    async def resume(run_id: str, *, approve_gated_action: bool = True, question: str | None = None):
         seen_hints.append(control.consume_override_hint(run_id))
         control.set_override_hint(run_id, seen_hints[-1])
-        return await real_resume(run_id, approve_gated_action=approve_gated_action)
+        return await real_resume(run_id, approve_gated_action=approve_gated_action, question=question)
 
     loop.resume_run = resume
     code, _ = await cli.drive(
@@ -441,7 +442,7 @@ class _FakeClient:
                 "done": False, "in_takeover": False,
                 "waiting": {"kind": self.kind, "gate": None, "reason": "Confirm the change"}}
 
-    async def approve(self, run_id):
+    async def approve(self, run_id, plan=None, question=None):
         self.approved += 1
         return {"run_id": run_id, "recent_steps": [], "done": True, "in_takeover": False, "waiting": None}
 
@@ -733,7 +734,7 @@ class _PlanClient:
     async def status(self, run_id):
         return self._status()
 
-    async def approve(self, run_id, plan=None):
+    async def approve(self, run_id, plan=None, question=None):
         self.calls.append(("approve", plan))
         if self.refusals:
             raise self.refusals.pop(0)
@@ -994,3 +995,103 @@ def test_run_prints_that_a_lost_start_may_have_started_and_exits_1(monkeypatch, 
     assert asyncio.run(cli._run(args)) == 1
     assert "operon run: Operon gave no good answer; the run may have started." in capsys.readouterr().err
     assert len(sent) == 1
+
+
+class _QuestionClient:
+    """Asks one question, then another; a yes for the first is refused as KAN-473 does."""
+
+    def __init__(self, first: str = "approval") -> None:
+        self.first, self.calls, self.asked = first, [], 0
+
+    def _status(self) -> dict:
+        waiting = [
+            {"kind": self.first, "gate": None, "reason": "First question", "question": "q1"},
+            {"kind": "asking", "gate": None, "reason": "Operon is writing its question. One moment."},
+            {"kind": "approval", "gate": "trust", "reason": "Second question", "question": "q2"},
+            None,
+        ][self.asked]
+        return {"run_id": "r1", "status": "waiting_for_user" if waiting else "succeeded", "done": waiting is None,
+                "environment": "browser", "permission_mode": "ask", "step_count": 1, "in_takeover": False,
+                "recent_steps": [], "waiting": waiting}
+
+    async def start(self, payload):
+        return self._status()
+
+    async def status(self, run_id):
+        if self.asked == 1:  # asked about while writing: the question is saved by the next look
+            self.asked = 2
+        return self._status()
+
+    async def approve(self, run_id, plan=None, question=None):
+        self.calls.append(question)
+        if question == "q1":
+            self.asked = 1
+            raise cli.ApiRefused("POST /approve -> 409: Operon is now asking something else", 409)
+        self.asked = 3
+        return self._status()
+
+    async def report(self, run_id):
+        return {"status": "succeeded"}
+
+    def format_report(self, report):
+        return "report"
+
+
+@pytest.mark.parametrize(("first", "auto"), [("approval", False), ("needs_you", True)])
+async def test_a_refused_yes_goes_on_to_the_new_question(monkeypatch, first, auto) -> None:
+    monkeypatch.setenv("OPERON_AUTO_CONFIRM", "true" if auto else "false")
+    client, lines, asked = _QuestionClient(first), [], []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return "y"
+
+    code, _ = await cli.drive(client, {}, ask=ask, out=lines.append, poll_s=0)
+
+    assert code == 0 and client.calls == ["q1", "q2"]
+    assert any("asking something else" in line for line in lines)
+    assert len(asked) == (1 if auto else 2)  # never asked while the question was being written
+
+
+async def test_a_run_still_writing_its_question_is_not_stopped_without_a_terminal() -> None:
+    client = _QuestionClient()
+    client.asked, lines = 1, []
+    code, _ = await cli.drive(client, {}, ask=input, out=lines.append, interactive=False,
+                              leave_paused=True, poll_s=0)
+    assert code == 2 and client.calls == []  # not stopped, not answered
+    assert "Waiting for you: Second question" in lines  # left paused at the saved question
+
+
+async def test_a_refused_yes_for_the_same_question_is_an_error() -> None:
+    class Same(_QuestionClient):
+        async def approve(self, run_id, plan=None, question=None):
+            raise cli.ApiRefused("POST /approve -> 409: the run started elsewhere", 409)
+
+    with pytest.raises(cli.ApiRefused, match="started elsewhere"):
+        await cli.drive(Same(), {}, ask=lambda prompt: "y", out=lambda line: None, poll_s=0)
+
+
+@pytest.mark.parametrize(
+    ("plan", "question", "body"),
+    [
+        (None, None, b""),
+        (None, "q1", {"question": "q1"}),
+        (["a"], None, {"plan": ["a"]}),
+        (["a"], "q1", {"plan": ["a"], "question": "q1"}),
+    ],
+)
+async def test_the_remote_approve_sends_only_what_it_has(plan, question, body) -> None:
+    sent: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"start_budget_s": 0})
+        sent.append(request.content)
+        return httpx.Response(200, json={})
+
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
+    try:
+        await client.approve("r1", plan, question)
+    finally:
+        await client.close()
+    assert (json.loads(sent[0]) if sent[0] else sent[0]) == body

@@ -630,7 +630,7 @@ async def test_approve_of_a_paused_run_still_starts_the_provider(monkeypatch, sa
     _use(monkeypatch, provider)
     seen = []
 
-    async def resume(loop, rec, *, approve):
+    async def resume(loop, rec, *, approve, question=None):
         seen.append(approve)
 
     monkeypatch.setattr(frontdoor, "_resume", resume)

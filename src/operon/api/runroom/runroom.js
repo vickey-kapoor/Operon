@@ -851,7 +851,7 @@
   function answer(run, path, body, text, btns) {
     btns.forEach(function (b) { b.disabled = true; });
     api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/" + path, { method: "POST", body: body }).then(function () {
-      answered = { runId: run.run_id, text: text, step: run.step_count };
+      answered = { runId: run.run_id, text: text, step: run.step_count, question: run.waiting && run.waiting.question };
       if (stepLog) {
         stepLog.approvalSig = "";
         stepLog.tail.textContent = "";
@@ -866,6 +866,7 @@
         window.alert("Operon gave no good answer; your answer may have arrived. Check the run before you answer again.");
         return;
       }
+      if (e && e.status === 409) refreshNow(); // KAN-473: show what the run asks now
       window.alert(e.detail || "Could not send your answer.");
     });
   }
@@ -902,7 +903,9 @@
     form.appendChild(send);
     card.appendChild(form);
     var all = [decline, send].concat(approve ? [approve] : []);
-    if (approve) approve.addEventListener("click", function () { answer(run, "approve", null, "You approved. Continuing\u2026", all); });
+    if (approve) approve.addEventListener("click", function () {
+      answer(run, "approve", { question: w.question }, "You approved. Continuing\u2026", all);
+    });
     decline.addEventListener("click", function () {
       if (blocked) { answer(run, "decline", {}, "You declined.", all); return; }
       form.hidden = false;
@@ -962,7 +965,8 @@
     start.addEventListener("click", function () {
       var lines = box ? box.value.split("\n").map(function (l) { return l.trim(); }).filter(Boolean) : [];
       // With no plan and nothing written (or nothing shown), this is a plain OK.
-      var body = box && (steps.length || lines.length) ? { plan: lines } : null;
+      var body = { question: run.waiting.question };
+      if (box && (steps.length || lines.length)) body.plan = lines;
       answer(run, "approve", body, "You started with the plan. Continuing\u2026", all);
     });
     again.addEventListener("click", function () {
@@ -982,11 +986,13 @@
     var w = run.waiting;
     var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan");
     // A plan card holds typed text, so only a new pause (a later step) may redraw it.
-    var sig = !asks ? "" : w.kind === "plan" ? [run.run_id, w.kind, run.step_count].join("|")
-      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|");
+    // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
+    var sig = !asks ? "" : w.kind === "plan" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
+      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
     // A poll that was already in flight when the person answered still reports the old pause. Until the run
     // moves past that step, that is the card they just answered, not a new one: never draw it again.
-    var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step;
+    var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step
+      && (!answered.question || w.question === answered.question);
     if (asks && !stale) {
       answered = null;
       if (stepLog.approvalSig !== sig) {

@@ -30,6 +30,8 @@ class NoteRequest(StrictModel):
 class ApproveRequest(StrictModel):
     # KAN-393: the person's version of the plan, only at a plan pause. The front door checks the lines.
     plan: list[str] | None = Field(default=None, max_length=100)
+    # KAN-473: ``waiting.question`` from the status; a yes for another question is refused.
+    question: str | None = Field(default=None, max_length=64)
 
 
 class StreamTokenRequest(StrictModel):
@@ -139,7 +141,8 @@ async def _call(fn, run_id: str, *args) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/approve")
 async def approve(run_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
-    return await _call(frontdoor.approve, run_id, body.plan if body else None)
+    body = body or ApproveRequest()
+    return await _call(frontdoor.approve, run_id, body.plan, body.question)
 
 
 @router.post("/runs/{run_id}/decline")

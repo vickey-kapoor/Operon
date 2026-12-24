@@ -29,7 +29,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
 - **Live view.** Browser runs stream frames over `/ws/stream`; desktop runs stream the screen
   when their executor can, and otherwise each step's screenshot.
 - **Approvals.** When the run pauses, its status says why. `approve` runs the paused action
-  once. `decline` refuses it, and an optional note tells the model what to do instead.
+  once. `decline` refuses it, and an optional note tells the model what to do instead. While the question is
+  still being written, `waiting.kind` is `asking`: there is nothing to answer yet, and no yes is taken.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
@@ -132,7 +133,7 @@ GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TAS
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report
-POST /app/api/runs/{run_id}/approve
+POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note}
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues

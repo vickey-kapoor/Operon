@@ -55,8 +55,10 @@ class LocalClient:
     async def interrupted(self) -> list[dict[str, Any]]:
         return self._fd.interrupted_runs()
 
-    async def approve(self, run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
-        return await self._fd.approve(run_id, plan)
+    async def approve(
+        self, run_id: str, plan: list[str] | None = None, question: str | None = None
+    ) -> dict[str, Any]:
+        return await self._fd.approve(run_id, plan, question)
 
     async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
         return await self._fd.decline(run_id, note)
@@ -255,9 +257,12 @@ class RemoteClient:
     async def interrupted(self) -> list[dict[str, Any]]:
         return (await self._call("GET", "/app/api/interrupted"))["runs"]
 
-    async def approve(self, run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
-        body = None if plan is None else {"plan": plan}  # no body without a plan: an older server takes none
-        return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve", body)
+    async def approve(
+        self, run_id: str, plan: list[str] | None = None, question: str | None = None
+    ) -> dict[str, Any]:
+        # Only what there is, and no body for nothing: an older server takes none and refuses unknown fields.
+        body = {key: value for key, value in (("plan", plan), ("question", question)) if value is not None}
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve", body or None)
 
     async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
@@ -341,13 +346,15 @@ async def drive(
             status = await client.take_over(run_id)
             continue
         waiting = status.get("waiting")
+        if waiting is not None and waiting["kind"] == "asking":
+            waiting = None  # KAN-473: the question is still being written, so follow the run until it is there
         if (waiting is not None and waiting["kind"] == "needs_you" and auto_confirmed < _MAX_AUTO_CONFIRMS
                 and get_settings().auto_confirm):
             # OPERON_AUTO_CONFIRM (benchmark runs, nobody can click Resume): the model's own
             # "require confirmation" pause is answered yes. Gates ("approval") are never answered here.
             auto_confirmed += 1
             out(f"Auto-confirming (OPERON_AUTO_CONFIRM): {waiting['reason']}")
-            status = await client.approve(run_id)
+            status = await _approve(client, run_id, waiting, out)
             continue
         if waiting is not None:
             if not interactive:
@@ -371,10 +378,30 @@ async def drive(
     return _EXIT.get(report["status"], 1), report
 
 
+async def _approve(client, run_id: str, waiting: dict[str, Any], out) -> dict[str, Any]:
+    """Say yes to the question in ``waiting``. A yes refused because the run now asks something else is
+    reported in one line, and the run goes on to be asked about that (KAN-473)."""
+    from operon.api.frontdoor import FrontDoorError
+
+    try:
+        return await client.approve(run_id, question=waiting.get("question"))
+    except (FrontDoorError, ApiRefused) as exc:
+        if exc.status != 409:
+            raise
+        status = await client.status(run_id)
+        now = status.get("waiting")
+        if now is not None and now.get("question") == waiting.get("question"):
+            raise
+        out(str(exc))
+        return status
+
+
 _MAX_PLAN_STEPS = 8  # the server's limit (running_plan.MAX_STEPS)
 
 
-async def _edit_plan(client, run_id: str, steps: list[str], ask, out) -> dict[str, Any]:
+async def _edit_plan(
+    client, run_id: str, steps: list[str], ask, out, question: str | None = None
+) -> dict[str, Any]:
     """Go through the plan step by step and start with the person's version (KAN-393)."""
     from operon.api.frontdoor import FrontDoorError
 
@@ -394,7 +421,7 @@ async def _edit_plan(client, run_id: str, steps: list[str], ask, out) -> dict[st
             break
         lines.append(reply)
     try:
-        return await client.approve(run_id, lines)
+        return await client.approve(run_id, lines, question)
     except (FrontDoorError, ApiRefused) as exc:
         if exc.status not in {409, 422}:
             raise
@@ -414,9 +441,9 @@ async def _answer_plan(
     )).strip()
     low = reply.lower()
     if low in {"y", "yes", "", "ok", "continue"}:
-        return await client.approve(run_id)
+        return await _approve(client, run_id, waiting, out)
     if low in {"e", "edit"}:
-        return await _edit_plan(client, run_id, steps, ask, out)
+        return await _edit_plan(client, run_id, steps, ask, out, waiting.get("question"))
     if low in {"s", "stop"}:
         return await client.stop(run_id)
     if low in {"t", "take over", "takeover"}:
@@ -443,7 +470,7 @@ async def _answer(
     )).strip()
     low = reply.lower()
     if low in {"y", "yes", "", "ok", "continue"}:
-        return await client.approve(run_id)
+        return await _approve(client, run_id, waiting, out)
     if low in {"s", "stop"}:
         return await client.stop(run_id)
     if low in {"t", "take over", "takeover"}:

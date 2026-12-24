@@ -149,7 +149,7 @@ with code 3. Prices, where the money goes and the levers to cut it are in [cost.
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web and WebArena-Verified. Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head

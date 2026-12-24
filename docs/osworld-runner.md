@@ -176,7 +176,8 @@ merge, then step 7.
    - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
      The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` repo secrets are set (true
      or false only) and fails when one is, so it does show those repo secrets are deleted.
-   - That `HF_TOKEN` is in `paid-runs` and works: only a run of `osworld-v2-tasks.yml` shows it.
+   - That `HF_TOKEN` is in `paid-runs` and works: only a run of `osworld-v2-tasks.yml`, or the download step of an
+     `osworld-v2` run, shows it.
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.
@@ -300,7 +301,7 @@ a file of its own.
 ## When a run fails
 
 - `stop-vm` prints the last 60 lines of the VM's memory log (`free -m` and the five biggest processes, every
-  30 s) on the run's summary page when no job on the VM (`bench`, `waa_image` or `waa`) succeeded: a run that froze or was killed for memory
+  30 s) on the run's summary page when no job on the VM (`bench`, `osworld_v2`, `waa_image` or `waa`) succeeded: a run that froze or was killed for memory
   shows it there. The same log is on the serial console:
   `gcloud compute instances get-serial-port-output operon-osworld --zone us-central1-a | grep operon-memlog`.
 - If a run never reaches `stop-vm`, the VM still stops: it powers itself off after 20 minutes with no runner, and

@@ -1312,6 +1312,37 @@ def test_osworld_2_runs_over_another_task_list_are_not_compared() -> None:
     assert "config->>'task_list'" in sql and second["config"]["task_list"] in params
 
 
+def test_a_backfilled_osworld_2_run_is_compared_with_its_own_task_list(monkeypatch) -> None:
+    stored = ("new-key", "osworld2", "osworld2", None, "thin", "m", "p", datetime(2026, 12, 2, tzinfo=timezone.utc),
+              {"task_list": "abc"}, {})
+
+    class Conn(_CellConn):
+        def execute(self, sql, params=None):
+            super().execute(sql, params)
+            if "NOT (summary ? 'change')" in sql:
+                self._rows = [stored]
+            return self
+
+        def commit(self):
+            pass
+
+    import sys
+    import types
+
+    from evals import dashboard
+
+    # fill_changes only wraps its update in psycopg's Jsonb, and the driver need not be installed here.
+    json_types = types.ModuleType("psycopg.types.json")
+    json_types.Jsonb = lambda value: value
+    for name in ("psycopg", "psycopg.types"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "psycopg.types.json", json_types)
+    conn = Conn(None, {"new-key": [("osworld_v2/001", "success")]})
+    assert dashboard.fill_changes(conn) == 1
+    _, params = next(q for q in conn.queries if "config->>'task_list'" in q[0])
+    assert "abc" in params
+
+
 def test_osworld_2_runs_with_other_limits_are_other_cells() -> None:
     default = prepare(_osworld_v2_report(), {})["config"]
     assert (default["harness_profile"], default["max_steps"], default["max_task_cost_usd"]) == ("thin", 150, 2.0)

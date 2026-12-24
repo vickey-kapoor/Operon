@@ -1241,8 +1241,9 @@ def post_slack(webhook_url: str, text: str) -> None:
 
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
-    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, Mind2Web, WebArena or
-    grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in ``add_change``).
+    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld 2.0, Mind2Web,
+    WebArena or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
+    ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
     Other score and cost changes are not critical, so they are not sent."""
     problems = []
@@ -1338,9 +1339,9 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
-    the last unflagged run over the same samples. An OSWorld, Mind2Web, WebArena or grounding run that fell by ``drop_threshold``
-    points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack alert and the
-    comment read (KAN-258)."""
+    the last unflagged run over the same samples. An OSWorld, OSWorld 2.0, Mind2Web, WebArena or grounding run that
+    fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
+    alert and the comment read (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
     summary = report["summary"] = dict(report["summary"])
     mode = report.get("mode")
     if mode == "grounding":
@@ -1369,7 +1370,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    if str(mode) not in DROP_POINTS:  # only OSWorld, Mind2Web, WebArena and grounding reports are flagged, whatever --drop-points says
+    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld 2.0, Mind2Web, WebArena and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
     if mode == "osworld2" and threshold:  # the list may be short: one task's luck is never a drop
@@ -1393,7 +1394,7 @@ def fill_changes(conn) -> int:
         if not results:
             continue
         run = {"key": key, "mode": mode, "suite": suite, "backend": backend, "harness_profile": harness,
-               "model": model, "model_profile": profile, "started_at": started_at}
+               "model": model, "model_profile": profile, "started_at": started_at, "config": config}
         previous = previous_cell_run(conn, run, (config or {}).get("season"))
         extra = {"change": run_change(results, run_task_outcomes(conn, previous["key"]) if previous else None, previous)}
         if not (summary or {}).get("score_range") and (rng := score_range(results)):
@@ -1600,8 +1601,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "delete removes them without a list approval, so it is only for after the first approved cleanup")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
-                     help="flag an OSWorld, Mind2Web, WebArena or grounding run that fell this many points or more against its last good run "
-                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, Mind2Web and WebArena and 5 for grounding; 0 turns the flag off)")
+                     help="flag an OSWorld, OSWorld 2.0, Mind2Web, WebArena or grounding run that fell this many points or more against its last good run "
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web and WebArena and 5 for grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")

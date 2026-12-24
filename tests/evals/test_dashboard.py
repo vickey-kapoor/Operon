@@ -860,6 +860,14 @@ def test_result_free_text_is_cleaned_before_it_reaches_the_database(tmp_path, mo
     assert secret not in json.dumps(rows) and rows[0]["note"] == "fine" and rows[0]["steps"] == 3
 
 
+def test_a_grade_note_is_cleaned_like_the_other_free_text() -> None:
+    from evals.dashboard import clean_result_text
+
+    secret = "SSWS 00abcdef" + "ghijkl"
+    rows = clean_result_text([{"task": "t", "grade_note": f"Authorization: {secret}"}])
+    assert rows[0]["grade_note"] == "Authorization: [secret]"
+
+
 def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkeypatch) -> None:
     import sys
 
@@ -1246,3 +1254,110 @@ def test_a_graded_mind2web_report_with_unlabelled_tasks_is_flagged_not_scored() 
     assert run["summary"]["success_rate"] is None and len(run["summary"]["ungraded"]) == 2
     assert to_rows(run)[0]["flagged"].startswith("ungraded")
     assert not prepare(_mind2web_report(), {})["config"].get("flagged")
+
+
+# ---------- KAN-496: WebArena-Verified reports ----------
+
+
+def _webarena_report(graded: bool = True, tasks: int = 25, **top) -> dict:
+    """The report contract of evals/webarena.py."""
+    types = ["retrieve"] * 12 + ["mutate"] * 11 + ["navigate"] * 2
+    results = []
+    for i in range(tasks):
+        passed = (i % 5 == 0) if graded else None
+        status = "timed_out" if i == 1 else "error" if i == 2 else "ran"
+        results.append({"task_id": str(100 + i), "task_type": types[i], "intent": "Do X", "status": status,
+                        "passed": passed, "score": (1.0 if passed else 0.0) if graded else None, "ungraded": not graded,
+                        "grade_note": None, "run_id": f"r{i}", "cost_usd": 0.1, "seconds": 60.0, "steps": 5})
+    note = "One site (shop admin) only: compares only roughly with published scores over all 812 tasks."
+    return {
+        "benchmark": "webarena-verified-subset", "harness": "thin", "git_sha": "abc123", "model": "",
+        "model_id": "gemini-3.5-flash", "run_uid": "u1", "label": "Gemini · WebArena-Verified (shop admin)",
+        "site": "shopping_admin", "started_at": "20261224T101500Z", "complete": True, "budget_stop": False,
+        "tasks_planned": tasks, "suite_size": 25, "dataset_version": "1.2.3", "graded": graded,
+        "grader": {"name": "webarena-verified", "version": "1.2.3"}, "note": note,
+        "summary": {"tasks": tasks, "passed": sum(bool(r["passed"]) for r in results), "success_rate": 0.2,
+                    "cost_usd": round(0.1 * tasks, 4), "errors": 1, "timed_out": 1},
+        "results": results,
+        **top,
+    }
+
+
+def test_a_graded_webarena_report_is_imported_as_mode_and_suite_webarena(tmp_path) -> None:
+    (tmp_path / "webarena-20261224T101500.json").write_text(json.dumps(_webarena_report()), encoding="utf-8")
+    assert [p.name for p in find_reports([tmp_path])] == ["webarena-20261224T101500.json"]
+    prepared = prepare(_webarena_report(), {"git_sha": "branch"})
+    assert prepared["config"]["git_sha"] == "abc123"  # the commit the run itself reported
+    run, tasks = to_rows(prepared)
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("webarena", "webarena", "computer_use", "gemini-3.5-flash")
+    assert run["flagged"] is None and run["config"]["note"].startswith("One site (shop admin) only")
+    assert run["summary"]["success"] == 5 and run["summary"]["timeout"] == 1 and run["summary"]["error"] == 1
+    assert run["summary"]["failure"] == 18 and run["summary"]["judge_cost_usd"] == 0.0
+    assert len(tasks) == 25 and tasks[0]["task"] == "100" and tasks[0]["category"] == "retrieve"
+    assert tasks[0]["outcome"] == "success" and tasks[1]["outcome"] == "timeout"
+
+
+def test_a_webarena_task_with_no_verdict_makes_the_run_cost_only() -> None:
+    report = _webarena_report()
+    report["results"][3].update(status="site_error", passed=None, score=None, ungraded=True)
+    run = prepare(report, {})
+    assert run["config"]["flagged"].startswith("ungraded: the official checker gave no verdict for 1 of 25 tasks")
+    assert run["summary"]["success_rate"] is None and run["summary"]["ungraded"] == ["103"]
+    assert run["results"][3]["outcome"] == "error"
+    nothing = prepare(_webarena_report(graded=False), {})
+    assert nothing["config"]["flagged"].startswith("ungraded") and nothing["summary"]["cost_usd"] == 2.5
+    assert {r["outcome"] for r in nothing["results"]} == {"error"}
+
+
+def test_a_webarena_pilot_budget_stop_and_run_key() -> None:
+    from evals.dashboard import run_key
+
+    assert to_rows(prepare(_webarena_report(tasks=5), {}))[0]["flagged"] == "partial: 5 of 25 tasks"
+    stopped = prepare(_webarena_report(tasks=5, budget_stop=True, cost_cap_usd=1.5), {})
+    assert stopped["budget_stop"]["limit_usd"] == 1.5 and stopped["config"]["flagged"].startswith("stopped at the $1.5")
+    first = prepare(_webarena_report(), {})
+    second = prepare(_webarena_report(run_uid="u2"), {})
+    assert run_key(first) != run_key(second) and "gemini-3.5-flash" in run_key(first)
+
+
+def test_a_webarena_drop_is_flagged_like_an_osworld_one() -> None:
+    from evals.leaderboard.changes import DROP_POINTS
+
+    assert DROP_POINTS["webarena"] == 8.0
+
+
+@pytest.mark.parametrize("folder,kept", [
+    ("grounding-cell1", False), ("grounding-cell1/.var/bench", False), ("osworld-report-cell2/.var/bench", False),
+    ("mind2web-report/a/b", False), ("bench-1", False),
+    ("webarena-report-cell3", True), ("webarena-report-cell3/webarena-out/20261224", True)])
+@pytest.mark.parametrize("plain", [False, True])  # a plain report that only calls itself WebArena
+def test_a_webarena_report_is_not_imported_from_another_benchmarks_artifact(tmp_path, monkeypatch, capsys, folder,
+                                                                         kept, plain) -> None:
+    """Fable on #642: a PR's code writes a grounding artifact, so a WebArena score in it is not the checker's."""
+    import evals.dashboard as dashboard
+
+    root = tmp_path / "bench-reports"  # the imported folder's own name says nothing
+    path = root / folder / "webarena-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    report = _webarena_report()
+    if plain:
+        report = {"suite": "webarena", "mode": "webarena", "started_at": report["started_at"],
+                  "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+    path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([root], _NoConn(), {}) == (["key"] if kept else [])
+    assert ("another benchmark's artifact" in capsys.readouterr().err) is not kept
+
+
+def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:
+    """KAN-496: a HAR holds cookies and sign-in headers, so it is not even parsed as a report."""
+    import evals.dashboard as dashboard
+
+    har = tmp_path / "network.har"
+    har.write_text(json.dumps(_webarena_report()), encoding="utf-8")
+    assert find_reports([tmp_path]) == [] and find_reports([har]) == []
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([har], _NoConn(), {}) == [] and not written

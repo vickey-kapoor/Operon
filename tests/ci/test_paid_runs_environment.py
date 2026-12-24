@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -192,7 +193,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
 
 
-@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml"])
+@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
     callers = [
@@ -346,6 +347,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("mind2web.yml", "run"),
         ("mind2web.yml", "grade"),
         ("mind2web.yml", "dry-run"),
+        ("webarena.yml", "run"),
+        ("webarena.yml", "dry-run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
@@ -417,6 +420,43 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
 
 
+def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() -> None:
+    # KAN-496: one job runs the agent and the key-free official checker.
+    workflow = _workflows()["webarena.yml"]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    run = jobs["run"]
+    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest" and run["timeout-minutes"] == 360
+    steps = run["steps"]
+    keyed = [s for s in steps if "secrets." in json.dumps(s)]
+    assert [s["name"] for s in keyed] == ["Check the key before anything is installed", "Run the web tasks"]
+    assert "secrets." not in json.dumps(run["env"]) and "secrets" not in json.dumps(workflow.get("env") or {})
+    for env in (s["env"] for s in keyed):  # never in a step that installs or pulls something (Fable on #642)
+        assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+        assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+        assert env["OPENAI_API_KEY"] == (
+            "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+        )
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    # The checker (hash-pinned) and the site image are in place before the step that calls a model.
+    names = [s.get("name") for s in steps]
+    at_run = names.index("Run the web tasks")
+    assert names.index("Make the checker's Python environment") < at_run and names.index("Pull the site image") < at_run
+    install = steps[names.index("Make the checker's Python environment")]["run"]
+    assert "--require-hashes -r evals/webarena_checker_requirements.txt" in install
+    assert "@sha256:" in run["env"]["SITE_IMAGE"]
+    uploads = [s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert [u["name"] for u in uploads] == ["webarena-report${{ inputs.artifact_suffix }}",
+                                            "run-videos-webarena${{ inputs.artifact_suffix }}"]
+    assert uploads[0]["path"].split() == ["webarena.txt", "webarena-out/**/webarena-*.json"]
+    assert uploads[1]["path"] == "webarena-out/videos/*.mp4"
+
+
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
     # CodeQL actions/untrusted-checkout-toctou on grounding.yml: the paid job checked out inputs.ref after the
     # Approve, so a push to that branch or PR in between changed the code the key ran with.
@@ -461,3 +501,39 @@ def test_the_grounding_ref_check_accepts_plain_refs_and_refuses_the_rest(ref: st
     script = f'if {match.group(1)}; then exit 1; fi\nexit 0\n'
     result = subprocess.run(["bash", "-c", script], env={**os.environ, "REF": ref}, capture_output=True, text=True, check=False)
     assert (result.returncode == 0) is accepted, (ref, result.stderr)
+
+
+def test_webarena_workflow_names_the_runners_site_image() -> None:
+    """The workflow pulls the image before the run; it must be the one evals/webarena.py starts (KAN-496)."""
+    from evals import webarena
+
+    assert _workflows()["webarena.yml"]["jobs"]["run"]["env"]["SITE_IMAGE"] == webarena.IMAGE
+
+
+def test_webarena_workflow_only_list_is_the_frozen_tasks() -> None:
+    """check-inputs has no checkout, so it repeats the frozen task numbers; they must stay the file's (KAN-496)."""
+    from evals import webarena
+
+    script = _workflows()["webarena.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    match = re.search(r'case "\$ONLY" in \(([^)]*)\)', script)
+    assert match, "the only check changed shape: update this test with it"
+    listed = [word.strip() for word in match.group(1).split("|") if word.strip() != '""']
+    frozen = json.loads(webarena.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+    assert listed == [str(task["task_id"]) for task in frozen]
+
+
+def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
+    """Every flag the workflow's run step can add is one ``evals.webarena run`` parses (KAN-496)."""
+    from evals import webarena
+
+    steps = _workflows()["webarena.yml"]["jobs"]["run"]["steps"]
+    script = next(s["run"] for s in steps if "python -m evals.webarena run" in s.get("run", ""))
+    values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "344", "$MODEL": "gpt-6.3-astra",
+              "$GEMINI_MODEL_ID": "gemini-3.5-flash"}
+    argv = ["run"]
+    for group in re.findall(r"args\+?=\((.*?)\)", script):
+        argv += [values.get(word, word) for word in shlex.split(group)]
+    flags = {word for word in argv if word.startswith("--")}
+    assert flags == set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", script.replace("set -o pipefail", "")))
+    args = webarena.build_parser().parse_args(argv)
+    assert args.only == "344" and args.checker_python == ".checker-venv/bin/python"

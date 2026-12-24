@@ -161,3 +161,28 @@ async def test_observable_start_raises_when_the_persistent_browser_is_half_set(e
     executor._obs_playwright = None
     with pytest.raises(RuntimeError, match="observable browser is not running"):
         await executor._ensure_session_observable("obs", foreground=False)
+
+
+@pytest.mark.asyncio
+async def test_aclose_waits_for_cleanup_runs_closes_even_when_one_fails(executor):
+    """A close cleanup_run started holds no lock, so aclose waits for the task itself (KAN-496)."""
+    release = asyncio.Event()
+    closed: list[str] = []
+
+    async def parked_close(found, *, observable: bool = False) -> None:
+        if found == "bad":
+            raise RuntimeError("close failed")
+        await release.wait()
+        closed.append(found)
+
+    executor._sessions.update({"run-1": "bad", "run-2": "good"})
+    with patch.object(executor, "_close_session", new=parked_close):
+        executor.cleanup_run("run-1")
+        executor.cleanup_run("run-2")
+        shutdown = asyncio.create_task(executor.aclose())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not shutdown.done()
+        release.set()
+        await shutdown
+    assert closed == ["good"]

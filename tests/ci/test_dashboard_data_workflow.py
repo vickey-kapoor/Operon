@@ -16,6 +16,7 @@ PAID_NAMES = [
     "Run click-accuracy test (engine)",
     "Run OSWorld test tasks (own VM)",
     "Run Online-Mind2Web web tasks (engine)",
+    "Run WebArena-Verified web tasks (engine)",
 ]
 
 
@@ -25,7 +26,7 @@ def test_ci_runs_no_longer_start_the_dashboard_workflow() -> None:
     assert CI_NAME not in str(DOC["concurrency"])
 
 
-def test_the_four_paid_workflows_still_start_the_import() -> None:
+def test_the_paid_workflows_still_start_the_import() -> None:
     assert ON["workflow_run"]["workflows"] == PAID_NAMES
     assert ON["workflow_run"]["types"] == ["completed"]
 

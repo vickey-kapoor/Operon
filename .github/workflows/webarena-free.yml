@@ -1,0 +1,57 @@
+# KAN-496: the real shop admin site, the real operon run and the official WebArena-Verified checker, scripted model. $0, no secrets.
+name: Check WebArena on the real site (free)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - evals/webarena*
+      - evals/bench_runner.py
+      - evals/mind2web.py
+      - src/operon/executor/browser_native.py
+      - src/operon/core/settings.py
+      - .github/workflows/webarena-free.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webarena-free-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Run five cases on the shop admin site
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      # The same hash-checked environment the paid workflow builds for the official checker.
+      - name: Make the checker's Python environment
+        run: |
+          uv venv --python 3.12 .checker-venv
+          uv pip install --python .checker-venv/bin/python --require-hashes -r evals/webarena_checker_requirements.txt
+          .checker-venv/bin/python -c 'import importlib.metadata as m, webarena_verified; assert m.version("webarena-verified") == "1.2.3"'
+
+      - name: Run the check
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        run: uv run python -m evals.webarena_free --checker-python .checker-venv/bin/python

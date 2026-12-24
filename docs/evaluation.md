@@ -149,7 +149,7 @@ with code 3. Prices, where the money goes and the levers to cut it are in [cost.
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld and Online-Mind2Web. Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, Online-Mind2Web and WebArena-Verified. Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
@@ -164,7 +164,7 @@ commit (PRs from forks are refused):
 |---|---|
 | `/bench grounding` | Grounding eval, 300 samples on Gemini |
 | `/bench grounding zoom` | The same with `OPERON_ZOOM=dense` (KAN-82) |
-| `/bench batch` (cells below) | A queue of grounding, OSWorld and Mind2Web cells in one run |
+| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web and WebArena cells in one run |
 
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
@@ -194,6 +194,14 @@ Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
 (the OSWorld workflow starts and stops the Google Cloud VM). `evals/bench_batch.py` reads and checks the cells.
+
+`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers), `steps=<1..200>` (default 30),
+`model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
+runners (`mind2web.yml`, `webarena.yml`). WebArena-Verified runs 25 fixed tasks on one site (shop admin), each on a fresh
+local copy of the site, graded by the benchmark's official checker, which calls no model. One site (shop admin) only:
+compares only roughly with published scores over all 812 tasks. A WebArena task that failed for a reason that is not the
+model's (the site, a crash, the API key or machine, a missing network log, the checker) is left ungraded, and the report
+is then imported for its cost only; two site, crash, API or machine failures in a row stop the run.
 
 ## Adding models later
 

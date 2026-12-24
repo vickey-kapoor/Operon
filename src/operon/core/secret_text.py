@@ -295,7 +295,11 @@ def _env_secret_values() -> list[str]:
         if env_name not in SECRET_VARIABLES:
             continue
         value = getattr(settings, field_name)
-        items = value if isinstance(value, (tuple, list)) else (value,)
+        if isinstance(value, dict):
+            # Headers (KAN-496): mask each value, not the dict's repr. A short one such as "1" would mask everything.
+            items: Iterable[Any] = [v for v in value.values() if len(v) >= 6]
+        else:
+            items = value if isinstance(value, (tuple, list)) else (value,)
         values.extend(str(item) for item in items if item)
     return values
 

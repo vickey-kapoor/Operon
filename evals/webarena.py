@@ -20,6 +20,7 @@ Running costs real credits (the agent model): it is started by hand and needs Vi
 from __future__ import annotations
 
 import argparse
+import builtins
 import hashlib
 import http.client
 import json
@@ -95,9 +96,18 @@ INFRA_FAILURES_TO_STOP = 2
 # Saved run causes that are not the model's doing: such a task is left ungraded. Every other cause (max steps, gave up,
 # only talked, blocked, unusable reply, waiting for a person) is the model's failure.
 NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
-# The loop saves any error while it reads the screen as perception_failed: an unusable model reply, but also a browser
-# that did not start or died. The saved detail starts with the error's type, and only these types are the model's.
-MODEL_REPLY_ERRORS = ("BackendCompatibilityError", "PerceptionError", "PerceptionLowQualityError")
+# The loop saves any error while it reads the screen as perception_failed: an unusable or badly formed model reply, but
+# also a browser that did not start or died. The saved detail starts with the error's type. Only these types are the
+# browser's or the machine's (Playwright's own, the browser executor's RuntimeError, and OSError with its subclasses);
+# every other type counts against the model, so a new kind of bad reply is never excused.
+BROWSER_ERRORS = frozenset({"Error", "TargetClosedError", "TimeoutError", "ProfileError", "RuntimeError"}) | {
+    item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError)
+}
+# The one RuntimeError of the browser executor that the run's own actions cause.
+NO_PAGE_LEFT = "no open page left"
+# The Gemini client's words for a reply that arrived with nothing in it. The cause is saved as api_error, but the
+# service answered: the model's reply is what was empty.
+EMPTY_REPLIES = ("candidate content was missing", "candidate parts were missing")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -433,16 +443,20 @@ def final_words(run_dir: Path | None) -> str | None:
         answer = m.final_answer(row) or answer
     if answer is None and rows:
         # A model that answers in words before any action gets no stop row (the run ends as model_only_talked): take
-        # its last words when they hold an answer object.
-        words = (rows[-1].get("policy_decision") or {}).get("words_only")
-        if isinstance(words, str) and "status" in (extract_object(words) or {}):
-            answer = words
+        # its last words when they hold an answer object. words_only may be cut short, so the whole reply (the
+        # rationale) is read first.
+        decision = rows[-1].get("policy_decision") or {}
+        if isinstance(decision.get("words_only"), str):
+            for words in (decision.get("rationale"), decision["words_only"]):
+                if isinstance(words, str) and "status" in (extract_object(words) or {}):
+                    return words
     return answer
 
 
 def not_the_models_cause(cause: str | None, detail: str | None) -> str | None:
     """The run's cause when the failure is not the model's doing, else None."""
-    if cause == "perception_failed" and detail and detail.split(":", 1)[0] not in MODEL_REPLY_ERRORS:
+    detail = detail or ""
+    if cause == "perception_failed" and detail.split(":", 1)[0] in BROWSER_ERRORS and NO_PAGE_LEFT not in detail:
         return "run_crashed"
     return cause if cause in NOT_THE_MODELS else None
 
@@ -499,6 +513,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_id = run_id or find_run_since(runs_root, wall)
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
+        if state_cause == "api_error" and any(words in (state_detail or "") for words in EMPTY_REPLIES):
+            state_cause = "perception_failed"  # as for any other unusable reply of the model
         # A non-zero exit that no finished run explains: it crashed at start, or in the middle of the run.
         if exit_code and not error and run_status in (None, "pending", "running"):
             error = f"operon run exited {exit_code}: {scrub(m._stderr_tail(err_text or out_text))}"

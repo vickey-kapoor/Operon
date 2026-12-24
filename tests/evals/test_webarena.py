@@ -374,6 +374,25 @@ def test_a_task_without_answer_or_in_time_fails_without_grading(tmp_path: Path, 
     assert_nothing_left(tmp_path, private_tmp)
 
 
+@pytest.mark.parametrize("detail", [
+    "BackendCompatibilityError: Unsupported call: fly", "KeyError: 'url'", "ValueError: invalid literal for int()",
+    "ValidationError: 1 validation error for AgentAction", "TypeError: 'int' object is not iterable",
+    "AttributeError: 'list' object has no attribute 'get'",
+    "RuntimeError: The browser has no open page left: the last tab was closed", "",
+    "GeminiComputerUseError: Gemini Computer Use candidate content was missing.",
+    "GeminiComputerUseError: Gemini Computer Use candidate parts were missing.",
+])
+def test_an_unusable_model_reply_is_the_models_failure(tmp_path: Path, private_tmp: Path, detail: str) -> None:
+    state = perception_failed(detail)
+    if detail.startswith("GeminiComputerUseError"):
+        state["failure_cause"] = "api_error"  # what the loop saves for any error of the Gemini client
+    code, report, _ = run_main(tmp_path, FakeRun(answer=None, state=state, exit_code=1), None, "--limit", "3")
+    assert len(report["results"]) == 3  # the model's failures never stop the run early
+    for row in report["results"]:
+        assert row["passed"] is False and row["ungraded"] is False and row["failure_cause"] == "perception_failed"
+    assert report["graded"] is True and report["summary"]["success_rate"] == 0.0
+
+
 def test_an_answered_task_with_no_network_log_is_left_ungraded(tmp_path: Path, private_tmp: Path, capsys) -> None:
     fake = FakeRun(har=False)
     _, report, _ = run_main(tmp_path, fake)
@@ -410,6 +429,9 @@ NO_BROWSER = perception_failed("Error: BrowserType.launch: Executable doesn't ex
     ({"state": NO_BROWSER, "exit_code": 1, "answer": None}, "run_crashed", "BrowserType.launch"),
     ({"state": perception_failed("TargetClosedError: Page.screenshot: Target closed"), "answer": None}, "run_crashed",
      "TargetClosedError"),
+    ({"state": perception_failed("FileNotFoundError: /x/before.png"), "answer": None}, "run_crashed", "FileNotFound"),
+    ({"state": perception_failed("RuntimeError: playwright is not installed for native browser execution."),
+      "answer": None}, "run_crashed", "playwright is not installed"),
 ])
 def test_a_failure_that_is_not_the_models_leaves_the_task_ungraded(tmp_path: Path, private_tmp: Path,
                                                                 options: dict, cause: str, note: str) -> None:
@@ -484,6 +506,15 @@ def test_an_answer_given_before_any_action_is_taken_from_the_last_words(tmp_path
              "policy_decision": {"words_only": "earlier" if i < 3 else words}} for i in (1, 2, 3)]
     (tmp_path / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     assert w.final_words(tmp_path) == (words if taken else None)
+
+
+def test_a_long_answer_in_words_is_read_whole_not_from_the_cut_copy(tmp_path: Path) -> None:
+    words = json.dumps({**ANSWER, "retrieved_data": [f"product {i}, size L" for i in range(300)]})
+    assert len(words) > 2000
+    row = {"step_index": 1, "executed_action": {"success": True, "action": {"action_type": "wait"}},
+           "policy_decision": {"words_only": words[:2000], "rationale": words}}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert w.final_words(tmp_path) == words
 
 
 def test_a_stop_answer_wins_over_later_words(tmp_path: Path) -> None:

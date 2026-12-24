@@ -151,6 +151,15 @@ async def test_a_failed_action_is_reported_with_the_screenshot(frame) -> None:
     assert note["content"][0]["text"] == "Error: element not found"
 
 
+async def test_a_long_final_answer_is_kept_whole(frame) -> None:
+    answer = json.dumps({"status": "SUCCESS", "retrieved_data": [f"product {i}, size L" for i in range(300)]})
+    assert len(answer) > 2000
+    client = ScriptedResponses([_response("r1", _message(answer))])
+    decision = await _step(_backend(client), frame, state((ActionType.CLICK, True)), "s1")
+    assert decision.action.action_type is ActionType.STOP
+    assert decision.rationale == answer
+
+
 async def test_text_before_acting_is_a_nudge_not_a_finish(frame) -> None:
     client = ScriptedResponses([_response("r1", _message("I'll start.")), sample("openai_computer_call")])
     backend = _backend(client)

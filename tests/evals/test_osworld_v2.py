@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import zipfile
 from email.message import Message
 from pathlib import Path
@@ -89,6 +90,7 @@ class DesktopEnv:
     def reset(self, task_config=None):
         self.task = task_config
         (PROBE / ("task_env_" + task_config["id"])).write_text(json.dumps(dict(os.environ)))
+        (PROBE / "stdin_is_null").write_text(str(os.path.samestat(os.fstat(0), os.stat(os.devnull))))
         print(task_config["instruction"])
         if self.behaviour().get("setup") == "error":
             raise RuntimeError(task_config["instruction"])
@@ -319,6 +321,7 @@ def test_a_run_reports_scores_and_keeps_everything_private(world: World, capfd: 
     assert report["summary"]["mean_score"] == 0.75 and report["summary"]["cost_usd"] == 1.0
 
     task_env = json.loads((world.repo / "probe" / "task_env_001").read_text())  # what task code can see
+    assert (world.repo / "probe" / "stdin_is_null").read_text() == "True"  # not the pipe the keys came on
     assert not [k for k in task_env if k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))]
     assert TOKEN not in json.dumps(task_env) and MODEL_VALUE not in json.dumps(task_env)
     assert Path(task_env["OSWORLD_FILE_BASE_URL"]) == world.private / "assets"
@@ -548,42 +551,192 @@ def test_cleanup_never_kills_a_process_that_reused_the_id(tmp_path: Path, stale:
         other.wait()
 
 
-def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A docker that has one container of the image with two volumes; returns the file its calls go to."""
+OLD_ANONYMOUS, NEW_ANONYMOUS, NEW_IN_USE = "a" * 64, "b" * 64, "c" * 64
+
+
+def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, volume_ls_fails: bool = False) -> Path:
+    """A docker that has one container of the image with two volumes; returns the file its calls go to. The first
+    ``volume ls`` shows one old anonymous volume; later ones show what a desktop left and made."""
     calls = tmp_path / "docker_calls"
     docker = tmp_path / "bin" / "docker"
     docker.parent.mkdir()
+    later = [OLD_ANONYMOUS, NEW_ANONYMOUS, "named-new", "d" * 63]  # NEW_IN_USE is not dangling
     docker.write_text(
-        f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as log:\n"
+        f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\nwith open({str(calls)!r}, 'a') as log:\n"
         "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "if sys.argv[1] == 'ps':\n    print('abc123')\n"
         "if sys.argv[1] == 'inspect':\n    print('vol-one\\nvol-two')\n"
+        "if sys.argv[1:3] == ['volume', 'ls']:\n"
+        f"    if {volume_ls_fails}:\n        sys.exit(1)\n"
+        f"    if 'dangling=true' in sys.argv:\n        print('\\n'.join({later!r}))\n"
+        f"    else:\n        print('\\n'.join({[OLD_ANONYMOUS]!r}))\n"
         "if sys.argv[1:3] == ['image', 'inspect']:\n    print('1')\n", encoding="utf-8")
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
     return calls
 
 
+def docker_calls(calls: Path) -> list[list[str]]:
+    return [json.loads(line) for line in calls.read_text().splitlines()]
+
+
+class Desktop:
+    def __init__(self, calls: Path) -> None:
+        self.calls, self.closed = calls, []
+
+    def reset(self, task_config: Any = None) -> dict[str, str]:
+        return {}
+
+    def close(self) -> None:
+        self.closed.append([c[0] for c in docker_calls(self.calls)])
+
+
+ASKED = ["ps", "-aq", "--filter", f"ancestor={osworld_free.IMAGE}"]
+DANGLING = ["volume", "ls", "-q", "--filter", "dangling=true"]
+
+
 @posix
-def test_closing_a_desktop_removes_the_volumes_its_container_had(tmp_path: Path,
-                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+def test_closing_a_desktop_removes_the_volumes_its_container_had_and_left(tmp_path: Path,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     calls = fake_docker(tmp_path, monkeypatch)
-    closed: list[int] = []
-
-    class Desktop:
-        def reset(self, task_config: Any = None) -> dict[str, str]:
-            return {}
-
-        def close(self) -> None:
-            closed.append(len(calls.read_text().splitlines()))  # the container was asked about before it went
-
-    env = runner.TaskEnv(lambda _: Desktop(), 60, 60)
+    desktop = Desktop(calls)
+    env = runner.TaskEnv(lambda _: desktop, 60, 60)
     env.reset({})
     env.close()
-    said = [json.loads(line) for line in calls.read_text().splitlines()]
-    assert said[0] == ["ps", "-aq", "--filter", f"ancestor={osworld_free.IMAGE}"]
-    assert said[1][0] == "inspect" and said[1][-1] == "abc123"
-    assert said[2:] == [["volume", "rm", "vol-one", "vol-two"]] and closed == [2]
+    env.close()  # the second one does nothing
+    said = docker_calls(calls)
+    assert said[:2] == [["volume", "ls", "-q"], ASKED]  # the baseline, before the desktop is made
+    assert said[2][0] == "inspect" and said[2][-1] == "abc123"
+    # Only new, unused, anonymous ones besides the container's own: not the old, the named, the odd or the used one.
+    assert said[3:] == [DANGLING, ["volume", "rm", NEW_ANONYMOUS, "vol-one", "vol-two"]]
+    assert desktop.closed == [["volume", "ps", "inspect"]]  # the container was asked about before it went
+
+
+@posix
+def test_without_a_volume_baseline_only_the_containers_volumes_go(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_docker(tmp_path, monkeypatch, volume_ls_fails=True)
+    env = runner.TaskEnv(lambda _: Desktop(calls), 60, 60)
+    env.reset({})
+    env.close()
+    said = docker_calls(calls)
+    assert DANGLING not in said and said[-1] == ["volume", "rm", "vol-one", "vol-two"]
+
+
+@posix
+@pytest.mark.parametrize(("boot", "error"), [("raises", KeyError), ("hangs", runner.SetupTimeout)])
+def test_a_desktop_that_fails_to_boot_leaves_no_container_or_volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                    boot: str, error: type[Exception]) -> None:
+    calls = fake_docker(tmp_path, monkeypatch)
+
+    def factory(_: Any) -> Any:
+        if boot == "raises":
+            raise KeyError("boot")
+        time.sleep(5)
+        raise AssertionError("the setup limit did not cover the boot")
+
+    env = runner.TaskEnv(factory, 0.5, 60)
+    with pytest.raises(error):
+        env.reset({})
+    said = docker_calls(calls)  # cleaned up at once, before anyone closes the env
+    env.close()
+    assert docker_calls(calls) == said  # nothing is left to do
+    assert said[3:] == [ASKED, ["rm", "-f", "-v", "abc123"], DANGLING,
+                        ["volume", "rm", NEW_ANONYMOUS, "vol-one", "vol-two"]]
+
+
+SHARED_FOLDER = "secret_payroll_2025"
+
+
+class BadListHub(Hub):
+    """The shared folder's list fails: an error status, a next page elsewhere, or a body that is not what it says."""
+
+    def __init__(self, tasks: dict[str, str], failure: str) -> None:
+        super().__init__(tasks)
+        self.failure = failure
+
+    def open(self, request: Any, timeout: float = 0) -> Response:
+        url = request.full_url
+        if "/api/datasets/" not in url or SHARED_FOLDER not in url:
+            return super().open(request, timeout)
+        if self.failure == "status":
+            raise urllib.error.HTTPError(url, 503, SHARED_FOLDER, Message(), None)
+        if self.failure == "next page":
+            response = Response(b"[]")
+            response.headers["Link"] = f'<https://elsewhere.invalid/{SHARED_FOLDER}>; rel="next"'
+            return response
+        bodies = {"not json": SHARED_FOLDER, "not a list of entries": json.dumps([SHARED_FOLDER]),
+                  "bad size": json.dumps([{"type": "file", "path": SHARED_FOLDER, "size": SHARED_FOLDER}])}
+        return Response(bodies[self.failure].encode())
+
+
+@posix
+@pytest.mark.parametrize(("failure", "said"), [
+    ("status", "stopped: an asset list of task 001 could not be read (status 503)"),
+    ("next page", "stopped: an asset list of task 001 could not be read to the end"),
+    ("not json", "stopped: JSONDecodeError (stage download)"),
+    ("not a list of entries", "stopped: AttributeError (stage download)"),
+    ("bad size", "stopped: ValueError (stage download)"),
+])
+def test_a_failing_asset_list_names_the_task_never_the_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              capfd: pytest.CaptureFixture[str], failure: str,
+                                                              said: str) -> None:
+    world = World(tmp_path, monkeypatch, ["001"])
+    source = made_up_task("001").replace(f"task_001/{MARKER}-file.txt", f"{SHARED_FOLDER}/x.csv")
+    world.hub = BadListHub({"001": source}, failure)
+    sha, size = hashlib.sha256(source.encode()).hexdigest(), len(source.encode())
+    hashes = world.repo / "benchmark_releases" / f"{tool.RELEASE}.task_hashes.json"
+    hashes.write_text(json.dumps({"files": {"task_001.py": {"sha256": sha, "size": size}}}), encoding="utf-8")
+    monkeypatch.setattr(tool, "HASHES_SHA256", hashlib.sha256(hashes.read_bytes()).hexdigest())
+    world.subset.write_text(json.dumps({"release": tool.RELEASE, "tasks": [{"number": "001", "sha256": sha}]}), "utf-8")
+    assert world.fetch() == 1
+    captured = capfd.readouterr()
+    assert said in captured.out
+    assert SHARED_FOLDER not in captured.out + captured.err
+
+
+def refuse_every_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool, "classify", lambda *_: ({"ports"}, set()))
+
+
+@posix
+def test_fetch_refuses_a_task_the_check_does_not_find_runnable(world: World, capfd: pytest.CaptureFixture[str],
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    refuse_every_task(monkeypatch)
+    assert world.fetch() == 1
+    assert "stopped: task 001 is not one the task check finds runnable" in world.said(capfd)
+
+
+@posix
+def test_the_run_refuses_a_fetched_task_the_check_does_not_find_runnable(world: World,
+                                                                         capfd: pytest.CaptureFixture[str],
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    assert world.fetch() == 0
+    refuse_every_task(monkeypatch)
+    assert world.run_fetched() == 1
+    assert "stopped: task 001 is not one the task check finds runnable" in capfd.readouterr().out
+    assert not (world.repo / "probe" / "task_env_001").exists()
+
+
+ASSET = b"made-up asset"
+BLOB = hashlib.sha1(f"blob {len(ASSET)}\0".encode() + ASSET, usedforsecurity=False).hexdigest()
+SHA = hashlib.sha256(ASSET).hexdigest()
+
+
+@pytest.mark.parametrize(("entry", "good"), [
+    ({"size": len(ASSET), "lfs": {"oid": SHA, "size": len(ASSET)}}, True),
+    ({"size": len(ASSET), "lfs": {"oid": "0" * 64, "size": len(ASSET)}}, False),
+    ({"size": len(ASSET), "oid": BLOB}, True),
+    ({"size": len(ASSET), "oid": "0" * 40}, False),
+    ({"size": len(ASSET) + 1}, False),  # no hash in the entry, so only the size can refuse it
+], ids=["good lfs", "wrong sha256", "good blob", "wrong blob hash", "wrong size"])
+def test_a_download_is_checked_against_the_tree(tmp_path: Path, entry: dict[str, Any], good: bool) -> None:
+    class Served:
+        def open(self, request: Any, timeout: float = 0) -> Response:
+            return Response(ASSET)
+
+    url = "https://hub.invalid/asset"
+    assert runner._download(Served(), TOKEN, url, tmp_path / "asset", entry, lambda _: None) is good
 
 
 def test_leftovers_of_a_killed_run_are_deleted_at_start(tmp_path: Path) -> None:

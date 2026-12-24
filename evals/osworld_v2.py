@@ -192,12 +192,41 @@ def image_volumes() -> list[str]:
     return (names or "").split()
 
 
+def volume_names(*filters: str) -> set[str] | None:
+    """The names docker lists, or None when they could not be read."""
+    listed = _docker("volume", "ls", "-q", *filters)
+    return None if listed is None else set(listed.split())
+
+
+def new_anonymous_volumes(before: set[str] | None) -> list[str]:
+    """The unused volumes made since ``before`` whose name docker made up (64 hex characters). OSWorld removes a
+    container without its volumes after a failed start and on each setup retry. None before: none can be told."""
+    if before is None:
+        return []
+    unused = volume_names("--filter", "dangling=true") or set()
+    return [name for name in unused - before if _SHA256_RE.fullmatch(name)]
+
+
+def remove_containers() -> int | None:
+    """Remove the containers made from the OSWorld image, with their anonymous volumes, and no other container.
+    How many there were, or None when they could not all be removed."""
+    listed = _docker("ps", "-aq", "--filter", f"ancestor={IMAGE}")
+    if listed is None:
+        return None
+    ids = listed.split()
+    if ids and _docker("rm", "-f", "-v", *ids) is None:
+        return None
+    return len(ids)
+
+
 class TaskEnv:
     """One fresh ``DesktopEnv`` (a new container) per task, with time limits on setup and evaluation."""
 
     def __init__(self, factory: Callable[[Any], Any], setup_timeout: float, evaluate_timeout: float) -> None:
         self._factory, self._setup_timeout, self._evaluate_timeout = factory, setup_timeout, evaluate_timeout
         self._env: Any = None
+        self._open = False  # a desktop may exist, made or half made
+        self._volumes_before: set[str] | None = None
 
     @property
     def vm_ip(self) -> str:
@@ -209,23 +238,34 @@ class TaskEnv:
 
     def reset(self, task_config: Any) -> Any:
         self.close()
-        self._env = self._factory(task_config)
-        with time_limit(self._setup_timeout, SetupTimeout):
-            return self._env.reset(task_config=task_config)
+        self._volumes_before, self._open = volume_names(), True
+        try:
+            with time_limit(self._setup_timeout, SetupTimeout):  # the desktop boots in the factory
+                self._env = self._factory(task_config)
+                return self._env.reset(task_config=task_config)
+        finally:
+            if self._env is None:  # the factory failed: no object to close, but its container may still run
+                self.close()
 
     def evaluate(self) -> float:
         with time_limit(self._evaluate_timeout, EvaluateTimeout):
             return read_score(self._env.evaluate())
 
     def close(self) -> None:
-        env, self._env = self._env, None
-        if env is None:
+        if not self._open:
             return
+        self._open = False
+        env, self._env = self._env, None
         volumes = image_volumes()  # asked while the container is still there
-        try:
-            env.close()
-        except Exception as exc:  # private log; a stuck container must not lose the scores
-            print(f"could not close the desktop: {type(exc).__name__}: {exc}")
+        if env is None:
+            if remove_containers() is None:
+                print("the containers of the OSWorld image could not all be removed")
+        else:
+            try:
+                env.close()
+            except Exception as exc:  # private log; a stuck container must not lose the scores
+                print(f"could not close the desktop: {type(exc).__name__}: {exc}")
+        volumes = sorted({*volumes, *new_anonymous_volumes(self._volumes_before)})  # asked once the containers went
         if volumes:
             _docker("volume", "rm", *volumes)  # these names only, never a prune
 
@@ -472,8 +512,9 @@ def _inside(folder: str, path: str) -> bool:
             and not any(p in ("", ".", "..") for p in parts))
 
 
-def _tree(hub: tasks_tool.Hub, folder: str) -> list[dict[str, Any]]:
-    """The files of one folder of the assets dataset; [] when it has none."""
+def _tree(hub: tasks_tool.Hub, folder: str, number: str) -> list[dict[str, Any]]:
+    """The files of one folder of the assets dataset; [] when it has none. The folder name can come from a gated task
+    file, so a message names the task ``number`` that uses it, never the folder."""
     url = f"{tasks_tool.HUB}/api/datasets/{tasks_tool.ASSETS_REPO}/tree/{tasks_tool.ASSETS_COMMIT}/{folder}?recursive=true"
     files: list[dict[str, Any]] = []
     for _page in range(tasks_tool.MAX_TREE_PAGES):
@@ -481,7 +522,7 @@ def _tree(hub: tasks_tool.Hub, folder: str) -> list[dict[str, Any]]:
         if status == 404 and not files:
             return []
         if status != 200 or len(body) > tasks_tool.MAX_PAGE_BYTES:
-            raise tasks_tool.Stopped(f"the asset list of {folder} could not be read (status {status})")
+            raise tasks_tool.Stopped(f"an asset list of task {number} could not be read (status {status})")
         entries = json.loads(body)
         files += [entry for entry in entries if entry.get("type") == "file"]
         found = re.search(r'<([^<>]*)>\s*;\s*rel="next"', link)
@@ -491,7 +532,7 @@ def _tree(hub: tasks_tool.Hub, folder: str) -> list[dict[str, Any]]:
         parts = urlsplit(url)
         if parts.scheme != "https" or parts.netloc != urlsplit(tasks_tool.HUB).netloc:
             break
-    raise tasks_tool.Stopped(f"the asset list of {folder} could not be read to the end")
+    raise tasks_tool.Stopped(f"an asset list of task {number} could not be read to the end")
 
 
 def _download(opener: Any, token: str, url: str, target: Path, entry: dict[str, Any],
@@ -571,7 +612,7 @@ def fetch_tasks(repo: Path, subset: list[dict[str, str]], numbers: list[str], pr
     assets = private / "assets"
     total = 0
     for folder, users in sorted(wanted.items()):
-        for entry in _tree(hub, folder):
+        for entry in _tree(hub, folder, users[0]):
             path = str(entry.get("path", ""))
             total += int(entry.get("size") or 0)
             if not _inside(folder, path) or total > ASSET_LIMIT_BYTES:
@@ -998,25 +1039,21 @@ def cleanup(private: Path) -> int:
     except OSError:
         print("::warning::the private folder could not be deleted")
         failed = True
-    docker = shutil.which("docker")
-    if docker is None:
+    if shutil.which("docker") is None:
         print("There is no docker here, so there is no container to remove.")
         return int(failed)
-    listed = subprocess.run([docker, "ps", "-aq", "--filter", f"ancestor={IMAGE}"], capture_output=True, text=True,
-                            check=False)
-    ids = listed.stdout.split()
-    removed = subprocess.run([docker, "rm", "-f", "-v", *ids], capture_output=True, check=False) if ids else None
-    if listed.returncode != 0 or (removed is not None and removed.returncode != 0):
+    removed = remove_containers()
+    if removed is None:
         print("::warning::the containers of the OSWorld image could not all be removed")
         return 1
-    print(f"Removed {len(ids)} containers of the OSWorld image.")
+    print(f"Removed {removed} containers of the OSWorld image.")
     return int(failed)
 
 
 @contextlib.contextmanager
 def stop_signals() -> Iterator[None]:
     """A signal that would end the process raises ``KeyboardInterrupt`` instead, once, so clean-up runs."""
-    handled = [signal.SIGINT, signal.SIGTERM] = [signal.SIGINT, signal.SIGTERM]
+    handled = [signal.SIGINT, signal.SIGTERM]
     if sys.platform != "win32":
         handled.append(signal.SIGHUP)
 

@@ -205,13 +205,15 @@ model credits, so it needs Vickey's OK for that run and its cost. It runs the de
   (default 2) and `max_steps` (empty means 150; OSWorld and WAA keep 50). `hybrid` is refused.
 - **Cost.** Each task's Operon is stopped at `max_task_cost_usd`, and a task starts only while `max_cost_usd` can still
   cover it, so the default of 2 and 2 covers one task. The OSWorld 2.0 paper is quoted as $2.40 to $75 per task
-  depending on the model (not checked here). The VM time comes on top: the job allows about 130 minutes a task.
+  depending on the model (not checked here). A task stopped by its cap has status `cost_capped`, and when it did not
+  pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
   before every run). The download step
   holds `HF_TOKEN` and no model key. The run step holds the model keys and no `HF_TOKEN`. A last step deletes the task
-  files, stops a run process still alive and closes the desktop containers with their volumes, also after a failure or a
-  cancel.
+  files, stops a run process still alive and removes the desktop containers with the volumes attached to them, also after
+  a failure or a cancel. While it runs, the runner also removes the unused, unnamed volumes that a task's desktop left
+  behind (OSWorld drops a container without its volumes after a failed start or a setup retry).
 - **What leaves the VM.** The report `osworld-report-v2`: task numbers, scores, costs, step counts, seconds and fixed
   words. No task text, screenshot, log, trajectory or video. So a failed task cannot be looked into from the run alone.
 - **Dashboard.** `dashboard-data.yml` imports it as its own "OSWorld 2.0" environment, separate from OSWorld-Verified. Such
@@ -226,6 +228,7 @@ Limits to know:
   Approve. `start-vm` refuses a longer run before the VM starts. A longer list has to be run in parts with `only`.
 - The public report is rewritten while the run goes on (`complete: false` until the end), so a cancelled run keeps the
   finished scores and the spend, the running task's included as far as its usage files show it.
+- If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
 - The demo on the free runner is the only run of this path so far; no run on the VM has been made.
 
 ## Windows Agent Arena on the same VM (KAN-184)

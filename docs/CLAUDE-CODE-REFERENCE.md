@@ -9,7 +9,8 @@ outside the code.
 
 Last updated: 2026-12-21. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
-runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
+runner token in the `paid-runs` environment, plus `HF_TOKEN`, a read-only Hugging Face token for the gated OSWorld 2.0
+tasks that only `osworld-v2-tasks.yml` uses, which costs $0 but also waits for Approve), `~/.operon` and a local `.env`.
 
 ## Standing rules (Vickey)
 
@@ -183,7 +184,7 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 |---|---|
 | Jira | Project **KAN**, board 1. One open epic, KAN-380 "Operon open work": every open story sits under it, and the older epics are closed (Vickey, 2026-12-18). Everything not Done is on the board; Done stories and epics go to the Backlog. |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
-| GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
+| GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). `HF_TOKEN` there is a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used only by `osworld-v2-tasks.yml`, which costs $0 but also waits for Approve. Actions: approval required for all external contributors. |
 | Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld, Online-Mind2Web, grounding and Windows Agent Arena only (KAN-184, KAN-263; WAA runs by hand through `osworld-bench.yml` with `benchmark=waa`, on the OSWorld VM). Engines: `osworld-bench.yml`, `mind2web.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |
 | Codex review | `codex-review-trigger.yml` posts `@codex review` on each non-draft pull request whose head is this repo, using the repo secret `CODEX_TRIGGER_TOKEN`. Not a required check. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |

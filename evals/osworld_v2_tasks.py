@@ -7,7 +7,7 @@ The files are read into memory, checked against the released hashes and read wit
 a task or from the OSWorld checkout is imported or run.
 
 A task is left out for now when it needs something we do not have yet (REASONS), or when a static read
-cannot be sure (`unclear`). Which OSWorld functions reach a model, a website, GitLab or Moodle is worked
+cannot be sure (`unclear`, also counted by why: UNCLEAR). Which OSWorld functions reach a model, a website, GitLab or Moodle is worked
 out from the checkout's own code, not listed by hand.
 
 The written pick rule, fixed before anyone read a task so nobody chooses easy ones: of the tasks that can
@@ -53,6 +53,11 @@ MAX_TREE_PAGES = 100
 MAX_PAGE_BYTES = 20_000_000
 
 REASONS = ("website", "gitlab", "moodle", "ai_model", "windows", "phases", "machine", "ports", "unclear")
+# Why a task is `unclear`, one word group per kind of thing a static read cannot follow.
+UNCLEAR = (
+    "syntax", "empty", "dynamic code", "dynamic getattr", "environment read", "unknown import", "unknown name",
+    "passes a module", "unusual setting",
+)
 
 _CONTROLLERS = "desktop_env.controllers."
 _EVALUATORS = "desktop_env.evaluators."
@@ -189,7 +194,7 @@ def _parse_module(name: str, is_package: bool, source: bytes) -> Module:
 class Scan:
     reasons: set[str] = field(default_factory=set)
     edges: set[Key] = field(default_factory=set)
-    unclear: bool = False
+    unclear: set[str] = field(default_factory=set)  # words from UNCLEAR
 
 
 class Index:
@@ -253,11 +258,13 @@ class Index:
                 if full.split(".")[0] not in _OURS:
                     continue
                 if len(target) == 1:
-                    out.unclear |= full not in self.modules
+                    if full not in self.modules:
+                        out.unclear.add("unknown import")
                     continue
                 found = self.resolve(target[0], target[1]) if target[0] in self.modules else None
                 if found is None:
-                    out.unclear |= not _seed(target[0])
+                    if not _seed(target[0]):
+                        out.unclear.add("unknown import")
                 else:
                     self._use(out, found)
         stack = list(nodes)
@@ -272,7 +279,7 @@ class Index:
                         if isinstance(name, ast.Constant) and isinstance(name.value, str):
                             self._member(out, reached[0], name.value)
                         else:
-                            out.unclear = True
+                            out.unclear.add("dynamic getattr")
                     stack.extend(node.args[1:])
                     continue
             if isinstance(node, (ast.Name, ast.Attribute)):
@@ -280,7 +287,7 @@ class Index:
                 if reached is not None:
                     # A whole OSWorld module passed around: what gets used from it cannot be seen.
                     if len(reached) == 1 and reached[0].split(".")[0] in _OURS:
-                        out.unclear = True
+                        out.unclear.add("passes a module")
                     continue
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 out.reasons |= {reason for text, reason in _SEED_STRINGS if text in node.value}
@@ -295,7 +302,8 @@ class Index:
     def _member(self, out: Scan, module: str, name: str) -> tuple[str, ...]:
         found = self.resolve(module, name)
         if found is None:
-            out.unclear |= not (_seed(module) or name.startswith("__"))
+            if not (_seed(module) or name.startswith("__")):
+                out.unclear.add("unknown name")
             return (module, name)
         self._use(out, found)
         return found
@@ -479,15 +487,17 @@ def _env_unclear(tree: ast.Module) -> bool:
     )
 
 
-def classify(source: bytes, index: Index) -> set[str]:
-    """The reasons a task cannot run yet; empty when it can."""
+def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
+    """(the reasons a task cannot run yet, empty when it can; why it is `unclear`, words from UNCLEAR)."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
-        return {"unclear"}
+        return {"unclear"}, {"syntax"}
     scan = index.scan([tree], "<task>", "evaluation_examples.task_class", {})
     reasons = set(scan.reasons)
-    unclear = scan.unclear or _env_unclear(tree)
+    unclear = set(scan.unclear)
+    if _env_unclear(tree):
+        unclear.add("environment read")
     for edge in scan.edges:
         reasons |= index.tainted.get(edge, set())
 
@@ -497,15 +507,18 @@ def classify(source: bytes, index: Index) -> set[str]:
         if isinstance(node, (ast.Attribute, ast.Name)):
             if name == "MultiPhaseTask":
                 reasons.add("phases")
-            unclear |= name in ("__import__", "__builtins__", "builtins")
+            if name in ("__import__", "__builtins__", "builtins"):
+                unclear.add("dynamic code")
         if isinstance(node, ast.Attribute):
             reasons |= index.string_names.get(node.attr, set()) if node.attr.endswith("_setup") else set()
             reasons |= index.tainted.get(("desktop_env.controllers.setup", f"SetupController.{node.attr}"), set())
         if isinstance(node, ast.Call):
-            unclear |= isinstance(node.func, ast.Name) and node.func.id in ("exec", "eval")
+            if isinstance(node.func, ast.Name) and node.func.id in ("exec", "eval"):
+                unclear.add("dynamic code")
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for _alias, _target, full in _import_bindings(node, "evaluation_examples.task_class"):
-                unclear |= full.split(".")[0] in ("importlib", "builtins")
+                if full.split(".")[0] in ("importlib", "builtins"):
+                    unclear.add("dynamic code")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name == "get_phases":
                 reasons.add("phases")
@@ -520,13 +533,17 @@ def classify(source: bytes, index: Index) -> set[str]:
         vm_ip |= name == "vm_ip"
     for name_, value in _machine_settings(tree):
         reason = _setting_reasons(name_, value)
-        if reason:
+        if reason == "unclear":
+            unclear.add("unusual setting")
+        elif reason:
             reasons.add(reason)
     if vm_ip and guest_port:
         reasons.add("ports")
-    if unclear or not tree.body:
+    if not tree.body:
+        unclear.add("empty")
+    if unclear:
         reasons.add("unclear")
-    return reasons
+    return reasons, unclear
 
 
 def pick(numbers: list[str]) -> list[str]:
@@ -641,6 +658,7 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
     at[:] = ["checkout"]
     index = Index(repo)
     results: dict[str, set[str]] = {}
+    whys: list[set[str]] = []
     for number in numbers:
         at[:] = ["download", number]
         name = f"task_{number}.py"
@@ -651,7 +669,8 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
         if hashlib.sha256(body).hexdigest() != expected["sha256"]:
             raise Stopped(f"task {number} does not match the released hash")
         at[:] = ["classify", number]
-        results[number] = classify(body, index)
+        results[number], why = classify(body, index)
+        whys.append(why)
 
     at[:] = ["report"]
     eligible = sorted(n for n, reasons in results.items() if not reasons)
@@ -659,6 +678,9 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
     say("Tasks left out for now, by reason (a task can have more than one):")
     for reason in REASONS:
         say(f"  {reason}: {sum(reason in found for found in results.values())}")
+        if reason == "unclear":
+            for word in UNCLEAR:
+                say(f"    {word}: {sum(word in why for why in whys)}")
     say(f"Can run first: {len(eligible)} tasks: {' '.join(eligible) or 'none'}")
     picked = pick(eligible)
     if len(picked) < FIRST_TASKS:

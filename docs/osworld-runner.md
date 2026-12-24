@@ -135,7 +135,9 @@ merge, then step 7.
 4. Leave "Prevent self-review" off: agents start runs as her account (until agents move to their own account, KAN-343), so it would lock her out.
 5. Deployment branches and tags: Selected branches and tags, `main` only.
 6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets (for
-   `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value).
+   `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value). Add `HF_TOKEN` there too:
+   a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used only by `osworld-v2-tasks.yml`, which costs $0
+   but also waits for Approve. It is never a repo secret.
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
 8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call, no machine start, no checkout.
    Only Vickey starts the check; agents do not.
@@ -156,8 +158,8 @@ merge, then step 7.
      again by hand, GitHub recreates them unprotected and the report goes red.
    - After the merge and step 7: start "Check the paid-run Approve gate" by hand with target `real`, from main, and Approve the
      waiting jobs. It runs the OSWorld workflow's `start-vm` job with `dry_run` true (it checks the keys, then stops
-     before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` repo
-     secret is not set (true or false only), which shows the repo secrets are gone.
+     before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN`
+     repo secrets are not set (true or false only), which shows the repo secrets are gone.
 
    What this does not prove:
    - That the paid grounding job has the environment: real mode runs `grounding.yml`'s separate `dry-run` job, not the
@@ -170,8 +172,9 @@ merge, then step 7.
    - OSWorld's second Approve (`bench`) and the Google sign-in: a dry run stops before them.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
    - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
-     The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` repo secret is set (true or false only)
-     and fails when it is, so it does show the repo secret is deleted.
+     The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` repo secrets are set (true
+     or false only) and fails when one is, so it does show those repo secrets are deleted.
+   - That `HF_TOKEN` is in `paid-runs` and works: only a run of `osworld-v2-tasks.yml` shows it.
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.

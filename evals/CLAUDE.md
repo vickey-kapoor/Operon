@@ -82,7 +82,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #   python -m evals.replay check [evals/recordings/*.json]
 # Gemini runs only (Claude/GPT refused); hybrid replays via the desktop path. Scripted desktop/hybrid recordings ($0, KAN-178): python -m evals.scripted_recordings [--check]
 # Model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the runner token `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only; it removes leftover runners and mints the one-job runner, KAN-289) are secrets of the `paid-runs` GitHub Environment (every job
-# using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment). Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
+# using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
+# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used only by osworld-v2-tasks.yml, which costs $0 but also waits for Approve. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287). Keep Vercel Authentication (All Deployments) on for the dashboard.
 
@@ -164,7 +165,8 @@ calls no model, but it waits for Vickey's Approve because `HF_TOKEN` is a `paid-
 accepted access to both gated datasets (`xlangai/osworld_v2_tasks`, `xlangai/osworld_v2_assets_gated`).
 
 The task files are secret and our logs are public, so it prints only task numbers, counts and fixed reason words
-(website, gitlab, moodle, ai_model, windows, phases, machine, ports, unclear). It never runs task code. The five tasks to
+(website, gitlab, moodle, ai_model, windows, phases, machine, ports, unclear, and under `unclear` a count for each
+fixed reason it could not be sure). It never runs task code. The five tasks to
 start with are picked by a rule written before anyone read a task (see `evals/osworld_v2_tasks.py`). Keep it that way: never
 print task text, file names or error messages from the datasets.
 

@@ -3292,7 +3292,10 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 
 # Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
 # only notice a listed workflow starting to look like a paid one.
-_PAID_WORKFLOWS = ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "gate-dryrun.yml", "gate-dryrun-called.yml")
+_PAID_WORKFLOWS = (
+    "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "gate-dryrun.yml", "gate-dryrun-called.yml",
+    "osworld-v2-tasks.yml",
+)
 _PAID_WORDS = (
     "paid-runs",
     "environment:",

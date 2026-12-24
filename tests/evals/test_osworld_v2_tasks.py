@@ -102,7 +102,9 @@ def index(repo: Path) -> tool.Index:
 
 
 def reasons(index: tool.Index, source: str) -> set[str]:
-    return tool.classify(source.encode(), index)
+    found, why = tool.classify(source.encode(), index)
+    assert ("unclear" in found) == bool(why) and why <= set(tool.UNCLEAR)
+    return found
 
 
 @pytest.mark.parametrize(
@@ -162,31 +164,42 @@ def test_each_reason(index: tool.Index, source: str, reason: str) -> None:
     assert reasons(index, source) == {reason}
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "def (:",
-        "",
-        task("exec('x')"),
-        task("eval('x')"),
-        task("__import__('os')"),
-        task("import importlib"),
-        task("getattr(metrics, env.name)(1)"),
-        task("m = metrics"),
-        task(top="from desktop_env.evaluators.metrics import not_there\n"),
-        task(top="from desktop_env.nothing import x\n"),
-        task(top="from evaluation_examples.task_class.task_002 import x\n"),
-        task("metrics.not_there(1)"),
-        task("import os\n        os.environ['SOME_KEY']"),
-        task("import os\n        os.getenv(env.name)"),
-        task("from os import environ\n        dict(environ)"),
-        task(attrs="    image = IMAGE\n", top="IMAGE = None\n"),
-        task(attrs="    platform = pick()\n"),
-        task(attrs="    volume_size = '30'\n"),
-    ],
-)
-def test_what_cannot_be_read_surely_is_unclear(index: tool.Index, source: str) -> None:
-    assert "unclear" in reasons(index, source)
+UNCLEAR_TASKS = [
+    ("def (:", "syntax"),
+    ("", "empty"),
+    (task("exec('x')"), "dynamic code"),
+    (task("eval('x')"), "dynamic code"),
+    (task("__import__('os')"), "dynamic code"),
+    (task("import importlib"), "dynamic code"),
+    (task("getattr(metrics, env.name)(1)"), "dynamic getattr"),
+    (task("m = metrics"), "passes a module"),
+    (task(top="from desktop_env.evaluators.metrics import not_there\n"), "unknown import"),
+    (task(top="from desktop_env.nothing import x\n"), "unknown import"),
+    (task(top="import desktop_env.nothing\n"), "unknown import"),
+    (task(top="from evaluation_examples.task_class.task_002 import x\n"), "unknown import"),
+    (task("metrics.not_there(1)"), "unknown name"),
+    (task("getattr(metrics, 'not_there')"), "unknown name"),
+    (task("import os\n        os.environ['SOME_KEY']"), "environment read"),
+    (task("import os\n        os.getenv(env.name)"), "environment read"),
+    (task("from os import environ\n        dict(environ)"), "environment read"),
+    (task(attrs="    image = IMAGE\n", top="IMAGE = None\n"), "unusual setting"),
+    (task(attrs="    platform = pick()\n"), "unusual setting"),
+    (task(attrs="    volume_size = '30'\n"), "unusual setting"),
+]
+
+
+@pytest.mark.parametrize(("source", "word"), UNCLEAR_TASKS)
+def test_what_cannot_be_read_surely_is_unclear_and_says_why(index: tool.Index, source: str, word: str) -> None:
+    assert tool.classify(source.encode(), index) == ({"unclear"}, {word})
+
+
+def test_every_unclear_word_has_a_task() -> None:
+    assert {word for _source, word in UNCLEAR_TASKS} == set(tool.UNCLEAR)
+
+
+def test_a_task_can_be_unclear_for_several_reasons(index: tool.Index) -> None:
+    found, why = tool.classify(task("exec('x')\n        m = metrics").encode(), index)
+    assert found == {"unclear"} and why == {"dynamic code", "passes a module"}
 
 
 def test_the_pick_rule(index: tool.Index) -> None:
@@ -281,7 +294,9 @@ def test_the_report(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> No
     routes = release(repo, monkeypatch, tasks)
     code, out = run(Opener(routes))
     assert code == 0
-    assert "  windows: 1\n" in out and "  unclear: 1\n" in out and "  website: 0\n" in out
+    assert "  windows: 1\n" in out and "  website: 0\n" in out
+    below = "".join(f"    {word}: {int(word == 'syntax')}\n" for word in tool.UNCLEAR)
+    assert f"  unclear: 1\n{below}Can run first" in out
     can = ["001", "002", "003", "004", "005", "006", "007", "010"]
     assert f"Can run first: 8 tasks: {' '.join(can)}\n" in out
     assert f"Picked by the written rule: {' '.join(tool.pick(can))}\n" in out

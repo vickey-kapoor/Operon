@@ -3720,7 +3720,8 @@ class AgentLoop:
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
-           the run dir and OPERON_ALLOWED_FILE_ROOTS.
+           the run dir and OPERON_ALLOWED_FILE_ROOTS. It also refuses any write over
+           Operon's own record of the run, which naming the path does not lift.
 
         Gates 1-2 (and the coordinate-thrash pause in step) can be approved by
         resuming (see ``resume_run``); the file guard cannot, since its fix is

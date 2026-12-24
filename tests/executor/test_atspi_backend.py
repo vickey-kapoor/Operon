@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from operon.agent.structure.backend import RawControl
+from operon.agent.structure.backend import UNCERTAIN_ACT_NOTE, RawControl
 from operon.executor import atspi_backend, atspi_helper
 from operon.executor.atspi_backend import LinuxAtspiBackend
 from operon.executor.linux_desktop import LinuxDesktopExecutor
@@ -230,7 +230,7 @@ def test_act_result_and_failure_note(tmp_path):
     bad = asyncio.run(backend.act(ctl, "type", "hi"))
     assert bad.ok is False and bad.note == "did type"
     crashed = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, "raise SystemExit(1)")).act(ctl, "click", None))
-    assert crashed.ok is False and "did not answer" in crashed.note
+    assert crashed.ok is False and "may have been acted on" in crashed.note
 
 
 def test_password_value_absent_end_to_end(tmp_path):
@@ -330,3 +330,115 @@ def test_a_timed_out_act_is_an_uncertain_outcome_not_a_plain_failure(tmp_path, m
     cmd = _fake_helper(tmp_path, "import time; time.sleep(30)")
     with pytest.raises(TimeoutError):
         asyncio.run(LinuxAtspiBackend(cmd).act(RawControl("h|button|x", "button", "x"), "click", None))
+
+
+# ── KAN-435: did the act run? ─────────────────────────────────────
+
+_NOT_RUN_WORDS = ("refused", "nothing was", "changed since", "no longer", "not available")
+_CTL = RawControl("h|button|x", "button", "x")
+
+
+def _may_have_acted(note: str) -> bool:
+    return "may have been acted on" in note and not any(word in note.lower() for word in _NOT_RUN_WORDS)
+
+
+def test_a_helper_that_never_started_sent_nothing():
+    res = asyncio.run(LinuxAtspiBackend(["/nonexistent/helper-xyz"]).act(_CTL, "click", None))
+    assert not res.ok and res.note == "the accessibility helper did not start; nothing was sent"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import sys; sys.exit(3)",
+        "print('not json at all')",
+        "print('[1, 2]')",
+        "import json; print(json.dumps({'note': 'x'}))",
+        "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+    ],
+    ids=["exit", "garbage", "a_list", "no_ok", "killed"],
+)
+def test_a_helper_that_ran_and_gave_no_answer_may_have_acted(tmp_path, body):
+    res = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, body)).act(_CTL, "click", None))
+    assert not res.ok and res.uncertain and res.note == UNCERTAIN_ACT_NOTE and _may_have_acted(res.note)
+
+
+def test_the_helpers_uncertain_answer_reaches_the_backend_result(tmp_path):
+    body = "import json; print(json.dumps({'ok': False, 'uncertain': True, 'note': 'typed M'}))"
+    res = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, body)).act(_CTL, "type", "M"))
+    assert not res.ok and res.uncertain and res.note == UNCERTAIN_ACT_NOTE
+
+
+def test_an_uncertain_act_is_not_read_as_refused(tmp_path):
+    from operon.agent.channels import structure_problems
+    from operon.models.execution import ExecutedAction, ToolOutput
+    from operon.models.policy import ActionType, AgentAction
+
+    res = asyncio.run(LinuxAtspiBackend(_fake_helper(tmp_path, "raise SystemExit(1)")).act(_CTL, "click", None))
+    output = ToolOutput(tool="act_on_controls", ok=False, output=f"a1 click: FAILED - {res.note}")
+    executed = ExecutedAction(
+        action=AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args={}),
+        success=False, detail=output.output, tool_outputs=[output],
+    )
+    assert structure_problems(executed) == {"failed": 1}
+
+
+class _RaisingNode(FakeNode):
+    def click(self):
+        raise atspi_helper.MayHaveActed
+
+    def type_text(self, v):
+        raise atspi_helper.MayHaveActed
+
+    def select(self, v):
+        raise atspi_helper.MayHaveActed
+
+
+def _lossy_atspi():
+    """A stand-in for gi's Atspi whose acting calls lose their reply."""
+    from unittest.mock import MagicMock
+
+    atspi = MagicMock()
+    for call in (atspi.Action.do_action, atspi.EditableText.set_text_contents, atspi.Selection.select_child):
+        call.side_effect = RuntimeError("D-Bus reply lost")
+    return atspi
+
+
+@pytest.mark.parametrize(("op", "value"), [("click", None), ("type", "hi"), ("select", "M")])
+def test_an_acting_call_that_fails_may_have_acted(op, value):
+    node = _RaisingNode("push-button", "Save")
+    res = atspi_helper.perform(_root(_window(node)), f"{node.ident()}|button|Save", op, value)
+    assert res["ok"] is False and res["uncertain"] is True and _may_have_acted(res["note"])
+
+
+@pytest.mark.parametrize(("method", "args"), [("click", ()), ("type_text", ("hi",)), ("select", ("M",))])
+@pytest.mark.parametrize("with_selection", [True, False])
+def test_the_real_adapter_raises_only_after_the_acting_call(method, args, with_selection):
+    from unittest.mock import MagicMock
+
+    node_cls = atspi_helper._make_adapter(_lossy_atspi())
+    option = MagicMock()
+    option.get_role.return_value.value_nick = "menu-item"
+    option.get_name.return_value = "M"
+    option.get_child_count.return_value = 0
+    option.get_action_iface.return_value.get_n_actions.return_value = 1
+    if not with_selection:
+        option.get_parent.return_value.get_selection_iface.return_value = None
+    acc = MagicMock()
+    acc.get_child_count.return_value = 1
+    acc.get_child_at_index.return_value = option
+    acc.get_action_iface.return_value.get_n_actions.return_value = 1
+    with pytest.raises(atspi_helper.MayHaveActed):
+        getattr(node_cls(acc), method)(*args)
+
+
+@pytest.mark.parametrize(("method", "args"), [("click", ()), ("type_text", ("hi",)), ("select", ("M",))])
+def test_an_error_before_the_acting_call_is_still_a_plain_no(method, args):
+    from unittest.mock import MagicMock
+
+    node_cls = atspi_helper._make_adapter(MagicMock())
+    acc = MagicMock()
+    acc.get_action_iface.side_effect = RuntimeError("gone")
+    acc.get_editable_text_iface.side_effect = RuntimeError("gone")
+    acc.get_child_count.side_effect = RuntimeError("gone")
+    assert getattr(node_cls(acc), method)(*args) is False

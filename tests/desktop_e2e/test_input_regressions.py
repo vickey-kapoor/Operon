@@ -16,7 +16,9 @@ import time
 
 import pytest
 
+from operon.environments.osworld import _plain_snippet
 from operon.models.common import RunStatus
+from operon.models.policy import ActionType, AgentAction
 
 from .helpers import sh
 from .test_linux_desktop import call, run_script, say
@@ -146,6 +148,117 @@ def test_scroll_at_sends_a_few_wheel_clicks_not_hundreds(desktop, window, tmp_pa
     )
     assert status is RunStatus.SUCCEEDED
     assert log == ["wheel-down"] * 3
+
+
+# Two windows side by side that log each wheel notch, and a run of a real scroll (the desktop's or OSWorld's) that goes back and
+# forth between them, so each scroll lands on the window that is not active yet.
+TWO_WINDOWS_SOURCE = '''\
+import tkinter as tk
+
+left = tk.Tk()
+left.geometry("400x300+50+150")
+right = tk.Toplevel(left)
+right.geometry("400x300+650+150")
+for window in (left, right):
+    window.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("wheel-down\\n"))
+left.mainloop()
+'''
+SCROLL_ROUNDS = 60
+SCROLL_SPOTS = ((250, 300), (850, 300))  # one in each window
+DESKTOP_SCROLL = "from operon.executor.desktop import _vscroll\n\n\ndef turn(x, y):\n    _vscroll(-300, x, y)\n"
+
+
+def osworld_scroll() -> str:
+    """The commands an OSWorld machine gets for the same two scrolls (KAN-463), run on this desktop."""
+    commands = {spot: _plain_snippet(AgentAction(action_type=ActionType.SCROLL, x=spot[0], y=spot[1], scroll_amount=-300))
+                for spot in SCROLL_SPOTS}
+    return f"import pyautogui\n\nCOMMANDS = {commands!r}\n\n\ndef turn(x, y):\n    exec(COMMANDS[x, y])\n"
+
+
+SCROLL_LOOP = f'''
+import json
+import time
+
+counts = []
+for i in range({SCROLL_ROUNDS}):
+    open("/tmp/inp-events.log", "w").close()
+    turn(*{SCROLL_SPOTS!r}[i % 2])
+    time.sleep(0.2)
+    counts.append(len(open("/tmp/inp-events.log").read().split()))
+print(json.dumps(counts))
+'''
+
+
+@pytest.mark.parametrize("scroll_source", [DESKTOP_SCROLL, osworld_scroll()], ids=["desktop", "osworld"])
+def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window, scroll_source):
+    """Regression for KAN-451: clicks sent back to back lost one in about 1 scroll of 20 while the window manager
+    activated the window, so 60 scrolls in a row almost always show it (0.95 ** 60 is 5%).
+    KAN-463: the OSWorld command sent them the same way. This is the XFCE desktop, not the OSWorld machine's own."""
+    stop_window(desktop)
+    for name, source in (("inp.py", TWO_WINDOWS_SOURCE), ("inp-scroll.py", scroll_source + SCROLL_LOOP)):
+        written = subprocess.run(
+            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
+            input=source.encode(), capture_output=True, timeout=30, check=False,
+        )
+        assert written.returncode == 0, written.stderr.decode(errors="replace")
+    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
+    time.sleep(2)
+    ran = subprocess.run(
+        ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
+         "python", "/tmp/inp-scroll.py"],
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout.splitlines()[-1]) == [3] * SCROLL_ROUNDS
+
+
+# A borderless window over the top-left corner that logs each wheel notch, and one scroll each way at (0, 0).
+CORNER_WINDOW_SOURCE = '''\
+import tkinter as tk
+
+root = tk.Tk()
+root.overrideredirect(True)
+root.geometry("300x200+0+0")
+root.attributes("-topmost", True)
+# Tk 8.6 has no button 6 (wheel left): it reports one as button 4 (wheel up) with Shift held.
+root.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("down\\n"))
+root.bind("<Shift-Button-4>", lambda e: open("/tmp/inp-events.log", "a").write("left\\n"))
+root.mainloop()
+'''
+CORNER_SCROLLS = '''\
+import pyautogui
+
+from operon.executor.desktop import _hscroll, _vscroll
+
+try:
+    for scroll in (_vscroll, _hscroll):
+        pyautogui.platformModule._moveTo(600, 400)
+        scroll(-300, 0, 0)
+finally:  # a pointer left in the corner would stop the input of every later test
+    pyautogui.platformModule._moveTo(600, 400)
+'''
+
+
+def test_a_scroll_in_the_top_left_corner_sends_every_click(desktop, window):
+    """Regression for KAN-475: pyautogui's emergency stop refused every click after the one that put the pointer
+    in the corner."""
+    stop_window(desktop)
+    for name, source in (("inp.py", CORNER_WINDOW_SOURCE), ("inp-scroll.py", CORNER_SCROLLS)):
+        written = subprocess.run(
+            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
+            input=source.encode(), capture_output=True, timeout=30, check=False,
+        )
+        assert written.returncode == 0, written.stderr.decode(errors="replace")
+    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
+    time.sleep(2)
+    ran = subprocess.run(
+        ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
+         "python", "/tmp/inp-scroll.py"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    time.sleep(0.3)
+    assert events(desktop) == ["down"] * 3 + ["left"] * 3
 
 
 def _drag_script(start: list[int], end: list[int]) -> list[dict]:

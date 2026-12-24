@@ -14,6 +14,7 @@ import pytest
 from operon.api import frontdoor, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
+from operon.environments.remote import GuestUnavailableError
 from operon.executor import desktop as desktop_executor
 from operon.executor.live_view import LiveViewMixin
 from operon.models.common import RunStatus, StepRequest
@@ -580,3 +581,20 @@ def test_the_run_room_list_skips_a_folder_whose_state_names_another_run(monkeypa
     monkeypatch.setattr(frontdoor._loops, "get_agent_loop", lambda: loop)
 
     assert [run["run_id"] for run in frontdoor.recent_runs()] == ["run-good"]
+
+
+async def test_takeover_input_that_got_no_answer_is_a_502(monkeypatch, tmp_path, scheduled) -> None:
+    loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    said = "The run environment gave no good answer; your input may have run."
+
+    async def lost(run_id, **kwargs):
+        raise GuestUnavailableError(said)
+
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        assert (await client.post(f"/app/api/runs/{run_id}/takeover")).status_code == 200
+        monkeypatch.setattr(executor, "user_input", lost)
+        response = await client.post(f"/app/api/runs/{run_id}/input", json={"input_type": "type", "text": "hi"})
+
+    assert response.status_code == 502 and response.json()["detail"] == said

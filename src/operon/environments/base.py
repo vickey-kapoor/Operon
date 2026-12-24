@@ -6,6 +6,25 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import httpx
+
+# Errors that mean an action's request may already have run on the machine: no answer in time, the reply
+# dropped or unreadable, or a server error status (a machine's server answers 500 on its own exceptions;
+# OSWorld's does on its command timeout). A 4xx (say, no /execute endpoint) means the command never ran.
+# A write that broke off counts too: part of the request, or all of it, may have arrived (KAN-439).
+_REACHED_MACHINE_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
+                           httpx.WriteError, httpx.CloseError, httpx.DecodingError)
+
+
+def request_may_have_run(exc: BaseException) -> bool:
+    """False only when the request surely never ran on the machine (KAN-429)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    # A reply that is not JSON came back after the command ran. This holds only when nothing before
+    # the send can raise ValueError: OSWorld's script is built from repr() of the text and int coordinates,
+    # so encoding the request never fails. A caller that cannot promise that must pass only httpx errors.
+    return isinstance(exc, (*_REACHED_MACHINE_ERRORS, ValueError))
+
 
 class EnvironmentUnavailableError(RuntimeError):
     """The environment's own server (a VM or guest agent) failed or did not answer (KAN-369).

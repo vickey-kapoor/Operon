@@ -10,6 +10,15 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Added
+- Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Upload File" and "Work in
+  Folder", the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
+  files are left out of the cleaned run download. Off by default (KAN-397).
+- See and edit the model's plan before a run starts: the "Show me the plan first" box in the Run room,
+  `operon run --review-plan`, or `review_plan` in the API. OKing a plan approves no action (KAN-393).
+- Shorter requests on long runs: with `OPERON_SHORT_CONTEXT=on` the model is sent the task, a short record of
+  the older turns and only the latest turns whole, and what you told the run is kept. Off by default (KAN-395).
+
 ## [0.2.0] - 2026-12-17
 
 The first versioned entry. Version 0.1.0 never had a changelog, so this one covers everything merged so far.

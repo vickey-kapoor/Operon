@@ -13,8 +13,11 @@ from fastapi import APIRouter, HTTPException, Path, Query, status
 from fastapi.responses import FileResponse
 from pydantic import Field
 
+from operon.agent import task_files
 from operon.api import frontdoor, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
+from operon.core.secret_text import error_for_api
+from operon.core.settings import get_settings
 from operon.models.common import StrictModel
 
 router = APIRouter(prefix="/app/api")
@@ -22,6 +25,11 @@ router = APIRouter(prefix="/app/api")
 
 class NoteRequest(StrictModel):
     note: str | None = Field(default=None, max_length=1000)
+
+
+class ApproveRequest(StrictModel):
+    # KAN-393: the person's version of the plan, only at a plan pause. The front door checks the lines.
+    plan: list[str] | None = Field(default=None, max_length=100)
 
 
 class StreamTokenRequest(StrictModel):
@@ -45,16 +53,41 @@ def _http(exc: frontdoor.FrontDoorError) -> HTTPException:
 @router.post("/runs", status_code=status.HTTP_202_ACCEPTED)
 async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     """Start a task in the browser or on the desktop and step it in the background."""
+    try:
+        await frontdoor.check_task_files(task, task.environment)
+    except frontdoor.FrontDoorError as exc:
+        raise _http(exc) from exc
     if task.environment == "browser" and not test_safe_mode_enabled():
         from operon.api.dependencies import ensure_cdp_ready
 
         await ensure_cdp_ready(mode="observable")
     try:
-        return await frontdoor.start_task(task, auto_run=not test_safe_mode_enabled())
+        return await frontdoor.start_task(task, auto_run=not test_safe_mode_enabled(), files_checked=True)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
+
+
+@router.get("/task-files")
+async def task_files_setting() -> dict[str, Any]:
+    """Whether a task may take files or a folder (KAN-397), and the limits."""
+    return {
+        "on": get_settings().task_files,
+        "max_files": task_files.MAX_FILES,
+        "max_bytes": task_files.MAX_TOTAL_BYTES,
+    }
+
+
+@router.get("/folders")
+async def folders(path: str | None = Query(default=None, max_length=4096)) -> dict[str, Any]:
+    """The folder picker's listing (KAN-397): the subfolders of one folder, the home folder by default."""
+    if not get_settings().task_files:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    try:
+        return await asyncio.to_thread(task_files.list_folders, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
 
 
 @router.get("/runs")
@@ -105,8 +138,8 @@ async def _call(fn, run_id: str, *args) -> dict[str, Any]:
 
 
 @router.post("/runs/{run_id}/approve")
-async def approve(run_id: str) -> dict[str, Any]:
-    return await _call(frontdoor.approve, run_id)
+async def approve(run_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
+    return await _call(frontdoor.approve, run_id, body.plan if body else None)
 
 
 @router.post("/runs/{run_id}/decline")

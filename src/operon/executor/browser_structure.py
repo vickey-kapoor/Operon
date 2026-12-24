@@ -9,9 +9,16 @@ only, never ``page.locator``. The model still decides from pixels; the list is e
 from __future__ import annotations
 
 import logging
+import re
+import time
 from typing import TYPE_CHECKING, Any
 
-from operon.agent.structure.backend import ActResult, RawControl, StructureSnapshot
+from operon.agent.structure.backend import (
+    ASKED_AFTER_ACT,
+    ActResult,
+    RawControl,
+    StructureSnapshot,
+)
 
 if TYPE_CHECKING:
     from operon.executor.browser_native import NativeBrowserExecutor
@@ -23,6 +30,7 @@ MAX_CONTROLS = 150
 # label); only a runaway label is cut, far past anything a person reads. Display shortening is the runner's.
 NAME_LIMIT = 2000
 _ACT_TIMEOUT_MS = 5000
+_LOAD_TIMEOUT_MS = 5000  # with the scroll and the click before it, still inside the runner's ACT_TIMEOUT_S
 
 # One enumeration, shared by read and act so a handle means the same control in both.
 _ENUMERATE_JS = """
@@ -154,7 +162,7 @@ _ENUMERATE_JS = """
     } else if (tag === 'input' && (type === 'checkbox' || type === 'radio' || BUTTON_TYPES.has(type))) {
       value = null;
     } else if (tag === 'input' || tag === 'textarea') {
-      value = el.value === '' ? null : String(el.value).slice(0, 200);
+      value = el.value === '' ? null : String(el.value);  // uncut: the runner masks secrets before it cuts
     }
     const r = el.getBoundingClientRect();
     const inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
@@ -192,6 +200,46 @@ _OPTION_INDEX_JS = (
     "(el, want) => { const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();"
     " return Array.from(el.options).findIndex((o) => clean(o.label || o.textContent) === clean(want)); }"
 )
+
+# Playwright's call log lines start with spaces, "- " and sometimes a repeat count.
+_LOG_PREFIX = re.compile(r"^\s*(?:- )?(?:\d+ \u00d7 )?")
+
+
+class MayHaveActed(Exception):
+    """The acting call failed after it may have reached the page, so the control may have been acted on."""
+
+
+def _may_have_acted(op: str, error: str) -> bool:
+    """Read from the message of a failed click, fill or select_option whether the page may have got it.
+
+    No call log: only a page closed before the call is known not to have got it. A click was sent once its
+    log says "performing click action" (a covered or detached control never gets that far). fill and
+    select_option log no such line: an "Element is not ..." refusal is certain, and otherwise only a log
+    that ends while waiting on the element means the page script started and never answered (a slow input
+    handler, a closing page). Only the last line is read there: the log also quotes the typed value.
+    """
+    head, _, log = error.partition("Call log:")
+    lines = [_LOG_PREFIX.sub("", line) for line in log.splitlines() if line.strip()]
+    if not lines:
+        return "has been closed" not in head
+    if op == "click":
+        return "performing click action" in lines
+    return "Element is not" not in head and lines[-1].startswith("waiting for element to be visible")
+
+
+async def _send(op: str, call: Any) -> None:
+    """Await the one call that changes the page (KAN-439)."""
+    try:
+        await call
+    except Exception as exc:
+        if _may_have_acted(op, str(exc)):
+            raise MayHaveActed from exc
+        raise
+
+
+def _failed_note(op: str, exc: BaseException) -> str:
+    """Uncut: the runner masks stored secrets before it cuts the note (KAN-440)."""
+    return f"{op} failed: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}"
 
 
 class BrowserStructureBackend:
@@ -231,27 +279,49 @@ class BrowserStructureBackend:
             if element is None:
                 return ActResult(False, "control is gone from the page")
             note = await self._do(page, element, control, op, value)
+        except MayHaveActed as exc:
+            return ActResult(False, _failed_note(op, exc.__cause__ or exc), uncertain=True)
         except Exception as exc:  # Playwright errors become a short failed note
-            return ActResult(False, f"{op} failed: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}")
+            return ActResult(False, _failed_note(op, exc))
         if note.ok:
+            clicked = op == "click"
+            deadline = time.monotonic() + _LOAD_TIMEOUT_MS / 1000
+            if clicked:
+                await self._wait_for_load(page, deadline)
             try:
                 await self._executor.settle_now(0.3)
+                if clicked:
+                    # A new tab reaches the run just after the click returns, so look for it here.
+                    opened = await self._executor._current_page()
+                    if opened is not page:
+                        await self._wait_for_load(opened, deadline)
             except Exception as exc:  # KAN-400: the control was acted on; only the wait after it failed
-                first = str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
-                return ActResult(True, f"{note.note}; the wait after it failed: {first}")
+                if not self._executor._dialog_pending():
+                    first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+                    return ActResult(True, f"{note.note}; the wait after it failed: {first}")
+            # A question can come while the page settles or the page it opened loads (KAN-446).
+            return self._after_dialog_check(note.note)
         return note
 
     def _after_dialog_check(self, done: str) -> ActResult:
         """A page dialog (confirm, alert) raised by this action was cancelled and its question saved
         for the person. Report it as a stop so the call's later controls do not run first."""
         if self._executor._dialog_pending():
-            return ActResult(False, f"{done}, then the page asked a question; the person is asked before anything else runs")
+            return ActResult(False, f"{done}, {ASKED_AFTER_ACT}")
         return ActResult(True, done)
+
+    async def _wait_for_load(self, page: Any, deadline: float) -> None:
+        """A click can open a page: wait for it to load, with the same limit as a pixel click (KAN-418)."""
+        try:
+            left_ms = (deadline - time.monotonic()) * 1000
+            await page.wait_for_load_state(timeout=max(1, left_ms))  # Playwright reads 0 as no limit
+        except Exception as exc:  # the click already ran: a slow page, or one that closed itself, is not a failed click
+            logger.debug("wait_for_load_state after a structure click did not finish: %s", exc)
 
     async def _do(self, page: Any, element: Any, control: RawControl, op: str, value: str | None) -> ActResult:
         if op == "click":
             await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
-            await element.click(timeout=_ACT_TIMEOUT_MS)
+            await _send(op, element.click(timeout=_ACT_TIMEOUT_MS))
             return self._after_dialog_check("clicked")
         if op == "type":
             if value is None:
@@ -261,7 +331,7 @@ class BrowserStructureBackend:
                 return ActResult(False, "not an editable field; use click for this control")
             await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
             await element.focus()
-            await element.fill(value, timeout=_ACT_TIMEOUT_MS)
+            await _send(op, element.fill(value, timeout=_ACT_TIMEOUT_MS))
             return self._after_dialog_check("typed")
         if op == "select":
             if value is None:
@@ -273,6 +343,6 @@ class BrowserStructureBackend:
             index = await element.evaluate(_OPTION_INDEX_JS, value)
             if index < 0:
                 return ActResult(False, "no option with that label; choose one of the listed options")
-            await element.select_option(index=index, timeout=_ACT_TIMEOUT_MS)
+            await _send(op, element.select_option(index=index, timeout=_ACT_TIMEOUT_MS))
             return self._after_dialog_check("selected")
         return ActResult(False, f"unknown op {op}")

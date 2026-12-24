@@ -8,6 +8,11 @@ import pytest
 # Prevent any AgentLoop from calling reset_desktop() (Win+D) or other
 # real desktop side-effects during the test suite.
 os.environ.setdefault("OPERON_TEST_SAFE_MODE", "true")
+# KAN-396: a developer's shell must not turn on an extra paid model call in tests (not setdefault).
+os.environ["OPERON_SUBTASK_PLANNER"] = "off"
+os.environ["OPERON_PLANNER"] = "off"
+os.environ["OPERON_DONE_CHECK"] = "off"
+os.environ["OPERON_INTENT_CHECK"] = "off"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")
@@ -98,37 +103,16 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_active_browser_manager():
-    """Reset the runtime's active BrowserManager after each test.
+def _reset_runtime():
+    """Give the next test an empty runtime.
 
-    _ensure_session routes through CDP when get_active_manager() is non-None.
-    Without this reset, a test that sets an active manager pollutes subsequent
-    tests that expect the batch routing path.
+    Everything a test leaves on it (loops, the browser manager, the run on screen, a run's queued notes, operator settings)
+    would leak into whichever test comes next. Many tests share the run id "run-1" (KAN-476).
     """
-    from operon.browser.manager import set_active_manager
+    from operon.core.runtime import reset_runtime
 
     yield
-    set_active_manager(None)
-
-
-@pytest.fixture(autouse=True)
-def _reset_runtime_loops():
-    """Drop agent loops a test built lazily (for example a request through the real app).
-
-    A loop left on the runtime would leak into whichever test comes next.
-    """
-    from operon.core.runtime import current_runtime
-
-    yield
-    runtime = current_runtime()
-    runtime.browser_loop = None
-    runtime.desktop_loop = None
-    runtime.desktop_provider = None
-    runtime.capture_disabled = False
-    runtime.capture_outputs = None
-    runtime.desktop_starting = None
-    runtime.desktop_start_task = None
-    runtime.shutting_down = False  # a test that closed the runtime must not stop the next one's start
+    reset_runtime()
 
 
 @pytest.fixture(autouse=True)

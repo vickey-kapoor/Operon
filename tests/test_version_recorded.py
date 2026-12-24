@@ -9,8 +9,8 @@ from importlib.metadata import version as metadata_version
 from pathlib import Path
 
 import operon
+from evals.bench_runner import checkout_version
 from evals.dashboard import grounding_as_run, prepare, to_rows
-from evals.osworld import checkout_version
 from operon.store.run_store import FileBackedRunStore
 from tests.evals.test_dashboard import _grounding_report, _osworld_report
 

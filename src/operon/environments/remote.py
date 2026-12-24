@@ -21,7 +21,7 @@ import httpx
 from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
-from operon.environments.base import EnvironmentUnavailableError
+from operon.environments.base import EnvironmentUnavailableError, request_may_have_run
 from operon.environments.guest import FILE_FIELDS
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.capture import CaptureFrame
@@ -69,6 +69,21 @@ def _raise_for_guest_status(response: httpx.Response, base_url: str, path: str, 
         if code >= 500 or (not action_path and code != 400):
             raise GuestUnavailableError(f"guest agent at {base_url} failed on {path}: {exc}") from exc
         raise
+
+
+_INPUT_MAY_HAVE_RUN = (
+    "The run environment gave no good answer; your input may have run. Check the screen before you send it again."
+)
+_INPUT_DID_NOT_RUN = "The run environment is unreachable; your input did not run."
+
+
+def _bad_input_detail(response: httpx.Response) -> str:
+    """The guest's reason for a 400, or "bad input" when the body does not carry one as text."""
+    try:
+        detail = response.json()["detail"]
+    except (ValueError, KeyError, TypeError):
+        return "bad input"
+    return detail if isinstance(detail, str) else "bad input"
 
 
 class RemoteDesktopExecutor:
@@ -237,7 +252,7 @@ class RemoteDesktopExecutor:
                     )
             result = await self._execute_one(child)
             outputs.extend(result.tool_outputs or [])
-            artifact_path = result.artifact_path or artifact_path
+            artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return _batch_failed(
@@ -278,31 +293,59 @@ class RemoteDesktopExecutor:
             if secret_values:
                 self._secrets_used.setdefault(run_key, set()).update(secret_values)
         known = self._secrets_used.get(run_key, ())
+
+        def failed(detail: str) -> ExecutedAction:
+            return ExecutedAction(
+                action=action,
+                success=False,
+                detail=redact(detail, known),
+                failure_category=FailureCategory.EXECUTION_ERROR,
+            )
+
+        no_answer = f"Run environment gave no good answer, the {action.action_type.value} may have partly run"
         try:
             body: dict[str, Any] = {"action": send.model_dump(mode="json")}
             if secret_values:
                 body["secret_filled"] = True
-            data = (await self._post("/execute", body)).json()
+            response = await self._post("/execute", body)
         except (GuestUnavailableError, httpx.HTTPStatusError) as exc:
-            return ExecutedAction(
-                action=action,
-                success=False,
-                detail=redact(f"Run environment unreachable: {exc}", known),
-                failure_category=FailureCategory.EXECUTION_ERROR,
-            )
-        result = dict(data["result"])
-        if known:
-            # Any reply of the run (a clipboard read, a tool output) may carry a value typed
-            # earlier, so all replies are masked, longest value first.
-            result = redact(result, known)
-            result["action"] = action.model_dump(mode="json")
-        files = data.get("files") or {}
+            # KAN-429: "unreachable" means the action never ran; a lost or failed reply does not.
+            if request_may_have_run(exc.__cause__ or exc):
+                return failed(f"{no_answer}: {exc}")
+            return failed(f"Run environment unreachable: {exc}")
+        # Read apart from the send: a ValueError while encoding the request is not a reply.
+        try:
+            data = response.json()
+            result = dict(data["result"])
+            if known:
+                # Any reply of the run (a clipboard read, a tool output) may carry a value typed
+                # earlier, so all replies are masked, longest value first.
+                result = redact(result, known)
+                result["action"] = action.model_dump(mode="json")
+            # Guest paths mean nothing here (a recording stays on the guest); the files are saved below.
+            result.update(dict.fromkeys((*FILE_FIELDS, "recording_path")))
+            executed = ExecutedAction.model_validate(result)
+        except (ValueError, KeyError, TypeError) as exc:
+            # The type's name only: a validation message repeats the reply's values.
+            return failed(f"{no_answer}: unreadable reply ({type(exc).__name__})")
+        return self._with_saved_files(executed, data.get("files"))
+
+    def _with_saved_files(self, executed: ExecutedAction, files: Any) -> ExecutedAction:
+        """The guest's result with its files written on this host. A file that cannot be saved
+        leaves its path None; the action ran, so the guest's success stands (KAN-429)."""
+        if not isinstance(files, dict):
+            files = {}
+        update: dict[str, Any] = {}
         for name in FILE_FIELDS:
             suffix = ".json" if name == "execution_trace_artifact_path" else ".png"
-            result[name] = self._save(files.get(name), suffix)
-        # A recording lives on the guest; the host cannot open its path.
-        result["recording_path"] = None
-        return ExecutedAction.model_validate(result)
+            try:
+                update[name] = self._save(files.get(name), suffix)
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("could not save the guest's %s: %s", name, type(exc).__name__)
+                if name == "artifact_path":
+                    note = f"; its after screenshot could not be saved: {type(exc).__name__}"
+                    update["detail"] = executed.detail + note
+        return executed.model_copy(update=update)
 
     def set_current_run_id(self, run_id: str) -> None:
         # Sync in the executor interface: remember it here, tell the guest in the background.
@@ -346,11 +389,21 @@ class RemoteDesktopExecutor:
     async def user_input(self, run_id: str, *, input_type: str, **kwargs: Any) -> bool:
         try:
             response = await self._post("/user_input", {"run_id": run_id, "input_type": input_type, **kwargs})
+        except GuestUnavailableError as exc:
+            # KAN-435: a person who is told "unreachable" sends the input again, so say which it was.
+            cause = exc.__cause__ or exc
+            logger.warning("takeover input got no good answer: %s", type(cause).__name__)
+            raise GuestUnavailableError(_INPUT_MAY_HAVE_RUN if request_may_have_run(cause) else _INPUT_DID_NOT_RUN) from cause
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 400:
-                raise ValueError(exc.response.json().get("detail", "bad input")) from exc
+                raise ValueError(_bad_input_detail(exc.response)) from exc
             raise
-        return bool(response.json().get("ok"))
+        try:
+            return bool(response.json()["ok"])
+        except (ValueError, KeyError, TypeError) as exc:
+            # Not a ValueError for the caller: that reads as "bad input, nothing sent".
+            logger.warning("takeover input reply was unreadable: %s", type(exc).__name__)
+            raise GuestUnavailableError(_INPUT_MAY_HAVE_RUN) from exc
 
     async def aclose(self) -> None:
         self._secrets_used.clear()

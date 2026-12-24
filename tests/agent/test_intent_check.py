@@ -558,7 +558,9 @@ async def test_the_checker_line_tells_filling_a_field_from_submitting_it(monkeyp
     assert sent == before  # the executed action is unchanged
     from operon.agent.loop import _approval_text
 
-    assert "Enter" not in _approval_text(sent, [sent])  # the person-facing text is unchanged
+    # The person is told about Enter too (KAN-474), in the approval's own words.
+    assert _approval_text(sent, [sent]).endswith("and press Enter")
+    assert "Enter" not in _approval_text(filled, [filled])
 
 
 async def test_the_plan_doing_now_line_reaches_the_checker_as_the_agents_words(monkeypatch, tmp_path: Path) -> None:
@@ -1137,7 +1139,7 @@ async def test_a_refused_resume_puts_the_earlier_note_back_in_its_old_place() ->
         async with run_control.attempt_while_waiting(store, run_id, SimpleNamespace(), "refused"):
             raise RuntimeError("refused")
 
-    assert run_control.pending_in_arrival_order(run_id) == ["earlier correction", "a later message"]
+    assert run_control.pending_in_arrival_order(run_id) == [(True, "earlier correction"), (False, "a later message")]
 
 
 def test_a_cut_instruction_is_marked_and_holds_no_part_of_a_broken_word() -> None:
@@ -1355,3 +1357,15 @@ def test_a_state_saved_without_entry_ids_still_loads_and_keeps_its_order() -> No
 
     assert len(state.person_instruction_ids) == 3 and state.person_instruction_ids[:2] == ["", ""]
     assert _instructions_for_checker(state) == ["older one", "older two", "new"]
+
+
+async def test_the_checker_is_told_about_given_files(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    checker = FakeChecker(FITS)
+    loop, _execute, state = _setup(monkeypatch, tmp_path, [PURCHASE], checker)
+    state.task_files = ["/r/files/order.csv"]
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert 'Buy the item The person gave this task these files: "order.csv".' in checker.calls[0][0]
+    assert state.intent == "Buy the item"

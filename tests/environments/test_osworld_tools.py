@@ -17,7 +17,8 @@ import httpx
 import pytest
 
 from operon.agent.tools import DEFAULT_TOOLS, TOOL_NAMES
-from operon.agent.tools.runner import ToolRunner
+from operon.agent.tools.runner import STREAM_LIMIT, TEXT_LIMIT, ToolRunner
+from operon.core import vault
 from operon.environments import osworld_tools
 from operon.environments.osworld import OSWorldExecutor, OSWorldProvider
 from operon.environments.osworld_tools import OSWorldToolRunner
@@ -133,7 +134,7 @@ def test_vm_failures_become_tool_output_not_exceptions(tmp_path):
     runner = OSWorldToolRunner(TOOL_NAMES, OSWorldExecutor(
         "http://vm", artifact_dir=tmp_path, transport=httpx.MockTransport(down))._shell)
     out = asyncio.run(runner.run("read_file", {"path": "a"}))
-    assert not out.ok and out.output.startswith("read_file failed: OSWorld VM gave no good answer")
+    assert not out.ok and out.output.startswith("read_file failed: OSWorld VM unreachable: ")
 
     for reply in ({"status": "error", "returncode": 1}, {"status": "success", "returncode": 0, "output": "junk"}):
         runner = OSWorldToolRunner(TOOL_NAMES, OSWorldExecutor(
@@ -301,3 +302,186 @@ def test_a_new_large_file_is_written_and_the_temp_file_is_private(vm):
     out = asyncio.run(runner.run("write_file", {"path": "n/new.txt", "content": "w" * 200_000}))
     assert out.ok and (vm.home / "n" / "new.txt").read_bytes() == b"w" * 200_000
     assert modes and set(modes[:-1] or modes) == {0o600}  # the temp file was never readable by others
+
+
+# --- KAN-435: a lost reply is not "unreachable" --------------------------------------------------------------------
+
+
+def _replying_runner(tmp_path, handler):
+    executor = OSWorldExecutor("http://vm", artifact_dir=tmp_path, transport=httpx.MockTransport(handler))
+    return OSWorldToolRunner(TOOL_NAMES, executor._shell)
+
+
+def _raising(error):
+    def handler(request):
+        raise error("simulated", request=request)
+
+    return handler
+
+
+_CALLS = [("write_file", {"path": "a", "content": "x"}), ("run_shell", {"command": "true"})]
+
+
+@pytest.mark.parametrize(("name", "args"), _CALLS)
+@pytest.mark.parametrize(
+    ("handler", "may_have_run"),
+    [
+        (_raising(httpx.ReadTimeout), True),
+        (lambda request: httpx.Response(500), True),
+        (lambda request: httpx.Response(200, json=["not", "an", "object"]), True),
+        (_raising(httpx.ConnectError), False),
+        (lambda request: httpx.Response(403), False),
+    ],
+    ids=["read_timeout", "5xx", "a_list", "connect_error", "4xx"],
+)
+def test_a_lost_reply_is_not_called_unreachable(tmp_path, name, args, handler, may_have_run):
+    out = asyncio.run(_replying_runner(tmp_path, handler).run(name, args))
+    expected = (f"{name} failed: OSWorld VM gave no good answer, the call may have partly run: " if may_have_run
+                else f"{name} failed: OSWorld VM unreachable: ")
+    assert not out.ok and out.output.startswith(expected)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"status": "error", "returncode": 1},
+        {"status": "success", "returncode": -9},
+        {"status": "success", "returncode": 0, "output": "junk"},
+        {"status": "success", "returncode": 0, "output": "[1]"},
+    ],
+    ids=["status_error", "killed", "junk", "not_an_object"],
+)
+def test_an_answer_that_cannot_be_trusted_may_have_partly_run(tmp_path, reply):
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("run_shell", {"command": "true"}))
+    assert not out.ok and "the call may have partly run" in out.output
+
+
+def test_a_scripts_own_error_is_a_definite_answer(tmp_path):
+    reply = {"status": "success", "returncode": 0, "output": json.dumps({"error": "failed: no such file"})}
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("read_file", {"path": "a"}))
+    assert out.output == "read_file failed: no such file"
+
+
+def test_a_write_that_cannot_be_encoded_says_nothing_about_the_vm(tmp_path):
+    sent = []
+    runner = _replying_runner(tmp_path, lambda request: sent.append(request) or httpx.Response(200, json={}))
+    out = asyncio.run(runner.run("write_file", {"path": "a", "content": "bad \ud800"}))
+    assert not out.ok and out.output.startswith("write_file failed: ")
+    assert "OSWorld" not in out.output and "VM" not in out.output
+    assert sent == []
+
+
+def test_a_failed_http_get_says_nothing_about_the_vm(vm, monkeypatch):
+    async def fake(self, args):
+        raise httpx.ReadTimeout("slow site")
+
+    monkeypatch.setattr(ToolRunner, "_http_get", fake)
+    out = run(vm, "http_get", {"url": "http://example.com"})
+    assert not out.ok and out.output == "http_get failed: slow site"
+
+
+@pytest.mark.parametrize("status", ["error", "success"], ids=["an_error", "unreadable"])
+def test_a_stored_secret_across_the_cut_of_a_vm_reply_leaves_no_fragment(monkeypatch, tmp_path, status):
+    """KAN-433: the reply is cut to 300 characters; the masker no longer knows a value the cut has split."""
+    stored = "Zq7-" + "hunter-gather-" * 4
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", stored)
+    reply = {"status": status, "returncode": 0, "output": "x" * 245 + stored}
+    runner = _replying_runner(tmp_path, lambda request: httpx.Response(200, json=reply))
+    out = asyncio.run(runner.run("run_shell", {"command": "true"}))
+    assert not out.ok and "the call may have partly run" in out.output
+    assert "Zq7-" not in out.output and "xxx" in out.output
+
+
+# --- KAN-449: a stored secret is masked on Operon's side before the VM's output is cut -----------------------------
+
+
+VALUE = "Zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+FRAGMENT = VALUE[:4]
+
+
+@pytest.fixture
+def secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("pw", VALUE)
+
+
+def _across(limit: int) -> str:
+    """A text whose stored secret starts 6 characters before ``limit``."""
+    return "a" * (limit - 6) + VALUE + "b" * 100
+
+
+def _never_sent(vm) -> None:
+    for command in vm.commands:
+        script = command[-1]
+        sent = __import__("base64").b64decode(script.split('b64decode("')[1].split('"')[0]).decode()
+        assert VALUE not in script and VALUE not in sent
+
+
+def test_read_file_cut_leaves_no_secret_fragment(vm, secret):
+    (vm.home / "notes.txt").write_text(_across(TEXT_LIMIT))
+    out = run(vm, "read_file", {"path": "notes.txt"})
+    assert out.ok and FRAGMENT not in out.output
+    assert out.output.endswith(f"\n[cut: {len(_across(TEXT_LIMIT)) - TEXT_LIMIT} more characters]")
+    _never_sent(vm)
+
+
+def test_list_dir_cut_leaves_no_secret_fragment(vm, secret):
+    folder = vm.home / "many"
+    folder.mkdir()
+    for i in range(194):  # each line is 103 characters with its newline
+        (folder / f"a{i:03d}{'x' * 96}").touch()
+    (folder / f"z{'x' * 11}{VALUE}").touch()  # the value starts at TEXT_LIMIT - 6
+    (folder / "zz").touch()
+    out = run(vm, "list_dir", {"path": "many"})
+    total = sum(len(p.name) + 3 for p in folder.iterdir()) - 1
+    assert out.ok and FRAGMENT not in out.output
+    assert out.output.endswith(f"\n[cut: {total - TEXT_LIMIT} more characters]")
+    _never_sent(vm)
+
+
+@pytest.mark.parametrize("redirect", ["", " >&2"], ids=["stdout", "stderr"])
+def test_shell_cut_leaves_no_secret_fragment(vm, secret, redirect):
+    (vm.home / "out.txt").write_text(_across(STREAM_LIMIT))
+    out = run(vm, "run_shell", {"command": "cat out.txt" + redirect})
+    assert out.ok and FRAGMENT not in out.output
+    assert f"\n[cut: {len(_across(STREAM_LIMIT)) - STREAM_LIMIT} more characters]" in out.output
+    _never_sent(vm)
+
+
+def test_the_cut_note_counts_past_the_window_the_vm_sends(vm):
+    (vm.home / "huge.txt").write_text("x" * 200_000)
+    note = f"\n[cut: {200_000 - TEXT_LIMIT} more characters]"
+    assert run(vm, "read_file", {"path": "huge.txt"}).output == "x" * TEXT_LIMIT + note
+    shell = run(vm, "run_shell", {"command": "cat huge.txt"}).output
+    assert f"\n[cut: {200_000 - STREAM_LIMIT} more characters]\nstderr:" in shell
+
+
+def test_a_secret_across_the_vm_window_end_is_never_shown(vm, secret, monkeypatch):
+    margin = 1000
+    monkeypatch.setattr("operon.agent.tools.runner._MASK_MARGIN", margin)
+    long_value = "Jm4" + "n" * 197
+    vault.set_secret("long", long_value)
+    head = long_value * 10  # masked, this is 1920 characters shorter: more than the margin
+    (vm.home / "notes.txt").write_text(head + "a" * (TEXT_LIMIT + margin - 6 - len(head)) + VALUE + "b" * 100)
+    out = run(vm, "read_file", {"path": "notes.txt"})
+    assert out.ok and FRAGMENT not in out.output and long_value[:4] not in out.output
+    assert "a" * 100 in out.output
+
+
+def test_a_secret_longer_than_the_vm_window_margin_is_never_shown(vm, secret, monkeypatch):
+    monkeypatch.setattr("operon.agent.tools.runner._MASK_MARGIN", 1000)  # the VM sends this much past the limit
+    long_value = "Jm4" + "".join(f"{i:04d}" for i in range(1250))  # 5,003 characters, five times the margin
+    vault.set_secret("long", long_value)
+    (vm.home / "notes.txt").write_text("a" * (TEXT_LIMIT - 6) + long_value + "b" * 10_000)
+    out = run(vm, "read_file", {"path": "notes.txt"})
+    assert out.ok and "[cut:" in out.output and long_value[:4] not in out.output
+    assert "a" * 100 in out.output
+
+
+def test_vm_text_that_fits_stays_raw(vm, secret):
+    text = f"login {VALUE}"
+    (vm.home / "notes.txt").write_text(text)
+    assert run(vm, "read_file", {"path": "notes.txt"}).output == text

@@ -76,6 +76,7 @@ def test_coordinate_thrash_pause_counts_the_run() -> None:
     text = paused.action.text or ""
     assert "consecutive" not in text
     assert "3 times this run" in text
+    assert text.endswith("click Resume when ready. A yes runs: click at (10, 20)")
 
 
 def test_a_finished_run_forgets_that_it_skipped_perception() -> None:

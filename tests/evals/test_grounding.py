@@ -197,7 +197,7 @@ def test_samples_whose_model_has_no_price_are_counted() -> None:
 
 
 def test_kan_401_grounding_pins_the_gemini_endpoint(monkeypatch) -> None:
-    from evals.osworld import GEMINI_API_BASE_URL
+    from evals.bench_runner import GEMINI_API_BASE_URL
 
     monkeypatch.setenv("GEMINI_API_BASE_URL", "http://127.0.0.1:9/from-the-shell")
     factory = grounding.BackendFactory("some-model", None)

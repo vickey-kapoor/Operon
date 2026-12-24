@@ -69,6 +69,7 @@ class ScriptedClient:
 
     async def generate_turn(self, *, contents: list[dict]) -> dict:
         self.turns += 1
+        self.sent = contents  # what the model was told on this turn
         reply = self._script.pop(0) if self._script else self._last
         self._last = reply
         self.served.append(reply)
@@ -229,6 +230,7 @@ async def run_script(
     permission_mode: str = "auto",
     on_pause: str | None = None,
     api: list[httpx.Response] | None = None,
+    planner: Any = None,
 ) -> Result:
     """Run ``intent`` through the real loop on headless Chromium.
 
@@ -237,7 +239,8 @@ async def run_script(
 
     ``tools``: True enables the "on" tool set, "all" adds run_shell. ``api``: instead of
     ``script``, serve these raw generateContent replies to the real Gemini HTTP client
-    (``Result.api`` records each request)."""
+    (``Result.api`` records each request). ``planner``: a scripted planner model (KAN-396), used when
+    ``OPERON_SUBTASK_PLANNER`` is on."""
     executor = NativeBrowserExecutor(
         artifact_dir=tmp_path / "artifacts",
         viewport_width=VIEWPORT[0],
@@ -265,6 +268,7 @@ async def run_script(
         executor=ToolExecutor(executor, tool_names) if tool_names else executor,
         memory_store=memory_store,
         environment=Environment.BROWSER,
+        subtask_planner_client=planner,
         # Production wiring (the thin policy, own-done verifier and recovery), so a change there is followed here.
         **layers,
     )

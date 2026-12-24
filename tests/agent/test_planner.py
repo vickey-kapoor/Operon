@@ -64,11 +64,12 @@ def _loop(tmp_path, client):
     loop.perception_service = MagicMock()
     loop.run_store = SimpleNamespace(root_dir=tmp_path)
     loop._recovered = MagicMock()
+    loop._runs = {}
     return loop
 
 
 def _flag(monkeypatch, on):
-    monkeypatch.setattr("operon.agent.loop.get_settings", lambda: SimpleNamespace(planner=on, planner_model="m"))
+    monkeypatch.setattr("operon.agent.loop.get_settings", lambda: SimpleNamespace(planner=on, planner_model="m", subtask_planner=False))
 
 
 def test_write_plan_off_does_nothing(monkeypatch, tmp_path):
@@ -140,3 +141,13 @@ def test_planner_usage_is_counted_in_run_cost(monkeypatch, tmp_path):
     monkeypatch.setattr(lb, "_run_dir", lambda run_id: tmp_path / run_id)
     usage = lb.run_usage("r1")
     assert usage["input_tokens"] == 100 and usage["cost_usd"] == 0.001
+
+
+def test_the_planner_is_told_about_given_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    _flag(monkeypatch, True)
+    client = FakeClient("{}")
+    record = SimpleNamespace(run_id="r1", intent="sum it", task_files=["/r/files/sales.csv"], work_folder=None)
+    asyncio.run(_loop(tmp_path, client)._write_plan(record))
+    assert 'sum it The person gave this task these files: "sales.csv".' in client.prompts[0]
+    assert record.intent == "sum it"

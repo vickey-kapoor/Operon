@@ -1,7 +1,7 @@
 """Replay OSWorld tasks on a free GitHub runner (KAN-249, epic KAN-245): the $0 probe.
 
 This module runs in OSWorld's own Python (``osw-venv``), so it imports only the standard library and
-``evals.osworld`` helpers, and it never imports ``operon``. With ``--probe`` it boots OSWorld's docker
+``evals.osworld`` and ``evals.bench_runner`` helpers, and it never imports ``operon``. With ``--probe`` it boots OSWorld's docker
 desktop, waits until the screenshot endpoint serves a drawn desktop, prints how long that took, whether ``/dev/kvm`` is
 usable and how much disk is left, and writes ``osworld-free-probe.json``. Without ``--probe`` it replays every
 ``evals/recordings/osw_*.json`` (made from paid OSWorld runs by ``evals.osworld.save_recordings``) on a fresh desktop
@@ -28,7 +28,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from evals.osworld import EVALUATE_SETTLE_S, make_env, task_config, wait_for_desktop
+from evals.bench_runner import wait_for_desktop
+from evals.osworld import EVALUATE_SETTLE_S, make_env, task_config
 
 PROBE_FILE = "osworld-free-probe.json"
 MIN_SCREENSHOT_BYTES = 200_000

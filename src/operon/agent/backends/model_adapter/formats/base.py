@@ -9,7 +9,7 @@ from typing import Any, Literal
 from operon.agent.app_catalog import LINUX, desktop_platform, launch_targets
 from operon.agent.backends.model_adapter.actions import CoordinateMapper, NeutralAction
 from operon.agent.backends.model_adapter.images import SentImage
-from operon.core.settings import get_settings
+from operon.core.running_plan_switch import running_plan_on
 
 _BROWSER_RULES = (
     "You are driving a web browser. Each screenshot shows only the current web page: there is no "
@@ -54,6 +54,8 @@ class ParsedReply:
     # True only when the reply had no action at all (no tool call, no action line, no code
     # block), as opposed to an action that was wrong. The loop counts these (KAN-204).
     no_action: bool = False
+    # Per action, the payload's action count after it (``calls_run``), filled by ``to_payload``.
+    action_ends: list[int] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -105,6 +107,6 @@ def _text_of(message: dict[str, Any]) -> str:
     if isinstance(content, list):
         # KAN-388: with the plan flag on, keep each text part on its own line so a PLAN block that is its own
         # part cannot run into the words before it; flag off stays the plain join.
-        glue = "\n" if get_settings().running_plan else ""
+        glue = "\n" if running_plan_on() else ""
         return glue.join(part.get("text", "") for part in content if isinstance(part, dict))
     return ""

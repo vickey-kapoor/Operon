@@ -231,6 +231,51 @@ def test_headless_start_logs_to_an_owner_only_file_without_the_key(monkeypatch, 
     log_holder["out"].close()
 
 
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_the_headless_log_file_masks_log_records_and_prints(monkeypatch, tmp_path, unreadable) -> None:
+    import logging
+
+    from operon import app_window
+    from operon.core import secret_text, vault
+
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "zq7" + "Xk9pw"
+    multi = "mm4Tr8" + "\nvbQ2ws"
+    vault.set_secret("a", value)
+    vault.set_secret("b", multi)
+    if unreadable:
+
+        def fail(*_args, **_kwargs):
+            raise vault.SecretError("could not read secret")
+
+        monkeypatch.setattr(secret_text.Masker, "needles", fail)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    root = logging.getLogger()
+    saved, level = list(root.handlers), root.level
+    try:
+        app_window._open_log_file_when_headless()
+        log = sys.stderr
+        logging.getLogger("operon.agent.loop").warning("JS dialog captured: %r", f"code {value}")
+        print("printed", value)
+        print(f"two lines {multi}")
+        print(f"tail {value}", end="")
+        sys.stdout.flush()
+    finally:
+        root.handlers[:] = saved
+        root.setLevel(level)
+    text = (tmp_path / "operon-app.log").read_text(encoding="utf-8")
+    log.close()
+    assert not [part for part in (value, "mm4Tr8", "vbQ2ws") if part in text]
+    if unreadable:
+        assert "[log line withheld: the secret vault could not be read]" in text
+        assert "JS dialog captured" not in text and "printed" not in text
+    else:
+        assert "JS dialog captured" in text and "printed [secret]" in text and "two lines [secret]" in text
+        assert "tail" not in text
+
+
 def test_the_window_keeps_its_storage_in_an_owner_only_folder_between_launches(monkeypatch, tmp_path) -> None:
     """Codex on #536: pywebview's default private mode forgot the Run room's settings on every launch."""
     import os

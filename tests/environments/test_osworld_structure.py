@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 from operon.agent.structure.backend import RawControl
+from operon.core import vault
 from operon.environments.osworld import OSWorldExecutor, OSWorldProvider
 from operon.environments.osworld_structure import (
     OSWorldStructureBackend,
@@ -263,6 +264,25 @@ def test_structure_act_keeps_the_last_after_screenshot(structure_on, tmp_path):
     assert after == {Path(result.artifact_path)}  # the first control's screenshot was removed
 
 
+def test_a_locked_old_screenshot_does_not_fail_the_control(structure_on, tmp_path, monkeypatch, caplog):
+    img = Image.effect_noise((800, 600), 80).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    _, wrapped = make(tmp_path, FakeVM(SAMPLE, shot=buf.getvalue()))
+    call(wrapped, "read_controls", {})
+
+    def locked(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    result = call(wrapped, "act_on_controls", {"actions": [
+        {"id": "a1", "op": "click"}, {"id": "a2", "op": "type", "value": "abc"}]})
+
+    assert result.success, result.detail
+    assert result.artifact_path and Path(result.artifact_path).is_file()
+    assert "PermissionError" in caplog.text
+
+
 def test_full_control_name_reaches_the_gate():
     from operon.agent.structure.runner import ControlRef, control_action
 
@@ -382,3 +402,64 @@ def test_the_type_limit_fits_inside_the_act_timeout():
     assert TYPE_LIMIT_S < ACT_TIMEOUT_S
     assert type_seconds("x" * 1000) > ACT_TIMEOUT_S  # the case Codex found: ~1,000 characters outlast it
     assert type_seconds("hello world") < TYPE_LIMIT_S
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_typing_a_short_text_with_a_lost_reply_keeps_the_may_have_acted_warning(structure_on, tmp_path, monkeypatch):
+    # KAN-439: the runner takes a short typed value out of the note, which dropped "may have partly run".
+    from operon.agent.structure.backend import UNCERTAIN_ACT_NOTE
+
+    shot = io.BytesIO()
+    Image.effect_noise((800, 600), 80).convert("RGB").save(shot, "PNG")
+
+    def typed(value: str, *replies) -> str:
+        """The tool output of typing ``value``; each VM command takes the next reply."""
+        vm = FakeVM(SAMPLE, shot=shot.getvalue())
+        queue = list(replies)
+
+        async def handler(request):
+            if request.url.path != "/execute":
+                return await vm.handler(request)
+            reply = queue.pop(0)
+            if reply is not None:
+                raise reply("lost", request=request)
+            return httpx.Response(200, json={"status": "success", "returncode": 0})
+
+        executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                                   post_action_wait_s=0)
+        tools = ToolExecutor(executor, (), structure_tools=True)
+
+        async def allow(_action):
+            return None
+
+        tools.batch_child_check = allow
+        call(tools, "read_controls", {})
+        result = call(tools, "act_on_controls", {"actions": [{"id": "a2", "op": "type", "value": value}]})
+        assert not result.success
+        return result.tool_outputs[0].output
+
+    assert f"a2 type: FAILED - {UNCERTAIN_ACT_NOTE}" in typed("ab", httpx.ReadTimeout)
+    assert UNCERTAIN_ACT_NOTE not in typed("ab", httpx.ConnectError)  # never reached the VM
+    # A text stopped after a confirmed prefix says how far it got instead. The act limit keeps a text to one
+    # command today, so the budgets are changed here to make it two.
+    monkeypatch.setattr("operon.environments.osworld._TYPE_BUDGET_S", 2.5)
+    monkeypatch.setattr("operon.environments.osworld_structure.TYPE_LIMIT_S", 1000.0)
+    stopped = typed("long text " * 30, None, httpx.ConnectError)
+    assert "after typing at least" in stopped and UNCERTAIN_ACT_NOTE not in stopped
+
+
+def test_a_long_or_padded_field_value_leaves_no_secret_fragment(tmp_path, structure_on, monkeypatch):
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    long_secret, short_secret = "Zq7" + "x" * 237, "Qm4" + "Rt8wk" * 3
+    vault.set_secret("long", long_secret)
+    vault.set_secret("short", short_secret)
+    fields = (("Long", long_secret), ("Padded", " " * 190 + short_secret), ("Plain", "  hello   there "))
+    xml = tree(node("frame", "Doc", at=(0, 0), size=(800, 600), showing="true", children="".join(
+        node("entry", name, at=(20, 60 * i), size=(300, 30), text=text, enabled="true", showing="true")
+        for i, (name, text) in enumerate(fields, start=1))))
+    executor, tools = make(tmp_path, FakeVM(xml))
+
+    shown = call(tools, "read_controls", {}).tool_outputs[0].output
+
+    assert "Zq7" not in shown and "xxxx" not in shown and "Qm4" not in shown
+    assert 'textbox "Plain" value="hello there"' in shown

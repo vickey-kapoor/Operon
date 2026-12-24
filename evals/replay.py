@@ -86,6 +86,15 @@ _ACTION_FIELDS = (
 # ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.
 _ACTION_FIELDS_NOT_COMPARED = frozenset({"target_context", "is_input_zone", "actions"})
 _NO_MODEL_CALL = "No model call"
+# How far a batch or a type got (KAN-438): saved for each step and given back by the replay on a
+# success as much as on a failure, since a batch or type a page dialog stopped is a success.
+_PROGRESS_FIELDS = (
+    "batch_failed_index", "inner_failed_indexes", "inner_stopped_indexes", "typed_prefix_chars",
+    "stopped_before_typing",
+)
+# Run files from before the typed fields (KAN-344) say this only in the detail text, so a success
+# that holds one keeps its detail for the done check to read.
+_STOP_MARKS = ("stopped before typing", "inner batch stopped at")
 _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 
 
@@ -94,13 +103,15 @@ class RecordingError(ValueError):
 
 
 # Settings that make the loop call a model outside the backend's own turn (the planner at the start,
-# the done checker at each done, the intent check before a risky auto-approved action). A recording holds only the backend's answers, so a replay with one on
+# the done checker at each done, the intent check before a risky auto-approved action, the planner model). A recording holds only the backend's answers, so a replay with one on
 # would build a real Gemini client and make paid calls (Codex on #498). Found by grepping ``GeminiHttpClient``
+# and ``AnthropicHttpClient``
 # in ``src/operon/agent/loop.py``; the other HTTP calls in the loop (hitl webhook, http_get) are not model calls.
 _UNRECORDED_MODEL_CALLS = {
     "OPERON_DONE_CHECK": "the done check",
     "OPERON_PLANNER": "the planner",
     "OPERON_INTENT_CHECK": "the intent check",
+    "OPERON_SUBTASK_PLANNER": "the planner model",
 }
 _ON = frozenset({"1", "true", "on", "yes"})
 
@@ -276,7 +287,7 @@ def logged_steps(run_dir: Path) -> list[dict]:
             "success": bool(executed.get("success", True)),
             "detail": executed.get("detail") or "done",
             "failure_category": executed.get("failure_category"),
-            "batch_failed_index": executed.get("batch_failed_index"),
+            **{name: executed.get(name) for name in _PROGRESS_FIELDS},
             # The captured monitor's origin (a secondary monitor's is not 0, 0).
             "monitor_origin": [int(origin[0]), int(origin[1])],
         })
@@ -305,7 +316,8 @@ def _step_answers(fmt: str, step_dir: Path) -> list[dict]:
     if fmt == "claude":
         turns, raw = step_dir / "computer_use_turns.json", step_dir / "computer_use_raw.json"
         if turns.is_file():  # every turn of the step, zoom turns included
-            return list(_read_json(turns))
+            saved = _read_json(turns)
+            return list(saved) if isinstance(saved, list) else [saved]  # a withheld file is one object
         return [_read_json(raw)] if raw.is_file() else []
     raw = step_dir / "model_raw.json"
     return [_read_json(raw)] if raw.is_file() else []
@@ -318,6 +330,19 @@ def _gate_urls(run_dir: Path) -> list[str | None]:
     if not path.is_file():
         return []
     return [json.loads(line).get("url") for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _unmasked(answers: Any, step_index: int, what: str = "model answer") -> Any:
+    """``answers`` as read from a step's files, refused when a secret was masked in them or they were
+    withheld (KAN-426): replaying such an answer would show a difference the run never had."""
+    from operon.core.secret_text import REDACTED, WITHHELD
+
+    saved = json.dumps(answers, ensure_ascii=False)
+    if REDACTED in saved or WITHHELD in saved:
+        raise RecordingError(
+            f"step {step_index}: the saved {what} has a secret masked or was withheld, "
+            "so this run cannot be recorded")
+    return answers
 
 
 def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None,
@@ -362,11 +387,12 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
                 # Every answer of the step (retries and zoom included) when the client
                 # listed them; otherwise the step's one answer.
                 answers = _inside(raw.parent / "computer_use_answers.json", run_dir)
-                turns.extend(_read_json(answers) if answers is not None else [_read_json(raw)])
+                saved = _unmasked(_read_json(answers if answers is not None else raw), step["step_index"])
+                turns.extend(saved if answers is not None else [saved])
         elif frame is None:
             raise RecordingError(f"step {step['step_index']}: no screenshot to find the step's folder from")
         else:
-            turns.extend(_step_answers(fmt, frame.parent))
+            turns.extend(_unmasked(_step_answers(fmt, frame.parent), step["step_index"]))
         if size is None and frame is not None:
             with Image.open(frame) as image:
                 size = image.size
@@ -389,7 +415,8 @@ def record_run(run_dir: Path, *, task: str, mode: str, intent: str | None = None
         "host": _run_host(run_dir, steps),
         "gate_urls": _gate_urls(run_dir),
         "turns": turns,
-        "steps": logged_steps(run_dir),
+        # run.jsonl is masked too (KAN-433): a "[secret]" logged action is not what ran.
+        "steps": [_unmasked(step, step["step"], "step log") for step in logged_steps(run_dir)],
     }
     kept = recordable_settings(settings)
     with loop_environment(kept):
@@ -544,7 +571,7 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     # And the running-plan note (KAN-388, OPERON_RUNNING_PLAN): empty when off.
     if get_settings().running_plan:
         prompt_record["plan_sha256"] = _sha(plan_prompt_note().replace("\r\n", "\n").encode("utf-8"))
-    return {
+    view = {
         "screen": [int(width), int(height)],
         "sent": _sent_size(fmt, profile_name, int(width), int(height)),
         "prompt": prompt_record,
@@ -553,6 +580,10 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
         "keep_screenshots": get_settings().keep_screenshots,
         "computed_at": _git_sha(),
     }
+    # OPERON_SHORT_CONTEXT (KAN-395): written only when on, so a recording made with it off is unchanged.
+    if get_settings().short_context:
+        view["short_context"] = True
+    return view
 
 
 def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
@@ -584,6 +615,9 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
     if old.get("keep_screenshots", 0) != new.get("keep_screenshots", 0):
         out.append(f"the model would now be sent a different number of earlier screenshots "
                    f"({old.get('keep_screenshots', 0)} -> {new.get('keep_screenshots', 0)}, 0 is all); {judge}")
+    if old.get("short_context", False) != new.get("short_context", False):
+        state = "condensed" if new.get("short_context") else "whole"
+        out.append(f"the model would now be sent its earlier turns {state} (OPERON_SHORT_CONTEXT); {judge}")
     old_tools, new_tools = old.get("tools") or {}, new.get("tools")
     # null means "not recorded" (the backend's list cannot be built offline), never "changed"
     if new_tools is not None and ("tools" not in old or old["tools"] is not None) and old_tools.get("sha256") != new_tools["sha256"]:
@@ -738,12 +772,15 @@ class ReplayExecutor:
 
         self.actions.append(action)
         outcome = self._outcomes.pop(0) if self._outcomes else {}
+        progress = {name: outcome.get(name) for name in _PROGRESS_FIELDS}  # None in older recordings
         if outcome.get("success", True):
-            return ExecutedAction(action=action, success=True, detail="replayed", artifact_path=self._frame())
+            recorded = str(outcome.get("detail") or "")
+            detail = recorded if any(mark in recorded.lower() for mark in _STOP_MARKS) else "replayed"
+            return ExecutedAction(action=action, success=True, detail=detail, artifact_path=self._frame(), **progress)
         return ExecutedAction(
             action=action, success=False, detail=outcome.get("detail") or "failed in the real run",
             artifact_path=self._frame(), failure_category=outcome.get("failure_category"),
-            batch_failed_index=outcome.get("batch_failed_index"),
+            **progress,
         )
 
     async def context_reset(self) -> None:

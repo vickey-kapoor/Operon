@@ -172,7 +172,7 @@ action.
 it and records it; after the action the loop gives the model an advisory hint and pauses the run
 (`WAITING_FOR_USER`, the text names the dialog's message) the way a trust-gate confirmation does.
 A batch stops at the child that raised it, and an atomic type does not type after a cancelled focus click, so the replay is exact. Resuming accepts that very dialog once (a different dialog is cancelled and asked about again) and replays the held action, from the call that raised the dialog on (the backend's held calls, the same
-path a gate approval takes); a correction declines it and tells the model so. In `auto`
+path a gate approval takes). A tool call that raised it is never replayed, since it may already have run: the model gets its result and checks (KAN-446). A correction declines the dialog and tells the model so. In `auto`
 permission mode (or with the trust gate off, unless the mode is `ask`) the dialog is accepted and the run never pauses, except that with `OPERON_INTENT_CHECK` on and the trust gate on, `auto` mode pauses on a dialog like `ask` mode. A
 Dialogs the person raises while driving (takeover, or input sent through the live view) are accepted: they answer them. A resume during a takeover is refused (HTTP 409, a WebSocket error); only hand-back ends it, and the agent never acts with that rule on. When a batch stopped at action i, the backend tells the model that the first i actions ran (per call for Claude, with a count elsewhere), so it does not redo them. Known limit: a `type` whose dialog fires after the text was typed (for example on Enter) is replayed whole and types the text again; the focus-click case is exact. A popup that closes itself hands the session back to its opener, or the newest open page.
 
@@ -269,6 +269,22 @@ premature-stop guard). Benchmark-specific behavior must not be hardcoded into co
 
 No second model judges a "done". The benchmark graders (app state, request logs) decide success.
 
+## Planner model (`OPERON_SUBTASK_PLANNER`, off)
+
+A strong Claude model (`OPERON_SUBTASK_PLANNER_MODEL`, default `claude-opus-5-5`) sits over the acting model
+(KAN-396, `agent/subtask_planner.py`). It sees the task, its plan, the acting model's reports, a progress
+summary, the person's later instructions and decisions, and the latest screenshot, and gives one subtask at a
+time. The subtask is a note the acting model gets with every model turn; its action is never replaced, retried
+or edited. It is asked at the start, when the acting model says done, gives up or replies in words only, after a
+person's correction, message or decision, after 10 steps on one subtask, after two failed actions in a row, and
+after a restart. A done or give-up about a subtask does not end the run unless the planner agrees. While it is
+in charge the Run room shows its subtasks as the plan, the acting model is not asked for a plan of its own
+(`OPERON_RUNNING_PLAN`), `OPERON_PLANNER` is skipped, and the trust gate and intent check also read the current
+subtask (it can only make the trust gate ask; the intent check reads it as the agent's own words). At most 40
+calls a run; after 3 failures in a row, or the 40th call, the planner is dropped and the acting model finishes
+the whole task alone. It needs `ANTHROPIC_API_KEY` and takes Claude models only; a run
+is refused before it is created otherwise. Each call is billed and counted in the run's cost.
+
 ## Recovery
 
 `ThinRecovery` (`src/operon/agent/policy/thin.py`) is the only recovery manager: it advances after
@@ -295,6 +311,8 @@ Two browser upload actions exist, both on `NativeBrowserExecutor`:
 primitives internally to drive the native file dialog. Failure signals include
 `PICKER_NOT_DETECTED`, `FILE_NOT_REFLECTED`, and `EXECUTION_ERROR` (which covers the
 headed-mode requirement).
+When an upload fails after its control was clicked, the result says so, and the done check counts
+that click.
 
 ## Tool Actions
 
@@ -321,7 +339,7 @@ by code, structure or pixels (`agent/channels.py`).
   live-stream state, and `runs: OrderedDict[str, RunContext]`. Do not add module-level globals;
   tests patch `current_runtime()` fields.
 - **Per-run state.** `RunContext` holds `started_at`, `finished_at`, `override_hint`,
-  `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
+  `decisions`, `person_notes`, `auto_run_task`, `created_here`, `trust_approved` and `perception_skipped`.
 - **Loops.** Built lazily in `api/runtime/loops.py` (`get_agent_loop`, `get_desktop_agent_loop`).
   With `OPERON_PARALLEL_RUNS` > 1, each **batch** browser run gets a `ParallelRunLoop` with its
   own executor and a slot (`start_parallel_browser_run`); a full semaphore raises `RunSlotsFull`,
@@ -356,16 +374,17 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
   host.json              os, home, cwd (the replay contract)
   displays.json          Windows only: DPI awareness and per-monitor scale
   owner.json             pid, process creation time, host of the owning process
-  plan.json              when OPERON_PLANNER ran
+  plan.json              when OPERON_PLANNER ran (never with OPERON_SUBTASK_PLANNER on)
   efficiency.json        step-efficiency score at the end of the run
   trust_gate_urls.jsonl  URLs the gate judged (only with a domain allowlist)
   step_N/
     before.png  after.png
     computer_use_prompt.txt  computer_use_raw.json  computer_use_parsed.json
     computer_use_answers.json  computer_use_usage.json
-    policy_decision.json  verification_result.json  perception_parsed.json
     execution_trace.json  progress_trace.json  step_timing.json
     task_note.txt   (when that feature is on)
+    subtask_planner_<call>.json, _prompt.txt, _raw.txt, _usage.json
+                     (when OPERON_SUBTASK_PLANNER asked the planner model at this step)
     intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json
                      (when OPERON_INTENT_CHECK checked a risky action auto mode let through)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
@@ -436,8 +455,11 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_EXPECT_CHECK` | off | The model writes what it expects after the action; a mismatch is a note, never a retry (KAN-116) |
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
+| `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
+| `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
+| `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-opus-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
 | `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
@@ -476,7 +498,7 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" after merge and nightly |
 | Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" after merge and nightly (KAN-285) |
 | Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it after merge and nightly (KAN-286); deselected by `addopts` |
-| Paid benchmarks | `evals/osworld.py`, `mind2web.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`); workflows `benchmark.yml`, `osworld-bench.yml`, `mind2web.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
+| Paid benchmarks | `evals/osworld.py`, `mind2web.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `mind2web.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
 Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so

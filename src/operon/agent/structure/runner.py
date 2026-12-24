@@ -20,10 +20,18 @@ from pydantic import Field
 
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure.backend import (
+    ASKED_AFTER_ACT,
     OPS,
+    UNCERTAIN_ACT_NOTE,
     RawControl,
     StructureBackend,
     StructureSnapshot,
+)
+from operon.core.secret_text import (
+    collapse_padded_entities,
+    cut_without_fragment,
+    longest_secret,
+    masked_for_model,
 )
 from operon.core.vault import has_placeholder
 from operon.models.execution import ToolOutput
@@ -34,12 +42,17 @@ MAX_CONTROLS = 400
 MAX_ITEMS = 20
 _VALUE_SHOWN = 80
 _NAME_SHOWN = 80
+# A text longer than this is masked only in part (a field value can be a whole document): half of it is kept, plus a
+# margin of the other half or the longest encoded secret, whichever is more.
+_MASK_WINDOW = 20_000
 # A backend call is bounded so a hung driver cannot hold the step. A timed-out call is
 # cancelled, but a backend must not rely on that for cleanup (see backend.py).
 READ_TIMEOUT_S = 15.0
 ACT_TIMEOUT_S = 20.0
+_TIMED_OUT_UNCERTAIN = "timed out; the control may or may not have been acted on"
 # A typed value shorter than this cannot be scrubbed from a note without garbling it.
 _MIN_SCRUBBABLE = 4
+_DONE_WORDS = {"click": "clicked", "type": "typed", "select": "selected"}
 _HIDDEN_STATES = frozenset({"password", "protected", "secret"})
 
 NOT_AVAILABLE = "not available on this screen, use the screenshot"
@@ -74,7 +87,24 @@ ControlGate = Callable[[ControlRef], Awaitable[str | None]]
 
 
 def _clean(text: str, limit: int) -> str:
-    text = " ".join(str(text).split())
+    """``text`` on one line, cut for display. Never for the gates, which judge the full name."""
+    raw = str(text)
+    length = len(raw)
+    if length > _MASK_WINDOW:
+        raw = collapse_padded_entities(raw)  # so the margin below can bound an encoded secret
+        margin = max(_MASK_WINDOW // 2, longest_secret())
+        window = _MASK_WINDOW // 2 + margin
+        if len(raw) > window:
+            masked = masked_for_model(raw[:window])
+            # A secret across the window's end is left half, unmasked, in its last characters: never show those.
+            head = masked[: max(0, len(masked) - margin)]
+            return " ".join(head.split())[: limit - 1] + "…"
+    text = " ".join(raw.split())
+    # The raw length: much whitespace before a secret must not let it through unmasked.
+    if length <= limit:
+        return text
+    # Masked before the lines are joined too: joining changes a secret that holds repeated spaces or breaks.
+    text = " ".join(masked_for_model(raw).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -185,7 +215,7 @@ class StructureRunner:
         except _Refused as exc:
             return ToolOutput(tool=name, ok=False, output=f"{name} {exc}")
         except Exception as exc:  # a backend failure is the model's answer, not a crash
-            return ToolOutput(tool=name, ok=False, output=f"{name} failed: {type(exc).__name__}: {exc}"[:300])
+            return ToolOutput(tool=name, ok=False, output=cut_without_fragment(f"{name} failed: {type(exc).__name__}: {exc}", 300))
         return ToolOutput(tool=name, ok=False, output=f"There is no tool named {name}.")
 
     async def _read(self, backend: StructureBackend, args: dict[str, Any], run_id: str) -> str:
@@ -268,10 +298,16 @@ class StructureRunner:
                         result = await asyncio.wait_for(backend.act(control, op, value), ACT_TIMEOUT_S)
                     except TimeoutError:
                         raise _TimedOut(
-                            "timed out; the control may or may not have been acted on (outcome uncertain). "
+                            f"{_TIMED_OUT_UNCERTAIN} (outcome uncertain). "
                             f"{READ_AGAIN} and check the screenshot before trying again"
                         ) from None
-                    result_note = _scrub(result.note, value)
+                    # An uncertain failure is told in Operon's own words, never the backend's: scrubbing
+                    # would drop the warning for a short typed value.
+                    uncertain = result.uncertain and not result.ok
+                    result_note = UNCERTAIN_ACT_NOTE if uncertain else _scrub(result.note, value)
+                    if not result.ok and result.note.endswith(f", {ASKED_AFTER_ACT}"):
+                        # Operon's own words too: scrubbing a short typed value would lose that it was acted on.
+                        result_note = f"{_DONE_WORDS[op]}, {ASKED_AFTER_ACT}"
                     if result.ok:
                         lines.append(f"{cid} {op}: ok" + (f" - {result_note}" if result_note else ""))
                         continue
@@ -331,6 +367,37 @@ class StructureRunner:
             self._views.pop(run_id, None)
             return f"Window changed: yes. {len(snapshot.controls)} controls now; the old ids are stale, {READ_AGAIN}."
         return f"Window changed: no. {len(snapshot.controls)} controls now; the ids from your last read still apply."
+
+
+def requested_items(args: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The actions an ``act_on_controls`` call asked for."""
+    requested = (args or {}).get("actions")
+    return [item for item in requested if isinstance(item, dict)] if isinstance(requested, list) else []
+
+
+def failed_item_index(items: list[dict[str, Any]], output: str) -> int | None:
+    """The item of a failed controls call that the runner answered FAILED, or None when it names none.
+
+    It answers ``<id> <op>: ok`` or ``<id> <op>: FAILED - ...`` per item, in order, and stops at the first
+    failure. Only lines that match the items from the start count, so page text further down cannot."""
+    for index, (item, line) in enumerate(zip(items, output.split("\n"))):
+        head = f"{str(item.get('id', '')).strip()} {item.get('op')}: "
+        if line.startswith(head + "FAILED - "):
+            return index
+        if not line.startswith(head + "ok"):
+            break
+    return None
+
+
+def failed_item_uncertain(output: str, index: int) -> bool:
+    """Whether the FAILED line of item ``index`` says the control may have been acted on all the same."""
+    line = output.split("\n")[index]
+    return UNCERTAIN_ACT_NOTE in line or _TIMED_OUT_UNCERTAIN in line
+
+
+def failed_item_asked(output: str, index: int) -> bool:
+    """Whether item ``index`` WAS acted on and only then stopped the call: the page asked a question."""
+    return output.split("\n")[index].endswith(f", {ASKED_AFTER_ACT}")
 
 
 def _scrub(note: str, value: str | None) -> str:

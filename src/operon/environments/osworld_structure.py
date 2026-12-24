@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,13 +31,14 @@ from operon.models.policy import ActionType, AgentAction
 if TYPE_CHECKING:
     from operon.environments.osworld import OSWorldExecutor
 
+logger = logging.getLogger(__name__)
+
 MAX_CONTROLS = 400
 # Typing must end well inside the runner's act timeout, leaving room for the click, the settle and the screenshot.
 TYPE_LIMIT_S = ACT_TIMEOUT_S / 2
 MAX_XML_BYTES = 8_000_000
 # The tree walk on the VM can take seconds; this is its own bound, apart from the 120 s action limit (KAN-266).
 READ_TIMEOUT = httpx.Timeout(20.0, connect=5.0)
-_VALUE_LIMIT = 200
 
 _INTERACTIVE = {
     "push-button": "button", "toggle-button": "button", "button": "button",
@@ -68,8 +70,8 @@ def _pair(text: str | None) -> tuple[int, int] | None:
     return (int(found[0]), int(found[1])) if len(found) >= 2 else None
 
 
-def _clip(text: str | None, limit: int | None) -> str:
-    return " ".join((text or "").split())[:limit]
+def _clip(text: str | None) -> str:
+    return " ".join((text or "").split())
 
 
 def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureSnapshot:
@@ -100,7 +102,7 @@ def parse_tree(xml: str, *, screen: tuple[int, int] | None = None) -> StructureS
                 continue  # nothing below a hidden node is on screen
             child_path = f"{path}/{tag}[{index}]"
             child_app = app
-            name = _clip(attrs.get("name"), None)  # the FULL name: the trust gates match phrases anywhere in it
+            name = _clip(attrs.get("name"))  # the FULL name: the trust gates match phrases anywhere in it
             if depth == 0 and tag == "application":
                 child_app = name
             child_win = win
@@ -180,9 +182,8 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
     role = _INTERACTIVE.get(tag) or _STATIC.get(tag)
     if role is None:
         return None
-    text = _clip(node.text, _VALUE_LIMIT)
     if not name and tag in _STATIC:
-        name = _clip(node.text, None)
+        name = _clip(node.text)
     if tag in _STATIC and not name:
         return None  # a static item counts only when it carries a label
     at, size = _pair(attrs.get("screencoord")), _pair(attrs.get("size"))
@@ -207,7 +208,9 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
         states.append("disabled")
     value = None
     if tag in _INTERACTIVE and tag != "password-text":  # a password's content is never read out
-        value = _clip(attrs.get("value") or (text if role in ("textbox", "combobox") else ""), _VALUE_LIMIT) or None
+        # Uncut and un-joined: the runner masks stored secrets before it joins and cuts.
+        raw = attrs.get("value") or (node.text if role in ("textbox", "combobox") else "") or ""
+        value = raw if raw.strip() else None
     return RawControl(handle="|".join((role, name[:60], path, *ancestors)), role=role, name=name, value=value,
                       states=tuple(states), bounds=(x, y, w, h))
 
@@ -267,15 +270,19 @@ class OSWorldStructureBackend:
             action = AgentAction(action_type=ActionType.TYPE, x=x, y=y, text=value or "")
         else:  # click and select: press the control's centre; the visual servo runs inside execute()
             action = AgentAction(action_type=ActionType.CLICK, x=x, y=y)
-        result = await self._executor.execute(action)
+        result, sent = await self._executor.execute_with_input(action)
         shot = result.artifact_path
         if shot:  # keep only the newest after-screenshot of a multi-control call
             old = self.last_artifact_path
             if old and old != shot:
-                Path(old).unlink(missing_ok=True)
+                try:
+                    Path(old).unlink(missing_ok=True)
+                except OSError as exc:  # the input was sent: a clean-up that fails does not fail the control
+                    logger.warning("Could not remove an old screenshot: %s", type(exc).__name__)
             self.last_artifact_path = shot
         if not result.success:
-            return ActResult(False, result.detail)
+            # KAN-439: sent and not confirmed, unless the detail can say how far a long text got.
+            return ActResult(False, result.detail, uncertain=sent and not (result.typed_prefix_chars or 0) > 0)
         if op == "select":
             return ActResult(True, "clicked it; the option is not chosen by name, check the screenshot")
         return ActResult(True, f"{op} at ({x}, {y})")

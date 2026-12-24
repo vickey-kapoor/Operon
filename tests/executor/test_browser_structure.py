@@ -12,7 +12,11 @@ from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import StructureRunner
 from operon.core import vault
 from operon.executor.browser_native import NativeBrowserExecutor
-from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
+from operon.executor.browser_structure import (
+    MAX_CONTROLS,
+    NAME_LIMIT,
+    BrowserStructureBackend,
+)
 
 HTML = """<!doctype html><title>Form page</title><body>
 <a href="#next" id=lnk onclick="document.title='clicked'">Go next</a>
@@ -535,3 +539,55 @@ async def test_a_long_stored_secret_in_a_field_leaves_no_fragment(backend, monke
     line = next(row for row in out.output.splitlines() if 'textbox "Your name"' in row)
     assert out.ok and ' value="' in line
     assert "Zq7" not in out.output and "xxxx" not in out.output
+
+
+# ── KAN-464: the page knows no stored secret, so a runaway name is masked before Python cuts it ──
+
+
+def _store(monkeypatch, tmp_path) -> str:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    value = "Zq7" + "Xk9pw" + "Lm2vB4"
+    vault.set_secret("pw", value)
+    return value
+
+
+@pytest.mark.parametrize("cut_in_page", [False, True], ids=["whole", "cut by the page"])
+async def test_a_runaway_name_is_masked_before_it_is_cut(monkeypatch, tmp_path, cut_in_page):
+    value = _store(monkeypatch, tmp_path)
+    name = "a" * (NAME_LIMIT - 6) + value + "b" * (30_000 if cut_in_page else 10)
+
+    def row(text, cut):
+        return {"handle": text[:5], "role": "button", "name": text, "nameCut": cut, "value": None,
+                "states": [], "options": [], "bounds": [0, 0, 1, 1]}
+
+    class _Page:
+        url = "about:blank"
+
+        async def evaluate(self, script):
+            rows = [row(name[: NAME_LIMIT + 20_000], cut_in_page), row("ok " * 100, False)]
+            return {"doc": "d", "total": 2, "controls": rows}
+
+        async def title(self):
+            return "t"
+
+    class _Ex:
+        async def _current_page(self):
+            return _Page()
+
+    long_one, short_one = (await BrowserStructureBackend(_Ex()).read()).controls
+
+    assert long_one.name.startswith("a" * 100) and len(long_one.name) <= NAME_LIMIT
+    assert value[:4] not in long_one.name
+    assert short_one.name == "ok " * 100
+
+
+async def test_a_secret_across_the_name_limit_on_a_real_page_leaves_no_fragment(backend, monkeypatch, tmp_path):
+    value = _store(monkeypatch, tmp_path)
+    label = "a" * (NAME_LIMIT - 6) + value + "b" * 100
+    await backend.page.set_content(f"<title>l</title><button>{label}</button>")
+
+    control = (await backend.read()).controls[0]
+
+    assert control.name.startswith("a" * 100) and len(control.name) <= NAME_LIMIT
+    assert value[:4] not in control.name and "[sec" in control.name
+    assert (await backend.act(control, "click", None)).ok  # the handle still finds it

@@ -203,3 +203,34 @@ def test_a_stop_step_logs_no_after_screenshot(tmp_path: Path, monkeypatch: pytes
     assert all(log.after_artifact_path and Path(log.after_artifact_path).exists() for log in others)
     state = json.loads(next((tmp_path / "runs").glob("*/state.json")).read_text(encoding="utf-8"))
     assert not any(p.endswith(f"step_{stops[-1].step_index}/after.png") for p in state["artifact_paths"])
+
+
+def test_a_step_whose_after_screenshot_cannot_be_moved_keeps_its_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KAN-434: the action ran, so a failed move loses only the screenshot, never the step."""
+    from operon.agent.artifacts import step_artifacts
+
+    real_move = step_artifacts.shutil.move
+    broken: list[Path] = []
+
+    def move(source: str, target: str):
+        if Path(target).name == "after.png" and not broken:
+            broken.append(Path(target))
+            Path(target).write_bytes(b"half")  # a disk that fills up part-way
+            raise PermissionError(13, "file is in use")
+        return real_move(source, target)
+
+    monkeypatch.setattr(step_artifacts.shutil, "move", move)
+    result = asyncio.run(run_scenario(cu_click_then_done(), root=tmp_path))
+
+    logs = [StepLog.model_validate(entry) for entry in _run_log_lines(tmp_path)]
+    assert len(broken) == 1 and result.steps == len(logs) > 1  # the run went on after the failed move
+    first = logs[0]
+    assert first.executed_action.success
+    assert first.executed_action.detail.endswith("; its after screenshot could not be saved: PermissionError")
+    assert first.executed_action.artifact_path is None and first.after_artifact_path is None
+    assert not broken[0].exists()  # no half-written picture for a view to show
+    state = json.loads(next((tmp_path / "runs").glob("*/state.json")).read_text(encoding="utf-8"))
+    assert str(broken[0]) not in state["artifact_paths"]
+    assert state["recovered_errors"] == {"save_after_screenshot": 1}

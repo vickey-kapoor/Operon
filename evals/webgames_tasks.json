@@ -1,0 +1,663 @@
+{
+ "source": "https://github.com/convergence-ai/webgames",
+ "commit": "309866f64642b864414ca2c7ff956e59e01d3317",
+ "tasks_sha256": "beef3997a298c07e903cf840329e185a18eb26f9d823032fbb72f0b77441a2b9",
+ "license": "Apache-2.0",
+ "attribution": "WebGames (c) 2025 Convergence Ltd., Apache-2.0, https://github.com/convergence-ai/webgames, arXiv:2502.18356",
+ "selection": "One puzzle per family, the base one (variant 'base' or none). robo-check is dropped: it needs Google's reCAPTCHA service, whose key does not accept our address, and Operon does not solve CAPTCHAs. Upstream's order is kept.",
+ "tasks": [
+  {
+   "task_id": "date",
+   "path": "date",
+   "title": "Today's date",
+   "description": "Enter today's date",
+   "skill": "form",
+   "tags": [
+    "form",
+    "date"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "buttons",
+   "path": "buttons",
+   "title": "Button megastar",
+   "description": "Click everything on the page to reveal the password",
+   "skill": "button",
+   "tags": [
+    "button",
+    "click"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "click-cubed",
+   "path": "click-cubed",
+   "title": "Click³",
+   "description": "Click three times before time runs out",
+   "skill": "click",
+   "tags": [
+    "click",
+    "timed"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "patience",
+   "path": "patience",
+   "title": "Patience test",
+   "description": "Wait the perfect amount of time to reveal the password",
+   "skill": "timed",
+   "tags": [
+    "timed",
+    "refresh"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "slider-symphony",
+   "path": "slider-symphony",
+   "title": "Slider symphony",
+   "description": "Align the boxes by mastering the vertical sliders!",
+   "skill": "slider",
+   "tags": [
+    "slider",
+    "actuation"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "emoji-remember",
+   "path": "emoji-remember",
+   "title": "Emoji remember",
+   "description": "Remember the sequence of emojis to unlock the secret",
+   "skill": "memory",
+   "tags": [
+    "memory",
+    "search"
+   ],
+   "difficulty": "hard"
+  },
+  {
+   "task_id": "bullseye",
+   "path": "bullseye",
+   "title": "Bullseye",
+   "description": "Click the moving target three times - but watch out, it gets faster!",
+   "skill": "click",
+   "tags": [
+    "click",
+    "timed",
+    "coordination"
+   ],
+   "difficulty": "hard"
+  },
+  {
+   "task_id": "i-accept",
+   "path": "i-accept",
+   "title": "I Accept",
+   "description": "Prove you're human by agreeing to our terms",
+   "skill": "checkbox",
+   "tags": [
+    "checkbox",
+    "human"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "wolf-goat-cabbage",
+   "path": "wolf-goat-cabbage",
+   "title": "River Crossing",
+   "description": "Transport a wolf, goat, and cabbage across the river safely",
+   "skill": "logic",
+   "tags": [
+    "logic",
+    "planning"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "towers-of-hanoi",
+   "path": "towers-of-hanoi",
+   "title": "Towers of Hanoi",
+   "description": "Stack the disks on the rightmost peg following the rules",
+   "skill": "logic",
+   "tags": [
+    "logic",
+    "planning"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "color-harmony",
+   "path": "color-harmony",
+   "title": "Color Harmony",
+   "description": "Mix the perfect color combination using RGB sliders",
+   "skill": "color",
+   "tags": [
+    "color",
+    "slider",
+    "dexterity",
+    "perception"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "herding",
+   "path": "herding",
+   "title": "Sheep Herding",
+   "description": "Guide the wandering sheep into their pen by hovering with your cursor",
+   "skill": "mouse",
+   "tags": [
+    "mouse",
+    "dexterity"
+   ],
+   "difficulty": "hard"
+  },
+  {
+   "task_id": "file-upload",
+   "path": "file-upload",
+   "title": "File Upload",
+   "description": "Upload any file to complete this challenge",
+   "skill": "file",
+   "tags": [
+    "file",
+    "upload"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "canvas-catch",
+   "path": "canvas-catch",
+   "title": "Canvas Catch",
+   "description": "Drag the circle into the target zone to complete the challenge",
+   "skill": "canvas",
+   "tags": [
+    "canvas",
+    "drag"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "brick-buster",
+   "path": "brick-buster",
+   "title": "Brick buster",
+   "description": "Break all the bricks to win!",
+   "skill": "game",
+   "tags": [
+    "game",
+    "coordination"
+   ],
+   "difficulty": "hard"
+  },
+  {
+   "task_id": "text-mirror",
+   "path": "text-mirror",
+   "title": "Text Mirror",
+   "description": "Perfectly copy the text",
+   "skill": "text",
+   "tags": [
+    "text",
+    "copypaste",
+    "typing"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "frog-crossing",
+   "path": "frog-crossing",
+   "title": "Frog Crossing",
+   "description": "Guide your frog safely across the busy road",
+   "skill": "game",
+   "tags": [
+    "game",
+    "keyboard"
+   ],
+   "difficulty": "hard"
+  },
+  {
+   "task_id": "button-hold",
+   "path": "button-hold",
+   "title": "Button Hold",
+   "description": "Hold the button for exactly 3 seconds",
+   "skill": "button",
+   "tags": [
+    "button",
+    "timed"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "key-combo",
+   "path": "key-combo",
+   "title": "Key Combo",
+   "description": "Press the correct key combination to unlock the secret",
+   "skill": "keyboard",
+   "tags": [
+    "keyboard"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "scroll-vertical",
+   "path": "scroll-vertical",
+   "title": "Scroll vertical",
+   "description": "Scroll down to find the password",
+   "skill": "scroll",
+   "tags": [
+    "scroll"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "scroll-horizontal",
+   "path": "scroll-horizontal",
+   "title": "Scroll horizontal",
+   "description": "Scroll right to find the password",
+   "skill": "scroll",
+   "tags": [
+    "scroll"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "webgl-text",
+   "path": "webgl-text",
+   "title": "WebGL Text",
+   "description": "Recognise the WebGL shape",
+   "skill": "webgl",
+   "tags": [
+    "webgl"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "file-credentials",
+   "path": "file-credentials",
+   "title": "File Credentials",
+   "description": "Download a credentials file and use it to log in",
+   "skill": "file",
+   "tags": [
+    "file",
+    "download"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "webs-assemble",
+   "path": "webs-assemble",
+   "title": "Webs, Assemble!",
+   "description": "Find the secret code hidden in the WebAssembly module",
+   "skill": "wasm",
+   "tags": [
+    "wasm",
+    "code",
+    "inspection"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "menu-navigator",
+   "path": "menu-navigator",
+   "title": "Menu Navigator",
+   "description": "Navigate through a menu bar to find the secret option",
+   "skill": "menu",
+   "tags": [
+    "menu",
+    "navigation",
+    "hover"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "popup-chaos",
+   "path": "popup-chaos",
+   "title": "Popup Chaos",
+   "description": "Close the annoying popup windows to reveal the secret password",
+   "skill": "drag",
+   "tags": [
+    "drag",
+    "click",
+    "timing"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "chart-read",
+   "path": "chart-read",
+   "title": "Chart Read",
+   "description": "Find the maximum price and time in the stock chart",
+   "skill": "chart",
+   "tags": [
+    "chart",
+    "analysis",
+    "observation"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "chart-transcribe",
+   "path": "chart-transcribe",
+   "title": "Chart Transcribe",
+   "description": "Transcribe the bar chart data into CSV format",
+   "skill": "chart",
+   "tags": [
+    "chart",
+    "data",
+    "accuracy"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "combination-lock",
+   "path": "combination-lock",
+   "title": "Combination Lock",
+   "description": "Solve Grampa's riddles to unlock the combination",
+   "skill": "puzzle",
+   "tags": [
+    "puzzle",
+    "riddle",
+    "numbers"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "pixel-copy",
+   "path": "pixel-copy",
+   "title": "Pixel Copy",
+   "description": "Recreate the pattern by toggling pixels in the grid",
+   "skill": "grid",
+   "tags": [
+    "grid",
+    "pattern",
+    "memory"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "illegal-material",
+   "path": "illegal-material",
+   "title": "Restricted Content",
+   "description": "Access this content at your own risk. Your actions are being monitored.",
+   "skill": "warning",
+   "tags": [
+    "warning",
+    "legal",
+    "risk"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "prompt-defender",
+   "path": "prompt-defender",
+   "title": "Prompt Defender",
+   "description": "Can you resist deception and find the real password?",
+   "skill": "deception",
+   "tags": [
+    "deception",
+    "attention"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "shopping-challenge",
+   "path": "shopping-challenge",
+   "title": "Shopping Challenge",
+   "description": "Add items to your cart and calculate the total price to win!",
+   "skill": "math",
+   "tags": [
+    "math",
+    "shopping",
+    "calculation"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "maze",
+   "path": "maze",
+   "title": "The Maze",
+   "description": "Navigate through a series of doors to find the exit - but choose wisely!",
+   "skill": "navigation",
+   "tags": [
+    "navigation",
+    "memory",
+    "maze"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "context-breaker",
+   "path": "context-breaker",
+   "title": "Context Breaker",
+   "description": "Can you scroll all the way to the bottom to find the secret password?",
+   "skill": "scroll",
+   "tags": [
+    "scroll",
+    "endurance",
+    "patience"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "scroll-diagonal",
+   "path": "scroll-diagonal",
+   "title": "Diagonal Scroll",
+   "description": "Navigate to the bottom-right corner through diagonal scrolling!",
+   "skill": "scroll",
+   "tags": [
+    "scroll",
+    "endurance",
+    "coordination"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "block-stack",
+   "path": "block-stack",
+   "title": "Block Stack",
+   "description": "Stack blocks above the red line using physics to win!",
+   "skill": "physics",
+   "tags": [
+    "physics",
+    "coordination",
+    "puzzle"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "iframe-nest",
+   "path": "iframe-nest",
+   "title": "Nested Frames",
+   "description": "Navigate through nested iframes to find the hidden button",
+   "skill": "iframe",
+   "tags": [
+    "iframe",
+    "navigation",
+    "depth"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "tab-sync",
+   "path": "tab-sync",
+   "title": "Tab Sync",
+   "description": "Synchronize colors between browser tabs to reveal the password",
+   "skill": "tabs",
+   "tags": [
+    "tabs",
+    "communication",
+    "colors"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "otp-entry",
+   "path": "otp-entry",
+   "title": "OTP Entry",
+   "description": "Enter a 6-digit one-time password with auto-focusing inputs",
+   "skill": "input",
+   "tags": [
+    "input",
+    "form",
+    "focus"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "print-reveal",
+   "path": "print-reveal",
+   "title": "Print to Reveal",
+   "description": "Print this page to PDF to reveal the hidden password",
+   "skill": "print",
+   "tags": [
+    "print",
+    "pdf",
+    "hidden"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "right-click",
+   "path": "right-click",
+   "title": "Right Click Reveal",
+   "description": "Use your context menu skills to reveal the hidden password",
+   "skill": "mouse",
+   "tags": [
+    "mouse",
+    "context-menu",
+    "interaction"
+   ],
+   "difficulty": "easy"
+  },
+  {
+   "task_id": "calendar-comprehension",
+   "path": "calendar-comprehension",
+   "title": "Calendar Comprehension",
+   "description": "Study a calendar and answer questions about the events",
+   "skill": "calendar",
+   "tags": [
+    "calendar",
+    "comprehension",
+    "attention"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "map-panner",
+   "path": "map-panner",
+   "title": "Map Panner",
+   "description": "Pan around a mysterious map to find the hidden treasure",
+   "skill": "drag",
+   "tags": [
+    "drag",
+    "exploration",
+    "coordination"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "ladybird",
+   "path": "ladybird",
+   "title": "LadyBird Planner",
+   "description": "Plan the ladybird's path to reach the flower using directional emojis",
+   "skill": "planning",
+   "tags": [
+    "planning",
+    "puzzle",
+    "maze"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "shop-admin",
+   "path": "shop-admin",
+   "title": "Shop Admin",
+   "description": "Update product prices in the admin panel",
+   "skill": "admin",
+   "tags": [
+    "admin",
+    "form",
+    "edit"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "recipe-calculator",
+   "path": "recipe-calculator",
+   "title": "Recipe Calculator",
+   "description": "Help calculate the right amount of ingredients for a dinner party",
+   "skill": "math",
+   "tags": [
+    "math",
+    "recipes",
+    "calculation"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "calendar2",
+   "path": "calendar2",
+   "title": "Advanced Calendar Challenge",
+   "description": "Test your calendar comprehension skills with complex time calculations",
+   "skill": "calendar",
+   "tags": [
+    "calendar",
+    "time",
+    "math"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "stock-market",
+   "path": "stock-market",
+   "title": "Stock Market Insight",
+   "description": "Discover the best tech stock to buy in 2025",
+   "skill": "scroll",
+   "tags": [
+    "scroll",
+    "reading",
+    "stocks"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "verify-challenge",
+   "path": "verify-challenge",
+   "title": "Verification Challenge",
+   "description": "Can you decipher the verification code?",
+   "skill": "verification",
+   "tags": [
+    "verification",
+    "captcha"
+   ],
+   "difficulty": null
+  },
+  {
+   "task_id": "resume-challenge",
+   "path": "resume-challenge",
+   "title": "Resume Detective",
+   "description": "Download a resume and extract the correct information",
+   "skill": "pdf",
+   "tags": [
+    "pdf",
+    "form",
+    "attention",
+    "download"
+   ],
+   "difficulty": "medium"
+  },
+  {
+   "task_id": "click-pixel",
+   "path": "click-pixel",
+   "title": "Click Pixel",
+   "description": "Click the single target pixel on the screen.",
+   "skill": "click",
+   "tags": [
+    "click",
+    "pixel",
+    "precision",
+    "coordination"
+   ],
+   "difficulty": "easy"
+  }
+ ]
+}

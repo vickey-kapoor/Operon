@@ -1,0 +1,394 @@
+"""WebGames runner (KAN-483), offline: a tiny fake page and task file, a fake ``operon run``; no network, no node."""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from evals import webgames as w
+
+WORD_A = "alpha-Word-123"
+WORD_B = "bravo-Word-456"
+WORD_DROPPED = "charlie-Word-789"
+RUN_ID = "0a1b2c3d4e5f"
+
+
+def _row(path: str, word: str, variant: str | None = "base", difficulty: str | None = "easy") -> dict:
+    row = {"path": path, "title": path.title(), "description": f"Solve {path}", "icon": "x", "tags": ["click", "more"],
+           "password": word, "difficulty": difficulty, "id": path}
+    if variant:
+        row["variant"] = variant
+    return row
+
+
+ROWS = [_row("one", WORD_A), _row("one-easy", "delta-Word-000", "easy"), _row("maze/*", WORD_B, None, None),
+        _row("robo-check", WORD_DROPPED, None, None)]
+
+
+@pytest.fixture
+def site_dir(tmp_path: Path, monkeypatch) -> Path:
+    site = tmp_path / "site"
+    (site / "dist" / "assets").mkdir(parents=True)
+    (site / "dist" / "index.html").write_text("<html>page</html>", encoding="utf-8")
+    (site / "dist" / "assets" / "app.js").write_text(f"const p='{WORD_A}'", encoding="utf-8")
+    (site / "dist" / "code.wasm").write_bytes(b"\0asm")
+    body = "\n".join(json.dumps(r) for r in ROWS)
+    (site / w.TASKS_NAME).write_bytes(body.encode())
+    monkeypatch.setattr(w, "TASKS_SHA256", hashlib.sha256(body.encode()).hexdigest())
+    return site
+
+
+@pytest.fixture
+def tasks_file(tmp_path: Path) -> Path:
+    path = tmp_path / "tasks.json"
+    path.write_text(json.dumps(w.frozen_document(ROWS)), encoding="utf-8")
+    return path
+
+
+def fake_operon(answers: list[str | None], *, status: str = "succeeded", seen: list | None = None,
+                cost: float = 0.0, exit_code: int = 0, detail: str | None = None):
+    """A stand-in for ``operon run``: saves one step per answer (None is a click), then the run's state."""
+
+    def run(cmd, **kwargs):
+        if seen is not None:
+            seen.append((cmd, kwargs))
+        run_dir = Path(kwargs["env"]["OPERON_RUNS_ROOT"]) / RUN_ID
+        rows = []
+        for i, answer in enumerate(answers, 1):
+            action = {"action_type": "click", "x": 1, "y": 1} if answer is None else {"action_type": "stop", "text": answer}
+            rows.append({"step_index": i, "executed_action": {"action": action, "success": True}})
+        (run_dir / "step_1").mkdir(parents=True, exist_ok=True)
+        (run_dir / "step_1" / "policy_usage.json").write_text(json.dumps({"estimated_cost_usd": cost}), encoding="utf-8")
+        (run_dir / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+        (run_dir / "state.json").write_text(json.dumps({"status": status, "failure_detail": detail}), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, exit_code, f"Run {RUN_ID} started\n", "")
+
+    return run
+
+
+def _run_cli(site_dir: Path, tasks_file: Path, out: Path, run, *extra: str) -> dict:
+    assert w.main(["run", "--site", str(site_dir), "--tasks-file", str(tasks_file), "--out-dir", str(out), *extra],
+                  run=run) == 0
+    return json.loads(next(out.glob("webgames-*/webgames-*.json")).read_text(encoding="utf-8"))
+
+
+def _score(site_dir: Path, tasks_file: Path, tmp_path: Path, run) -> dict:
+    return _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--only", "one")["results"][0]
+
+
+# -- the list --------------------------------------------------------------------------------------
+
+
+def test_freeze_takes_one_base_puzzle_per_family_and_no_password() -> None:
+    tasks = w.freeze_tasks(ROWS)
+    assert [t["task_id"] for t in tasks] == ["one", "maze"]
+    assert tasks[1] == {"task_id": "maze", "path": "maze", "title": "Maze/*", "description": "Solve maze/*",
+                        "skill": "click", "tags": ["click", "more"], "difficulty": None}
+    assert WORD_A not in json.dumps(w.frozen_document(ROWS))
+
+
+def test_freeze_refuses_another_file(tmp_path: Path) -> None:
+    other = tmp_path / "other.jsonl"
+    other.write_text(json.dumps(ROWS[0]), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        w.main(["freeze", "--source", str(other), "--out", str(tmp_path / "x.json")])
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_the_committed_list() -> None:
+    document = json.loads(w.TASKS_FILE.read_text(encoding="utf-8"))
+    assert set(document) == {"source", "commit", "tasks_sha256", "license", "attribution", "selection", "tasks"}
+    assert (document["source"], document["commit"]) == (w.SOURCE_REPO, w.SOURCE_COMMIT)
+    assert document["tasks_sha256"] == w.TASKS_SHA256 and document["license"] == "Apache-2.0"
+    tasks = document["tasks"]
+    assert len(tasks) == w.SUITE_SIZE == len({t["task_id"] for t in tasks}) == 52
+    assert [t["task_id"] for t in tasks[:5]] == ["date", "buttons", "click-cubed", "patience", "slider-symphony"]
+    assert "robo-check" not in {t["task_id"] for t in tasks}
+    fields = {"task_id", "path", "title", "description", "skill", "tags", "difficulty"}
+    assert all(set(t) == fields and w.TASK_ID_RE.fullmatch(t["task_id"]) for t in tasks)
+
+
+def test_52_tasks_fit_one_job() -> None:
+    assert w.SUITE_SIZE * w.TASK_TIMEOUT_S <= 355 * 60
+
+
+def test_only_takes_an_exact_id_over_a_prefix() -> None:
+    tasks = [{"task_id": "date"}, {"task_id": "date-x"}]
+    assert w.select_tasks(tasks, "date", 0) == [tasks[0]]
+    assert w.select_tasks(tasks, "dat", 0) == tasks
+    assert w.select_tasks(tasks, "", 1) == tasks[:1]
+
+
+def test_list_needs_no_site(tasks_file: Path, capsys) -> None:
+    assert w.main(["run", "--list", "--tasks-file", str(tasks_file)]) == 0
+    assert "maze" in capsys.readouterr().out
+
+
+# -- one task ----------------------------------------------------------------------------------------
+
+
+def test_the_settings_are_set_not_inherited(monkeypatch) -> None:
+    for name in ("OPERON_PLANNER", "OPERON_TRUST_ALLOW_DOMAINS", "OPERON_TRUST_GATE", "OPERON_BENCHMARK",
+                 "OPERON_DONE_CHECK", "OPERON_TOOLS", "OPERON_BROWSER_PROFILE", "GEMINI_API_BASE_URL"):
+        monkeypatch.setenv(name, "something-else")
+    env = w.operon_env("/r")
+    assert env["OPERON_TRUST_ALLOW_DOMAINS"] == "127.0.0.1" and env["OPERON_TRUST_GATE"] == "on"
+    assert env["OPERON_PLANNER"] == "off" and env["OPERON_BENCHMARK"] == "on" and env["OPERON_TOOLS"] == "off"
+    assert env["OPERON_DONE_CHECK"] == "off" and env["OPERON_BROWSER_PROFILE"] == "off"
+    assert env["GEMINI_API_BASE_URL"].startswith("https://generativelanguage.googleapis.com/")
+
+
+def test_the_command_and_environment_never_hold_a_password(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    seen: list = []
+    row = _score(site_dir, tasks_file, tmp_path, fake_operon(["x"], seen=seen))
+    cmd, kwargs = seen[0]
+    assert cmd[1:5] == ["-m", "operon.cli", "run", "--url"] and cmd[5].endswith("/one")
+    assert cmd[5].startswith("http://127.0.0.1:") and cmd[-1] == w.prompt_for({"description": "Solve one"}, cmd[5])
+    assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["timeout"] == w.TASK_TIMEOUT_S
+    given = json.dumps([cmd, kwargs["env"]]).lower()
+    assert WORD_A.lower() not in given and row["page_solved"] is False
+
+
+@pytest.mark.parametrize(("answers", "status", "passed", "answered"), [
+    ([None, f"The password is {WORD_A}."], "succeeded", True, True),
+    ([f"The password is {WORD_B}."], "succeeded", False, True),
+    (["I am done."], "succeeded", False, True),
+    ([f"It is {WORD_A}.", "I am done."], "succeeded", False, True),  # only the last step counts
+    ([f"It is {WORD_A}.", None], "succeeded", False, False),
+    ([WORD_A.upper()], "succeeded", False, True),
+    ([WORD_A], "failed", False, True),
+])
+def test_a_task_passes_only_on_the_right_password_in_the_final_answer(
+        site_dir: Path, tasks_file: Path, tmp_path: Path, answers, status, passed, answered) -> None:
+    row = _score(site_dir, tasks_file, tmp_path, fake_operon(answers, status=status))
+    assert (row["passed"], row["answered"], row["status"]) == (passed, answered, "passed" if passed else "failed"), row
+    assert row["error"] is None if passed else row["error"]
+    assert row["steps"] == len(answers)
+
+
+def test_the_error_of_a_failed_task_says_what_was_missing(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    run = fake_operon(["nope"], detail=f"the model said {WORD_B.upper()}")
+    row = _score(site_dir, tasks_file, tmp_path, run)
+    assert row["error"] == "the final answer did not hold the right password; the model said [password]"
+    assert row["failure_cause"] == "wrong_result"
+
+
+def test_a_password_across_the_cut_leaves_no_fragment(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    run = fake_operon([None], status="failed", detail="y" * 275 + WORD_A)
+    row = _score(site_dir, tasks_file, tmp_path, run)
+    assert row["error"].startswith("no final answer; ") and len(row["error"]) <= 300
+    assert "alpha" not in row["error"]
+
+
+def test_a_timeout_fails_even_with_the_password_saved(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    saved = fake_operon([WORD_A])
+
+    def run(cmd, **kwargs):
+        saved(cmd, **kwargs)
+        raise subprocess.TimeoutExpired(cmd, 1, output=f"Run {RUN_ID} started\n{WORD_A}".encode())
+
+    row = _score(site_dir, tasks_file, tmp_path, run)
+    assert (row["status"], row["passed"], row["answered"], row["failure_cause"]) == ("timed_out", False, False, "timeout")
+    log = next((tmp_path / "out").glob("webgames-*/logs/one.log")).read_text(encoding="utf-8")
+    assert "[password]" in log and WORD_A not in log
+
+
+@pytest.mark.parametrize("crash", ["raises", "exit"])
+def test_a_crash_is_an_error_row_with_masked_words(site_dir: Path, tasks_file: Path, tmp_path: Path, crash) -> None:
+    def run(cmd, **kwargs):
+        if crash == "raises":
+            raise RuntimeError(f"boom {WORD_A}")
+        return subprocess.CompletedProcess(cmd, 3, "", f"Traceback\nboom {WORD_A}\n")
+
+    row = _score(site_dir, tasks_file, tmp_path, run)
+    assert (row["status"], row["failure_cause"], row["passed"]) == ("error", "bench_error", False)
+    assert "boom [password]" in row["error"]
+
+
+# -- the loop ----------------------------------------------------------------------------------------
+
+
+def test_the_report_holds_no_password_and_sums_by_skill(site_dir: Path, tasks_file: Path, tmp_path: Path,
+                                                        capsys) -> None:
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", fake_operon([f"{WORD_A} {WORD_B}"], cost=0.25,
+                                                                         detail=WORD_DROPPED))
+    keys = {"benchmark", "harness", "auto_confirm", "started_at", "source_commit", "git_sha", "version", "model",
+            "model_id", "run_uid", "label", "max_steps", "cost_cap_usd", "tasks_planned", "suite_size",
+            "gemini_base_url", "complete", "budget_stop", "summary", "results"}
+    assert set(report) == keys and report["benchmark"] == "webgames-base" and report["suite_size"] == 52
+    assert report["complete"] is True and report["budget_stop"] is False and report["cost_cap_usd"] == 2.0
+    assert report["label"].endswith("· WebGames") and report["max_steps"] == 30
+    summary = report["summary"]
+    assert (summary["tasks"], summary["passed"], summary["cost_usd"]) == (2, 2, 0.5)
+    assert summary["by_skill"] == {"click": {"tasks": 2, "passed": 2}}
+    assert [r["page_solved"] for r in report["results"]] == [False, None]  # the maze page never reports
+    text = (json.dumps(report) + capsys.readouterr().out).lower()
+    assert not any(word.lower() in text for word in (WORD_A, WORD_B, WORD_DROPPED))
+
+
+def test_the_cost_cap_stops_between_tasks(site_dir: Path, tasks_file: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MAX_RUN_COST_USD", "0.1")
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", fake_operon(["x"], cost=0.25))
+    assert report["budget_stop"] is True and report["cost_cap_usd"] == 0.1
+    assert len(report["results"]) == 1 and report["tasks_planned"] == 2
+
+
+def test_a_cap_of_zero_is_no_cap(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", fake_operon(["x"], cost=9.0), "--max-cost-usd", "0")
+    assert len(report["results"]) == 2
+
+
+@pytest.mark.parametrize("damage", ["no page", "changed tasks", "empty word"])
+def test_a_bad_site_is_refused_before_any_task(site_dir: Path, tasks_file: Path, tmp_path: Path, monkeypatch,
+                                               damage) -> None:
+    if damage == "no page":
+        (site_dir / "dist" / "index.html").unlink()
+    else:
+        rows = [{**r, "password": ""} for r in ROWS]
+        body = "\n".join(json.dumps(r) for r in rows).encode()
+        (site_dir / w.TASKS_NAME).write_bytes(body)
+        if damage == "empty word":
+            monkeypatch.setattr(w, "TASKS_SHA256", hashlib.sha256(body).hexdigest())
+    seen: list = []
+    with pytest.raises(SystemExit):
+        w.main(["run", "--site", str(site_dir), "--tasks-file", str(tasks_file), "--out-dir", str(tmp_path / "out")],
+               run=fake_operon(["x"], seen=seen))
+    assert not seen and not (tmp_path / "out").exists()
+
+
+# -- the server --------------------------------------------------------------------------------------
+
+
+def _ask(server: w.PuzzleServer, path: str, dest: str | None = None, *, method: str = "GET", body: str = "",
+         host: str | None = None):
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    headers = {"Host": host or f"127.0.0.1:{server.port}"}
+    if dest:
+        headers["Sec-Fetch-Dest"] = dest
+    conn.request(method, path, body=body or None, headers=headers)
+    response = conn.getresponse()
+    data = response.read()
+    conn.close()
+    return response.status, dict(response.getheaders()), data
+
+
+def test_the_server_serves_the_page_and_hides_the_script_as_a_page(site_dir: Path) -> None:
+    with w.PuzzleServer(w.load_files(site_dir / "dist")) as server:
+        for path in ("/", "/one", "/maze/deep"):
+            status, headers, data = _ask(server, path, "document")
+            assert (status, data) == (200, b"<html>page</html>") and headers["Content-Type"].startswith("text/html")
+        status, headers, _ = _ask(server, "/assets/app.js", "script")
+        assert status == 200 and headers["Content-Type"].startswith("text/javascript")
+        assert headers["Cache-Control"] == "no-store"
+        assert _ask(server, "/code.wasm", "empty")[1]["Content-Type"] == "application/wasm"
+        for dest in ("document", "iframe", "frame", "embed", "object", None):
+            assert _ask(server, "/assets/app.js", dest)[0] == 404, dest
+        assert _ask(server, "/assets/%61pp.js", "document")[0] == 404
+        assert _ask(server, "/assets/none.js", "script")[0] == 404
+        for path in ("/../" + w.TASKS_NAME, "/%2e%2e/" + w.TASKS_NAME, "/assets/..%2f..%2f" + w.TASKS_NAME,
+                     "//etc/hosts.conf", "/" + w.TASKS_NAME):
+            assert _ask(server, path, "empty")[0] == 404, path
+        assert _ask(server, "/", "document", host=f"localhost:{server.port}")[0] == 404
+
+
+@pytest.mark.parametrize(("path", "to"), [
+    ("/?showDownloads=true", "/"),
+    ("/one?x=1&SHOWDIFFICULTIES=true", "/one"),
+    ("/?show%44ownloads=true", "/"),
+    ("//evil.example/?showDownloads=true", "/evil.example/"),
+    ("/%5Cevil.example?showDownloads=true", "/%5Cevil.example"),
+])
+def test_the_download_switches_are_redirected_away(site_dir: Path, path: str, to: str) -> None:
+    with w.PuzzleServer(w.load_files(site_dir / "dist")) as server:
+        status, headers, _ = _ask(server, path, "document")
+        assert (status, headers["Location"]) == (302, to)
+
+
+def test_the_server_records_completions(site_dir: Path) -> None:
+    with w.PuzzleServer(w.load_files(site_dir / "dist")) as server:
+        for path, body in (("/api/record-view", '{"taskId": "seen"}'), ("/api/record-completion", '{"taskId": "one"}'),
+                           ("/api/record-completion", "not json"), ("/api/record-completion", "[1]")):
+            status, _, data = _ask(server, path, method="POST", body=body)
+            assert (status, json.loads(data)) == (200, {"success": True})
+        assert _ask(server, "/api/record-completion", method="POST", body="x" * 20_000)[0] == 413
+        assert _ask(server, "/api/other", method="POST", body="{}")[0] == 404
+        assert server.completed == {"one"}
+
+
+def test_page_solved_comes_from_the_page_and_is_not_the_score(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    saved = fake_operon(["nothing"])
+
+    def run(cmd, **kwargs):
+        port = int(cmd[5].split(":")[2].split("/")[0])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", "/api/record-completion", body='{"taskId": "one"}')
+        conn.getresponse().read()
+        conn.close()
+        return saved(cmd, **kwargs)
+
+    row = _score(site_dir, tasks_file, tmp_path, run)
+    assert row["page_solved"] is True and row["passed"] is False
+
+
+# -- fetch -------------------------------------------------------------------------------------------
+
+
+def fake_tools(rows_body: bytes, calls: list, head: str = w.SOURCE_COMMIT):
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        cwd = Path(kwargs["cwd"])
+        if "checkout" in cmd:
+            (cwd / "webgames").mkdir()
+            (cwd / "LICENSE").write_text("Apache", encoding="utf-8")
+            (cwd / w.TASKS_PATH).parent.mkdir(parents=True)
+            (cwd / w.TASKS_PATH).write_bytes(rows_body)
+        if "vite" in cmd:
+            (cwd / "dist").mkdir()
+            (cwd / "dist" / "index.html").write_text("new page", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, head + "\n" if "rev-parse" in cmd else "", "")
+
+    return run
+
+
+def test_fetch_builds_the_folder_and_passes_no_key_to_npm(site_dir: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(w.shutil, "which", lambda name: name)
+    for name in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GH_PAT", "OPERON_SECRETS"):
+        monkeypatch.setenv(name, "fake-test-key")
+    for name in ("HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "npm_config_registry"):
+        monkeypatch.setenv(name, "kept")
+    calls: list = []
+    target = tmp_path / "built"
+    body = (site_dir / w.TASKS_NAME).read_bytes()
+    w.fetch_site(target, run=fake_tools(body, calls))
+    w.fetch_site(target, run=fake_tools(body, calls))  # its own folder may be replaced
+    assert (target / "dist" / "index.html").read_text(encoding="utf-8") == "new page"
+    assert w.load_site(target)["maze"] == WORD_B and (target / "LICENSE").is_file()
+    assert ["npx", "--yes", "pnpm@10.28.0", "install", "--frozen-lockfile", "--ignore-scripts"] in [c for c, _ in calls]
+    for cmd, kwargs in calls:
+        env = kwargs["env"]
+        assert "fake-test-key" not in env.values() and kwargs["timeout"] > 0, cmd
+        assert env["HTTPS_PROXY"] == env["NODE_EXTRA_CA_CERTS"] == env["npm_config_registry"] == "kept"
+        assert env["SSL_CERT_FILE"] == env["GIT_SSL_CAINFO"] == "kept"
+    assert not list(tmp_path.glob(".webgames-new-*"))
+
+
+@pytest.mark.parametrize("wrong", ["commit", "tasks", "folder"])
+def test_fetch_refuses(site_dir: Path, tmp_path: Path, monkeypatch, wrong) -> None:
+    monkeypatch.setattr(w.shutil, "which", lambda name: name)
+    target = tmp_path / "built"
+    body = (site_dir / w.TASKS_NAME).read_bytes()
+    if wrong == "folder":
+        target.mkdir()
+        (target / "mine.txt").write_text("keep", encoding="utf-8")
+    calls: list = []
+    run = fake_tools(b"changed" if wrong == "tasks" else body, calls, head="0" * 40 if wrong == "commit" else w.SOURCE_COMMIT)
+    with pytest.raises(w.WebGamesError):
+        w.fetch_site(target, run=run)
+    assert not any("vite" in cmd for cmd, _ in calls)
+    assert not (target / "dist").exists()
+    assert wrong != "folder" or (target / "mine.txt").read_text(encoding="utf-8") == "keep"

@@ -103,39 +103,16 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_active_browser_manager():
-    """Reset the runtime's active BrowserManager after each test.
+def _reset_runtime():
+    """Give the next test an empty runtime.
 
-    _ensure_session routes through CDP when get_active_manager() is non-None.
-    Without this reset, a test that sets an active manager pollutes subsequent
-    tests that expect the batch routing path.
+    Everything a test leaves on it (loops, the browser manager, the run on screen, a run's queued notes, operator settings)
+    would leak into whichever test comes next. Many tests share the run id "run-1" (KAN-476).
     """
-    from operon.browser.manager import set_active_manager
+    from operon.core.runtime import reset_runtime
 
     yield
-    set_active_manager(None)
-
-
-@pytest.fixture(autouse=True)
-def _reset_runtime_loops():
-    """Drop agent loops a test built lazily (for example a request through the real app).
-
-    A loop left on the runtime would leak into whichever test comes next.
-    """
-    from operon.core.runtime import current_runtime
-
-    yield
-    runtime = current_runtime()
-    runtime.browser_loop = None
-    runtime.desktop_loop = None
-    runtime.stream.active_run_id = None  # a run left on screen would take the next test's control messages
-    runtime.stream.active_loop = None
-    runtime.desktop_provider = None
-    runtime.capture_disabled = False
-    runtime.capture_outputs = None
-    runtime.desktop_starting = None
-    runtime.desktop_start_task = None
-    runtime.shutting_down = False  # a test that closed the runtime must not stop the next one's start
+    reset_runtime()
 
 
 @pytest.fixture(autouse=True)

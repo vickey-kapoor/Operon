@@ -132,7 +132,7 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_PERMISSION_MODE` | `risky` | Permission mode for a run that does not choose one (`operon run --mode` and the API choose per run). `ask` approves every action that does something, even with the gate off. `risky` uses the gate's confirm list. `auto` approves nothing (with `OPERON_INTENT_CHECK` on it can still pause on a flagged action the check does not accept). Deny rules and the domain allowlist block in every mode. |
 | `OPERON_STREAM_TOKEN_TTL_S` | `600` | Lifetime of the short-lived `/ws/stream` tokens from `POST /app/api/stream-token` (10 to 86400 s). Checked at connect, so an open stream is not cut off. |
 | `OPERON_API_URL` | `http://127.0.0.1:8080` | Where `operon run --request` sends the task. |
-| `OPERON_ALLOWED_FILE_ROOTS` | unset | Extra directories that `read_text` / `upload_file` may touch. The file guard is always on: any path not named in the task or inside the run directory pauses the run for a human. |
+| `OPERON_ALLOWED_FILE_ROOTS` | unset | Extra directories that `read_text` / `upload_file` may touch. The file guard is always on: any path not named in the task or inside the run directory pauses the run for a human. Writing over Operon's own record in the run directory (its top-level files and `step_*` folders) always pauses, whatever is listed here. |
 | `OPERON_RUNS_RETAIN_DAYS` | `14` | Days of run directories and browser videos kept by the startup sweep. `-1` disables both sweeps. |
 | `HITL_WEBHOOK_URL` | unset | POST endpoint called when a run pauses for a human |
 

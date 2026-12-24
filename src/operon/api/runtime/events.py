@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
@@ -33,6 +34,7 @@ from operon.models.common import (
     RunResponse,
     RunStatus,
 )
+from operon.models.state import AgentState
 from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
@@ -194,7 +196,8 @@ def _build_step_event(response: RunResponse, row: dict | None, frame_size: tuple
 
 
 def publish_run_completed(run_id: str, run_status: RunStatus) -> None:
-    _ws_stream.set_active_run(None)
+    if _ws_stream.active_run_id() == run_id:  # another run may be on screen
+        _ws_stream.set_active_run(None)
     _ws_stream.publish_event({
         "type": "run_completed",
         "run_id": run_id,
@@ -202,22 +205,30 @@ def publish_run_completed(run_id: str, run_status: RunStatus) -> None:
     })
 
 
-async def step_count_of(loop: AgentLoop, run_id: str) -> int:
-    """The run's step count, taken before a step for ``publish_step_outcome``."""
-    record = await loop.run_store.get_run(run_id)
-    return record.step_count if record is not None else 0
+@dataclass
+class StepStart:
+    """The run as one step call found it: pass ``note`` to ``AgentLoop.step_run`` as ``on_begin``."""
+
+    steps: int = 0
+    live: bool = False  # the run could still step, so a pause or ending after it is this call's to announce
+
+    def note(self, record: AgentState) -> None:
+        # Copied now: the step changes this same record.
+        self.steps = record.step_count
+        self.live = record.status in {RunStatus.PENDING, RunStatus.RUNNING}
 
 
-async def publish_step_outcome(loop: AgentLoop, response: RunResponse, *, steps_before: int) -> None:
+async def publish_step_outcome(loop: AgentLoop, response: RunResponse, start: StepStart) -> None:
     """Publish the step event, plus HITL or completion events when the run paused or ended.
 
-    ``steps_before`` is the run's step count before this step. A step that ended early (a perception failure, a stop,
-    the step limit) leaves the count as it was: its event is bare, never the earlier step's action again."""
-    saved = await _saved_step(loop, response) if response.step_count > steps_before else (None, None)
+    ``start`` is the run before this step. A step that ended early (a perception failure, a stop, the step limit)
+    leaves the count as it was: its event is bare, never the earlier step's action again. A call that found the run
+    already paused or ended sends no pause or completion event."""
+    saved = await _saved_step(loop, response) if response.step_count > start.steps else (None, None)
     step_event = _build_step_event(response, *saved)
     _ws_stream.publish_event(step_event)
 
-    if response.status is RunStatus.WAITING_FOR_USER:
+    if start.live and response.status is RunStatus.WAITING_FOR_USER:
         hitl_state = await loop.run_store.get_run(response.run_id)
         _ws_stream.publish_event({
             "type": "hitl_required",
@@ -230,7 +241,7 @@ async def publish_step_outcome(loop: AgentLoop, response: RunResponse, *, steps_
             "rationale": step_event.get("rationale"),
         })
 
-    if response.status in _TERMINAL:
+    if start.live and response.status in _TERMINAL:
         publish_run_completed(response.run_id, response.status)
 
 

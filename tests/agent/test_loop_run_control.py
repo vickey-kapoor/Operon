@@ -36,7 +36,7 @@ def _bare_loop() -> AgentLoop:
 
 
 async def _record_steps(loop: AgentLoop, timeline: list[str]) -> None:
-    async def fake_step(request: StepRequest) -> RunResponse:
+    async def fake_step(request: StepRequest, on_begin=None) -> RunResponse:
         timeline.append(f"start:{request.run_id}")
         await asyncio.sleep(0.01)
         timeline.append(f"end:{request.run_id}")

@@ -595,8 +595,8 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # what upstream measured GPT-6 Luna with (its README). Thinking counts against the new limit, so 512 could leave no
 # answer: 25,000 is what OpenAI says to reserve (https://developers.openai.com/api/docs/guides/reasoning). Upstream reads
 # an empty, cut-off or filtered answer as a failed task, so such an answer raises instead: the task gets no label and
-# ``grade`` asks again. A task still without a label is marked ``ungraded``, and the dashboard then imports the whole run
-# as cost only, with no score. Any other model is called exactly as upstream does.
+# ``grade`` asks again. A task still without a label is marked ``ungraded``, and the dashboard then imports the run as
+# cost only, with no score for the run. Any other model is called exactly as upstream does.
 GRADER_LAUNCHER = """\
 import os, runpy, sys
 argv = sys.argv[1:]
@@ -619,6 +619,8 @@ def create(self, **settings):
 Completions.create = create
 runpy.run_path(argv[0], run_name='__main__')
 """
+GPT_6_CALL_CHANGE = ("max_completion_tokens 25000 and no temperature, in place of max_tokens 512 and temperature 0; "
+                     "an empty, cut-off or filtered answer gives no label")
 KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
 
 
@@ -919,8 +921,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     report["grader_base_url"] = args.grader_base_url or None
     report["grader"] = {"name": GRADER_MODE, "model": args.grader_model, "commit": GRADER_COMMIT,
                         "score_threshold": SCORE_THRESHOLD}
-    if args.grader_model.startswith("gpt-6"):  # the one difference from upstream's own calls, see GRADER_LAUNCHER
-        report["grader"]["call_change"] = "max_completion_tokens 25000 and no temperature, in place of max_tokens 512 and temperature 0"
+    if args.grader_model.startswith("gpt-6"):  # how GRADER_LAUNCHER's calls differ from upstream's
+        report["grader"]["call_change"] = GPT_6_CALL_CHANGE
     # The official grader returns no token usage, so its cost is a gap and never $0 (KAN-177).
     report["grader_cost_usd"] = None
     report["grader_cost_note"] = GRADER_COST_NOTE

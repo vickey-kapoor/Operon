@@ -1117,6 +1117,14 @@ def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: P
     assert "ModuleNotFoundError" in done.stderr and "shadowme" in done.stderr
 
 
+def test_a_gpt_6_graded_report_says_how_the_calls_differ(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1"])
+    assert grade(tmp_path, report, traj, grader, capsys, argv=["--grader-model", m.GRADER_MODEL]) == 0
+    assert json.loads(report.read_text(encoding="utf-8"))["grader"]["call_change"] == m.GPT_6_CALL_CHANGE
+
+
 # The call shape of the pinned official grader (src/utils.py, OpenaiEngine.generate): 512 tokens and temperature 0.
 UPSTREAM_CALL = textwrap.dedent('''
     import sys
@@ -1145,6 +1153,7 @@ def test_the_launcher_sends_gpt_6_only_settings_it_accepts(tmp_path: Path) -> No
     done, (sent,) = launch_upstream_call(tmp_path, m.GRADER_MODEL)
     assert done.returncode == 0 and "ANSWER Status: success" in done.stdout, done.stderr
     assert sent == {"model": "gpt-6-luna", "messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 25000}
+    assert f"max_completion_tokens {sent['max_completion_tokens']} " in m.GPT_6_CALL_CHANGE  # what the report says was sent
 
 
 def test_the_launcher_leaves_an_older_grader_model_as_upstream_calls_it(tmp_path: Path) -> None:

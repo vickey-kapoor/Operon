@@ -7,6 +7,7 @@ the machine too. It lives in ``core`` because the agent package may not import t
 from __future__ import annotations
 
 import base64
+import contextvars
 import html
 import json
 import re
@@ -313,6 +314,16 @@ def _repr_forms(value: str) -> list[str]:
     return ["".join("\\" + c if c == quote else repr(c)[1:-1] for c in value) for quote in ("'", '"')]
 
 
+def _pattern_chunks(value: str) -> list[str]:
+    """The pieces of ``value`` that each get a pattern for their encoded forms. One pattern for a 20 KB value would
+    cost text length times 20 KB per scan, so a long value is cut into pieces (KAN-464). The last piece is its LAST
+    ``_MAX_PATTERN_VALUE`` characters, never a tiny rest that would mask ordinary text."""
+    size = _MAX_PATTERN_VALUE
+    if len(value) <= size:
+        return [value] if value else []
+    return [value[start : start + size] for start in range(0, len(value) - size, size)] + [value[-size:]]
+
+
 def build_needles(values: Iterable[str]) -> Needles:
     """The needles for exactly ``values``: each also JSON-escaped, URL-encoded, HTML-escaped, as a repr and in base64."""
     needles: set[str] = set()
@@ -337,11 +348,11 @@ def build_needles(values: Iterable[str]) -> Needles:
             *(item.rstrip("=") for item in b64),
         )
         needles.update(form for form in forms if form)
-        if value and len(value) <= _MAX_PATTERN_VALUE:  # a 20 KB value would cost text length times 20 KB per scan
-            patterns[value] = encoded_pattern(value)
+        for chunk in _pattern_chunks(value):
+            patterns[chunk] = encoded_pattern(chunk)
     ordered = sorted(needles, key=len, reverse=True)
     ranked = [(len(n), re.escape(n)) for n in ordered]
-    ranked += [(len(value), pattern.pattern) for value, pattern in patterns.items()]
+    ranked += [(len(chunk), pattern.pattern) for chunk, pattern in patterns.items()]
     ranked.sort(key=lambda item: item[0], reverse=True)  # stable: at one start the longest value is tried first
     combined = re.compile("|".join(source for _length, source in ranked)) if ranked else None
     return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
@@ -649,10 +660,41 @@ def mask_then_cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else saved_text(text)[:limit]
 
 
+# How much past its limit a guest sends of a text ``cut_without_fragment`` would cut there.
+PLAIN_CUT_MARGIN = 100_000
+
+
+class DeferredCuts:
+    """The cuts a guest machine leaves to Operon (KAN-464). The guest has no stored secrets, so it cannot mask a text
+    before cutting it: it puts a marker in the reply and sends the longer text and its true length here instead.
+    ``token`` is new for every request, so text on the guest cannot write a marker."""
+
+    # Not a dataclass: the eval dashboard loads this file by path, outside ``sys.modules``, where a dataclass fails.
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.items: list[dict[str, Any]] = []
+
+
+DEFERRED_CUTS: contextvars.ContextVar[DeferredCuts | None] = contextvars.ContextVar("operon_deferred_cuts", default=None)
+
+
+def deferred_cut(kind: str, text: str, limit: int, total: int, send: int) -> str | None:
+    """The marker to use instead of cutting ``text`` here, or None to cut it here. ``send`` characters of the text go
+    to Operon. A short text that holds a marker is deferred too: filled in, it can pass the limit."""
+    cuts = DEFERRED_CUTS.get()
+    if cuts is None or (total <= limit and f"[cut-{cuts.token}-" not in text):
+        return None
+    cuts.items.append({"kind": kind, "text": text[:send], "limit": limit, "total": total})
+    return f"[cut-{cuts.token}-{len(cuts.items) - 1}]"
+
+
 def cut_without_fragment(text: str, limit: int) -> str:
     """Like ``mask_then_cut``, for a cut the model reads (a plan step, the task note): when the secrets cannot
     be read the text is cut as it is, never replaced by the withheld line. Every saved copy of it is withheld
     then anyway."""
+    marker = deferred_cut("plain", text, limit, len(text), limit + PLAIN_CUT_MARGIN)
+    if marker is not None:
+        return marker
     return text if len(text) <= limit else masked_for_model(text)[:limit]
 
 
@@ -679,18 +721,44 @@ def _entity_zeros(needles: Iterable[str]) -> int:
     return max([_ENTITY_ZEROS, *(len(run) for needle in needles for run in _ZERO_RUN.findall(needle))])
 
 
-def collapse_padded_entities(text: str) -> str:
+def collapse_padded_entities(text: str, needles: Needles | None = None) -> str:
     """``text`` with each long run of zeros after ``&#`` or ``&#x`` shortened, a cut-off entity's too. A stored
     secret, literal or encoded, is masked the same either way. Linear time."""
-    keep = _entity_zeros(_readable_needles())
+    keep = _entity_zeros(_readable_needles() if needles is None else needles)
     return _PADDED_ENTITY.sub(lambda m: m.group(1) + m.group(2)[:keep], text)
 
 
-def longest_secret() -> int:
+def longest_secret(needles: Needles | None = None) -> int:
     """A bound on the longest match in a text ``collapse_padded_entities`` went over, 0 when there is no secret or
-    they cannot be read: the longest needle, or the longest entity for each character of the longest value that has a
+    they cannot be read: the longest needle, or the longest entity for each character of the longest piece that has a
     pattern for its encoded forms (no needle is shorter than its value). A cut through a window of a huge text drops at
-    least this much of its end (KAN-449)."""
-    needles = _readable_needles()
+    least this much of its end (KAN-449); of a value too long for one pattern, only the piece cut in half stays
+    unmasked there."""
+    if needles is None:
+        needles = _readable_needles()
     longest = max(map(len, needles), default=0)
     return max(longest, min(longest, _MAX_PATTERN_VALUE) * (_entity_zeros(needles) + _ENTITY_CHARS_BESIDE_ZEROS))
+
+
+def masked_head(
+    text: str,
+    limit: int,
+    margin: int,
+    *,
+    total: int | None = None,
+    clean: Callable[[str], str] = masked_for_model,
+    needles: Needles | None = None,
+) -> str:
+    """The first ``limit`` characters of ``text``, masked before the cut so no stored secret is left half. Only a
+    window of ``limit + margin`` characters is masked. ``total`` is the true length when ``text`` is only the start of a
+    longer one. ``needles`` are the ones ``clean`` masks with, when the caller already holds them."""
+    partial = total is not None and len(text) < total
+    text = collapse_padded_entities(text, needles)  # so the margin can bound an encoded secret
+    margin = max(margin, longest_secret(needles))
+    window = text[: limit + margin]
+    masked = clean(window)
+    end = limit
+    if partial or len(window) < len(text):
+        # A secret across the window's own end is left half, unmasked, in its last characters: never show those.
+        end = min(limit, max(0, len(masked) - margin))
+    return masked[:end]

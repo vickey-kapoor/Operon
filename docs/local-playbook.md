@@ -96,7 +96,7 @@ Open a `main-broken` issue only if one is not open already.
 ## Dependabot
 Handled without asking Vickey. Minor or patch bumps with green CI and no breaking notes that touch Operon go through the
 normal pipeline (light is fine); a major bump or a breaking note is held and she is told in one line. Split bumps that must move together
-(CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7).
+(CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7). So do security bumps of the graders' requirement files in `evals/`.
 
 ## Jira rules for code work (project KAN, plain words)
 - Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (its spec page has her own

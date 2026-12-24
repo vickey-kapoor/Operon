@@ -63,7 +63,8 @@ host: API, loop, Gemini calls, run files          machine: operon guest (token-g
 
 The Gemini key, the model calls and the run artifacts stay on the host; screenshots and
 traces travel back as bytes and are written under the host's artifact folder. The guest
-holds only a one-time token. The live view and takeover go through the guest too, and so does the extra screenshot of the fresh look (`OPERON_FRESH_LOOK`); OSWorld takes it from the VM.
+holds only a one-time token. It has no stored secrets to mask with, so it cuts no long tool or control text itself:
+it returns the longer text and its true length, and the host masks, then cuts (`guest_cuts.py`). The live view and takeover go through the guest too, and so does the extra screenshot of the fresh look (`OPERON_FRESH_LOOK`); OSWorld takes it from the VM.
 
 ## Windows 365 Cloud PC (`windows365`, experimental)
 

@@ -112,13 +112,13 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 ## Run videos (KAN-185)
 
 Every benchmark workflow run makes one short captioned MP4 per task (`--videos` on
-`evals.live_bench`, `evals.osworld` and `evals.mind2web`): the screenshots a run already saved, stitched by
+`evals.live_bench`, `evals.osworld`, `evals.mind2web` and `evals.webarena`): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
-last frame (a Mind2Web video is named `<task>-ran.mp4` and shows the run's status, since the grader scores it later). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
+last frame (a Mind2Web or WebArena video is named `<task>-ran.mp4` and shows the run's status, not its score). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
 `python -m evals.run_video --run .var/runs/<run_id> --out run.mp4` (or `--all .var/runs --out-dir videos`).
 With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); without it, mp4v.
 
-- Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, `run-videos-mind2web`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
+- Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, `run-videos-mind2web`, `run-videos-webarena`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
 - GitHub prerelease `videos-<bench|osworld>-<run id>-<attempt>` (job "Keep the run videos"), kept
   forever, asset names prefixed by the artifact name.
 - Loom, by hand: ask Claude to download the release asset and upload it with the Atlassian
@@ -134,9 +134,9 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld, Mind2Web and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, Mind2Web, WebArena and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld and Mind2Web, 5 grounding; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, Mind2Web and WebArena, 5 grounding; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.

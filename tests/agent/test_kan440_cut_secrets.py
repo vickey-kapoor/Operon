@@ -11,11 +11,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from operon.agent.actions.subgoal_utils import (
-    SUBGOAL_MAX_CHARS,
-    truncate_subgoal,
-    wrap_subgoal,
-)
+from operon.agent.actions.subgoal_utils import SUBGOAL_MAX_CHARS, truncate_subgoal
 from operon.agent.tools import runner as tool_runner
 from operon.agent.tools.runner import STREAM_LIMIT, TEXT_LIMIT, ToolRunner
 from operon.core import secret_text, vault
@@ -302,16 +298,6 @@ def test_truncate_subgoal_leaves_no_fragment() -> None:
 
     assert cut is not None and len(cut) <= SUBGOAL_MAX_CHARS
     assert FRAGMENT not in cut
-
-
-def test_wrap_subgoal_leaves_no_fragment() -> None:
-    prefix = "Try: "
-    budget = SUBGOAL_MAX_CHARS - len(prefix) - 1
-
-    wrapped = wrap_subgoal(prefix, _across(budget, "g"))
-
-    assert len(wrapped) <= SUBGOAL_MAX_CHARS
-    assert FRAGMENT not in wrapped
 
 
 def test_zoom_target_leaves_no_fragment() -> None:

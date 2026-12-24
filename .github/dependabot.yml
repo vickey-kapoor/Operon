@@ -1,5 +1,5 @@
-# Actions are pinned to commit SHAs, Python packages to uv.lock and the dashboard to package-lock.json.
-# This keeps actions and Python packages current and the dashboard lockfile patched.
+# Actions are pinned to commit SHAs, Python packages to uv.lock, the dashboard to package-lock.json and the two benchmark
+# graders to requirement files in evals/. This keeps actions and Python packages current and the other two patched.
 version: 2
 updates:
   # All actions in one grouped PR a month: CodeQL's init and analyze steps must move together
@@ -47,3 +47,29 @@ updates:
       dashboard-security:
         applies-to: security-updates
         patterns: ["*"]
+  # The two benchmark graders' requirement files in evals/: security fixes only, and none for the packages the WebArena
+  # checker (webarena-verified 1.2.3) needs at one exact version, because any other version stops its install (#647).
+  # pydantic is one of them but is left out: an ignore covers the whole folder, and the Mind2Web grader needs its fixes.
+  # So a pydantic or pydantic-core bump (they move together) can still arrive and must not touch the checker's file.
+  # tests/evals/test_webarena.py keeps this list in step; the Dependabot alerts page still shows an ignored package.
+  - package-ecosystem: pip
+    directory: /evals
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: beautifulsoup4
+      - dependency-name: compact-json
+      - dependency-name: geographiclib
+      - dependency-name: geopy
+      - dependency-name: jsonpath-ng
+      - dependency-name: pint
+      - dependency-name: price-parser
+      - dependency-name: python-dateutil
+      - dependency-name: pytimeparse2
+      - dependency-name: unidecode
+      - dependency-name: url-normalize
+      - dependency-name: us
+      - dependency-name: usaddress
+      - dependency-name: usaddress-scourgify
+      - dependency-name: word2number

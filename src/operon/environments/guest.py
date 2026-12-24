@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from operon.core.secret_text import DEFERRED_CUTS, DeferredCuts
 from operon.core.vault import HOST_FILLED
 from operon.models.policy import AgentAction
 
@@ -55,6 +56,9 @@ class ExecuteRequest(BaseModel):
     # The host already filled a secret into this action's text (KAN-103): type it without
     # the clipboard, do not look for placeholders in it, and mask it in the reply.
     secret_filled: bool = False
+    # A new random token per request (KAN-464): this machine cuts no long text itself, it sends
+    # the text back under ``cuts`` for the host to mask and cut. An older host sends none.
+    cut_token: str = ""
 
 
 class CallRequest(BaseModel):
@@ -157,13 +161,19 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
 
     @app.post("/execute", dependencies=guarded)
     async def execute(body: ExecuteRequest) -> dict[str, Any]:
+        cuts = DeferredCuts(body.cut_token) if body.cut_token else None
         token = HOST_FILLED.set(body.secret_filled)
+        deferred = DEFERRED_CUTS.set(cuts)
         try:
             result = await executor.execute(body.action)
         finally:
+            DEFERRED_CUTS.reset(deferred)
             HOST_FILLED.reset(token)
         files = {name: _read_b64(getattr(result, name)) for name in FILE_FIELDS}
-        return {"result": result.model_dump(mode="json"), "files": files}
+        reply = {"result": result.model_dump(mode="json"), "files": files}
+        if cuts is not None:
+            reply["cuts"] = cuts.items
+        return reply
 
     @app.post("/call", dependencies=guarded)
     async def call(body: CallRequest) -> dict[str, Any]:

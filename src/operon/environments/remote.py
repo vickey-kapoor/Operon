@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from operon.core.paths import desktop_artifacts_dir
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
 from operon.environments.base import EnvironmentUnavailableError, request_may_have_run
 from operon.environments.guest import FILE_FIELDS
+from operon.environments.guest_cuts import resolve_cuts
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
@@ -303,8 +305,10 @@ class RemoteDesktopExecutor:
             )
 
         no_answer = f"Run environment gave no good answer, the {action.action_type.value} may have partly run"
+        # KAN-464: the guest has no stored secrets, so it leaves cutting long texts to this host.
+        cut_token = secrets.token_hex(16)
         try:
-            body: dict[str, Any] = {"action": send.model_dump(mode="json")}
+            body: dict[str, Any] = {"action": send.model_dump(mode="json"), "cut_token": cut_token}
             if secret_values:
                 body["secret_filled"] = True
             response = await self._post("/execute", body)
@@ -317,6 +321,8 @@ class RemoteDesktopExecutor:
         try:
             data = response.json()
             result = dict(data["result"])
+            if "cuts" in data:  # an older guest cuts itself and sends none
+                result = resolve_cuts(result, data["cuts"], cut_token, lambda text: redact(text, known))
             if known:
                 # Any reply of the run (a clipboard read, a tool output) may carry a value typed
                 # earlier, so all replies are masked, longest value first.

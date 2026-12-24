@@ -62,6 +62,10 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desk
 # fixture site, scripted model ($0, ~3 min). Needs Playwright's Chromium; deselected by default.
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/browser_e2e -m browser_e2e -o addopts=""
 
+# Free WebArena-Verified check (KAN-496; workflow "Check WebArena on the real site (free)"): the real shop admin site in
+# Docker, real Chromium, the official checker, scripted model ($0). Needs Docker; deselected by default.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/webarena_site -m webarena_site -o addopts=""
+
 # Offline eval: scripted scenarios through the real loop (evals/); report table
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
 
@@ -71,7 +75,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # Live smoke: a few real browser tasks against a running API (real GEMINI_API_KEY)
 .venv\Scripts\python -m evals.live_smoke
 
-# Paid runs are public benchmarks only (KAN-184, KAN-263): OSWorld, Online-Mind2Web, grounding and Windows Agent Arena (osworld-bench.yml benchmark=waa, by hand). Benchmarks, judge check, /bench PR-comment syntax, repo secrets and the eval dashboard:
+# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-496): OSWorld, Online-Mind2Web, WebArena-Verified (shop admin), grounding and Windows Agent Arena (osworld-bench.yml benchmark=waa, by hand). Benchmarks, judge check, /bench PR-comment syntax, repo secrets and the eval dashboard:
 # see evals/CLAUDE.md. Benchmarks cost real credits: run only when asked, and name the run by cell
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
 
@@ -623,7 +627,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     evals and script edits above.
   - When unsure, or when a file cannot be read, it is `needs-vickey`. A `low-risk` label never overrides this.
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
-  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml` or `mind2web.yml`, no local run with a real model key, and no PR whose own CI
+  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `mind2web.yml` or `webarena.yml`, no local run with a real model key, and no PR whose own CI
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,
   a clean Codex review or a reviewer PASS do not count. Every paid job runs in the `paid-runs` environment and waits for
   Vickey's Approve in GitHub (KAN-282); an agent never approves a waiting `paid-runs` run (no pending_deployments call, no

@@ -9,7 +9,7 @@ on:
       - evals/bench_runner.py
       - evals/mind2web.py
       - src/operon/executor/browser_native.py
-      - tests/webarena_site/**
+      - src/operon/core/settings.py
       - .github/workflows/webarena-free.yml
   # TEMPORARY: remove before the pull request is ready.
   push:
@@ -46,8 +46,15 @@ jobs:
       - name: Install Chromium
         run: uv run playwright install --with-deps chromium
 
+      # The same hash-checked environment the paid workflow builds for the official checker.
+      - name: Make the checker's Python environment
+        run: |
+          uv venv --python 3.12 .checker-venv
+          uv pip install --python .checker-venv/bin/python --require-hashes -r evals/webarena_checker_requirements.txt
+          .checker-venv/bin/python -c 'import importlib.metadata as m, webarena_verified; assert m.version("webarena-verified") == "1.2.3"'
+
       - name: Run the check
         env:
           GEMINI_API_KEY: fake-test-key
           OPERON_TEST_SAFE_MODE: "true"
-        run: uv run pytest tests/webarena_site -m webarena_site -o addopts="" -v -s --tb=short
+        run: uv run python -m evals.webarena_free --checker-python .checker-venv/bin/python

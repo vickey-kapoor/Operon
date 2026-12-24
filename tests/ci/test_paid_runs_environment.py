@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -497,3 +498,27 @@ def test_the_grounding_ref_check_accepts_plain_refs_and_refuses_the_rest(ref: st
     script = f'if {match.group(1)}; then exit 1; fi\nexit 0\n'
     result = subprocess.run(["bash", "-c", script], env={**os.environ, "REF": ref}, capture_output=True, text=True, check=False)
     assert (result.returncode == 0) is accepted, (ref, result.stderr)
+
+
+def test_webarena_workflow_names_the_runners_site_image() -> None:
+    """The workflow pulls the image before the run; it must be the one evals/webarena.py starts (KAN-496)."""
+    from evals import webarena
+
+    assert _workflows()["webarena.yml"]["jobs"]["run"]["env"]["SITE_IMAGE"] == webarena.IMAGE
+
+
+def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
+    """Every flag the workflow's run step can add is one ``evals.webarena run`` parses (KAN-496)."""
+    from evals import webarena
+
+    steps = _workflows()["webarena.yml"]["jobs"]["run"]["steps"]
+    script = next(s["run"] for s in steps if "python -m evals.webarena run" in s.get("run", ""))
+    values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "157", "$MODEL": "gpt-6.3-astra",
+              "$GEMINI_MODEL_ID": "gemini-3.5-flash"}
+    argv = ["run"]
+    for group in re.findall(r"args\+?=\((.*?)\)", script):
+        argv += [values.get(word, word) for word in shlex.split(group)]
+    flags = {word for word in argv if word.startswith("--")}
+    assert flags == set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", script.replace("set -o pipefail", "")))
+    args = webarena.build_parser().parse_args(argv)
+    assert args.only == "157" and args.checker_python == ".checker-venv/bin/python"

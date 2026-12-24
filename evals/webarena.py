@@ -6,7 +6,7 @@
 WebArena-Verified (ServiceNow, v1.2.3, Apache-2.0: https://github.com/ServiceNow/webarena-verified) has 812 tasks. We
 run a FIXED list of 25 of its shop admin tasks (``evals/webarena_tasks.json``), each on a fresh Docker container of the
 official image, in a fresh headless Chromium through Operon's real loop (``operon run --url``, auto mode). The prompt is
-upstream's ``examples/prompts/shopping_admin.md`` (Apache-2.0), kept unchanged in ``evals/webarena_prompt.md``. The
+upstream's ``examples/prompts/shopping_admin.md`` (Apache-2.0), kept unchanged in ``evals/webarena_prompt.txt``. The
 model's last JSON answer and the browser's network log (HAR) go to the OFFICIAL checker, installed in its own venv from
 ``evals/webarena_checker_requirements.txt``; it needs no model. Operon's own done is not the score. The HAR holds the
 login header and cookies: it lives in a private temp folder and is deleted after grading.
@@ -55,7 +55,7 @@ from evals.failure_cause import bench_cause, by_cause
 from operon.core.launch_env import launch_env
 
 TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
-PROMPT_FILE = Path(__file__).with_name("webarena_prompt.md")
+PROMPT_FILE = Path(__file__).with_name("webarena_prompt.txt")
 BENCHMARK = "webarena-verified-subset"
 SITE = "shopping_admin"
 SITE_PLACEHOLDER = "__SHOPPING_ADMIN__"
@@ -334,11 +334,11 @@ def check_checker(checker_python: str, run: Runner = subprocess.run) -> str | No
 def read_verdict(result: Any, task_id: int) -> dict[str, Any]:
     """The score fields of one task from the official eval_result.json.
 
-    ``official`` is True when the checker judged the task. An error status is no judgement, except when only the answer
+    ``passed`` None means the checker did not judge the task. An error status is no judgement, except when only the answer
     check raised: that one reads nothing but the model's answer (a number where a word belongs raises), so the task
     failed, as in the official scoring."""
     def ungraded(why: str) -> dict[str, Any]:
-        return {"passed": None, "score": None, "ungraded": True, "grade_note": why, "official": False}
+        return {"passed": None, "score": None, "ungraded": True, "grade_note": why}
 
     if not isinstance(result, dict) or result.get("task_id") != task_id:
         return ungraded("the checker's result file does not describe this task")
@@ -353,13 +353,13 @@ def read_verdict(result: Any, task_id: int) -> dict[str, Any]:
     if status == "error":
         errored = {p.get("evaluator_name") for p in parts if p.get("status") == "error"}
         if errored == {"AgentResponseEvaluator"}:
-            return {"passed": False, "score": 0.0, "ungraded": False, "official": True,
+            return {"passed": False, "score": 0.0, "ungraded": False,
                     "grade_note": "the official checker could not read the answer"}
         return ungraded("the checker reported an error")
     if status not in ("success", "failure", "partial_match") or not isinstance(score, (int, float)):
         return ungraded("the checker gave no status and score")
     passed = status == "success" and score == 1.0
-    return {"passed": passed, "score": float(score), "ungraded": False, "official": True,
+    return {"passed": passed, "score": float(score), "ungraded": False,
             "grade_note": None if passed else f"failed by: {failed_parts or status}"}
 
 
@@ -392,7 +392,7 @@ def run_checker(task_id: int, answer: str, har: Path, work: Path, checker_python
         if source.is_file():
             (keep / name).write_text(scrub(source.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
     if result is None:
-        return {"passed": None, "score": None, "ungraded": True, "grade_note": why, "official": False}
+        return {"passed": None, "score": None, "ungraded": True, "grade_note": why}
     return read_verdict(result, task_id)
 
 
@@ -418,9 +418,16 @@ def find_har(har_dir: Path, run_id: str | None) -> Path | None:
 
 
 def final_words(run_dir: Path | None) -> str | None:
+    rows = m.read_steps(run_dir) if run_dir else []
     answer = None
-    for row in m.read_steps(run_dir) if run_dir else []:
+    for row in rows:
         answer = m.final_answer(row) or answer
+    if answer is None and rows:
+        # A model that answers in words before any action gets no stop row (the run ends as model_only_talked): take
+        # its last words when they hold an answer object.
+        words = (rows[-1].get("policy_decision") or {}).get("words_only")
+        if isinstance(words, str) and "status" in (extract_object(words) or {}):
+            answer = words
     return answer
 
 
@@ -438,8 +445,8 @@ def site_error_result(task: dict[str, Any], why: str, seconds: int) -> dict[str,
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, checker_python: str,
             python: str | None = None, model: str = "", gemini_model: str = "", gemini_base_url: str = "",
-            site: Site | None = None, run: Runner = subprocess.run) -> tuple[dict[str, Any], bool]:
-    """One task on a fresh site in a fresh headless Chromium; returns ``(result, the checker judged it)``. An exception
+            site: Site | None = None, run: Runner = subprocess.run) -> dict[str, Any]:
+    """One task on a fresh site in a fresh headless Chromium; returns its result. An exception
     of the task is recorded in its result; Ctrl+C still propagates. The site and the private folder are removed."""
     site = site or Site()
     task_id = str(task["task_id"])
@@ -448,7 +455,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     try:
         why = site.start()
         if why is not None:
-            return site_error_result(task, why, round(time.monotonic() - started)), False
+            return site_error_result(task, why, round(time.monotonic() - started))
         wall = time.time()
         runs_root = str(out / "runs")
         Path(runs_root).mkdir(parents=True, exist_ok=True)
@@ -484,16 +491,15 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         missing = ("the task timed out" if timed_out else "no network log was written" if har is None
                    else "the model gave no final answer" if answer is None else None)
         if missing:
-            verdict = {"passed": False, "score": 0.0, "ungraded": False, "official": False,
+            verdict = {"passed": False, "score": 0.0, "ungraded": False,
                        "grade_note": f"failed without grading: {missing}"}
         else:
             try:
                 verdict = run_checker(task["task_id"], answer, har, private, checker_python,
                                       out / "eval" / task_id, run)
             except Exception as exc:  # a checker crash leaves the task ungraded, not failed
-                verdict = {"passed": None, "score": None, "ungraded": True, "official": False,
+                verdict = {"passed": None, "score": None, "ungraded": True,
                            "grade_note": f"the checker could not be run ({type(exc).__name__})"}
-        official = verdict.pop("official")
         passed = verdict["passed"]
         cause = ("bench_error" if passed is None else
                  bench_cause(passed=passed, bench_error=bool(error) and not state_cause, run_status=run_status,
@@ -503,7 +509,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
-                **run_usage_gaps(run_id, runs_root)}, official
+                **run_usage_gaps(run_id, runs_root)}
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)
@@ -578,12 +584,12 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                 state["budget_stop"] = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
                 break
-            result, official = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+            result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                        checker_python=args.checker_python, python=args.operon_python,
                                        model=args.model, gemini_model=args.gemini_model,
                                        gemini_base_url=args.gemini_base_url, site=site, run=run)
             spent += result["cost_usd"]
-            state["graded"] = state["graded"] or official
+            state["graded"] = state["graded"] or result["passed"] is not None
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
             verdict = {True: "PASS", False: "FAIL", None: "UNGRADED"}[result["passed"]]

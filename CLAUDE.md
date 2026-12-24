@@ -63,8 +63,9 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desk
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/browser_e2e -m browser_e2e -o addopts=""
 
 # Free WebArena-Verified check (KAN-496; workflow "Check WebArena on the real site (free)"): the real shop admin site in
-# Docker, real Chromium, the official checker, scripted model ($0). Needs Docker; deselected by default.
-$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/webarena_site -m webarena_site -o addopts=""
+# Docker, real Chromium, real `operon run`, the official checker, scripted model ($0). Needs Docker and the checker's own
+# venv, made as the workflow makes it (evals/webarena_checker_requirements.txt).
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.webarena_free --checker-python .checker-venv\Scripts\python.exe
 
 # Offline eval: scripted scenarios through the real loop (evals/); report table
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals

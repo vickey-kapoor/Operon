@@ -424,7 +424,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     """A WebArena-Verified report in the shape of a benchmark run (mode and suite ``webarena``, KAN-496).
 
     The official checker runs in the same job as the agent, on the default branch's code, so a graded report is
-    trusted like an OSWorld one. As for Mind2Web, a report with no verdict at all, or with any task left without one
+    trusted like an OSWorld one. As for Mind2Web, a report with no pass or fail at all, or with any task left without one
     (site not ready, checker failed), is flagged and imported for its cost only."""
     graded = report.get("graded") is True
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)

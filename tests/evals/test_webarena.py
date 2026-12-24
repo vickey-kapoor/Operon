@@ -165,25 +165,25 @@ def verdict_file(task_id: int = 7, status: str = "success", score: float = 1.0, 
             "webarena_verified_data_checksum": w.DATA_CHECKSUM, **other}
 
 
-@pytest.mark.parametrize("result,passed,official", [
-    (verdict_file(), True, True),
-    (verdict_file(status="failure", score=0.0), False, True),
-    (verdict_file(status="partial_match", score=1.0), False, True),
-    (verdict_file(score=0.0), False, True),
-    (verdict_file(status="error", score=0.0), False, True),  # only the answer check raised: the answer was unreadable
+@pytest.mark.parametrize("result,passed", [
+    (verdict_file(), True),
+    (verdict_file(status="failure", score=0.0), False),
+    (verdict_file(status="partial_match", score=1.0), False),
+    (verdict_file(score=0.0), False),
+    (verdict_file(status="error", score=0.0), False),  # only the answer check raised: the answer was unreadable
     (verdict_file(status="error", score=0.0, parts=[{"evaluator_name": "NetworkEventEvaluator", "status": "error"}]),
-     None, False),
-    (verdict_file(status="error", score=0.0, parts=[{"evaluator_name": "x", "status": "success"}]), None, False),
-    (verdict_file(task_id=8), None, False),
-    (verdict_file(webarena_verified_data_checksum="x"), None, False),
-    (verdict_file(webarena_verified_evaluator_checksum="x"), None, False),
-    (verdict_file(webarena_verified_version="1.2.4"), None, False),
-    (verdict_file(score="1"), None, False),
-    ([], None, False),
+     None),
+    (verdict_file(status="error", score=0.0, parts=[{"evaluator_name": "x", "status": "success"}]), None),
+    (verdict_file(task_id=8), None),
+    (verdict_file(webarena_verified_data_checksum="x"), None),
+    (verdict_file(webarena_verified_evaluator_checksum="x"), None),
+    (verdict_file(webarena_verified_version="1.2.4"), None),
+    (verdict_file(score="1"), None),
+    ([], None),
 ])
-def test_read_verdict(result, passed, official) -> None:
+def test_read_verdict(result, passed) -> None:
     got = w.read_verdict(result, 7)
-    assert got["passed"] is passed and got["official"] is official and got["ungraded"] is (passed is None)
+    assert got["passed"] is passed and got["ungraded"] is (passed is None)
 
 
 def checker_python(tmp_path: Path) -> str:
@@ -354,7 +354,7 @@ def test_a_task_without_answer_or_log_fails_without_grading(tmp_path: Path, priv
     _, report, _ = run_main(tmp_path, fake)
     row = report["results"][0]
     assert row["passed"] is False and row["status"] == status and note in row["grade_note"]
-    assert report["graded"] is False and not fake.graded_answers
+    assert report["graded"] is True and not fake.graded_answers  # an official-style fail is a score
     assert_nothing_left(tmp_path, private_tmp)
 
 
@@ -371,6 +371,27 @@ def test_words_without_json_reach_the_checker_unchanged(tmp_path: Path, private_
     fake = FakeRun(answer="I am done.", status="failure")
     run_main(tmp_path, fake)
     assert fake.graded_answers == ["I am done."]
+
+
+@pytest.mark.parametrize("words,taken", [
+    ("```json\n" + json.dumps(ANSWER) + "\n```", True),
+    ('{"retrieved_data": [1]}', False),  # no status: not an answer
+    ("I will look at the dashboard.", False),
+])
+def test_an_answer_given_before_any_action_is_taken_from_the_last_words(tmp_path: Path, words: str,
+                                                                       taken: bool) -> None:
+    rows = [{"step_index": i, "executed_action": {"success": True, "action": {"action_type": "wait"}},
+             "policy_decision": {"words_only": "earlier" if i < 3 else words}} for i in (1, 2, 3)]
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert w.final_words(tmp_path) == (words if taken else None)
+
+
+def test_a_stop_answer_wins_over_later_words(tmp_path: Path) -> None:
+    rows = [{"step_index": 1, "executed_action": {"success": True, "action": {"action_type": "stop", "text": "kept"}}},
+            {"step_index": 2, "executed_action": {"success": True, "action": {"action_type": "wait"}},
+             "policy_decision": {"words_only": json.dumps(ANSWER)}}]
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert w.final_words(tmp_path) == "kept"
 
 
 def test_two_site_errors_in_a_row_stop_the_run_without_a_model_call(tmp_path: Path, private_tmp: Path) -> None:

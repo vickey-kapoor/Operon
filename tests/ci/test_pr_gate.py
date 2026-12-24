@@ -3228,6 +3228,8 @@ def test_no_paid_entry_point_runs_pytest() -> None:
         "evals/app_tasks.py",
         "evals/hybrid_state.py",
         "evals/safety_tasks.py",
+        "evals/webarena_free.py",
+        "evals/webarena_prompt.txt",  # KAN-496: a paid run reads it, so it is not a .md (docs under evals/ are risky)
     ],
 )
 def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:

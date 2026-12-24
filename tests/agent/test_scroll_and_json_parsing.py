@@ -163,7 +163,7 @@ def test_linux_wheel_clicks_are_sent_one_at_a_time_with_a_pause(
 
     from operon.executor import desktop
 
-    log = MagicMock()
+    log = MagicMock(FAILSAFE_POINTS=[(0, 0)])
     monkeypatch.setattr(desktop, "pyautogui", log)
     monkeypatch.setattr(desktop, "time", log)
     monkeypatch.setattr(desktop.sys, "platform", "linux")
@@ -173,6 +173,104 @@ def test_linux_wheel_clicks_are_sent_one_at_a_time_with_a_pause(
     turn, pause = getattr(call, name)(notch, x=10, y=20), call.sleep(desktop._NOTCH_GAP_S)
     assert [c for c in log.mock_calls if c != call.moveTo(10, 20)] == [turn, pause, turn, pause, turn]
     assert desktop._NOTCH_GAP_S >= 0.02  # 5 ms lost none in 94 scrolls; keep a margin for a slower machine
+
+
+class _CornerStop(Exception):
+    """Stands in for pyautogui's FailSafeException."""
+
+
+def _pyautogui_with_corner_check(pointer: list[tuple[int, int]], clicks: list[int], on_click=lambda: None) -> SimpleNamespace:
+    """A pyautogui that, like the real one, refuses a call while the pointer is in a screen corner, and whose
+    wheel clicks move the pointer. ``pointer`` holds where the pointer is; ``on_click`` runs after each click."""
+    import functools
+
+    corners = [(0, 0), (0, 799), (1279, 0), (1279, 799)]
+
+    def checked(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            if pointer[0] in corners:
+                raise _CornerStop
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    def move_to(x, y):
+        pointer[0] = (x, y)
+
+    def turn(n, x, y):
+        pointer[0] = (x, y)
+        clicks.append(n)
+        on_click()
+
+    return SimpleNamespace(
+        FAILSAFE=True, FAILSAFE_POINTS=corners, moveTo=checked(move_to), scroll=checked(turn), hscroll=checked(turn)
+    )
+
+
+@pytest.mark.parametrize("corner", [(0, 0), (0, 799), (1279, 0), (1279, 799)])
+@pytest.mark.parametrize("name", ["_vscroll", "_hscroll"])
+def test_a_linux_scroll_in_a_screen_corner_sends_every_click(
+    monkeypatch: pytest.MonkeyPatch, name: str, corner: tuple[int, int]
+) -> None:
+    """KAN-475: the scroll itself puts the pointer in the corner, where pyautogui's emergency stop refused the
+    next click: one click of a vertical scroll was sent, and none of a sideways one."""
+    from operon.executor import desktop
+
+    clicks: list[int] = []
+    fake = _pyautogui_with_corner_check([(500, 400)], clicks)
+    monkeypatch.setattr(desktop, "pyautogui", fake)
+    monkeypatch.setattr(desktop, "_NOTCH_GAP_S", 0)
+    monkeypatch.setattr(desktop.sys, "platform", "linux")
+
+    getattr(desktop, name)(-300, *corner)
+
+    assert clicks == [-1, -1, -1]
+    assert fake.FAILSAFE is True
+
+
+def test_a_windows_vertical_scroll_in_a_screen_corner_turns_the_wheel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-475: the move to the spot put the pointer in the corner, so the wheel turn after it was refused. A
+    person's pointer already in the corner still stops the scroll."""
+    from operon.executor import desktop
+
+    clicks: list[int] = []
+    monkeypatch.setattr(desktop.sys, "platform", "win32")
+    monkeypatch.setattr(desktop, "pyautogui", _pyautogui_with_corner_check([(500, 400)], clicks))
+    desktop._vscroll(-300, 0, 0)
+    assert clicks == [-360]
+
+    monkeypatch.setattr(desktop, "pyautogui", _pyautogui_with_corner_check([(0, 0)], clicks))
+    with pytest.raises(_CornerStop):
+        desktop._vscroll(-300, 0, 0)
+    assert clicks == [-360]
+
+
+@pytest.mark.parametrize("name", ["_vscroll", "_hscroll"])
+def test_the_emergency_stop_still_stops_a_linux_scroll(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """KAN-475: a person's pointer in the corner stops a scroll before its first click, wherever it is aimed, and
+    stops one aimed elsewhere part-way."""
+    from operon.executor import desktop
+
+    monkeypatch.setattr(desktop, "_NOTCH_GAP_S", 0)
+    monkeypatch.setattr(desktop.sys, "platform", "linux")
+    clicks: list[int] = []
+
+    for spot in [(0, 0), (500, 400)]:
+        monkeypatch.setattr(desktop, "pyautogui", _pyautogui_with_corner_check([(0, 0)], clicks))
+        with pytest.raises(_CornerStop):
+            getattr(desktop, name)(-300, *spot)
+        assert clicks == []
+
+    pointer = [(500, 400)]
+
+    def person_goes_to_the_corner() -> None:
+        pointer[0] = (0, 0)
+
+    monkeypatch.setattr(desktop, "pyautogui", _pyautogui_with_corner_check(pointer, clicks, person_goes_to_the_corner))
+    with pytest.raises(_CornerStop):
+        getattr(desktop, name)(-300, 500, 400)
+    assert clicks == [-1]
 
 
 @pytest.mark.parametrize("platform, turns", [("win32", [240]), ("linux", [1, 1])])
@@ -185,7 +283,7 @@ def test_desktop_vertical_scroll_moves_the_pointer_to_the_spot_first(
 
     from operon.executor import desktop
 
-    fake = MagicMock()
+    fake = MagicMock(FAILSAFE_POINTS=[(0, 0)])
     monkeypatch.setattr(desktop, "pyautogui", fake)
     monkeypatch.setattr(desktop.sys, "platform", platform)
 
@@ -209,7 +307,7 @@ async def test_takeover_scroll_moves_the_pointer_and_sends_wheel_units(
     from operon.executor import desktop
     from operon.executor.live_view import LiveViewMixin
 
-    fake = MagicMock()
+    fake = MagicMock(FAILSAFE_POINTS=[(0, 0)])
     monkeypatch.setattr(desktop, "pyautogui", fake)
     monkeypatch.setattr(desktop.sys, "platform", platform)
 

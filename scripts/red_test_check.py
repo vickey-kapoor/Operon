@@ -50,6 +50,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, NamedTuple, assert_never
 
@@ -96,10 +97,12 @@ def _git(repo: Path, *args: str) -> bytes:
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True).stdout
 
 
-def changed_files(repo: Path, base: str, head: str, filt: str = "ACMRD") -> list[str]:
-    """Changed paths, deleted ones included by default (deleting production code is a code change)."""
-    out = _git(repo, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"--diff-filter={filt}", f"{base}...{head}")
-    return [line.strip() for line in out.decode("utf-8", "replace").splitlines() if line.strip()]
+def changed_files(repo: Path, base: str, head: str) -> tuple[list[str], set[str]]:
+    """Read paths and deletions in one diff. With renames off, each status has exactly one path."""
+    out = _git(repo, "diff", "--name-status", "-z", "--no-renames", "--diff-filter=ACMRD", f"{base}...{head}")
+    fields = out.decode("utf-8", "replace").split("\0")[:-1]
+    changes = list(batched(fields, 2, strict=True))
+    return [path for _, path in changes], {path for status, path in changes if status == "D"}
 
 
 def split_files(files: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -410,8 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(a.repo).resolve()
     cleanup_warnings: list[str] = []
     try:
-        deleted = set(changed_files(repo, a.base, a.head, "D"))
-        tests, test_modules, code = split_files(changed_files(repo, a.base, a.head))
+        files, deleted = changed_files(repo, a.base, a.head)
+        tests, test_modules, code = split_files(files)
     except subprocess.CalledProcessError as exc:
         return _report_git_failure(exc, cleanup_warnings)
     # A deleted test file has nothing to copy to the base worktree and nothing to run: only code counts for it.

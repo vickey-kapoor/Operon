@@ -1,8 +1,8 @@
 # Benchmarks and eval tools
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
-(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all three on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
+all four on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -26,6 +26,13 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # container (4 cores, 8 GB) and runs evals.waa inside it, with Operon installed there by uv. Every run needs Vickey's OK.
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
+
+# WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
+.venv\Scripts\python -m evals.webarena run --list    # free
+.venv\Scripts\python -m evals.webarena run --checker-python <venv with evals/webarena_checker_requirements.txt>/bin/python [--limit 5] [--only <task number>] [--max-cost-usd 3] [--model <profile> | --gemini-model <model>]
+# Needs Docker (a fresh copy of the site per task). Name it "Gemini · WebArena · 25 tasks · once, about $X". One site only:
+# compares only roughly with published scores over all 812 tasks. A crash, a refused key, a site or a recording problem
+# leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run.
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
@@ -73,8 +80,9 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #     (KAN-105, benchmark.yml, evals/bench_batch.py). Cells:
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
+#       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
-#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld and mind2web cells only.
+#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webarena cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR

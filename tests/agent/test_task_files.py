@@ -342,6 +342,15 @@ def test_a_folder_that_holds_the_servers_env_file_is_refused(apart: Path, folder
     assert task_files.resolve_work_folder(str(apart / "projects" / "app" / "data"))
 
 
+def test_the_har_folder_is_one_of_operons_own_folders(apart: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    har = apart / "projects" / "app" / "data"
+    assert task_files.list_folders(str(har))["usable"] is True
+    monkeypatch.setenv("OPERON_BROWSER_HAR_DIR", str(har))
+    for folder in (har, har.parent):
+        with pytest.raises(task_files.TaskFilesError, match="Operon's own files"):
+            task_files.resolve_work_folder(str(folder))
+
+
 def test_a_folder_that_holds_the_file_the_env_links_to_is_refused(apart: Path) -> None:
     real = apart / "secrets" / "real.env"
     real.write_text("A=1\n", encoding="utf-8")

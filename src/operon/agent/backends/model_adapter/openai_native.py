@@ -65,7 +65,12 @@ from operon.agent.short_context import (
 from operon.agent.task_suffix import task_suffix
 from operon.core.held_keys import held_key_duplicate, held_key_refusal, holding_phrase
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
+from operon.core.secret_text import (
+    cut_without_fragment,
+    mask_then_cut,
+    saved_json,
+    saved_text,
+)
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -78,6 +83,9 @@ from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
 
+# The words of a final reply are the task's answer, so they get far more room than a step's reason. A bound stays only so
+# that a runaway reply cannot fill the run's files.
+FINAL_WORDS_LIMIT = 100_000
 _CONTINUE = "Continue with the task. When it is fully done, reply with one sentence saying so and make no call."
 _DONE_RULE = (
     "When the task is fully done, reply with one short sentence saying what the screen shows and make no "
@@ -422,7 +430,8 @@ class OpenAIComputerUseBackend(AgentBackend):
             })
         if decision is None:
             if _has_acted(state) and not is_plan_only(text):
-                decision = _stop(text or "", None)
+                # This reply's words are the answer itself, so they are kept whole, as Gemini's and Claude's are.
+                decision = _stop(text or "", None, limit=FINAL_WORDS_LIMIT)
             else:
                 wait_payload: dict[str, Any] = {
                     "action": {"action_type": "wait", "wait_ms": 1000},
@@ -614,7 +623,8 @@ def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction])
     reason = "; ".join(str(c.get("message") or c.get("code") or "safety check") for c in checks)
     # Masked before the cut, after the prefix: this text ends up in the saved pause (KAN-426).
     prefix = "OpenAI safety check: "
-    asked = prefix + mask_then_cut(reason, 500 - len(prefix))
+    # On one line, so it cannot draw a list of its own; masked first, as a secret may span lines (KAN-486).
+    asked = prefix + "\\n".join(saved_text(reason).splitlines())[: 500 - len(prefix)]
     if not actions:
         return asked
     order = ", in order" if len(actions) > 1 else ""

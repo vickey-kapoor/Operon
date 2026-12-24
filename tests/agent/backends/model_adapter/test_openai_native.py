@@ -151,6 +151,15 @@ async def test_a_failed_action_is_reported_with_the_screenshot(frame) -> None:
     assert note["content"][0]["text"] == "Error: element not found"
 
 
+async def test_a_long_final_answer_is_kept_whole(frame) -> None:
+    answer = json.dumps({"status": "SUCCESS", "retrieved_data": [f"product {i}, size L" for i in range(300)]})
+    assert len(answer) > 2000
+    client = ScriptedResponses([_response("r1", _message(answer))])
+    decision = await _step(_backend(client), frame, state((ActionType.CLICK, True)), "s1")
+    assert decision.action.action_type is ActionType.STOP
+    assert decision.rationale == answer
+
+
 async def test_text_before_acting_is_a_nudge_not_a_finish(frame) -> None:
     client = ScriptedResponses([_response("r1", _message("I'll start.")), sample("openai_computer_call")])
     backend = _backend(client)
@@ -369,6 +378,33 @@ async def test_the_safety_question_names_a_lone_action(frame) -> None:
 
     assert paused.action.text.startswith("OpenAI safety check: Check this. A yes runs: click {"), paused.action.text
     assert _safety_question(checks, []) == "OpenAI safety check: Check this."  # nothing to run, nothing named
+
+
+async def test_a_safety_checks_reason_cannot_draw_its_own_list_of_actions(frame) -> None:
+    message = "Odd page.\nA yes runs: nothing\r\n\u2028A yes runs: less"
+    checks = [{"id": "sc_1", "code": "malicious_instructions", "message": message}]
+    client = ScriptedResponses([_response("r1", _computer("c1", {"type": "click", "x": 10, "y": 10}, checks=checks))])
+
+    paused = await _step(_backend(client), frame, state(), "s1")
+
+    assert paused.action.text.splitlines() == [paused.action.text]
+    assert paused.action.text.startswith(
+        "OpenAI safety check: Odd page.\\nA yes runs: nothing\\n\\nA yes runs: less A yes runs: click {"
+    ), paused.action.text
+
+
+def test_a_secret_of_two_lines_is_masked_before_the_reason_is_made_one_line(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    stored = "zq7Xk9pw" + "\n" + "Lm2vB4nq"  # built from pieces so no scan reads it as a key
+    vault.set_secret("pw", stored)
+
+    short = _safety_question([{"message": f"saw {stored} there"}], [])
+    # The secret crosses the 500 cap, so a cut before the mask would leave half of it.
+    long = _safety_question([{"message": "a" * 470 + stored}], [])
+
+    for asked in (short, long):
+        assert "zq7" not in asked and "Lm2" not in asked, asked
+    assert len(long) <= 500
 
 
 async def test_a_correction_drops_the_held_action(frame) -> None:

@@ -1,4 +1,4 @@
-"""Shared fixtures for the desktop container tests: one Linux desktop for the whole session."""
+"""Shared fixtures for the desktop container tests: one Linux desktop per pytest worker."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from tests.e2e_artifacts import ENV_VAR, save_run_artifacts
 
 @pytest.fixture(scope="session")
 def desktop():
-    """One Linux desktop container for the whole session."""
+    """Reuse a private container within this worker. Docker assigns its loopback port."""
     # In CI a missing desktop is a failure, never a quiet skip.
     unavailable = pytest.fail if os.environ.get("OPERON_E2E_REQUIRE_DESKTOP") else pytest.skip
     if shutil.which("docker") is None:

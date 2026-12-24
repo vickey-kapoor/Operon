@@ -30,7 +30,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -119,7 +119,7 @@ jobs:
         run: |
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
           dir="$RUNNER_TEMP/artifacts/$RUN_ID"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$dir" || true
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --dir "$dir" || true
           RID="$RUN_ID"
           # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
           # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
@@ -179,7 +179,7 @@ jobs:
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
             # A run with no matching artifact is fine (a Mind2Web run may have only mind2web-run*); any other
             # download error fails the step, as before KAN-263.
-            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
+            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
               if ! printf '%s' "$out" | grep -qE 'no valid artifacts found|no artifact matches'; then echo "$out" >&2; exit 1; fi
               # Not an error (a Mind2Web run may have only mind2web-run*), but say so: expired artifacts look the same.
               echo "::warning::Run $run_id has no report artifact to download (none matched, or they expired)."

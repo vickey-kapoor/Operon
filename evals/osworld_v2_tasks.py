@@ -12,11 +12,16 @@ Moodle or Google is worked out from the checkout's own code, not listed by hand,
 helpers pick what to run from a name they are given (`Index.open`). A call to one of those, a setup step, or a port of the machine must be
 readable from the task file itself, or the task is `unclear`.
 
-A few general rules close what a static read cannot see: the task class must rest on OSWorld's own BaseTask,
-every place that sets a machine field must be one that was judged, a network call the task makes itself must go
-to its own machine, the machine's address is only read where its port can be seen, dynamic code is never
-followed, and a task that starts a program or a browser on the host itself is not looked into (commands it
-sends to the VM through the environment are fine).
+A few general rules narrow what a static read cannot see, without closing the gap: the task class must rest
+on OSWorld's own BaseTask, a place that can set a machine field must be one that was judged, calls on the
+network libraries listed here (and `read_*` calls given an http address) must go to the task's own machine,
+the machine's address is only read where its port can be seen, dynamic code is not followed, and a task that
+starts a program or a browser on the host itself is not looked into (commands it sends to the VM through the
+environment are fine). A task that cannot be read at all is left out too.
+
+The limits: the files are hash-pinned benchmark files, not hostile code, and the rules are written for that.
+A library that is not on our lists, or a value handed from place to place, is not seen. So "can run" is a
+shortlist that a real run has to confirm.
 
 The written pick rule, fixed before anyone read a task so nobody chooses easy ones: of the tasks that can
 run, sort the numbers by sha256("osworld-v2.1:<number>") in hex (number as in the offline list, e.g. "007")
@@ -67,8 +72,11 @@ REASONS = ("website", "gitlab", "moodle", "google", "ai_model", "windows", "phas
 UNCLEAR = (
     "syntax", "empty", "dynamic code", "dynamic getattr", "environment read", "unknown import", "unknown name",
     "passes a module", "unusual setting", "unknown metric", "unknown setup step", "unknown port",
-    "unusual task class", "network call", "starts a program",
+    "unusual task class", "network call", "starts a program", "could not be read",
 )
+# Far above any real task file or checkout module; a deeper or bigger one would take minutes to read.
+_MAX_SOURCE_BYTES = 1_000_000
+_MAX_DEPTH = 200
 
 _CONTROLLERS = "desktop_env.controllers."
 _EVALUATORS = "desktop_env.evaluators."
@@ -86,7 +94,7 @@ _SEED_MODULES = {
         name: "google"
         for name in (
             "pydrive", "pydrive2", "googleapiclient", "google_auth_oauthlib", "google.oauth2", "google.auth",
-            "gspread", "oauth2client",
+            "google.cloud", "gspread", "oauth2client",
         )
     },
     **{
@@ -94,6 +102,7 @@ _SEED_MODULES = {
         for name in (
             "openai", "anthropic", "google.genai", "google.generativeai", "litellm", "dashscope", "zhipuai",
             "groq", "together", "cohere", "mistralai", "mm_agents", "boto3", "botocore", "bedrock", "vertexai",
+            "perplexity", "azure.ai", "azure.cognitiveservices",
             "google.cloud.aiplatform", "ollama", "huggingface_hub", "transformers", "replicate", "fireworks",
             "cerebras", "llama_index", "xai_sdk",
         )
@@ -121,7 +130,7 @@ _ENV_ALLOWED = {"OSWORLD_FILE_BASE_URL", "HOME", "TMPDIR"}
 # Modules and functions that start a program or a browser on the host (a command sent to the VM is not one).
 _PROGRAM_MODULES = (
     "subprocess", "pty", "multiprocessing", "playwright", "selenium", "webbrowser", "asyncio.subprocess",
-    "concurrent.futures.process", "concurrent.futures.ProcessPoolExecutor",
+    "concurrent.futures.process", "concurrent.futures.ProcessPoolExecutor", "docker",
 )
 _PROGRAM_CALL_RE = re.compile(
     r"(?:os|posix)\.(?:system|popen\w*|startfile|fork\w*|exec[lv]\w*|(?:posix_)?spawn\w*)"
@@ -155,7 +164,14 @@ _TASK_PACKAGE = "evaluation_examples.task_class"
 _NETWORK_LIBS = (
     "requests", "httpx", "aiohttp", "urllib.request", "urllib3", "socket", "http.client", "websockets", "websocket",
     "ftplib", "smtplib", "paramiko", "pycurl", "imaplib", "poplib", "telnetlib", "xmlrpc", "wget",
-    "asyncio.open_connection",
+    "asyncio.open_connection", "gdown", "yt_dlp",
+)
+# Readers (pandas and the like) that fetch an address given as their argument.
+_READERS = frozenset(
+    "read_" + kind for kind in (
+        "csv", "table", "fwf", "json", "html", "xml", "excel", "parquet", "feather", "orc", "pickle", "hdf",
+        "sas", "spss", "stata", "file",
+    )
 )
 _NETWORK_CALLS = (
     "get", "post", "put", "delete", "head", "patch", "options", "request", "stream", "urlopen", "urlretrieve",
@@ -665,19 +681,131 @@ def _machine_settings(task: TaskFile) -> Iterator[tuple[str, ast.expr, ast.AST]]
                         yield key, value, written
 
 
-def _scoped(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
-    """Every node that runs, with the kind of scope it is in: module, class or function."""
-    stack: list[tuple[ast.AST, str]] = [(tree, "module")]
+def _scoped(tree: ast.Module) -> Iterator[tuple[ast.AST, ast.ClassDef | None]]:
+    """Every node that runs, with the class whose body it is in (None at module level or in a function)."""
+    stack: list[tuple[ast.AST, ast.ClassDef | None]] = [(tree, None)]
     while stack:
-        node, scope = stack.pop()
-        yield node, scope
-        inner = scope
+        node, owner = stack.pop()
+        yield node, owner
+        inner = owner
         if isinstance(node, ast.ClassDef):
-            inner = "class"
+            inner = node
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ListComp, ast.SetComp,
                                ast.DictComp, ast.GeneratorExp)):
-            inner = "function"
+            inner = None
         stack.extend((child, inner) for child in _children(node))
+
+
+def _task_related(task: TaskFile) -> set[int]:
+    """The classes whose body can give a task a field: task classes, their bases and the classes inside them."""
+    classes = [node for node in _walk(task.tree) if isinstance(node, ast.ClassDef)]
+    bases = {
+        id(cls): {_last_name(n) for base in cls.bases for n in ast.walk(base) if isinstance(n, (ast.Name, ast.Attribute))}
+        for cls in classes
+    }
+    related = {id(cls) for cls in task.task_classes}
+    names = set(task.task_names)
+    size = -1
+    while size != len(related):
+        size = len(related)
+        for cls in classes:
+            if bases[id(cls)] & names or any(task.is_base(base) for base in cls.bases):
+                related.add(id(cls))
+                names.add(cls.name)
+            if id(cls) in related:
+                related |= {id(other) for other in classes if other.name in bases[id(cls)]}
+                related |= {id(inner) for inner in ast.walk(cls) if isinstance(inner, ast.ClassDef)}
+    return related
+
+
+def _sets_fields(task: TaskFile, func: ast.expr, local_kwargs: set[str]) -> bool:
+    """A call whose arguments can end up as the task's fields."""
+    return (
+        _last_name(func) in ("dict", "update", "type", "__init__", "__class__", "setdefault", "replace", "partial", "cls")
+        or task.makes_task(func) or _last_name(func) in local_kwargs
+        or (isinstance(func, ast.Name) and func.id in task.stored)
+        or not isinstance(func, (ast.Name, ast.Attribute))
+    )
+
+
+def _fed_dicts(task: TaskFile, local_kwargs: set[str]) -> set[int]:
+    """The dicts that can reach a task's fields: what is passed by `**`, `|` or to a setter (or along with the
+    task itself), followed back through names, attributes and the file's own functions. Other dicts are data."""
+    nodes = list(_walk(task.tree))
+    stored: dict[str, list[ast.expr]] = {}  # name or attribute -> what is put in it
+    returns: dict[str, list[ast.expr]] = {}
+    params: dict[str, list[str]] = {}  # parameter -> the functions that have it
+    passed: dict[str, list[ast.expr]] = {}  # function -> what calls hand it
+
+    def put(target: ast.AST, value: ast.expr) -> None:
+        for node in ast.walk(target):
+            if isinstance(node, (ast.Name, ast.Attribute)) and not isinstance(node.ctx, ast.Load):
+                stored.setdefault(_last_name(node), []).append(value)
+        while isinstance(target, ast.Subscript):
+            target = target.value
+            stored.setdefault(_last_name(target), []).append(value)
+
+    owners = {"self", "task"}
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                put(target, node.value)
+                if isinstance(node.value, ast.Call) and task.makes_task(node.value.func):
+                    owners.add(_last_name(target))
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            put(node.target, node.iter)
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            put(node.optional_vars, node.context_expr)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            positional = node.args.posonlyargs + node.args.args
+            for arg in positional + node.args.kwonlyargs + [node.args.vararg, node.args.kwarg]:
+                if arg is not None:
+                    params.setdefault(arg.arg, []).append(node.name)
+            for arg, default in zip(positional[::-1], node.args.defaults[::-1]):
+                stored.setdefault(arg.arg, []).append(default)
+            for arg, kw_default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+                if kw_default is not None:
+                    stored.setdefault(arg.arg, []).append(kw_default)
+            for inner in _walk(node):
+                if isinstance(inner, (ast.Return, ast.Yield, ast.YieldFrom)) and inner.value is not None:
+                    returns.setdefault(node.name, []).append(inner.value)
+
+    queue: list[ast.expr] = []
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            given = [*node.args, *(k.value for k in node.keywords)]
+            passed.setdefault(_last_name(node.func), []).extend(given)
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _MUTATORS:
+                put(ast.Subscript(node.func.value, ast.Constant(0), ast.Store()), ast.Tuple(given, ast.Load()))
+            if _sets_fields(task, node.func, local_kwargs) or any(_last_name(a) in owners for a in node.args):
+                queue += given
+        elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr):
+            queue.append(node.value)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            queue += [node.left, node.right]
+        elif isinstance(node, ast.Dict):
+            queue += [value for key, value in zip(node.keys, node.values) if key is None]
+    # `__init__` is called under its class's name.
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):
+            passed.setdefault("__init__", []).extend(passed.get(node.name, []))
+
+    fed: set[int] = set()
+    followed: set[str] = set()
+    calls: set[str] = set()
+    while queue:
+        for node in ast.walk(queue.pop()):
+            if isinstance(node, ast.Dict):
+                fed.add(id(node))
+            elif isinstance(node, ast.Call) and (name := _last_name(node.func)) not in calls:
+                calls.add(name)
+                queue += returns.get(name, [])
+            if isinstance(node, (ast.Name, ast.Attribute)) and (name := _last_name(node)) not in followed:
+                followed.add(name)
+                queue += stored.get(name, [])
+                for function in params.get(name, []) if name not in ("self", "cls") else []:
+                    queue += passed.get(function, [])
+    return fed
 
 
 def _setting_sites(task: TaskFile) -> Iterator[tuple[str, ast.expr | None, ast.AST]]:
@@ -691,12 +819,15 @@ def _setting_sites(task: TaskFile) -> Iterator[tuple[str, ast.expr | None, ast.A
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 values[id(target)] = node.value
+    related = _task_related(task)
+    fed = _fed_dicts(task, local_kwargs)
     bare: set[int] = set()  # `image: str` without a value sets nothing
-    for node, scope in _scoped(task.tree):
+    for node, owner in _scoped(task.tree):
+        in_task = owner is not None and id(owner) in related
         if isinstance(node, ast.AnnAssign) and node.value is None:
             bare.add(id(node.target))
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            if scope == "class" and id(node) not in bare:  # a local of a function is not a setting
+            if in_task and id(node) not in bare:  # a local of a function is not a setting
                 yield node.id, values.get(id(node)), node
         elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
             yield node.attr, values.get(id(node)), node
@@ -704,26 +835,18 @@ def _setting_sites(task: TaskFile) -> Iterator[tuple[str, ast.expr | None, ast.A
             if (key := _text_of(node.slice)) is not None:
                 yield key, values.get(id(node)), node
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if scope == "class":
+            if in_task:
                 yield node.name, None, node
         elif isinstance(node, ast.alias):
-            if scope == "class":
+            if in_task:
                 yield node.asname or node.name, None, node
-        elif isinstance(node, ast.Dict):
+        elif isinstance(node, ast.Dict) and id(node) in fed:
             for written, value in zip(node.keys, node.values):
                 if written is not None and (key := _text_of(written)) is not None:
                     yield key, value, written
         elif isinstance(node, ast.Call):
-            func = node.func
-            name = _last_name(func)
-            # Calls whose keywords can end up as the task's fields.
-            sets = (
-                name in ("dict", "update", "type", "__init__", "__class__", "setdefault", "replace", "partial", "cls")
-                or task.makes_task(func) or name in local_kwargs
-                or (isinstance(func, ast.Name) and func.id in task.stored)
-                or not isinstance(func, (ast.Name, ast.Attribute))
-            )
-            if sets:
+            name = _last_name(node.func)
+            if _sets_fields(task, node.func, local_kwargs):
                 for keyword in node.keywords:
                     if keyword.arg:
                         yield keyword.arg, keyword.value, keyword
@@ -825,6 +948,7 @@ class Values:
         self.names: dict[str, list[ast.expr | None]] = {}
         self.attrs: dict[str, list[ast.expr]] = {}
         self.changed: set[str] = set()
+        self.loops: dict[str, ast.expr] = {}  # loop variable -> what it runs over
         self.owners = {"self", "cls"} | task.task_names
         for name, value, _where in _machine_settings(task):
             self.attrs.setdefault(name, []).append(value)
@@ -848,6 +972,8 @@ class Values:
                 self._change(node.value)
             elif isinstance(node, ast.AugAssign):
                 self._change(node.target)
+            elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name):
+                self.loops[node.target.id] = node.iter
 
     def key(self, node: ast.AST) -> str | None:
         if isinstance(node, ast.Name):
@@ -908,9 +1034,20 @@ class Values:
             return node.value is None
         if not isinstance(node, (ast.List, ast.Tuple)):
             return False
-        steps = [self.fields(item) for item in node.elts]
-        return all(step is not None and "type" in step and _text_of(self.follow(step["type"])) is not None
-                   for step in steps)
+        return all(self._step(item) or self._each_step(item) for item in node.elts)
+
+    def _step(self, node: ast.expr) -> bool:
+        step = self.fields(node)
+        return step is not None and "type" in step and _text_of(self.follow(step["type"])) is not None
+
+    def _each_step(self, node: ast.expr) -> bool:
+        """The variable of `for s in STEPS`, where every item of the written-out STEPS is a readable step."""
+        if not isinstance(node, ast.Name) or node.id in self.changed or len(self.names.get(node.id, [])) != 1:
+            return False
+        if node.id not in self.loops:
+            return False
+        items = self.follow(self.loops[node.id])
+        return isinstance(items, (ast.List, ast.Tuple)) and all(self._step(item) for item in items.elts)
 
     def evaluator(self, node: ast.expr) -> set[str]:
         node = self.follow(node)
@@ -1216,13 +1353,22 @@ def _network_problems(task: TaskFile, values: Values) -> set[str]:
             if not _network_lib(name):
                 continue
             last = name.rpartition(".")[2]
-            # An exception to catch or a constant such as socket.AF_INET reaches nothing.
-            if (last.isupper() or last.endswith(("Error", "Exception", "Timeout", "Warning"))
+            call = calls.get(id(node))
+            # An exception to catch or a constant such as socket.AF_INET reaches nothing (`ftplib.FTP()` does).
+            if ((last.isupper() and call is None) or last.endswith(("Error", "Exception", "Timeout", "Warning"))
                     or ".codes." in name):
                 continue
-            call = calls.get(id(node))
             if call is None or not readable(call, name):
                 out.add("network call")
+
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        if {_last_name(node.func), *(n.rpartition(".")[2] for n in task.dotted(node.func))} & _READERS:
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                address = _url_text(arg, values, is_address)
+                if re.match(r"https?://", address, re.IGNORECASE) and not _OWN_URL_RE.fullmatch(address):
+                    out.add("network call")
 
     seen: set[int] = set()
     for node in nodes:  # outer nodes come first
@@ -1405,12 +1551,31 @@ def _step_types(task: TaskFile, values: Values) -> set[str]:
     return {word for value in written if (word := _text_of(values.follow(value))) in _STEP_ONLY_WORDS}
 
 
+def _too_deep(tree: ast.AST) -> bool:
+    """Nested further than _MAX_DEPTH (a long `a.b.c` chain is), where reading it takes quadratic time."""
+    stack = [(tree, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > _MAX_DEPTH:
+            return True
+        stack.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
+    return False
+
+
+def _unread() -> tuple[set[str], set[str]]:
+    return {"unclear"}, {"could not be read"}
+
+
 def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
     """(the reasons a task cannot run yet, empty when it can; why it is `unclear`, words from UNCLEAR)."""
+    if len(source) > _MAX_SOURCE_BYTES:
+        return _unread()
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return {"unclear"}, {"syntax"}
+    if _too_deep(tree):
+        return _unread()
     scan = index.scan([tree], "<task>", _TASK_PACKAGE, {})
     reasons = set(scan.reasons)
     unclear = set(scan.unclear)
@@ -1599,7 +1764,10 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
         if hashlib.sha256(body).hexdigest() != expected["sha256"]:
             raise Stopped(f"task {number} does not match the released hash")
         at[:] = ["classify", number]
-        results[number], why = classify(body, index)
+        try:
+            results[number], why = classify(body, index)
+        except Exception:  # one odd file must not stop the run; the error could quote the task, so it is dropped
+            results[number], why = _unread()
         whys.append(why)
 
     at[:] = ["report"]

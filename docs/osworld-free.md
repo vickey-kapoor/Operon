@@ -39,7 +39,7 @@ A second job, `probe-v2`, runs on the same pull requests and on a manual run wit
 OSWorld 2.1 desktop image (pinned to a dataset commit, size and sha256), boots it in the same pinned container and
 uploads `osworld-free-probe-v2`; `--probe --qcow2 PATH` is the switch that boots an image already on disk. Its makers
 had not booted this image under Docker; it does boot on GitHub's free machine: the desktop was ready in 28.5 seconds
-and the whole job took about 6 minutes (Actions run 51515005982).
+(Actions run 51510640612), and the whole job took about 6 to 11 minutes over the runs so far.
 
 ## What is pinned, and what is not
 

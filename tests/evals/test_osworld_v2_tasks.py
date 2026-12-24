@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -325,6 +326,7 @@ UNCLEAR_TASKS = [
     (task(attrs="    image = IMAGE\n", top="IMAGE = None\n"), "unusual setting"),
     (task(attrs="    platform = pick()\n"), "unusual setting"),
     (task(attrs="    volume_size = '30'\n"), "unusual setting"),
+    (task(f"x = a{'.b' * 300}"), "could not be read"),
 ]
 
 
@@ -602,6 +604,164 @@ def test_an_ordinary_shape_is_not_left_out(index: tool.Index, source: str) -> No
     assert reasons(index, source) == set()
 
 
+PANDAS = "import pandas as pd\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "word"),
+    [
+        *((plain(f"pd.{name}('https://example.com/a')", top=PANDAS), "network call") for name in (
+            "read_csv", "read_json", "read_html", "read_excel", "read_parquet", "read_table", "read_xml",
+        )),
+        (plain("read_csv(filepath_or_buffer='http://example.com/a')", top="from pandas import read_csv\n"),
+         "network call"),
+        (plain("go('http://example.com/a')", top="from pandas import read_csv as go\n"), "network call"),
+        (plain("u = 'https://example.com'\n        pd.read_csv(u + '/a')", top=PANDAS), "network call"),
+        (plain("pd.read_csv(f'https://{env.host}/a')", top=PANDAS), "network call"),
+        (plain("gdown.download(env.url)", top="import gdown\n"), "network call"),
+        (plain("yt_dlp.YoutubeDL()", top="import yt_dlp\n"), "network call"),
+        (plain("wget.download(env.url)", top="import wget\n"), "network call"),
+        (plain("ftplib.FTP(env.host)", top="import ftplib\n"), "network call"),
+        (plain("paramiko.SSHClient()", top="import paramiko\n"), "network call"),
+        (plain("docker.from_env()", top="import docker\n"), "starts a program"),
+        (plain(top="from docker import from_env\n"), "starts a program"),
+    ],
+)
+def test_more_ways_out(index: tool.Index, source: str, word: str) -> None:
+    assert tool.classify(source.encode(), index) == ({"unclear"}, {word})
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        plain("pd.read_csv('/home/user/a.csv')", top=PANDAS),
+        plain("pd.read_csv(env.path)", top=PANDAS),
+        plain(f"pd.read_json({URL})", top=PANDAS),
+    ],
+)
+def test_a_reader_of_a_file_or_of_the_own_machine(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == set()
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (plain(top="from google.cloud import storage\n"), "google"),
+        (plain(top="import google.cloud.storage\n"), "google"),
+        (plain(top="import perplexity\n"), "ai_model"),
+        (plain(top="from azure.ai.inference import ChatCompletionsClient\n"), "ai_model"),
+        (plain(top="from azure import cognitiveservices\n"), "ai_model"),
+    ],
+)
+def test_more_services(index: tool.Index, source: str, reason: str) -> None:
+    assert reasons(index, source) == {reason}
+
+
+DATA_CLASS = "from dataclasses import dataclass\n@dataclass\nclass Row:\n    platform: str = 'windows'\n    image: str = 'a'\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        plain("return {'score': 1.0, 'details': {'image': True}}"),
+        plain("result = {'score': 1.0, 'details': {'image': True}}\n        return result"),
+        plain(top="ROWS = [{'platform': 'windows'}, {'platform': 'mac'}]\n", body="len(ROWS)"),
+        plain("check({'platform': env.p})"),
+        plain("register(self)\n        self.log({'image': True})",
+              attrs="    def log(self, row):\n        pass\n"),
+        plain(top=DATA_CLASS),
+        plain(top="class Row:\n    volume_size = 500\n    def image(self):\n        return 1\n"),
+    ],
+)
+def test_plain_data_is_not_a_setting(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        plain("d = {'image': 'ami-1'}\n        self.update(d)"),
+        plain("d = {}\n        d.update({'image': 'ami-1'})\n        self.update(d)"),
+        plain(end="EXTRA = {'image': 'ami-1'}\nmade = Task001(EXTRA)\nTASK_CLASS = Task001\n"),
+        plain(attrs="    def extra(self):\n        return {'image': 'ami-1'}\n",
+              body="self.update(self.extra())"),
+        plain(attrs="    def apply(self, more):\n        self.update(more)\n",
+              body="self.apply({'image': 'ami-1'})"),
+        plain("self |= {'image': 'ami-1'}"),
+        plain("helper(self, {'image': 'ami-1'})"),
+        plain("dict.update(self, {'image': 'ami-1'})"),
+        plain(top=DATA_CLASS, bases="Row, BaseTask"),
+    ],
+)
+def test_a_dict_or_class_that_can_set_the_task_is_still_judged(index: tool.Index, source: str) -> None:
+    found, why = tool.classify(source.encode(), index)
+    assert "unclear" in found and "unusual setting" in why
+
+
+def loop(steps_list: str, body: str = "env.setup_controller.setup([s])") -> str:
+    return plain(f"for s in STEPS:\n            {body}", top=f"STEPS = {steps_list}\n")
+
+
+def test_a_loop_over_written_out_steps_is_read(index: tool.Index) -> None:
+    assert reasons(index, loop("[{'type': 'sleep'}, {'type': 'execute'}]")) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        loop("[{'type': 'sleep'}, make()]"),
+        loop("[{'type': 'sleep'}]", "s['type'] = env.kind\n            env.setup_controller.setup([s])"),
+        loop("[{'type': 'sleep'}]", "s = env.step\n            env.setup_controller.setup([s])"),
+        loop("env.steps"),
+    ],
+)
+def test_a_loop_over_other_steps_is_not(index: tool.Index, source: str) -> None:
+    assert "unknown setup step" in tool.classify(source.encode(), index)[1]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [task(f"x = a{'.b' * 20_000}"), task(attrs="    note = '" + "a" * 1_100_000 + "'\n")],
+    ids=["deep", "big"],
+)
+def test_a_file_too_deep_or_big_is_left_out_quickly(index: tool.Index, source: str) -> None:
+    started = time.process_time()
+    assert tool.classify(source.encode(), index) == ({"unclear"}, {"could not be read"})
+    assert time.process_time() - started < 3
+
+
+@pytest.mark.parametrize("error", [RecursionError, ValueError, KeyError, MemoryError])
+def test_one_file_the_check_fails_on_does_not_stop_the_run(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, error: type[Exception]
+) -> None:
+    routes = release(repo, monkeypatch, {"001": task(), "002": task(f"x = '{MARKER}'"), "003": task()})
+    real = tool.classify
+
+    def odd(source: bytes, index: tool.Index) -> tuple[set[str], set[str]]:
+        if MARKER.encode() + b"'\n        return" in source:
+            raise error(MARKER)
+        return real(source, index)
+
+    monkeypatch.setattr(tool, "classify", odd)
+    code, out = run(Opener(routes))
+    assert code == 0 and "    could not be read: 1\n" in out and "Can run first: 2 tasks: 001 003\n" in out
+    assert error.__name__ not in out
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+def test_a_stop_is_not_taken_for_an_odd_file(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, error: type[BaseException]
+) -> None:
+    routes = release(repo, monkeypatch, {"001": task()})
+
+    def stop(*_: object) -> None:
+        raise error
+
+    monkeypatch.setattr(tool, "classify", stop)
+    with pytest.raises(error):
+        run(Opener(routes))
+
+
 def test_the_address_put_in_by_format_cannot_be_read(index: tool.Index) -> None:
     source = plain("requests.get('http://{vm_ip}:5000'.format(vm_ip=env.host))", top=REQUESTS)
     assert tool.classify(source.encode(), index) == ({"unclear"}, {"network call", "unknown port"})
@@ -788,9 +948,9 @@ def test_a_busy_server_is_tried_again(repo: Path, monkeypatch: pytest.MonkeyPatc
 
 def test_an_unexpected_error_prints_no_message(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
     routes = release(repo, monkeypatch, {"001": task()})
-    monkeypatch.setattr(tool, "classify", lambda *_: (_ for _ in ()).throw(RecursionError(MARKER)))
+    monkeypatch.setattr(tool, "pick", lambda *_: (_ for _ in ()).throw(RecursionError(MARKER)))
     code, out = run(Opener(routes))
-    assert code == 1 and "stopped: RecursionError (stage classify, task 001)\n" in out
+    assert code == 1 and "stopped: RecursionError (stage report)\n" in out
 
 
 def test_a_changed_hash_list_stops_the_run(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:

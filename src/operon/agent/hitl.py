@@ -191,7 +191,12 @@ async def post_hitl_webhook(
         return
     # KAN-103: the webhook leaves the machine, so mask stored secrets, env keys and key-shaped text
     # in every free-text field, as the cleaned run export does.
-    from operon.core.secret_text import Needles, clean_text, default_masker
+    from operon.core.secret_text import (
+        Needles,
+        clean_text,
+        default_masker,
+        masked_head,
+    )
     from operon.core.vault import SecretError
 
     def secret_needles() -> Needles | None:
@@ -219,6 +224,15 @@ async def post_hitl_webhook(
             "url": clean(url),
         }
 
+    async def clean_head(text: str) -> str:
+        """The first 200 characters of a server's reply or error for the log: the text is bounded (a hostile server
+        can send megabytes), cleaned, then cut. The bound grows with the longest stored secret (KAN-464)."""
+        if needles is None:
+            return WITHHELD_TEXT  # a stored secret could not be read (KAN-414)
+        return await asyncio.to_thread(
+            masked_head, text, 200, 4096, clean=lambda part: clean_text(part, needles), needles=needles
+        )
+
     payload = await asyncio.to_thread(build_payload)  # cleaning can take a while on a long text, so not on the loop
     # The webhook URL is itself a secret (it often carries a token): log only its host.
     target = site_of(webhook_url) or "the webhook"
@@ -232,10 +246,6 @@ async def post_hitl_webhook(
         if resp.is_success:
             logger.info("HITL webhook delivered to %s (status %s)", target, resp.status_code)
         else:
-            # bound the text first (a hostile server can send megabytes), clean it, then cut: clean before the short cut
-            cleaned = WITHHELD_TEXT if needles is None else await asyncio.to_thread(clean_text, resp.text[:4096], needles)
-            logger.warning("HITL webhook returned %s from %s: %s", resp.status_code, target, cleaned[:200])
+            logger.warning("HITL webhook returned %s from %s: %s", resp.status_code, target, await clean_head(resp.text))
     except Exception as exc:
-        # bound, clean, then cut short; withheld when a stored secret could not be read (KAN-414)
-        failure = WITHHELD_TEXT if needles is None else await asyncio.to_thread(clean_text, str(exc)[:4096], needles)
-        logger.warning("HITL webhook POST failed: %s", failure[:200])
+        logger.warning("HITL webhook POST failed: %s", await clean_head(str(exc)))

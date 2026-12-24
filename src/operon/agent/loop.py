@@ -3743,7 +3743,8 @@ class AgentLoop:
             reader=reader,
         )
         if text:
-            _trace("  3 POLICY -> CLICK_TEXT", repr(text))
+            # Length only: this screen text is lowercased and cut, so the log masker cannot recognise a secret in it.
+            _trace("  3 POLICY -> CLICK_TEXT", f"{len(text)} characters")
         return text
 
     async def _current_url_for_trust_gate(

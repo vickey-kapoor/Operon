@@ -107,7 +107,7 @@ async def test_the_vault_and_the_cleaning_run_off_the_event_loop(secrets, monkey
     monkeypatch.setattr(asyncio, "to_thread", recording)
     with patch("operon.agent.hitl.httpx.AsyncClient", return_value=_client({}, ok=False)):
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
-    assert "secret_needles" in names and "build_payload" in names and "clean_text" in names
+    assert "secret_needles" in names and "build_payload" in names and "masked_head" in names
 
 
 @pytest.mark.asyncio
@@ -122,3 +122,22 @@ async def test_a_failure_message_is_cleaned_and_then_cut_short(secrets, caplog) 
         await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
     line = next(r.getMessage() for r in caplog.records if "POST failed" in r.getMessage())
     assert "hunter2" not in line and len(line) < 260
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["reply", "exception"])
+async def test_a_secret_longer_than_the_log_bound_is_not_logged_in_part(secrets, caplog, path) -> None:
+    long_value = "Jm4" + "".join(f"{i:04d}" for i in range(1500))  # 6,003 characters, past the 4,096 bound
+    vault.set_secret("long", long_value)
+    text = "bad request: " + long_value
+    client = _client({})
+
+    async def post(url, *, content, headers):
+        if path == "exception":
+            raise RuntimeError(text)
+        return MagicMock(is_success=False, status_code=500, text=text)
+
+    client.post = post
+    with patch("operon.agent.hitl.httpx.AsyncClient", return_value=client), caplog.at_level(logging.WARNING):
+        await post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
+    assert "bad request: [secret]" in caplog.text and long_value[:8] not in caplog.text

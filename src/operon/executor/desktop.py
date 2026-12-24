@@ -162,23 +162,34 @@ def _sample_box(virtual: dict, x: int, y: int, radius: int) -> dict[str, int]:
 _NOTCH_GAP_S = 0.03
 
 
+def _in_screen_corner(x: int, y: int) -> bool:
+    """Whether (x, y) is a spot where pyautogui's emergency stop refuses every call."""
+    return (x, y) in getattr(pyautogui, "FAILSAFE_POINTS", ())
+
+
 def _turn_wheel(turn: Callable[..., None], clicks: int, x: int, y: int) -> None:
-    """Send ``clicks`` wheel clicks at (x, y): on Linux one at a time with ``_NOTCH_GAP_S`` between two, else in one call."""
+    """Send ``clicks`` wheel clicks at (x, y): on Linux one at a time with ``_NOTCH_GAP_S`` between two, else in one call.
+    pyautogui refuses a call while the pointer is in a screen corner (a person's emergency stop). A scroll aimed at a
+    corner puts the pointer there itself, so only its first click is checked (KAN-475)."""
     if not sys.platform.startswith("linux"):
         turn(clicks, x=x, y=y)
         return
     for i in range(abs(clicks)):
         if i:
             time.sleep(_NOTCH_GAP_S)
+            if i == 1 and _in_screen_corner(x, y):
+                turn = _unchecked(turn)
         turn(1 if clicks > 0 else -1, x=x, y=y)
 
 
 def _hscroll(pixels: int, x: int, y: int) -> None:
     """Scroll sideways at (x, y) by a pixel amount (100 a notch); positive = right.
     pyautogui's hscroll scrolls vertically on Windows, so send a horizontal wheel
-    event there."""
+    event there. On Linux each click moves the pointer itself: a move first would trip pyautogui's
+    emergency stop on the first click of a scroll in a screen corner (KAN-475)."""
     clicks = wheel_clicks(pixels)
-    pyautogui.moveTo(x, y)
+    if not sys.platform.startswith("linux"):
+        pyautogui.moveTo(x, y)
     if sys.platform == "win32":
         ctypes.windll.user32.mouse_event(_MOUSEEVENTF_HWHEEL, 0, 0, clicks * WIN_WHEEL_DELTA, 0)
     else:
@@ -210,9 +221,12 @@ def _vscroll(pixels: int, x: int, y: int) -> None:
     already is. X11 needs no move, because pyautogui presses each wheel button at (x, y), but it needs a pause between
     the clicks (``_turn_wheel``)."""
     clicks = wheel_clicks(pixels)
+    turn = pyautogui.scroll
     if sys.platform == "win32":
         pyautogui.moveTo(x, y)
-    _turn_wheel(pyautogui.scroll, clicks * WIN_WHEEL_DELTA if sys.platform == "win32" else clicks, x, y)
+        if _in_screen_corner(x, y):  # the move was checked, and it put the pointer in the corner itself (KAN-475)
+            turn = _unchecked(turn)
+    _turn_wheel(turn, clicks * WIN_WHEEL_DELTA if sys.platform == "win32" else clicks, x, y)
 
 
 def _mss():
@@ -568,16 +582,16 @@ def _with_keys_held(keys: list[str], fn: Callable[..., Any], *args: Any, **kwarg
 
 def _unchecked(fn: Callable[..., Any]) -> Callable[..., Any]:
     """pyautogui's own ``fn`` without its fail-safe corner check. A release must run with the
-    pointer in a corner too, or the key or button stays down. ``functools.wraps`` in pyautogui's
-    decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
+    pointer in a corner too, or the key or button stays down, and so must the later clicks of a
+    scroll in a corner. ``functools.wraps`` in pyautogui's decorator exposes the undecorated function as ``__wrapped__``, so the check is skipped for
     this one call and the process-wide FAILSAFE flag is never written. A pyautogui without
-    ``__wrapped__`` (a newer release that dropped it) still releases, but through the checked
+    ``__wrapped__`` (a newer release that dropped it) still works, but through the checked
     function, which can raise in a corner: that is logged so the change is noticed."""
     wrapped = getattr(fn, "__wrapped__", None)
     if wrapped is None:
         logger.warning(
-            "pyautogui.%s has no __wrapped__: releasing through the fail-safe-checked function",
-            getattr(fn, "__name__", "a release function"),
+            "pyautogui.%s has no __wrapped__: calling the fail-safe-checked function",
+            getattr(fn, "__name__", "a function"),
         )
         return fn
     return wrapped

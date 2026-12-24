@@ -1154,7 +1154,8 @@ def test_the_launcher_leaves_an_older_grader_model_as_upstream_calls_it(tmp_path
     assert sent == {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 512, "temperature": 0}
 
 
-@pytest.mark.parametrize("env", [{"FAKE_ANSWER": ""}, {"FAKE_FINISH": "length"}])
+@pytest.mark.parametrize("env", [{"FAKE_ANSWER": ""}, {"FAKE_FINISH": "length"},
+                                 {"FAKE_FINISH": "content_filter"}])
 def test_an_empty_or_cut_off_grader_answer_is_never_scored(tmp_path: Path, env: dict[str, str]) -> None:
     """KAN-508: upstream reads an answer with no "Status:" as a failed task, so an answer the token limit emptied or cut
     would count against the agent. The call fails instead, which leaves the task without a label (asked again, then

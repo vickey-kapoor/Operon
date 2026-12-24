@@ -594,7 +594,7 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # (https://developers.openai.com/api/docs/guides/latest-model). The effort stays the model's default, medium, which is
 # what upstream measured GPT-6 Luna with (its README). Thinking counts against the new limit, so 512 could leave no
 # answer: 25,000 is what OpenAI says to reserve (https://developers.openai.com/api/docs/guides/reasoning). Upstream reads
-# an empty or cut-off answer as a failed task, so such an answer raises instead: the task gets no label, ``grade`` asks
+# an empty, cut-off or filtered answer as a failed task, so such an answer raises instead: the task gets no label, ``grade`` asks
 # again, and it ends as ungraded, never as the agent's failure. Any other model is called exactly as upstream does.
 GRADER_LAUNCHER = """\
 import os, runpy, sys
@@ -612,7 +612,7 @@ def create(self, **settings):
         settings['max_completion_tokens'] = 25000
     reply = official_create(self, **settings)
     for choice in reply.choices:
-        if choice.finish_reason == 'length' or not choice.message.content:
+        if choice.finish_reason != 'stop' or not choice.message.content:
             raise RuntimeError(f'no complete answer from the grader model (finish_reason {choice.finish_reason})')
     return reply
 Completions.create = create

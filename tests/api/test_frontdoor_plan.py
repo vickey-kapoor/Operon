@@ -47,10 +47,11 @@ def _lines(status: dict) -> list[str]:
 
 async def test_the_status_says_it_waits_on_the_plan(monkeypatch, tmp_path, scheduled) -> None:
     async with _client() as client:
-        _, _, run_id = await _paused(monkeypatch, tmp_path, client)
+        loop, _, run_id = await _paused(monkeypatch, tmp_path, client)
         status = (await client.get(f"/app/api/runs/{run_id}")).json()
 
     assert status["waiting"] == {
+        "question": (await loop.run_store.get_run(run_id)).question_id(),
         "kind": "plan", "gate": None, "reason": "Check the plan before Operon starts. No action has run yet.",
     }
     assert _lines(status)[0] == "Open the page" and _lines(status)[1].endswith("…")

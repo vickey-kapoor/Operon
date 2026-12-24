@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple, TypeVar, cast
+from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
@@ -250,6 +250,26 @@ def _in_run_log_scope(method: _MethodT) -> _MethodT:
             return await method(self, *args, **kwargs)
 
     return cast(_MethodT, wrapper)
+
+
+_PauseP = ParamSpec("_PauseP")
+
+
+def _writes_question(method: Callable[_PauseP, Awaitable[RunResponse]]) -> Callable[_PauseP, Awaitable[RunResponse]]:
+    """Mark the run as writing its question for as long as ``method`` runs (KAN-473)."""
+
+    @functools.wraps(method)
+    async def wrapper(*args: _PauseP.args, **kwargs: _PauseP.kwargs) -> RunResponse:
+        loop: Any = args[0]
+        record: Any = kwargs["record"]
+        scratch = loop._scratch(record.run_id)
+        scratch.writing_question = True
+        try:
+            return await method(*args, **kwargs)
+        finally:
+            scratch.writing_question = False
+
+    return wrapper
 
 
 def _trace(stage: str, detail: str = "") -> None:
@@ -705,6 +725,23 @@ class TakeoverActiveError(ValueError):
     """The run is under the person's control: only a hand-back resumes it (KAN-172)."""
 
 
+class QuestionChangedError(ValueError):
+    """A yes that does not answer what the run asks now (KAN-473)."""
+
+
+def check_question(loop: Any, record: Any, question: str | None) -> None:
+    """Refuse an answer given while there is no question to see, or one for another question.
+    ``question`` None (an older client) only fails the first. A saved-run view has no ``question_not_ready``."""
+    not_ready = getattr(loop, "question_not_ready", None)
+    reason = not_ready(record) if callable(not_ready) else None
+    if isinstance(reason, str):
+        raise QuestionChangedError(reason)
+    if question is not None and question != record.question_id():
+        raise QuestionChangedError(
+            "Operon is now asking something else, so your answer was not used. Read the new question and answer again."
+        )
+
+
 class _DialogPause(NamedTuple):
     """A run paused on a page dialog the executor cancelled (KAN-172)."""
 
@@ -795,6 +832,8 @@ class RunScratch:
     # A human paused the run by hand (UI Pause, POST /run/{id}/pause). A step already in
     # flight finishes its action but ends WAITING_FOR_USER instead of RUNNING.
     pause_requested: bool = False
+    # KAN-473: ``_pause_for_user`` is running, so the person cannot have seen its question yet.
+    writing_question: bool = False
     # KAN-197: the start URL a new run is paused on, opened when the person approves.
     pending_start_url: str | None = None
     # The approved start page is opening right now: a second answer waits its turn.
@@ -1333,6 +1372,30 @@ class AgentLoop:
             record = await self.run_store.set_status(run_id, RunStatus.WAITING_FOR_USER)
         return record
 
+    def question_not_ready(self, record) -> str | None:
+        """Why a paused run has no question to answer now (KAN-473), or None when it has one: the approved
+        start page is opening, the pause is still running, or a gate or dialog is held that the saved state
+        does not name yet. Not for a takeover, which drops the saved approval while the gate is still held."""
+        scratch = self._peek(record.run_id)
+        if scratch.opening_start_url:
+            return "Operon is opening the start page you approved."
+        writing = "Operon is still writing its question; look again in a moment."
+        if scratch.writing_question:
+            return writing
+        saved = record.pending_approval
+        if scratch.pending_gate is not None:
+            fingerprint, gate = scratch.pending_gate[:2]
+            if (
+                saved is None
+                or saved.gate != gate
+                or _saved_fingerprint(saved.fingerprint or "") != _saved_fingerprint(fingerprint)
+            ):
+                return writing
+        dialog = scratch.dialog_pause
+        if dialog is not None and (saved is None or saved.dialog_kind != dialog.kind):
+            return writing
+        return None
+
     def pending_gate(self, run_id: str) -> str | None:
         """The gate a paused run waits on for approval (``trust``, ``confidence``,
         ``coordinate_thrash``), or None when its pause is not an approvable gate."""
@@ -1426,13 +1489,18 @@ class AgentLoop:
             return await self.resume_run(run_id, approve_gated_action=False)
 
     @_in_run_log_scope
-    async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
+    async def resume_run(
+        self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None
+    ) -> RunResponse:
         """Resume a run that was paused waiting for user input.
 
         ``approve_gated_action``: when the pause came from the confidence or trust
         gate or the coordinate-thrash guard, resuming is the human's approval of that
         action, so the next step may run it once. Pass False when resuming with a
         correction instead (override).
+
+        ``question``: the ``question_id`` the person answered. A yes for another question, or one given
+        while the question is being written, is refused with nothing changed (KAN-473).
         """
         record = await self.run_store.get_run(run_id)
         if record is None:
@@ -1446,6 +1514,8 @@ class AgentLoop:
         if self._peek(run_id).opening_start_url:
             # An approval is already opening the start page (KAN-197); that resume finishes the job.
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")
+        if approve_gated_action:
+            check_question(self, record, question)
         self._set_person_driving(run_id, False)
         self.check_resume_environment(record)
         # KAN-393: read before anything changes; answering a plan pause is not approving an action.
@@ -1560,6 +1630,7 @@ class AgentLoop:
                 )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
+        record.hitl_message = None  # KAN-473: answered; a later pause with no reason of its own must not show it
         if reviewing:
             # A no, a correction or a hand back means the next decision is reviewed again (KAN-393).
             record.plan_review = "done" if approve_gated_action else "wanted"
@@ -4371,6 +4442,7 @@ class AgentLoop:
             except Exception as exc:  # never block a resume on it
                 self._recovered(run_id, "discard_held_actions", exc)
 
+    @_writes_question
     async def _pause_for_user(
         self,
         *,

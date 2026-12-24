@@ -55,8 +55,8 @@ def test_an_osworld_cell_and_its_defaults() -> None:
 @pytest.mark.parametrize("word", ["browser", "desktop", "core", "smoke", "all", "safety", "apps", "hard", "long",
                                   "dynamic", "tools", "settle", "note", "planner", "expect", "x3", "season=2"])
 def test_own_suite_words_are_refused(word) -> None:
-    for line in (f"{word} thin", f"grounding {word}", f"osworld {word}", f"mind2web {word}"):
-        with pytest.raises(BatchError, match=r"own suites no longer run on paid runs \(KAN-184\); use osworld, mind2web or grounding cells"):
+    for line in (f"{word} thin", f"grounding {word}", f"osworld {word}", f"mind2web {word}", f"webarena {word}"):
+        with pytest.raises(BatchError, match=r"own suites no longer run on paid runs \(KAN-184\); use osworld, mind2web, webarena or grounding cells"):
             parse_line(line, 1)
 
 
@@ -187,8 +187,9 @@ def test_main_writes_the_workflow_outputs(tmp_path, monkeypatch) -> None:
     assert json.loads(values["grounding"])["include"][0]["zoom"] == "dense"
     assert json.loads(values["osworld"])["include"][0]["limit"] == "5"
     assert values["has_grounding"] == "true" and values["has_osworld"] == "true" and values["total_cap"] == "6"
-    assert set(values) == {"grounding", "osworld", "mind2web", "has_grounding", "has_osworld", "has_mind2web", "total_cap"}
-    assert values["has_mind2web"] == "false"
+    assert set(values) == {"grounding", "osworld", "mind2web", "webarena", "has_grounding", "has_osworld", "has_mind2web",
+                           "has_webarena", "total_cap"}
+    assert values["has_mind2web"] == "false" and values["has_webarena"] == "false"
     assert "Gemini · OSWorld · 5 tasks" in summary.read_text(encoding="utf-8")
 
 
@@ -206,7 +207,8 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
     jobs = batch["jobs"]
     assert jobs["batch-osworld"]["strategy"]["max-parallel"] == 1
     assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
-    for job, called in (("batch-grounding", "grounding.yml"), ("batch-osworld", "osworld-bench.yml"), ("batch-mind2web", "mind2web.yml")):
+    for job, called in (("batch-grounding", "grounding.yml"), ("batch-osworld", "osworld-bench.yml"), ("batch-mind2web", "mind2web.yml"),
+                        ("batch-webarena", "webarena.yml")):
         inputs = _workflow(called)[True]["workflow_call"]["inputs"]
         assert set(jobs[job]["with"]) <= set(inputs), f"{job} passes an input {called} does not take"
         # The model keys are passed by name (KAN-282; a reusable workflow gets an empty one otherwise) and the
@@ -218,8 +220,10 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         assert inputs["artifact_suffix"]["default"] == ""
     # Every matrix field the workflow reads is one the parser writes.
     fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "cap", "suffix"),
-              "mind2web": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
-    for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld"), ("batch-mind2web", "mind2web")):
+              "mind2web": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
+              "webarena": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
+    for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld"), ("batch-mind2web", "mind2web"),
+                      ("batch-webarena", "webarena")):
         text = json.dumps(jobs[job])
         for used in {part.split("}}")[0].split("||")[0].strip() for part in text.split("matrix.")[1:]}:  # a `|| default` is allowed
             assert used in fields[kind], f"{job} reads matrix.{used}"
@@ -241,6 +245,9 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     assert _workflow("mind2web.yml")["name"] == "Run Online-Mind2Web web tasks (engine)"
     assert "Run Online-Mind2Web web tasks (engine)" in listed
     assert all("--pattern 'mind2web-report*'" in ln for ln in downloads)
+    assert _workflow("webarena.yml")["name"] == "Run WebArena-Verified web tasks (engine)"
+    assert "Run WebArena-Verified web tasks (engine)" in listed
+    assert all("--pattern 'webarena-report*'" in ln for ln in downloads)
 
 
 def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
@@ -253,7 +260,8 @@ def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
 
 @pytest.mark.parametrize("name, artifact", [("grounding.yml", "grounding-computer_use"), ("osworld-bench.yml", "osworld-report"),
                                             ("mind2web.yml", "mind2web-run"), ("mind2web.yml", "mind2web-report"),
-                                            ("mind2web.yml", "run-videos-mind2web")])
+                                            ("mind2web.yml", "run-videos-mind2web"), ("webarena.yml", "webarena-report"),
+                                            ("webarena.yml", "run-videos-webarena")])
 def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
     assert f"name: {artifact}${{{{ inputs.artifact_suffix }}}}\n" in text
@@ -264,7 +272,7 @@ def test_called_workflows_suffix_their_artifact_names(name, artifact) -> None:
 
 def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
     jobs = _workflow("benchmark.yml")["jobs"]
-    assert jobs["publish-videos"]["needs"] == ["batch-osworld", "batch-mind2web"]
+    assert jobs["publish-videos"]["needs"] == ["batch-osworld", "batch-mind2web", "batch-webarena"]
     assert jobs["batch-osworld"]["with"]["publish_videos"] == "false"
     # A caller must grant what the called workflow's jobs ask for.
     assert jobs["batch-osworld"]["permissions"] == {"contents": "write", "actions": "read", "id-token": "write"}
@@ -294,7 +302,8 @@ def test_benchmark_workflow_jobs_only_wait_on_jobs_that_exist() -> None:
     inputs = _workflow("grounding.yml")[True]["workflow_call"]["inputs"]
     assert set(jobs["grounding"]["with"]) <= set(inputs)
     # Paid runs are public benchmarks only: no own-suite job is left.
-    assert set(jobs) == {"parse", "plan", "batch-grounding", "batch-osworld", "batch-mind2web", "grounding", "publish-videos"}
+    assert set(jobs) == {"parse", "plan", "batch-grounding", "batch-osworld", "batch-mind2web", "batch-webarena", "grounding",
+                         "publish-videos"}
     assert set(wf[True]) == {"issue_comment", "workflow_dispatch"}  # no schedule
     assert wf[True]["workflow_dispatch"]["inputs"]["cells"]["required"] is True
 
@@ -680,7 +689,7 @@ def test_a_mind2web_cell_runs_only_the_default_branch(line) -> None:
     ("mind2web per_set=5", "unknown word"),
     ("mind2web osworld", "name one kind"),
     ("mind2web cap=0", "cap= needs"),
-    ("grounding model=gemini-3.8-flash", "model= is for osworld and mind2web"),
+    ("grounding model=gemini-3.8-flash", "model= is for osworld, mind2web and webarena"),
 ])
 def test_mind2web_refusals(line, message) -> None:
     with pytest.raises(BatchError, match=message):
@@ -718,3 +727,73 @@ def test_main_writes_the_mind2web_outputs(tmp_path, monkeypatch) -> None:
     values = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
     assert json.loads(values["mind2web"])["include"][0]["limit"] == "2"
     assert values["has_mind2web"] == "true" and values["has_osworld"] == "false"
+
+
+# ---------- KAN-496: the webarena cell ----------
+
+
+def test_a_webarena_cell_and_its_defaults() -> None:
+    cell = parse_line("webarena", 1)
+    assert (cell.kind, cell.limit, cell.steps, cell.cap) == ("webarena", 25, 30, 3.0)
+    assert cell.label == "Gemini · WebArena · 25 tasks"
+    assert parse_line("webarena limit=5 steps=40 cap=1", 1).label == "Gemini · WebArena · 5 tasks · 40 steps"
+    assert parse_line("webarena limit=0", 1).limit == 25
+    assert parse_line("webarena only=157 limit=5", 1).label == "Gemini · WebArena · task 157"
+    assert "Claude" in parse_line("webarena model=claude-sonnet-5-5", 1).label
+    row = matrices([parse_line("webarena only=157 cap=1", 1)])
+    assert row["has_webarena"] is True and row["has_mind2web"] is False
+    assert row["webarena"]["include"] == [{"label": "Gemini · WebArena · task 157", "limit": "25", "only": "157",
+                                           "steps": "30", "model": "", "gemini_model": "", "cap": "1", "suffix": "-cell1"}]
+
+
+@pytest.mark.parametrize("line", ["webarena pr=12", "webarena ref=Main", "webarena ref=abcdef1234567890 limit=5"])
+def test_a_webarena_cell_runs_only_the_default_branch(line) -> None:
+    with pytest.raises(BatchError, match="WebArena runs only the default branch"):
+        parse_line(line, 1)
+
+
+@pytest.mark.parametrize("line, message", [
+    ("webarena only=ab12", "WebArena task number"),
+    ("webarena only=1234", "WebArena task number"),
+    ("webarena limit=26", "limit= needs"),
+    ("webarena steps=0", "steps= needs"),
+    ("webarena donecheck", "donecheck is for osworld"),
+    ("webarena hybrid", "hybrid is for osworld"),
+    ("webarena model=nope", "model= must be one of"),
+    ("webarena zoom", "unknown word"),
+    ("webarena mind2web", "name one kind"),
+])
+def test_a_bad_webarena_cell_is_refused(line, message) -> None:
+    with pytest.raises(BatchError, match=message):
+        parse_line(line, 1)
+
+
+def test_webarena_workflow_models_and_inputs_match_the_batch_and_the_registry() -> None:
+    import re
+
+    from evals.bench_runner import GEMINI_MODELS, MODEL_LABELS
+
+    text = (WORKFLOWS / "webarena.yml").read_text(encoding="utf-8")
+    profiles = re.findall(r'case "\$MODEL" in \(([^)]*)\)', text)
+    gemini = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', text)
+    assert profiles and gemini
+    for allowed in profiles:
+        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(MODEL_LABELS)
+    for allowed in gemini:
+        assert [x.strip() for x in allowed.split("|") if x.strip() not in ("", '""')] == list(GEMINI_MODELS)
+    inputs = _workflow("webarena.yml")[True]["workflow_call"]["inputs"]
+    assert inputs["max_cost_usd"]["default"] == "3" and inputs["steps"]["default"] == "30"
+
+
+@pytest.mark.parametrize("name, value, ok", [
+    ("LIMIT", "25", True), ("LIMIT", "0", True), ("LIMIT", "26", False),
+    ("ONLY", "157", True), ("ONLY", "1570", False), ("ONLY", "1;id", False), ("STEPS", "x", False),
+])
+def test_the_webarena_workflow_checks_its_inputs(name, value, ok) -> None:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    script = _workflow("webarena.yml")["jobs"]["check-inputs"]["steps"][0]["run"]
+    env = {"PATH": "/usr/bin:/bin", "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.5-flash", "LIMIT": "", "ONLY": "",
+           "STEPS": "30", "MAX_RUN_COST_USD": "3", name: value}
+    done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr

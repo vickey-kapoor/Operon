@@ -192,7 +192,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
 
 
-@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml"])
+@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
     callers = [
@@ -346,6 +346,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("mind2web.yml", "run"),
         ("mind2web.yml", "grade"),
         ("mind2web.yml", "dry-run"),
+        ("webarena.yml", "run"),
+        ("webarena.yml", "dry-run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
@@ -415,6 +417,40 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() -> None:
+    # KAN-496: one job runs the agent and the key-free official checker.
+    workflow = _workflows()["webarena.yml"]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    run = jobs["run"]
+    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest" and run["timeout-minutes"] == 360
+    env = run["env"]
+    assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert env["OPENAI_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+    )
+    steps = run["steps"]
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    # The checker (hash-pinned) and the site image are in place before the step that calls a model.
+    names = [s.get("name") for s in steps]
+    at_run = names.index("Run the web tasks")
+    assert names.index("Make the checker's Python environment") < at_run and names.index("Pull the site image") < at_run
+    install = steps[names.index("Make the checker's Python environment")]["run"]
+    assert "--require-hashes -r evals/webarena_checker_requirements.txt" in install
+    assert "@sha256:" in env["SITE_IMAGE"]
+    uploads = [s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert [u["name"] for u in uploads] == ["webarena-report${{ inputs.artifact_suffix }}",
+                                            "run-videos-webarena${{ inputs.artifact_suffix }}"]
+    assert uploads[0]["path"].split() == ["webarena.txt", "webarena-out/**/webarena-*.json"]
+    assert uploads[1]["path"] == "webarena-out/videos/*.mp4"
 
 
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:

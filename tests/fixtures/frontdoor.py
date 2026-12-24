@@ -60,6 +60,14 @@ class RecordingExecutor:
         return True
 
 
+async def _verify(_state, decision: PolicyDecision, _executed) -> VerificationResult:
+    """Nothing is checked, so the run goes on. A stop is not UNCERTAIN: that is how a done
+    that was sent back is saved (KAN-442), and the real verifier never says it for a stop."""
+    stop = decision.action.action_type is ActionType.STOP
+    status = VerificationStatus.SUCCESS if stop else VerificationStatus.UNCERTAIN
+    return VerificationResult(status=status, expected_outcome_met=False, stop_condition_met=False, reason="c")
+
+
 def build_loop(
     monkeypatch: pytest.MonkeyPatch,
     root: Path,
@@ -89,13 +97,7 @@ def build_loop(
         run_store=FileBackedRunStore(root),
         policy_service=ScriptedPolicy(actions),
         executor=executor,
-        verifier_service=SimpleNamespace(
-            verify=AsyncMock(
-                return_value=VerificationResult(
-                    status=VerificationStatus.UNCERTAIN, expected_outcome_met=False, stop_condition_met=False, reason="c"
-                )
-            )
-        ),
+        verifier_service=SimpleNamespace(verify=AsyncMock(side_effect=_verify)),
         recovery_manager=SimpleNamespace(
             recover=AsyncMock(
                 return_value=RecoveryDecision(strategy=RecoveryStrategy.WAIT_AND_RETRY, message="m", retry_after_ms=10)

@@ -2,7 +2,7 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all four on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-bench.yml` with `benchmark=osworld-v2`, by hand only; see below) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+all four on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). Until `infra/gcp` is applied again (`infra/gcp/README.md`, "After KAN-511"), both still start only from `osworld-bench.yml` (`benchmark=osworld-v2` or `waa`); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -20,8 +20,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 .venv\Scripts\python -m evals.waa --list    # free
 .venv\Scripts\python -m evals.waa --waa-repo <WindowsAgentArena checkout> [--emulator-ip 20.20.20.21] [--limit 5] [--only <id prefix>] [--max-cost-usd 8] [--model <profile> | --gemini-model <model>] [--done-check on]
 # Runs in WAA's client container Python (3.9, no Operon import); drives `operon run --desktop --env waa` (OPERON_WAA_URL) on a running WAA Windows VM (needs KVM).
-# Runs on operon-osworld through osworld-bench.yml (KAN-184): benchmark=waa-image once (builds WAA's Windows golden image from
-# Microsoft's evaluation ISO, pinned with its size and sha256 in scripts/waa-vm/waa.sh; VM time only), then benchmark=waa with
+# Runs on operon-osworld through waa-bench.yml (KAN-511): task=build-image once (builds WAA's Windows golden image from
+# Microsoft's evaluation ISO, pinned with its size and sha256 in scripts/waa-vm/waa.sh; VM time only), then task=run with
 # limit/only/max_cost_usd/max_steps/model/gemini_model/done_check. scripts/waa-vm/waa.sh boots a copy of the golden image in WAA's
 # container (4 cores, 8 GB) and runs evals.waa inside it, with Operon installed there by uv. Every run needs Vickey's OK.
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
@@ -84,6 +84,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webarena cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
+#   OSWorld 2.0 and Windows Agent Arena have their own: osworld-v2-bench.yml and waa-bench.yml (KAN-511).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR
 # replays it through the real loop for $0 (tests/evals/test_replay.py); a changed action fails with the step.
@@ -188,7 +189,9 @@ start with are picked by a rule written before anyone read a task (see `evals/os
 print task text, file names or error messages from the datasets.
 
 **Running the tasks** (`evals/osworld_v2.py`, costs credits, needs Vickey's OK for the run and cost): Actions > Run
-OSWorld test tasks (own VM) > `benchmark=osworld-v2`, started by hand only, two Approve clicks. It runs the tasks in
+OSWorld 2.0 test tasks (own VM) (`osworld-v2-bench.yml`), started by hand only, two Approve clicks. Until `infra/gcp`
+is applied again (`infra/gcp/README.md`, "After KAN-511"), use Run OSWorld test tasks (own VM) with
+`benchmark=osworld-v2` instead. It runs the tasks in
 `evals/osworld_v2_subset.json` (the first five of the 17 runnable tasks, picked by the rule above; with no task to run it
 stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at

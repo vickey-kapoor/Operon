@@ -30,7 +30,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"

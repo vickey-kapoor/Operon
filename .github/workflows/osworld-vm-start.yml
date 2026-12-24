@@ -1,0 +1,149 @@
+# The start of the benchmark VM, operon-osworld on Google Cloud (KAN-224), shared by the benchmarks' own workflows
+# (KAN-511): osworld-v2-bench.yml and waa-bench.yml call it. It is only ever called, never started by itself.
+# osworld-bench.yml still holds its own copy of these steps; tests/ci/test_bench_workflow_split.py keeps them the same.
+#
+# It checks the model keys and tokens, picks a label for this run, signs in to Google Cloud, starts the VM and puts a
+# one-job (JIT) runner on it (KAN-195). The job waits for Vickey's Approve in the `paid-runs` environment (KAN-282),
+# because the VM bills from here on (about $0.20 an hour). osworld-vm-stop.yml stops it.
+#
+# Google's sign-in trusts only this file, osworld-vm-stop.yml and osworld-bench.yml on main (infra/gcp/variables.tf):
+# a job's identity is the file the job is written in, so the callers need no entry there.
+name: Start the benchmark VM (shared part)
+
+on:
+  workflow_call:
+    inputs:
+      # Only used to ask for the right provider's key.
+      model: {type: string, default: ""}
+      # "true": the run also needs HF_TOKEN (OSWorld 2.0 downloads its gated tasks with it).
+      needs_hf_token: {type: string, default: "false"}
+      # "true": check the keys and the Google sign-in, read the VM's status, and stop. Nothing is started.
+      dry_run: {type: string, default: "false"}
+    secrets:
+      # Passed by name by the caller; the values come from the paid-runs environment of the job below.
+      GEMINI_API_KEY: {required: false}
+      ANTHROPIC_API_KEY: {required: false}
+      OPENAI_API_KEY: {required: false}
+      # Mints the one-job runner. It never reaches a benchmark job.
+      RUNNER_ADMIN_TOKEN: {required: false}
+      # Only whether it is set is read here.
+      HF_TOKEN: {required: false}
+    outputs:
+      runner_label:
+        description: "The label of this run's one-job runner (empty in a dry run)"
+        value: ${{ jobs.start-vm.outputs.runner_label }}
+
+permissions:
+  contents: read
+
+jobs:
+  start-vm:
+    name: Start the Google Cloud VM
+    runs-on: ubuntu-latest
+    # A VM's first start installs Docker and the runner before it takes the runner (RUNNER_ONLINE_TIMEOUT below).
+    timeout-minutes: 25
+    # Waits for Vickey's Approve (KAN-282) before the VM, which costs per hour, is started. Once it is up, the benchmark
+    # job waits for a second Approve while the VM bills: approve it right away, or Reject to stop the VM.
+    environment: paid-runs
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
+      GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
+    outputs:
+      runner_label: ${{ steps.label.outputs.label }}
+    steps:
+      # An empty key or runner token fails here, before the VM starts and bills. The keys are in this step's env only, and a
+      # provider's key is there only when the run uses that provider's model (the same gating as the benchmark job). The
+      # token is not in this step: it gets only a true or false.
+      - name: Check the keys (and the runner token outside a dry run)
+        env:
+          # Only whether the token is set, never its value: the cleanup and runner steps below read it.
+          RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
+          # Only whether the Hugging Face token is set (OSWorld 2.0 downloads its gated tasks with it).
+          HF_TOKEN_SET: ${{ secrets.HF_TOKEN != '' }}
+          NEEDS_HF_TOKEN: ${{ inputs.needs_hf_token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          missing=""
+          if [ -z "$GEMINI_API_KEY" ]; then missing="GEMINI_API_KEY"; fi
+          case "$MODEL" in
+            claude*) if [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi;;
+            openai*|gpt-*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
+          esac
+          # A dry run starts no runner, so only a real run needs the token.
+          if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
+          if [ "$NEEDS_HF_TOKEN" = "true" ] && [ "$HF_TOKEN_SET" != "true" ]; then missing="$missing HF_TOKEN"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
+          fi
+      # A dry run needs no code.
+      - if: inputs.dry_run != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # A label only this run's one-job runner has. run_id and run_attempt belong to the caller when this is a
+      # batch cell, so several cells share them and the id is public: the random part keeps cells apart and unguessable.
+      - name: Pick this run's runner label
+        if: inputs.dry_run != 'true'
+        id: label
+        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
+      # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
+      # start, stop and hand a runner script to this one VM, and Google gives it only to jobs of the files listed in
+      # infra/gcp/variables.tf on main: this one, osworld-vm-stop.yml and osworld-bench.yml. Also in a dry run, so
+      # the next step proves for $0 that Google trusts this file.
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      # Reads the VM's status and changes nothing. A sign-in Google refuses fails here.
+      - name: "Dry run: prove Google trusts this file"
+        if: inputs.dry_run == 'true'
+        run: gcloud compute instances describe "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --format='value(status)'
+      # A runner script a cancelled run left on the VM must not run when it boots.
+      - name: Clear a runner script left from an earlier run
+        if: inputs.dry_run != 'true'
+        run: gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script
+      # Before the VM starts and bills: list the runners, prove the token can register runners (it asks for a
+      # registration token and drops it, before any delete), then remove the old lasting runner and this VM's offline
+      # leftover runners. A token that has expired or lacks Administration write fails here, not after the VM is up,
+      # and a read-only token fails before any delete. A failed delete only warns; a failed listing or registration
+      # fails the step. The token is on this step and the "Start a one-job runner on the VM" step only (the first step gets only
+      # whether it is set), not on the checkout and sign-in actions.
+      - name: Check the runner token and remove leftover runners
+        if: inputs.dry_run != 'true'
+        env:
+          GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/bench-runners/jit-runner.sh cleanup operon-osworld
+      - name: Start the VM
+        if: inputs.dry_run != 'true'
+        run: gcloud compute instances start "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"
+      # Mint a runner that takes exactly this run's bench job, hand it to the VM through its metadata, and wait until
+      # it is online. The cleanup above has run first: the new runner is registered offline at once and must not be
+      # taken for a leftover.
+      - name: Start a one-job runner on the VM
+        if: inputs.dry_run != 'true'
+        env:
+          RUNNER_LABEL: ${{ steps.label.outputs.label }}
+          GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VM_CLOUD: gcp
+          RUNNER_ONLINE_TIMEOUT: "900"
+        run: |
+          if [ -z "$GH_ADMIN_TOKEN" ]; then
+            echo "::error::Missing from the paid-runs environment: RUNNER_ADMIN_TOKEN (see docs/osworld-runner.md)."
+            exit 1
+          fi
+          bash scripts/bench-runners/jit-runner.sh start linux "$RUNNER_LABEL"
+      - name: "Dry run: keys and sign-in checked, nothing started"
+        if: inputs.dry_run == 'true'
+        run: |
+          echo "Dry run: the model keys are present in the paid-runs environment and Google accepted the sign-in; the VM was not started and no model was called. The runner token is not checked in a dry run." >> "$GITHUB_STEP_SUMMARY"

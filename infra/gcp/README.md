@@ -1,7 +1,7 @@
 # OSWorld runner on Google Cloud (KAN-224)
 
-Terraform for the VM that runs the OSWorld benchmark (`.github/workflows/osworld-bench.yml`, see
-`docs/osworld-runner.md`). Project `propane-cubist-479515-c5`, region `us-central1`, zone `us-central1-a`.
+Terraform for the VM that runs the OSWorld, OSWorld 2.0 and Windows Agent Arena benchmarks (`osworld-bench.yml`,
+`osworld-v2-bench.yml` and `waa-bench.yml` in `.github/workflows`, see `docs/osworld-runner.md`). Project `propane-cubist-479515-c5`, region `us-central1`, zone `us-central1-a`.
 Terraform 1.10 or newer (CI uses 1.17.2), provider `hashicorp/google` 8.12.0 (pinned; `.terraform.lock.hcl` is committed
 for Linux and Windows).
 
@@ -30,7 +30,8 @@ What `infra/gcp` makes:
   runs the one-job runner script the workflow puts on the metadata key `operon-jit-script`.
 - **Sign-in**: workload identity pool `github`, provider `operon-repo` (GitHub's OIDC issuer). Only repository
   id 1177308224 on `refs/heads/main` gets a token. Service account `operon-osworld-ci` may be used only by
-  jobs of `osworld-bench.yml@refs/heads/main` (also when `benchmark.yml` calls it).
+  jobs written in `osworld-bench.yml` (also when `benchmark.yml` calls it), `osworld-vm-start.yml` or
+  `osworld-vm-stop.yml`, on `refs/heads/main`.
 - **Permissions** of `operon-osworld-ci`: custom role `operonOsworldOperator` (`compute.instances.get`,
   `start`, `stop`, `setMetadata`, `getSerialPortOutput`) on the VM only, and `operonZoneOpsReader`
   (`compute.zoneOperations.get`, so gcloud can wait for its own calls) on the project. Nothing else.
@@ -84,6 +85,30 @@ On a PC with `gcloud auth application-default login` done for an owner of the pr
 
 The first run after the apply installs everything on the VM (a few minutes; `start-vm` waits up to 15 for the
 runner) and then downloads OSWorld's image (about 11 GB), so it takes longer than later runs.
+
+## After KAN-511 (one more apply)
+
+OSWorld 2.0 and Windows Agent Arena got their own workflows, which start and stop the VM through
+`osworld-vm-start.yml` and `osworld-vm-stop.yml`. Google trusts those two files only after this apply. Until then the
+new workflows are refused at the sign-in, before the VM starts, and `osworld-bench.yml` keeps working as before.
+The apply costs $0: it adds two sign-in permissions and touches nothing that bills.
+
+Run it after the merge, from an up-to-date main (`git pull`), with the same `gcloud auth application-default login`
+as for the one-time setup above. If the plan says "No changes", the checkout is old (or this was already applied).
+
+```bash
+terraform -chdir=infra/gcp init
+terraform -chdir=infra/gcp plan -out osworld.tfplan
+terraform -chdir=infra/gcp apply osworld.tfplan
+```
+
+The plan should say `google_service_account_iam_member.osworld_ci_wif has moved to
+google_service_account_iam_member.osworld_ci_wif["...osworld-bench.yml@refs/heads/main"]` and end with
+`Plan: 2 to add, 0 to change, 0 to destroy.` If it shows anything else, do not apply it. To check for $0, start
+"Run Windows Agent Arena test tasks (own VM)" with `dry_run=true` and Approve once: both shared files sign in and read
+the VM's status, so the one run proves that Google trusts `osworld-vm-start.yml` and `osworld-vm-stop.yml`. Check that
+both jobs are green before a real run: a refused stop would leave the VM billing. A dry run started right after the
+apply may be refused for a few minutes while Google spreads the permission, so wait and try again.
 
 ## Looking at the VM
 

@@ -174,10 +174,10 @@ commit (PRs from forks are refused):
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
 `/bench osworld` is an error too: OSWorld runs the default branch on its own VM, so start it as a batch cell or with the workflow below.
-OSWorld 2.0 (KAN-497) is a choice of that workflow (`benchmark=osworld-v2`), started by hand only, with no batch cell: see
+OSWorld 2.0 (KAN-497) has its own workflow, **Run OSWorld 2.0 test tasks (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
 
-The **Run click-accuracy test (engine)** and **Run OSWorld test tasks (own VM)** workflows can also be started by hand,
+The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)** and **Run Windows Agent Arena test tasks (own VM)** workflows can also be started by hand,
 with inputs for cost cap (`max_cost_usd`).
 
 ## Benchmark batch

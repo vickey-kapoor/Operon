@@ -17,6 +17,8 @@ PAID_NAMES = [
     "Run OSWorld test tasks (own VM)",
     "Run Online-Mind2Web web tasks (engine)",
     "Run WebArena-Verified web tasks (engine)",
+    "Run OSWorld 2.0 test tasks (own VM)",
+    "Run Windows Agent Arena test tasks (own VM)",
 ]
 
 

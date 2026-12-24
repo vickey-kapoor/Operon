@@ -40,10 +40,16 @@ variable "github_repository_id" {
   default     = "1177308224"
 }
 
-variable "github_workflow_ref" {
-  description = "The only workflow file and ref whose jobs may act as the CI service account."
-  type        = string
-  default     = "vickey-kapoor/Operon/.github/workflows/osworld-bench.yml@refs/heads/main"
+# A job of a called workflow is known by the file it is written in, not by the caller's. So the benchmarks that call the
+# shared start and stop (osworld-v2-bench.yml, waa-bench.yml) are not listed: only the files that sign in are.
+variable "github_workflow_refs" {
+  description = "The only workflow files and ref whose jobs may act as the CI service account."
+  type        = set(string)
+  default = [
+    "vickey-kapoor/Operon/.github/workflows/osworld-bench.yml@refs/heads/main",
+    "vickey-kapoor/Operon/.github/workflows/osworld-vm-start.yml@refs/heads/main",
+    "vickey-kapoor/Operon/.github/workflows/osworld-vm-stop.yml@refs/heads/main",
+  ]
 }
 
 variable "import_existing_wif" {

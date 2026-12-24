@@ -32,7 +32,7 @@ resource "google_iam_workload_identity_pool_provider" "operon_repo" {
     "google.subject"          = "assertion.sub"
     "attribute.repository_id" = "assertion.repository_id"
     "attribute.ref"           = "assertion.ref"
-    # A job of a called workflow (benchmark.yml -> osworld-bench.yml) carries job_workflow_ref; fall back to
+    # A job of a called workflow (benchmark.yml -> osworld-bench.yml, waa-bench.yml -> osworld-vm-start.yml) carries job_workflow_ref; fall back to
     # workflow_ref so a run started directly still maps, in case GitHub leaves job_workflow_ref out there.
     # Both are "<owner>/<repo>/.github/workflows/<file>@<ref>".
     "attribute.workflow_ref" = "\"job_workflow_ref\" in assertion ? assertion.job_workflow_ref : assertion.workflow_ref"
@@ -56,11 +56,19 @@ resource "google_service_account" "osworld_ci" {
   depends_on = [google_project_service.apis]
 }
 
-# Only jobs of osworld-bench.yml on main (also when benchmark.yml calls it) may act as it.
+# Only jobs written in the files of var.github_workflow_refs, on main, may act as it: osworld-bench.yml (also when
+# benchmark.yml calls it) and the shared VM start and stop (KAN-511). One binding per file.
 resource "google_service_account_iam_member" "osworld_ci_wif" {
+  for_each           = var.github_workflow_refs
   service_account_id = google_service_account.osworld_ci.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.workflow_ref/${var.github_workflow_ref}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.workflow_ref/${each.value}"
+}
+
+# The one binding made before KAN-511 stays as osworld-bench.yml's, so an apply only adds and sign-in never has a gap.
+moved {
+  from = google_service_account_iam_member.osworld_ci_wif
+  to   = google_service_account_iam_member.osworld_ci_wif["vickey-kapoor/Operon/.github/workflows/osworld-bench.yml@refs/heads/main"]
 }
 
 resource "google_project_iam_custom_role" "osworld_operator" {

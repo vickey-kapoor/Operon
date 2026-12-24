@@ -37,6 +37,11 @@ UV_VERSION=0.11.32
 # returned 404 on 2026-12-21 (the stable/24.8.2 links), and setup.ps1 skips a failed download, so LibreOffice would
 # be missing. Same version, from The Document Foundation's archive (HTTP 200 on that day).
 LIBREOFFICE_URL=https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.2.1/win/x86_64/LibreOffice_24.8.2.1_Win_x86-64.msi
+# WAA's setup.ps1 installs pywinauto unpinned, which pulls the newest pywin32. pywin32 312 (on PyPI 2026-06-04)
+# no longer bundles mfc140u.dll (311 and earlier do, checked in the PyPI wheels on 2026-12-23), the bare Windows in
+# the VM has no MFC runtime, so `import win32ui` failed and WAA's server crashed at start (server.log of run 51339960890). setup.ps1
+# then installs WAA's server/requirements.txt, so our copy of that file with this pin puts 311 back.
+PYWIN32_PIN=pywin32==311
 # While the image builds, a screenshot of the Windows VM every SHOT_EVERY seconds (at most 30), so a build that
 # hangs shows where. Tests set SHOT_EVERY small.
 SHOT_EVERY="${SHOT_EVERY:-600}"
@@ -468,6 +473,33 @@ office["mirrors"] = [url]
 with open(dst, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2)
 PY
+  # WAA's server/requirements.txt with pywin32 pinned (PYWIN32_PIN). Built from the image's own file; any pywin32 line
+  # in it is replaced, every other line stays as upstream has it.
+  as_root "$DATA:/data" rm -f /data/oem-requirements.txt
+  as_root -i "$DATA:/data" python3 - /oem/server/requirements.txt /data/oem-requirements.txt "$PYWIN32_PIN" <<'PY' \
+    || die "could not make the requirements.txt with the pywin32 pin: nothing was built"
+import re, sys
+src, dst, pin = sys.argv[1:4]
+with open(src, encoding="utf-8") as f:
+    lines = f.read().splitlines()
+# pip joins a line ending in a backslash with the next one, so a pywin32 entry is dropped with its continued lines,
+# and a line that continues another entry is never read as the start of a pywin32 entry.
+keep, drop, cont = [], False, False
+for line in lines:
+    starts = not cont and re.match(r"\s*pywin32\s*($|[=<>!~;\[#@\\])", line, re.IGNORECASE)
+    if starts:
+        drop = True
+    if not drop:
+        keep.append(line)
+    cont = line.endswith("\\")
+    if not cont:
+        drop = False
+# A backslash on the last kept line would join that entry with the pin.
+if keep and keep[-1].endswith("\\"):
+    keep[-1] = keep[-1][:-1]
+with open(dst, "w", encoding="utf-8") as f:
+    f.write("\n".join(keep + [pin]) + "\n")
+PY
   check_mirrors
   local iso="$DATA/iso/setup.iso"
   mkdir -p "$DATA/iso"
@@ -488,10 +520,11 @@ PY
   as_root "$DATA:/data" rm -rf /data/golden.new
   mkdir -p "$DATA/golden.new"
   docker rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
-  # WAA's scripts/run.sh --prepare-image true, with five differences: no published ports, no /shared or /client
+  # WAA's scripts/run.sh --prepare-image true, with six differences: no published ports, no /shared or /client
   # mounts from the repo (those are run.sh's dev-mode mounts; this pinned image is an azure-mode build that carries
   # WAA's setup in /oem and the client in /client, Dockerfile-WinArena at the pinned commit), /shots for screenshots
-  # of the Windows VM, and our tools_config.json over /oem/tools_config.json (working LibreOffice link). The ISO is mounted
+  # of the Windows VM, our tools_config.json over /oem/tools_config.json (working LibreOffice link) and our
+  # requirements.txt over /oem/server/requirements.txt (pywin32 pinned). The ISO is mounted
   # read-write as upstream does; it was checked above and is deleted after the build. entry.sh installs Windows from
   # the ISO, waits for WAA's server, shuts Windows down and waits 180 s for it to save.
   # --sig-proxy=false: the time limit stops the docker client (a signal sent on to the container's bash, its PID 1,
@@ -504,6 +537,7 @@ PY
     --mount "type=bind,source=$iso,target=/custom.iso" -v "$DATA/golden.new:/storage" \
     -v "$DATA/build-shots:/shots" \
     --mount "type=bind,source=$DATA/oem-tools_config.json,target=/oem/tools_config.json,readonly" \
+    --mount "type=bind,source=$DATA/oem-requirements.txt,target=/oem/server/requirements.txt,readonly" \
     --cap-add NET_ADMIN --stop-timeout 120 --entrypoint /bin/bash "$WAA_IMAGE" \
     -c './entry.sh --prepare-image true --start-client false' || status=$?
   kill "$shots_pid" 2>/dev/null || true
@@ -619,7 +653,7 @@ cleanup() {
   if docker image inspect "$WAA_IMAGE" >/dev/null 2>&1; then
     as_root "$WORKSPACE:/operon" chown -R "$(id -u):$(id -g)" /operon || true
     # This run's disk copy, and what a failed or stopped image build leaves (about 38 GB together).
-    if [ -d "$DATA" ]; then as_root "$DATA:/data" rm -rf /data/run /data/golden.new /data/iso /data/oem-tools_config.json || true; fi
+    if [ -d "$DATA" ]; then as_root "$DATA:/data" rm -rf /data/run /data/golden.new /data/iso /data/oem-tools_config.json /data/oem-requirements.txt || true; fi
   fi
 }
 

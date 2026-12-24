@@ -103,7 +103,7 @@ async def test_no_yes_counts_while_the_question_is_being_written(monkeypatch, tm
         await held.writing.wait()
 
         mid = await _status(client, run_id)
-        assert mid["waiting"] == {"kind": "asking", "gate": None, "reason": "Operon is writing its question. One moment."}
+        assert mid["waiting"] == {"kind": "asking", "gate": None, "reason": "Operon is still writing its question; look again in a moment."}
         for body in ({"question": old["question"]}, {}):
             refused = await _approve(client, run_id, **body)
             assert refused.status_code == 409 and "still writing" in refused.json()["detail"], body
@@ -263,3 +263,102 @@ async def test_the_live_view_resume_passes_the_question(monkeypatch, tmp_path, s
     record = await loop.run_store.get_run(run_id)
     await ws_stream._handle_control({"type": "resume", "question": record.question_id()})
     assert "error" not in events[-1]
+
+
+async def test_the_same_words_asked_twice_are_two_questions(monkeypatch, tmp_path, scheduled) -> None:
+    ask = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Which account should I use?")
+    loop, _ = build_loop(monkeypatch, tmp_path, [ask])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        first = (await _status(client, run_id))["waiting"]["question"]
+        assert (await _approve(client, run_id, question=first)).status_code == 200
+        await loop.step_run(StepRequest(run_id=run_id))
+
+        refused = await _approve(client, run_id, question=first)
+
+        assert refused.status_code == 409 and "something else" in refused.json()["detail"]
+        second = (await _status(client, run_id))["waiting"]["question"]
+        assert (await _approve(client, run_id, question=second)).status_code == 200
+
+
+async def test_an_opening_start_page_is_not_a_question_to_answer(monkeypatch, tmp_path, scheduled) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    opening, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow_open(run_id: str, url: str) -> None:
+        opening.set()
+        await finish.wait()
+
+    monkeypatch.setattr(loop, "_open_approved_start_url", slow_open)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="ask", start_url="https://example.com"))["run_id"]
+        question = (await _status(client, run_id))["waiting"]["question"]
+        first = asyncio.create_task(_approve(client, run_id, question=question))
+        await opening.wait()
+
+        said = "Operon is opening the start page you approved."
+        assert (await _status(client, run_id))["waiting"] == {"kind": "asking", "gate": None, "reason": said}
+        again = await _approve(client, run_id, question=question)
+        assert again.status_code == 409 and again.json()["detail"] == said
+
+        finish.set()
+        assert (await first).status_code == 200
+
+
+@pytest.mark.parametrize("answer", ["approve", "decline"])
+async def test_a_later_pause_does_not_show_the_answered_question(monkeypatch, tmp_path, scheduled, answer) -> None:
+    loop, run_id = await _waiting_at_a_gate(monkeypatch, tmp_path)
+    async with _client() as client:
+        old = (await _status(client, run_id))["waiting"]["reason"]
+        assert (await client.post(f"/app/api/runs/{run_id}/{answer}", json={})).status_code == 200
+        await loop.pause_run(run_id)  # POST /run/{id}/pause, the live view's pause, a takeover in flight
+
+        assert (await loop.run_store.get_run(run_id)).hitl_message is None
+        now = (await _status(client, run_id))["waiting"]
+        assert now["reason"] == "Paused." and now["reason"] != old
+
+
+async def test_words_for_another_question_are_not_kept(monkeypatch, tmp_path, scheduled) -> None:
+    loop, run_id = await _waiting_at_a_gate(monkeypatch, tmp_path)
+    async with _client() as client:
+        refused = await client.post(
+            f"/app/api/runs/{run_id}/decline", json={"note": "savings, go ahead", "question": "0" * 16}
+        )
+        assert refused.status_code == 409 and "something else" in refused.json()["detail"]
+        assert control.peek_override_hint(run_id) is None and scheduled == []
+        record = await loop.run_store.get_run(run_id)
+        assert record.status is RunStatus.WAITING_FOR_USER and record.pending_approval is not None
+
+        question = (await _status(client, run_id))["waiting"]["question"]
+        accepted = await client.post(
+            f"/app/api/runs/{run_id}/decline", json={"note": "savings, go ahead", "question": question}
+        )
+        assert accepted.status_code == 200
+        assert "savings, go ahead" in control.peek_override_hint(run_id)
+
+
+async def test_a_bare_no_is_accepted_whatever_question_it_names(monkeypatch, tmp_path, scheduled) -> None:
+    loop, run_id = await _waiting_at_a_gate(monkeypatch, tmp_path)
+    async with _client() as client:
+        declined = await client.post(f"/app/api/runs/{run_id}/decline", json={"note": "  ", "question": "0" * 16})
+    assert declined.status_code == 200
+    assert (await loop.run_store.get_run(run_id)).status is RunStatus.RUNNING
+
+
+async def test_words_are_not_taken_while_the_question_is_being_written(monkeypatch, tmp_path, scheduled) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [PURCHASE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id, held, step, old = await _paused_in_flight(monkeypatch, client, loop)
+        held.decide.set()
+        await held.writing.wait()
+
+        refused = await client.post(f"/app/api/runs/{run_id}/decline", json={"note": "go ahead"})
+
+        assert refused.status_code == 409 and "still writing" in refused.json()["detail"]
+        assert control.peek_override_hint(run_id) is None
+        held.write.set()
+        await step

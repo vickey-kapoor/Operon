@@ -730,11 +730,12 @@ class QuestionChangedError(ValueError):
 
 
 def check_question(loop: Any, record: Any, question: str | None) -> None:
-    """Refuse a yes given while the question is being written (nobody has seen it), or for another question.
-    ``question`` None (an older client) only fails the first. A saved-run view has no ``writing_question``."""
-    writing = getattr(loop, "writing_question", None)
-    if callable(writing) and writing(record) is True:
-        raise QuestionChangedError("Operon is still writing its question; look again in a moment.")
+    """Refuse an answer given while there is no question to see, or one for another question.
+    ``question`` None (an older client) only fails the first. A saved-run view has no ``question_not_ready``."""
+    not_ready = getattr(loop, "question_not_ready", None)
+    reason = not_ready(record) if callable(not_ready) else None
+    if isinstance(reason, str):
+        raise QuestionChangedError(reason)
     if question is not None and question != record.question_id():
         raise QuestionChangedError(
             "Operon is now asking something else, so your answer was not used. Read the new question and answer again."
@@ -1371,13 +1372,16 @@ class AgentLoop:
             record = await self.run_store.set_status(run_id, RunStatus.WAITING_FOR_USER)
         return record
 
-    def writing_question(self, record) -> bool:
-        """Whether a paused run's question is still being written (KAN-473): the pause is running, or a gate
-        or dialog is held that the saved state does not name yet. Not for a takeover, which drops the
-        saved approval while the gate is still held."""
+    def question_not_ready(self, record) -> str | None:
+        """Why a paused run has no question to answer now (KAN-473), or None when it has one: the approved
+        start page is opening, the pause is still running, or a gate or dialog is held that the saved state
+        does not name yet. Not for a takeover, which drops the saved approval while the gate is still held."""
         scratch = self._peek(record.run_id)
+        if scratch.opening_start_url:
+            return "Operon is opening the start page you approved."
+        writing = "Operon is still writing its question; look again in a moment."
         if scratch.writing_question:
-            return True
+            return writing
         saved = record.pending_approval
         if scratch.pending_gate is not None:
             fingerprint, gate = scratch.pending_gate[:2]
@@ -1386,9 +1390,11 @@ class AgentLoop:
                 or saved.gate != gate
                 or _saved_fingerprint(saved.fingerprint or "") != _saved_fingerprint(fingerprint)
             ):
-                return True
+                return writing
         dialog = scratch.dialog_pause
-        return dialog is not None and (saved is None or saved.dialog_kind != dialog.kind)
+        if dialog is not None and (saved is None or saved.dialog_kind != dialog.kind):
+            return writing
+        return None
 
     def pending_gate(self, run_id: str) -> str | None:
         """The gate a paused run waits on for approval (``trust``, ``confidence``,
@@ -1624,6 +1630,7 @@ class AgentLoop:
                 )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
+        record.hitl_message = None  # KAN-473: answered; a later pause with no reason of its own must not show it
         if reviewing:
             # A no, a correction or a hand back means the next decision is reviewed again (KAN-393).
             record.plan_review = "done" if approve_gated_action else "wanted"

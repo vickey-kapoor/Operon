@@ -107,6 +107,27 @@ const press = async (label) => { button(label).on.click(); await tick(); };
   ctx.renderTail(run("p2", { kind: "plan" }), []);
   await press("Start with this plan");
   out.plan_redrawn = sent[0][1].question;
+
+  // A decline with words names its question, from both cards; a bare one sends none.
+  const decline = async (first, send, words) => {
+    button(first).on.click();
+    all(tail()).find((n) => n.tag === "input").value = words;
+    button(send);
+    all(tail()).find((n) => n.tag === "form").on.submit({ preventDefault() {} });
+    await tick();
+  };
+  reset();
+  ctx.renderTail(run("q1", { kind: "approval" }), []);
+  await decline("Decline", "Send decline", " savings, go ahead ");
+  out.declined = sent;
+  reset();
+  ctx.renderTail(run("p1", { kind: "plan" }), []);
+  await decline("Ask for a new plan", "Send", "search first");
+  out.plan_declined = sent;
+  reset();
+  ctx.renderTail(run("q1", { kind: "approval" }), []);
+  await decline("Decline", "Send decline", "  ");
+  out.bare = sent;
   console.log(JSON.stringify(out));
 })();
 """
@@ -128,3 +149,6 @@ def test_the_run_room_answers_the_question_it_shows(tmp_path: Path) -> None:
     assert out["asking"] == [False, False, ["\u2026", "Waiting for you"]]
     assert out["plan"] == [["approve", {"question": "p1", "plan": ["Click Save"]}]]
     assert out["plan_redrawn"] == "p2"
+    assert out["declined"] == [["decline", {"note": "savings, go ahead", "question": "q1"}]]
+    assert out["plan_declined"] == [["decline", {"note": "search first", "question": "p1"}]]
+    assert out["bare"] == [["decline", {}]]

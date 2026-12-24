@@ -29,8 +29,9 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
 - **Live view.** Browser runs stream frames over `/ws/stream`; desktop runs stream the screen
   when their executor can, and otherwise each step's screenshot.
 - **Approvals.** When the run pauses, its status says why. `approve` runs the paused action
-  once. `decline` refuses it, and an optional note tells the model what to do instead. While the question is
-  still being written, `waiting.kind` is `asking`: there is nothing to answer yet, and no yes is taken.
+  once. `decline` refuses it, and an optional note tells the model what to do instead. While there is no
+  question to answer yet (it is still being written, or an approved start page is opening), `waiting.kind` is
+  `asking`: no yes and no note is taken.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
@@ -94,7 +95,7 @@ The active FastAPI routes are registered from `src/operon/api/routes/`.
 # Browser run lifecycle
 POST /run-task
 POST /step
-POST /resume
+POST /resume                            # optional question: waiting.question from GET /app/api/runs/{run_id}
 POST /stop
 POST /run/{run_id}/stop
 POST /run/{run_id}/pause
@@ -106,7 +107,7 @@ GET  /health
 # Desktop run lifecycle
 POST /desktop/run-task
 POST /desktop/step
-POST /desktop/resume
+POST /desktop/resume                            # optional question, as for POST /resume
 POST /desktop/stop
 POST /desktop/run/{run_id}/stop
 POST /desktop/run/{run_id}/resume-interrupted   # OPERON_CHECKPOINTS
@@ -134,7 +135,7 @@ GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
-POST /app/api/runs/{run_id}/decline    # {note}
+POST /app/api/runs/{run_id}/decline    # {note, question}
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover

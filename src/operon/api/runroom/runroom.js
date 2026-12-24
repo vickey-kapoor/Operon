@@ -914,7 +914,7 @@
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       var text = note.value.trim();
-      answer(run, "decline", text ? { note: text } : {}, "You declined.", all);
+      answer(run, "decline", text ? { note: text, question: w.question } : {}, "You declined.", all);
     });
     return card;
   }
@@ -976,7 +976,8 @@
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       var text = note.value.trim();
-      answer(run, "decline", text ? { note: text } : {}, "You asked for a new plan.", all);
+      var body = text ? { note: text, question: run.waiting.question } : {};
+      answer(run, "decline", body, "You asked for a new plan.", all);
     });
     return card;
   }

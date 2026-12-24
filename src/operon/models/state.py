@@ -142,12 +142,13 @@ class AgentState(StrictModel):
     def question_id(self) -> str:
         """A short name for what this pause asks (KAN-473): a yes that names another question is refused.
 
-        ``step_count`` is left out, so the step in flight under a plain Pause can finish without changing
-        what "Continue" answers; a plan pause adds it, as nothing else tells two plan questions apart."""
+        A pause the run asked for itself adds ``step_count``: nothing else tells apart two questions in the
+        same words. A plain Pause by hand (no stop reason) leaves it out, so the step in flight can finish
+        without changing what "Continue" answers."""
         pending = self.pending_approval
         asked = (pending.reason if pending is not None else None) or self.pause_reason or self.hitl_message
         parts: list[Any] = [self.run_id, asked, pending.model_dump(mode="json") if pending is not None else None]
-        if self.plan_review == "waiting":
+        if self.stop_reason is StopReason.WAITING_FOR_USER:
             parts.append(self.step_count)
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()[:16]
 

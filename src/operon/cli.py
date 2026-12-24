@@ -60,8 +60,8 @@ class LocalClient:
     ) -> dict[str, Any]:
         return await self._fd.approve(run_id, plan, question)
 
-    async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
-        return await self._fd.decline(run_id, note)
+    async def decline(self, run_id: str, note: str | None, question: str | None = None) -> dict[str, Any]:
+        return await self._fd.decline(run_id, note, question)
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._fd.take_over(run_id)
@@ -264,8 +264,11 @@ class RemoteClient:
         body = {key: value for key, value in (("plan", plan), ("question", question)) if value is not None}
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/approve", body or None)
 
-    async def decline(self, run_id: str, note: str | None) -> dict[str, Any]:
-        return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", {"note": note})
+    async def decline(self, run_id: str, note: str | None, question: str | None = None) -> dict[str, Any]:
+        body = {"note": note}
+        if note and question is not None:  # only words name their question; an older server takes no such field
+            body["question"] = question
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", body)
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/takeover")
@@ -379,12 +382,26 @@ async def drive(
 
 
 async def _approve(client, run_id: str, waiting: dict[str, Any], out) -> dict[str, Any]:
-    """Say yes to the question in ``waiting``. A yes refused because the run now asks something else is
-    reported in one line, and the run goes on to be asked about that (KAN-473)."""
+    """Say yes to the question in ``waiting``."""
+    send = client.approve(run_id, question=waiting.get("question"))
+    return await _answered(client, run_id, waiting, send, out)
+
+
+async def _decline(client, run_id: str, note: str | None, waiting: dict[str, Any], out) -> dict[str, Any]:
+    """Say no to the question in ``waiting``; words name the question they were written for."""
+    if note is None:
+        return await client.decline(run_id, None)
+    send = client.decline(run_id, note, question=waiting.get("question"))
+    return await _answered(client, run_id, waiting, send, out)
+
+
+async def _answered(client, run_id: str, waiting: dict[str, Any], send, out) -> dict[str, Any]:
+    """Send an answer. One refused because the run now asks something else is reported in one line, and the
+    run goes on to be asked about that (KAN-473)."""
     from operon.api.frontdoor import FrontDoorError
 
     try:
-        return await client.approve(run_id, question=waiting.get("question"))
+        return await send
     except (FrontDoorError, ApiRefused) as exc:
         if exc.status != 409:
             raise
@@ -448,7 +465,7 @@ async def _answer_plan(
         return await client.stop(run_id)
     if low in {"t", "take over", "takeover"}:
         return await client.take_over(run_id)
-    return await client.decline(run_id, None if low in {"n", "no"} else reply)
+    return await _decline(client, run_id, None if low in {"n", "no"} else reply, waiting, out)
 
 
 async def _answer(
@@ -475,9 +492,7 @@ async def _answer(
         return await client.stop(run_id)
     if low in {"t", "take over", "takeover"}:
         return await client.take_over(run_id)
-    if low in {"n", "no"}:
-        return await client.decline(run_id, None)
-    return await client.decline(run_id, reply)
+    return await _decline(client, run_id, None if low in {"n", "no"} else reply, waiting, out)
 
 
 # ── commands ─────────────────────────────────────────────────────────────────

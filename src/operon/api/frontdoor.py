@@ -461,9 +461,10 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return None
     if getattr(record, "in_takeover", False):
         return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
-    writing = getattr(loop, "writing_question", None)
-    if callable(writing) and writing(record) is True:  # KAN-473: nothing to answer until it is saved
-        return {"kind": "asking", "gate": None, "reason": "Operon is writing its question. One moment."}
+    not_ready = getattr(loop, "question_not_ready", None)
+    asking = not_ready(record) if callable(not_ready) else None
+    if isinstance(asking, str):  # KAN-473: nothing to answer yet
+        return {"kind": "asking", "gate": None, "reason": asking}
     if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
         reason = getattr(record, "pause_reason", None) or "Check the plan."
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
@@ -702,17 +703,30 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     ]
 
 
-async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
-    """Refuse the paused action; the model gets the person's correction instead."""
-    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
+async def decline(run_id: str, hint: str | None = None, question: str | None = None) -> dict[str, Any]:
+    """Refuse the paused action; the model gets the person's correction instead.
+
+    Words are kept as the person's newest instruction, so they count only for the ``question`` they were
+    written for (KAN-473). A bare no is always accepted."""
+    note = (hint or "").strip()
+    loop, record = await _require_run(
+        run_id,  # words for another question start no machine
+        drive_if=lambda r: _waits_for_the_person(r)
+        and (not note or question is None or question == r.question_id()),
+    )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    if note:
+        try:
+            check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind
+        except QuestionChangedError as exc:
+            raise FrontDoorError(error_for_api(exc)) from exc
     planning = getattr(record, "plan_review", None) == "waiting"
     text = run_control.PLAN_DECLINE_HINT if planning else run_control.DECLINE_HINT
-    if hint and hint.strip():
-        text += f"{run_control.DECLINE_INSTEAD}{hint.strip()}"
+    if note:
+        text += f"{run_control.DECLINE_INSTEAD}{note}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
         await _resume(loop, record, approve=False)

@@ -741,7 +741,7 @@ class _PlanClient:
         self.done = True
         return self._status()
 
-    async def decline(self, run_id, note):
+    async def decline(self, run_id, note, question=None):
         self.calls.append(("decline", note))
         self.done = True
         return self._status()
@@ -1095,3 +1095,48 @@ async def test_the_remote_approve_sends_only_what_it_has(plan, question, body) -
     finally:
         await client.close()
     assert (json.loads(sent[0]) if sent[0] else sent[0]) == body
+
+
+@pytest.mark.parametrize(("kind", "first_reply"), [("approval", "savings, go ahead"), ("plan", "search first")])
+async def test_words_refused_for_an_old_question_go_on_to_the_new_one(kind, first_reply) -> None:
+    class Words(_QuestionClient):
+        async def decline(self, run_id, note, question=None):
+            self.calls.append((note, question))
+            if question == "q1":
+                self.asked = 1
+                raise cli.ApiRefused("POST /decline -> 409: Operon is now asking something else", 409)
+            self.asked = 3
+            return self._status()
+
+    client, lines = Words(kind), []
+    replies = iter([first_reply, "take the other one"])
+    code, _ = await cli.drive(client, {}, ask=lambda _: next(replies), out=lines.append, poll_s=0)
+
+    assert code == 0 and client.calls == [(first_reply, "q1"), ("take the other one", "q2")]
+    assert any("asking something else" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("note", "question", "body"),
+    [
+        (None, None, {"note": None}),
+        (None, "q1", {"note": None}),
+        ("no", None, {"note": "no"}),
+        ("no", "q1", {"note": "no", "question": "q1"}),
+    ],
+)
+async def test_the_remote_decline_names_the_question_only_with_words(note, question, body) -> None:
+    sent: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"start_budget_s": 0})
+        sent.append(request.content)
+        return httpx.Response(200, json={})
+
+    client = cli.RemoteClient("http://127.0.0.1:8080", None, transport=httpx.MockTransport(handler))
+    try:
+        await client.decline("r1", note, question)
+    finally:
+        await client.close()
+    assert json.loads(sent[0]) == body

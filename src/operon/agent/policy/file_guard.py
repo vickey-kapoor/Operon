@@ -18,6 +18,10 @@ Always on (a security boundary, not an experiment). A path is allowed when it:
 
 Anything else pauses the run for a human instead of executing.
 
+One thing nothing above allows (KAN-481): ``write_file`` and ``read_text`` may not write over Operon's own
+record of the run. Inside the run folder that is anything directly in it, under a folder with a "." in its
+name, or under a ``step_*`` folder.
+
 Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
 them to a page without their path being named: attaching a file is naming it. Other gates still apply.
 
@@ -31,7 +35,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from operon.agent.tools import FILE_TOOLS, tool_path
+from operon.agent.task_files import same_path
+from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -75,10 +80,47 @@ def allowed_file_roots() -> list[Path]:
     return [Path(p).expanduser().resolve() for p in get_settings().allowed_file_roots]
 
 
+def _is_record(target: Path, run_dir: Path) -> bool:
+    """True when ``target`` is where Operon keeps its record of the run in ``run_dir``."""
+    chain = (target, *target.parents)
+    for depth, part in enumerate(chain):
+        if same_path(part, run_dir):
+            if depth <= 1:
+                return True  # the run folder itself, or directly in it
+            first = chain[depth - 1].name
+            return "." in first or first.casefold().startswith("step_")
+    return False
+
+
+def writes_run_record(action: object, *, run_dir: Path) -> str | None:
+    """Return the path if ``action`` would write over Operon's own record of the run, else None."""
+    action_type = getattr(action, "action_type", None)
+    if action_type is ActionType.TOOL:
+        if getattr(action, "tool", None) != WRITE_FILE:
+            return None
+        path = (getattr(action, "tool_args", None) or {}).get("path")
+        if not isinstance(path, str) or not path.strip():
+            return None
+        targets = [tool_path(path)]
+    elif action_type is ActionType.READ_TEXT:
+        path = getattr(action, "text", None)
+        if not path:
+            return None
+        # The executor opens the path as written, without expanding "~": judge both readings.
+        targets = [Path(path).expanduser().resolve(), Path(path).resolve()]
+    else:
+        return None
+    root = run_dir.resolve()
+    return path if any(_is_record(target, root) for target in targets) else None
+
+
 def blocked_file_path(
     action: object, *, intent: str, run_dir: Path, work_folder: Path | None = None
 ) -> str | None:
     """Return the offending path if ``action`` uses a file path it may not, else None."""
+    record = writes_run_record(action, run_dir=run_dir)
+    if record is not None:
+        return record  # before the intent and the allowed folders: neither lifts it
     action_type = getattr(action, "action_type", None)
     if action_type not in FILE_PATH_ACTIONS:
         return None

@@ -314,7 +314,11 @@ async def test_pause_waits_for_you_and_continue_resumes(monkeypatch, tmp_path, s
         run_id = (await _start(client, permission_mode="auto"))["run_id"]
         paused = (await client.post(f"/app/api/runs/{run_id}/pause")).json()
         assert paused["status"] == "waiting_for_user"
-        assert paused["waiting"] == {"kind": "needs_you", "gate": None, "reason": "Paused by you. Continue when you are ready."}
+        question = (await loop.run_store.get_run(run_id)).question_id()
+        assert paused["waiting"] == {
+            "kind": "needs_you", "gate": None, "reason": "Paused by you. Continue when you are ready.",
+            "question": question,
+        }
         assert (await client.post(f"/app/api/runs/{run_id}/pause")).status_code == 409  # already paused
 
         resumed = (await client.post(f"/app/api/runs/{run_id}/approve")).json()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from typing import Any, Literal
 
@@ -136,6 +138,19 @@ class AgentState(StrictModel):
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
+
+    def question_id(self) -> str:
+        """A short name for what this pause asks (KAN-473): a yes that names another question is refused.
+
+        A pause the run asked for itself adds ``step_count``: nothing else tells apart two questions in the
+        same words. A plain Pause by hand (no stop reason) leaves it out, so the step in flight can finish
+        without changing what "Continue" answers."""
+        pending = self.pending_approval
+        asked = (pending.reason if pending is not None else None) or self.pause_reason or self.hitl_message
+        parts: list[Any] = [self.run_id, asked, pending.model_dump(mode="json") if pending is not None else None]
+        if self.stop_reason is StopReason.WAITING_FOR_USER:
+            parts.append(self.step_count)
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()[:16]
 
     def reopen(self, *, end_marker_only: bool = False) -> None:
         """Forget how the run ended, because it is going on (KAN-378).

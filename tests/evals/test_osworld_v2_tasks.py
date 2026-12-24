@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
+from evals import osworld_free
 from evals import osworld_v2_tasks as tool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,8 +61,14 @@ CHECKOUT = {
         "def get_judged_file(env, spec):\n    return judge_answer(spec)\n"
     ),
     "evaluation_examples/task_class/generated_task_utils.py": (
-        "def evaluate_metric(env, *, metric_name):\n"
+        "def run_postconfig(env, postconfig=None):\n    env.setup_controller.setup(list(postconfig or []))\n"
+        "def evaluate_metric(env, *, metric_name, result_spec=None, expected_spec=None, postconfig=None):\n"
         "    from desktop_env.evaluators import metrics\n    return getattr(metrics, metric_name)\n"
+        "def evaluate_metric_list(env, *, metric_names, result_specs, expected_specs=None):\n"
+        "    return [evaluate_metric(env, metric_name=n) for n in metric_names]\n"
+        "def get_evaluator_state(env, spec):\n"
+        "    from desktop_env.evaluators import getters\n    return getattr(getters, spec['type'])\n"
+        "def wraps_without_a_name(env, what):\n    return get_evaluator_state(env, what)\n"
     ),
 }
 
@@ -164,7 +171,130 @@ def test_each_reason(index: tool.Index, source: str, reason: str) -> None:
     assert reasons(index, source) == {reason}
 
 
+UTILS = "from evaluation_examples.task_class import generated_task_utils as u\n"
+
+
+def util(body: str, attrs: str = "", top: str = "") -> str:
+    return task(body, attrs=attrs, top=UTILS + top)
+
+
+def steps(value: str) -> str:
+    return task(f"setup_controller = env.setup_controller\n        setup_controller.setup({value})")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        util("u.evaluate_metric(env, metric_name='compare_files', result_spec={'type': 'vm_file', 'path': env.x},"
+             " expected_spec=None)"),
+        util("want = {'type': 'vm_file'}\n        u.evaluate_metric(env, metric_name=self.METRIC, result_spec=want)",
+             attrs="    METRIC = 'compare_files'\n"),
+        util("u.evaluate_metric_list(env, metric_names=['compare_files', 'is_playing'], "
+             "result_specs=[{'type': 'vm_file'}, None])"),
+        util("u.get_evaluator_state(env, {'type': 'vm_file'})"),
+        util("u.evaluate_metric(env, metric_name='compare_files', "
+             "postconfig=[{'type': 'sleep', 'parameters': {'seconds': env.n}}])"),
+        util("u.run_postconfig(env, self.after)", attrs="    after = [{'type': 'sleep'}]\n"),
+        task(attrs="    config = [{'type': 'download', 'parameters': {}}]\n"),
+        task(attrs="    evaluator = {'func': 'compare_files', 'result': {'type': 'vm_file'}}\n"),
+        task(attrs="    def setup(self, controller, use_proxy=False):\n        super().setup(controller, use_proxy)\n"),
+        task("env.setup_controller.setup(self.config, env.proxy)", attrs="    config = [{'type': 'sleep'}]\n"),
+        steps("[{'type': 'sleep', 'parameters': {}}]"),
+        task("u = f'http://{env.vm_ip}:{env.server_port}/x'"),
+        task("u = f'http://{env.vm_ip}:{env.chromium_port}'"),
+        task("u = f'http://{env.vm_ip}:8080/x'"),
+        task("p = 9222\n        u = f'http://{env.vm_ip}:{p}/x'"),
+        task("host = env.vm_ip\n        u = 'http://' + host + ':' + str(env.vlc_port)"),
+        task("s = (env.vm_ip, 5000)"),
+        task("c = Controller(env.vm_ip, env.server_port)"),
+        task("c = Controller(vm_ip=env.vm_ip, server_port=env.server_port)"),
+        task("u = 'http://0.0.0.0:5000/x'"),
+        task("when = '09:30'\n        u = f'http://{env.vm_ip}:5000/at/09:30'"),
+        task("agent = 'Chrome/120.0.0.0 Safari'"),
+        task("u = f'{log(f\"http://{env.vm_ip}:5000\")} done'"),
+    ],
+)
+def test_what_is_written_out_can_still_run(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        task("u = f'http://{env.vm_ip}:8765/x'"),
+        task("p = 1234\n        u = f'{env.vm_ip}:{p}'"),
+        task("u = f'http://{env.vm_ip}/x'"),
+        task("u = 'https://' + env.vm_ip"),
+        task("host = env.vm_ip\n        u = f'http://{host}:8765'"),
+        task("s = (env.vm_ip, 8765)"),
+        task("c = connect(env.vm_ip, port=22)"),
+        task("u = 'http://0.0.0.0:8765/x'"),
+        task("u = 'http://0.0.0.0/x'"),
+        task("u = f'http://0.0.0.0:{8765}/x'"),
+        task("p = 8765\n        u = 'x' + log(f'http://0.0.0.0:{p}')"),
+    ],
+)
+def test_a_port_the_desktop_does_not_forward(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == {"ports"}
+
+
+def test_every_forwarded_port_and_no_other_is_allowed(index: tool.Index) -> None:
+    for port in osworld_free.CONTAINER_PORTS:
+        assert reasons(index, task(f"u = f'http://{{env.vm_ip}}:{port}'")) == set()
+    assert tool.CONTAINER_PORTS is osworld_free.CONTAINER_PORTS
+
+
+def test_an_open_helper_is_found_from_the_checkout_not_from_a_list(repo: Path) -> None:
+    (repo / "evaluation_examples" / "task_class" / "other_utils.py").write_text(
+        "from desktop_env.evaluators import metrics\n"
+        "def _pick(n):\n    return getattr(metrics, n)\n"
+        "def never_heard_of(env, metric_name):\n    return _pick(metric_name)\n"
+        "def plain(env, metric_name):\n    return 1\n",
+        encoding="utf-8",
+    )
+    found = tool.Index(repo)
+    module = "evaluation_examples.task_class.other_utils"
+    top = f"from {module} import never_heard_of, plain\n"
+    assert (module, "never_heard_of") in found.open and (module, "plain") not in found.open
+    assert reasons(found, task("never_heard_of(env, 'compare_files')", top=top)) == set()
+    assert reasons(found, task("plain(env, env.name)", top=top)) == set()
+    assert tool.classify(task("never_heard_of(env, env.name)", top=top).encode(), found)[1] == {"unknown metric"}
+
+
 UNCLEAR_TASKS = [
+    (util("u.evaluate_metric(env, metric_name=env.metric_name)"), "unknown metric"),
+    (util("u.get_evaluator_state(env, **env.kw)"), "unknown metric"),
+    (util("u.get_evaluator_state(*env.args)"), "unknown metric"),
+    (util("u.evaluate_metric(env, metric_name='compare_files', result_spec=env.spec)"), "unknown metric"),
+    (util("u.evaluate_metric(env, metric_name='compare_files', result_spec={'type': env.t})"), "unknown metric"),
+    (util("u.evaluate_metric(env, metric_name='compare_files', result_spec={'type': 'vm_file', **env.more})"),
+     "unknown metric"),
+    (util("n = 'compare_files'\n        n = env.n\n        u.evaluate_metric(env, metric_name=n)"), "unknown metric"),
+    (util("names = ['compare_files']\n        names.append(env.n)\n"
+          "        u.evaluate_metric_list(env, metric_names=names, result_specs=[])"), "unknown metric"),
+    (util("u.get_evaluator_state(env, env.spec)"), "unknown metric"),
+    (util("f = u.evaluate_metric"), "unknown metric"),
+    (util("getattr(u, 'evaluate_metric')"), "unknown metric"),
+    (util("u.wraps_without_a_name(env, {'type': 'vm_file'})"), "unknown metric"),
+    (task(attrs="    evaluator = {'func': pick()}\n"), "unknown metric"),
+    (task("x = {'func': env.f, 'result': None}"), "unknown metric"),
+    (task(attrs="    evaluator = {'func': 'compare_files', 'expected': {'type': KIND}}\n"), "unknown metric"),
+    (steps("env.steps"), "unknown setup step"),
+    (steps("[{'type': env.kind, 'parameters': {}}]"), "unknown setup step"),
+    (steps("[{**env.step, 'type': 'sleep'}]"), "unknown setup step"),
+    (steps("config=build()"), "unknown setup step"),
+    (task(attrs="    config = build()\n"), "unknown setup step"),
+    (task("self.config.append(env.step)", attrs="    config = []\n"), "unknown setup step"),
+    (task("run = env.setup_controller.setup"), "unknown setup step"),
+    (task("getattr(env.setup_controller, env.name)()"), "unknown setup step"),
+    (util("u.run_postconfig(env, env.after)"), "unknown setup step"),
+    (util("u.evaluate_metric(env, metric_name='compare_files', postconfig=env.after)"), "unknown setup step"),
+    (task("u = f'http://{env.vm_ip}:{env.port}'"), "unknown port"),
+    (task("u = f'http://{env.vm_ip}:80{env.more}'"), "unknown port"),
+    (task("u = 'http://{}:{}'.format(env.vm_ip, env.port)"), "unknown port"),
+    (task("u = 'http://%s:8765' % env.vm_ip"), "unknown port"),
+    (task("self.host = env.vm_ip"), "unknown port"),
+    (task("s = (env.vm_ip, env.port)"), "unknown port"),
     ("def (:", "syntax"),
     ("", "empty"),
     (task("exec('x')"), "dynamic code"),

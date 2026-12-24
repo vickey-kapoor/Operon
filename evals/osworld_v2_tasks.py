@@ -8,7 +8,9 @@ a task or from the OSWorld checkout is imported or run.
 
 A task is left out for now when it needs something we do not have yet (REASONS), or when a static read
 cannot be sure (`unclear`, also counted by why: UNCLEAR). Which OSWorld functions reach a model, a website, GitLab or Moodle is worked
-out from the checkout's own code, not listed by hand.
+out from the checkout's own code, not listed by hand, and so is which of its helpers pick what to run from a
+name they are given (`Index.open`). A call to one of those, a setup step, or a port of the machine must be
+readable from the task file itself, or the task is `unclear`.
 
 The written pick rule, fixed before anyone read a task so nobody chooses easy ones: of the tasks that can
 run, sort the numbers by sha256("osworld-v2.1:<number>") in hex (number as in the offline list, e.g. "007")
@@ -37,6 +39,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from evals.osworld_free import CONTAINER_PORTS  # the ports the Docker desktop forwards
+
 RELEASE = "osworld-v2.1"
 CODE_COMMIT = "3d778a3c9a34a079316f70df023b166700445792"
 TASKS_REPO = "xlangai/osworld_v2_tasks"
@@ -56,7 +60,7 @@ REASONS = ("website", "gitlab", "moodle", "ai_model", "windows", "phases", "mach
 # Why a task is `unclear`, one word group per kind of thing a static read cannot follow.
 UNCLEAR = (
     "syntax", "empty", "dynamic code", "dynamic getattr", "environment read", "unknown import", "unknown name",
-    "passes a module", "unusual setting",
+    "passes a module", "unusual setting", "unknown metric", "unknown setup step", "unknown port",
 )
 
 _CONTROLLERS = "desktop_env.controllers."
@@ -92,6 +96,15 @@ _ENV_ALLOWED = {"OSWORLD_FILE_BASE_URL", "HOME", "TMPDIR"}
 _INSTANCE_TYPES = (None, "t3.medium", "t3.large")
 _MACHINE_ATTRS = ("platform", "image", "instance_type", "volume_size", "user_simulator")
 _PORT_RE = re.compile(r":(3000|8000)(?!\d)")
+
+# The parameters of a checkout helper whose value picks which function runs.
+_METRIC_PARAMS = ("metric_name", "metric_names")
+_SPEC_PARAMS = ("result_spec", "result_specs", "expected_spec", "expected_specs", "spec")
+_PORT_ATTRS = ("server_port", "chromium_port", "vnc_port", "vlc_port")  # the desktop's own, all forwarded
+_MUTATORS = ("append", "extend", "insert", "update", "pop", "remove", "clear", "setdefault", "reverse", "sort")
+# An address that stands for the machine (the checkout swaps 0.0.0.0 for it), written in one string.
+_ADDRESS_PORT_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):(\d+)")
+_ADDRESS_NO_PORT_RE = re.compile(r"://(?:0\.0\.0\.0|\{vm_ip\})(?![:\d.])")
 
 Key = tuple[str, str]  # (module, "name" or "Class.method")
 
@@ -221,6 +234,7 @@ class Index:
                     self.modules[name] = Module(name, name, ast.Module(body=[], type_ignores=[]))
         if not self.modules:
             raise Stopped("the OSWorld checkout has no desktop_env code")
+        self.open: set[Key] = set()  # helpers that choose what to run in a way a static read cannot follow
         self.tainted = self._fixpoint()
         self.string_names = self._string_names()
 
@@ -357,6 +371,7 @@ class Index:
                     scan.edges |= {(module.name, s) for s in module.defs if s.startswith(symbol + ".")}
                 scans[module.name, symbol] = scan
         tainted = {key: set(scan.reasons) for key, scan in scans.items()}
+        self.open = {key for key, scan in scans.items() if scan.unclear}
         changed = True
         while changed:
             changed = False
@@ -365,6 +380,9 @@ class Index:
                     new = tainted.get(edge, set()) - tainted[key]
                     if new:
                         tainted[key] |= new
+                        changed = True
+                    if edge in self.open and key not in self.open:
+                        self.open.add(key)
                         changed = True
         return {key: reasons for key, reasons in tainted.items() if reasons}
 
@@ -419,8 +437,8 @@ def _machine_settings(tree: ast.Module) -> Iterator[tuple[str, ast.expr]]:
                         yield target.id, item.value
     task_names = {cls.name for cls in _task_classes(tree)} | {"BaseTask", "MultiPhaseTask", "TASK_CLASS", "__init__"}
     for node in _walk(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 if isinstance(target, ast.Attribute) and getattr(target.value, "id", "") == "self":
                     yield target.attr, node.value
                 elif isinstance(target, ast.Subscript) and getattr(target.value, "id", "") == "self":
@@ -487,6 +505,330 @@ def _env_unclear(tree: ast.Module) -> bool:
     )
 
 
+# --- names, setup steps and ports a task chooses -------------------------------------------------------
+
+
+def _last_name(node: ast.AST) -> str:
+    return str(getattr(node, "attr", getattr(node, "id", "")))
+
+
+def _text_of(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+class Values:
+    """What a name in a task file holds, only where the file says it once and never changes it."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.names: dict[str, list[ast.expr | None]] = {}
+        self.attrs: dict[str, list[ast.expr]] = {}
+        self.changed: set[str] = set()
+        self.owners = {"self", "cls"} | {cls.name for cls in _task_classes(tree)}
+        for name, value in _machine_settings(tree):
+            self.attrs.setdefault(name, []).append(value)
+        assigned: dict[int, ast.expr] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    assigned[id(target)] = node.value
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                self.names.setdefault(node.id, []).append(assigned.get(id(node)))
+            elif isinstance(node, ast.arg):
+                self.names.setdefault(node.arg, []).append(None)
+            elif isinstance(node, ast.alias):
+                self.names.setdefault(node.asname or node.name, []).append(None)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.names.setdefault(node.name, []).append(None)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _MUTATORS:
+                self._change(node.func.value)
+            elif isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
+                self._change(node.value)
+            elif isinstance(node, ast.AugAssign):
+                self._change(node.target)
+
+    def key(self, node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute) and _last_name(node.value) in self.owners:
+            return f"self.{node.attr}"
+        return None
+
+    def _change(self, node: ast.AST) -> None:
+        while isinstance(node, ast.Subscript):
+            node = node.value
+        if key := self.key(node):
+            self.changed.add(key)
+
+    def follow(self, node: ast.expr) -> ast.expr:
+        seen: set[str] = set()
+        while (key := self.key(node)) and key not in seen and key not in self.changed:
+            seen.add(key)
+            found = self.attrs.get(key[5:], []) if key.startswith("self.") else self.names.get(key, [])
+            if len(found) != 1 or found[0] is None:
+                break
+            node = found[0]
+        return node
+
+    def strings(self, node: ast.expr) -> bool:
+        node = self.follow(node)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return all(self.strings(item) for item in node.elts)
+        return _text_of(node) is not None
+
+    def fields(self, node: ast.expr) -> dict[str, ast.expr] | None:
+        """A dict written out in the file, with every key a plain string (so no `**` and no computed key)."""
+        node = self.follow(node)
+        if not isinstance(node, ast.Dict):
+            return None
+        found: dict[str, ast.expr] = {}
+        for key, value in zip(node.keys, node.values):
+            name = _text_of(key)
+            if name is None:
+                return None
+            found[name] = value
+        return found
+
+    def spec(self, node: ast.expr) -> bool:
+        """None, or a getter spec (or a list of them) whose "type" is written out."""
+        node = self.follow(node)
+        if isinstance(node, ast.Constant):
+            return node.value is None
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return all(self.spec(item) for item in node.elts)
+        found = self.fields(node)
+        return found is not None and "type" in found and self.strings(found["type"])
+
+    def steps(self, node: ast.expr) -> bool:
+        """None, or a list of setup steps, each with its "type" written out."""
+        node = self.follow(node)
+        if isinstance(node, ast.Constant):
+            return node.value is None
+        if not isinstance(node, (ast.List, ast.Tuple)):
+            return False
+        steps = [self.fields(item) for item in node.elts]
+        return all(step is not None and "type" in step and _text_of(self.follow(step["type"])) is not None
+                   for step in steps)
+
+    def evaluator(self, node: ast.expr) -> set[str]:
+        node = self.follow(node)
+        if isinstance(node, ast.Constant) and node.value is None:
+            return set()
+        found = self.fields(node)
+        if found is None:
+            return {"unknown metric"}
+        out: set[str] = set()
+        if "func" in found and not self.strings(found["func"]):
+            out.add("unknown metric")
+        if not all(self.spec(found[name]) for name in ("result", "expected") if name in found):
+            out.add("unknown metric")
+        if "postconfig" in found and not self.steps(found["postconfig"]):
+            out.add("unknown setup step")
+        return out
+
+
+def _bind(function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> dict[str, ast.expr] | None:
+    """Which parameter gets which argument; None when `*` or `**` hides it."""
+    positional = [a.arg for a in function.args.posonlyargs + function.args.args]
+    if len(call.args) > len(positional) or any(isinstance(a, ast.Starred) for a in call.args):
+        return None
+    bound = dict(zip(positional, call.args))
+    for keyword in call.keywords:
+        if keyword.arg is None:
+            return None
+        bound[keyword.arg] = keyword.value
+    return bound
+
+
+def _helper_unclear(tree: ast.Module, index: Index, values: Values) -> set[str]:
+    """Calls into the checkout whose choice of metric, getter or setup step cannot be read."""
+    nodes = list(_walk(tree))
+    bindings: dict[str, tuple[str, ...]] = {}
+    for node in nodes:
+        for alias, target, _full in _import_bindings(node, "evaluation_examples.task_class"):
+            bindings[alias] = target
+
+    def target_of(node: ast.expr) -> Key | None:
+        found = index._chain(Scan(), node, "<task>", bindings, "")
+        return (found[0], found[1]) if found is not None and len(found) == 2 else None
+
+    out: set[str] = set()
+    called: set[int] = set()
+    inner = {id(node.value) for node in nodes if isinstance(node, ast.Attribute)}
+    controllers = {"setup_controller"} | {
+        node.args.args[1].arg
+        for node in nodes
+        if isinstance(node, ast.FunctionDef) and node.name == "setup" and len(node.args.args) > 1
+    }
+    for node in nodes:
+        if isinstance(node, ast.Dict):
+            keys = {_text_of(k) for k in node.keys}
+            if "func" in keys and keys & {"result", "expected", "conj", "postconfig"}:
+                out |= values.evaluator(node)
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        for keyword in node.keywords:
+            if keyword.arg == "postconfig" and not values.steps(keyword.value):
+                out.add("unknown setup step")
+        if _last_name(func) == "getattr" and len(node.args) >= 2:
+            name = _text_of(node.args[1])
+            if _last_name(node.args[0]) in controllers and name in (None, "setup"):
+                out.add("unknown setup step")
+            if name is not None and target_of(ast.Attribute(node.args[0], name, ast.Load())) in index.open:
+                out.add("unknown metric")
+        if isinstance(func, ast.Attribute) and func.attr == "setup":
+            called.add(id(func))
+            first = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "config"), None)
+            # `super().setup(...)` and `self.setup(setup_controller)` run a task's own setup, checked where it is.
+            delegates = (isinstance(func.value, ast.Call) and _last_name(func.value.func) == "super") or (
+                first is not None and _last_name(first) in controllers | {"self"}
+            )
+            if first is not None and not delegates and not values.steps(first):
+                out.add("unknown setup step")
+        key = target_of(func)
+        if key is None:
+            continue
+        defs = index.modules[key[0]].defs.get(key[1], []) if key[0] in index.modules else []
+        function = defs[0] if len(defs) == 1 else None
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        bound = _bind(function, node)
+        params = {a.arg for a in function.args.posonlyargs + function.args.args + function.args.kwonlyargs}
+        if "postconfig" in params and (
+            bound is None or ("postconfig" in bound and not values.steps(bound["postconfig"]))
+        ):
+            out.add("unknown setup step")
+        # Only a plain `name(...)` or `module.name(...)` counts as a direct call of the helper.
+        if key not in index.open or (isinstance(func, ast.Attribute) and func.attr != key[1]):
+            continue
+        called.add(id(func))
+        choosers = params & {*_METRIC_PARAMS, *_SPEC_PARAMS}
+        if bound is None or not choosers or not all(
+            values.strings(bound[name]) if name in _METRIC_PARAMS else values.spec(bound[name])
+            for name in choosers & set(bound)
+        ):
+            out.add("unknown metric")
+
+    for name, value in _machine_settings(tree):
+        if name == "config" and not values.steps(value):
+            out.add("unknown setup step")
+        elif name == "evaluator":
+            out |= values.evaluator(value)
+    if "self.config" in values.changed:
+        out.add("unknown setup step")
+    if "self.evaluator" in values.changed:
+        out.add("unknown metric")
+    for node in nodes:
+        if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in called or id(node) in inner:
+            continue
+        if isinstance(node.ctx, ast.Load):
+            if isinstance(node, ast.Attribute) and node.attr == "setup" and _last_name(node.value) in controllers:
+                out.add("unknown setup step")
+            if target_of(node) in index.open:
+                out.add("unknown metric")  # the helper is handed on, so its arguments cannot be seen
+    return out
+
+
+def _port(node: ast.expr, values: Values) -> str:
+    """"" for a forwarded port, "ports" for another, "unknown port" when the file does not say."""
+    node = values.follow(node)
+    if isinstance(node, ast.Attribute) and node.attr in _PORT_ATTRS and values.key(node) is None:
+        return ""
+    value = node.value if isinstance(node, ast.Constant) else None
+    if isinstance(value, str) and value.isdecimal():
+        value = int(value)
+    if type(value) is not int:
+        return "unknown port"
+    return "" if value in CONTAINER_PORTS else "ports"
+
+
+def _pieces(node: ast.expr, seen: set[int]) -> list[ast.expr]:
+    """The parts of an f-string or a `+` chain, in order; `str(x)` counts as x."""
+    seen.add(id(node))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _pieces(node.left, seen) + _pieces(node.right, seen)
+    if isinstance(node, ast.JoinedStr):
+        return [piece for value in node.values for piece in _pieces(value, seen)]
+    if isinstance(node, ast.FormattedValue):
+        return _pieces(node.value, seen)
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "str" and len(node.args) == 1:
+        return _pieces(node.args[0], seen)
+    return [node]
+
+
+def _port_problems(tree: ast.Module, values: Values) -> set[str]:
+    """Which ports of the machine the task reaches: any of "ports" and "unknown port"."""
+    nodes = list(_walk(tree))
+    aliases = {"vm_ip"}
+
+    def is_address(node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return isinstance(node.ctx, ast.Load) and node.id in aliases
+        if isinstance(node, ast.Attribute):
+            return isinstance(node.ctx, ast.Load) and node.attr == "vm_ip"
+        if isinstance(node, ast.Subscript):
+            return isinstance(node.ctx, ast.Load) and _text_of(node.slice) == "vm_ip"
+        return (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr"
+                and len(node.args) >= 2 and _text_of(node.args[1]) == "vm_ip")
+
+    while found := {name for name, bound in values.names.items()
+                    if name not in aliases and len(bound) == 1 and bound[0] is not None and is_address(bound[0])}:
+        aliases |= found
+
+    out: set[str] = set()
+    done: set[int] = set()  # address uses already judged
+    inside: set[int] = set()  # parts of a string already looked at as a whole
+    for node in nodes:  # outer nodes come first
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _ADDRESS_NO_PORT_RE.search(node.value) or any(
+                int(port) not in CONTAINER_PORTS for port in _ADDRESS_PORT_RE.findall(node.value)
+            ):
+                out.add("ports")
+        if not isinstance(node, (ast.BinOp, ast.JoinedStr)) or id(node) in inside:
+            continue
+        pieces = _pieces(node, inside)
+        texts = [_text_of(piece) for piece in pieces]
+        for i, piece in enumerate(pieces):
+            after = texts[i + 1] if i + 1 < len(pieces) else None
+            then = pieces[i + 2] if i + 2 < len(pieces) else None
+            text = texts[i]
+            if text is not None and text.endswith(("0.0.0.0:", "{vm_ip}:")) and i + 1 < len(pieces):
+                out.add(_port(pieces[i + 1], values))
+            if not is_address(piece):
+                continue
+            done.add(id(piece))
+            digits = re.match(r":(\d+)", after or "")
+            if digits and after is not None:
+                cut_short = digits.end() == len(after) and then is not None and texts[i + 2] is None
+                out.add("unknown port" if cut_short else _port(ast.Constant(int(digits.group(1))), values))
+            elif after == ":" and then is not None:
+                out.add(_port(then, values))
+            else:
+                url = "://" in "".join(t or " " for t in texts[:i])
+                ends = i + 1 == len(pieces) or (after or "").startswith(("/", "?", "#"))
+                out.add("ports" if url and ends else "unknown port")  # no port in a URL means 80 or 443
+
+    for node in nodes:
+        if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2 and is_address(node.elts[0]):
+            done.add(id(node.elts[0]))
+            out.add(_port(node.elts[1], values))
+        elif isinstance(node, ast.Call):
+            named = [k.value for k in node.keywords if k.arg and (k.arg == "port" or k.arg.endswith("_port"))]
+            for i, arg in enumerate(node.args + [k.value for k in node.keywords]):
+                following = node.args[i + 1 : i + 2]
+                if is_address(arg) and (ports := named + following):
+                    done.add(id(arg))
+                    out |= {_port(port, values) for port in ports}
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and is_address(node.value):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if all(isinstance(t, ast.Name) and t.id in aliases for t in targets):
+                done.add(id(node.value))
+    if any(is_address(node) and id(node) not in done for node in nodes):
+        out.add("unknown port")
+    return out - {""}
+
+
 def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
     """(the reasons a task cannot run yet, empty when it can; why it is `unclear`, words from UNCLEAR)."""
     try:
@@ -498,6 +840,12 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
     unclear = set(scan.unclear)
     if _env_unclear(tree):
         unclear.add("environment read")
+    values = Values(tree)
+    unclear |= _helper_unclear(tree, index, values)
+    ports = _port_problems(tree, values)
+    if "ports" in ports:
+        reasons.add("ports")
+    unclear |= ports - {"ports"}
     for edge in scan.edges:
         reasons |= index.tainted.get(edge, set())
 

@@ -7,6 +7,7 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -14,16 +15,22 @@ from PIL import Image
 from operon.agent import tools
 from operon.agent.actions.translation import build_policy_decision
 from operon.api import ws_stream
+from operon.api.routes import browser as browser_routes
 from operon.api.runtime import events as runtime_events
 from operon.api.runtime import tasks
 from operon.core import vault
-from operon.models.common import RunResponse, RunStatus, StepRequest
+from operon.core.runtime import current_runtime
+from operon.executor import live_view
+from operon.executor.desktop import DesktopExecutor
+from operon.executor.live_view import LiveViewMixin
+from operon.models.common import RunResponse, RunStatus, StepRequest, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store import background_writer
 from operon.store.run_logger import append_step_log
 from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
-from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
+from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, RecordingExecutor, build_loop
 from tests.fixtures.step_rows import step_row
 
 
@@ -145,7 +152,7 @@ async def test_a_desktop_point_is_sent_in_the_frame_of_the_screenshot(tmp_path: 
     Image.new("RGB", (1600, 900)).save(row["before_artifact_path"])
     (tmp_path / "run-1" / "run.jsonl").write_text(json.dumps(row), encoding="utf-8")
 
-    await runtime_events.publish_step_outcome(_loop(tmp_path), _response(), steps_before=0)
+    await runtime_events.publish_step_outcome(_loop(tmp_path), _response(), runtime_events.StepStart(live=True))
 
     [intent] = [e for e in published if e["type"] == "action_intent"]
     assert (intent["x"], intent["y"], intent["viewport_w"], intent["viewport_h"]) == (10, 40, 1600, 900)
@@ -210,7 +217,7 @@ async def _publish_waiting_step(root: Path) -> None:
 
     loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=root, get_run=get_run), executor=SimpleNamespace())
     response = RunResponse(run_id="run-1", status=RunStatus.WAITING_FOR_USER, intent="x", step_count=1)
-    await runtime_events.publish_step_outcome(loop, response, steps_before=0)
+    await runtime_events.publish_step_outcome(loop, response, runtime_events.StepStart(live=True))
 
 
 async def test_every_step_event_masks_a_stored_secret(tmp_path: Path, monkeypatch, published) -> None:
@@ -273,7 +280,7 @@ def _ran(action: AgentAction, success: bool = True, **fields) -> ExecutedAction:
 
 
 async def _published_outcome(root: Path, published: list[dict]) -> dict:
-    await runtime_events.publish_step_outcome(_loop(root), _response(), steps_before=0)
+    await runtime_events.publish_step_outcome(_loop(root), _response(), runtime_events.StepStart(live=True))
     [event] = [e for e in published if e["type"] == "step"]
     return {key: event[key] for key in _OUTCOME_KEYS if key in event}
 
@@ -307,7 +314,7 @@ async def test_a_real_loop_step_publishes_how_far_it_got(monkeypatch, tmp_path: 
     run_id = loop.run_store.create_run("Save the form").run_id
     response = await loop.step_run(StepRequest(run_id=run_id))
 
-    await runtime_events.publish_step_outcome(loop, response, steps_before=0)
+    await runtime_events.publish_step_outcome(loop, response, runtime_events.StepStart(live=True))
 
     [event] = [e for e in published if e["type"] == "step"]
     assert (event["action_ok"], event["actions_ran"]) == (True, 1)
@@ -318,7 +325,7 @@ async def test_a_real_loop_step_publishes_the_decision(monkeypatch, tmp_path: Pa
     loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
     run_id = loop.run_store.create_run("Save the form").run_id
 
-    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), steps_before=0)
+    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), runtime_events.StepStart(live=True))
 
     intent, step = published
     assert (intent["type"], step["type"]) == ("action_intent", "step")
@@ -343,7 +350,7 @@ async def test_a_real_loop_pause_tells_the_client_why(monkeypatch, tmp_path: Pat
     loop, executor = build_loop(monkeypatch, tmp_path, [PURCHASE])
     run_id = loop.run_store.create_run("Look at the form").run_id
 
-    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), steps_before=0)
+    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), runtime_events.StepStart(live=True))
 
     assert executor.executed == []
     [hitl] = [e for e in published if e["type"] == "hitl_required"]
@@ -357,7 +364,7 @@ async def test_a_real_loop_step_never_publishes_a_stored_secret(monkeypatch, tmp
     loop, _ = build_loop(monkeypatch, tmp_path / "runs", [action])
     run_id = loop.run_store.create_run("Fill the box").run_id
 
-    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), steps_before=0)
+    await runtime_events.publish_step_outcome(loop, await loop.step_run(StepRequest(run_id=run_id)), runtime_events.StepStart(live=True))
 
     [step] = [e for e in published if e["type"] == "step"]
     assert step["action_value"] == "my [secret]"
@@ -407,3 +414,175 @@ async def test_the_outcome_holds_no_text_of_the_executed_action(tmp_path: Path, 
 
     assert (await _published_outcome(tmp_path, published))["action_ok"] is False
     assert SECRET[:6] not in json.dumps(published)
+
+
+_OTHER_LOOP = object()
+
+
+def _watch(monkeypatch: pytest.MonkeyPatch, run_id: str) -> None:
+    """Put ``run_id`` on screen, restored after the test."""
+    stream = current_runtime().stream
+    monkeypatch.setattr(stream, "active_run_id", run_id)
+    monkeypatch.setattr(stream, "active_loop", _OTHER_LOOP)
+
+
+def _on_screen() -> tuple:
+    return current_runtime().stream.active_run_id, current_runtime().stream.active_loop
+
+
+def _route_loop(monkeypatch: pytest.MonkeyPatch, root: Path, action: AgentAction, *, max_steps: int = 7):
+    """A real loop behind the real /step route function, with one saved run."""
+    loop, executor = build_loop(monkeypatch, root, [action])
+    monkeypatch.setattr(browser_routes, "get_agent_loop", lambda: loop)
+    run_id = loop.run_store.create_run("Look at the form", max_steps=max_steps).run_id
+    return loop, executor, StepRequest(run_id=run_id)
+
+
+def _completes(loop) -> None:
+    """The next step ends the run."""
+    loop.verifier_service.verify.return_value = VerificationResult(
+        status=VerificationStatus.SUCCESS,
+        expected_outcome_met=True,
+        stop_condition_met=True,
+        stop_reason=StopReason.TASK_COMPLETED,
+        reason="done",
+    )
+
+
+_STOP = AgentAction(action_type=ActionType.STOP)
+
+
+async def test_stepping_a_finished_run_leaves_the_other_runs_live_view(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, _STOP)
+    _completes(loop)
+    assert (await browser_routes.step_run(request)).status is RunStatus.SUCCEEDED
+    published.clear()
+    _watch(monkeypatch, "other")
+
+    assert (await browser_routes.step_run(request)).status is RunStatus.SUCCEEDED
+
+    assert [e["type"] for e in published] == ["step"]
+    assert _on_screen() == ("other", _OTHER_LOOP)
+
+
+async def test_stepping_a_paused_run_asks_for_no_second_approval(monkeypatch, tmp_path: Path, published) -> None:
+    _, executor, request = _route_loop(monkeypatch, tmp_path, PURCHASE)
+    await browser_routes.step_run(request)
+    await browser_routes.step_run(request)
+
+    assert executor.executed == []
+    assert [e["type"] for e in published].count("hitl_required") == 1
+
+
+class _Desktop(LiveViewMixin, RecordingExecutor):
+    """The desktop executors' run selection and live view (the real code), over a fake screen."""
+
+    _current_run_id = None
+    set_current_run_id = DesktopExecutor.set_current_run_id
+
+    def _screen(self) -> dict:
+        return {"left": 0, "top": 0, "width": 100, "height": 100}
+
+    def _grab_jpeg(self) -> bytes:
+        return b"jpeg"
+
+
+@pytest.mark.parametrize("ended", [RunStatus.WAITING_FOR_USER, RunStatus.CANCELLED, RunStatus.SUCCEEDED])
+async def test_a_refused_step_leaves_the_desktop_on_the_taken_over_run(monkeypatch, tmp_path: Path, published, ended) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+    loop.executor = desktop = _Desktop()
+    monkeypatch.setattr(live_view._desktop, "pyautogui", Mock())
+    await loop.run_store.set_status(request.run_id, ended)
+    desktop.set_current_run_id("taken-over")  # the person drives this run from the live view
+
+    assert (await browser_routes.step_run(request)).status is ended
+
+    assert await desktop.live_frame_png("taken-over") == b"jpeg"
+    assert await desktop.user_input("taken-over", input_type="click", x_ratio=0.5, y_ratio=0.5) is True
+
+
+async def test_a_run_of_another_environment_does_not_take_the_desktop(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+    loop.executor = desktop = _Desktop()
+    loop.check_resume_environment = Mock(side_effect=ValueError("started in another environment"))
+    desktop.set_current_run_id("running")
+
+    with pytest.raises(ValueError, match="another environment"):
+        await loop.step_run(request)
+
+    assert desktop._current_run_id == "running"
+
+
+async def test_a_run_that_may_step_is_selected_before_the_capture(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+    loop.executor = desktop = _Desktop()
+    desktop.set_current_run_id("other")
+    frame = loop.capture_service.capture.return_value
+    selected: list[str | None] = []
+
+    async def capture(*_args, **_kwargs):
+        selected.append(desktop._current_run_id)
+        return frame
+
+    loop.capture_service.capture.side_effect = capture
+
+    await browser_routes.step_run(request)
+
+    assert selected[:1] == [request.run_id]
+
+
+@pytest.mark.parametrize(("on_screen", "left"), [("other", ("other", _OTHER_LOOP)), ("run-1", (None, None))])
+def test_a_completed_run_clears_only_its_own_live_view(monkeypatch, published, on_screen: str, left: tuple) -> None:
+    _watch(monkeypatch, on_screen)
+
+    runtime_events.publish_run_completed("run-1", RunStatus.SUCCEEDED)
+
+    assert published == [{"type": "run_completed", "run_id": "run-1", "status": "succeeded"}]
+    assert _on_screen() == left
+
+
+async def _two_steps_at_once(loop, request: StepRequest, published: list[dict]) -> tuple[list[int], list[str]]:
+    """Two /step calls on one run, the second arriving while the first is still looking at the screen.
+
+    Returns the step numbers of the step events that carry an action, and the pause and ending events."""
+    frame = loop.capture_service.capture.return_value
+
+    async def slow_capture(*_args, **_kwargs):
+        await asyncio.sleep(0.05)
+        return frame
+
+    loop.capture_service.capture.side_effect = slow_capture
+    await asyncio.gather(browser_routes.step_run(request), browser_routes.step_run(request))
+    steps = [e["step"] for e in published if e["type"] == "step" and "action_type" in e]
+    return sorted(steps), [e["type"] for e in published if e["type"] in ("hitl_required", "run_completed")]
+
+
+async def test_two_steps_at_once_send_each_step_once(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+
+    assert await _two_steps_at_once(loop, request, published) == ([1, 2], [])
+
+
+@pytest.mark.parametrize(
+    ("action", "max_steps", "completes", "ending"),
+    [(_STOP, 7, True, "run_completed"), (PURCHASE, 7, False, "hitl_required"), (CLICK_SAVE, 1, False, "run_completed")],
+    ids=["the-run-ends", "the-run-pauses", "the-step-limit"],
+)
+async def test_a_second_step_at_once_repeats_nothing(
+    monkeypatch, tmp_path: Path, published, action: AgentAction, max_steps: int, completes: bool, ending: str
+) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, action, max_steps=max_steps)
+    if completes:
+        _completes(loop)
+
+    assert await _two_steps_at_once(loop, request, published) == ([1], [ending])
+
+
+@pytest.mark.parametrize("round_number", [1, 2])
+def test_no_test_starts_with_another_tests_run_on_screen(round_number: int) -> None:
+    """The first round leaves a run on screen without cleaning up; the second must not see it."""
+    from operon.core.runtime import current_runtime
+
+    stream = current_runtime().stream
+    assert (stream.active_run_id, stream.active_loop) == (None, None)
+    stream.active_run_id, stream.active_loop = f"left-behind-{round_number}", object()

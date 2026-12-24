@@ -1862,23 +1862,26 @@ class AgentLoop:
             record.plan_review = "wanted"  # nobody answered it: continuing is not an OK (KAN-393)
         return await self.resume_run(run_id)
 
-    async def step_run(self, request: StepRequest) -> RunResponse:
+    async def step_run(
+        self, request: StepRequest, *, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
+        """Run one step. ``on_begin`` sees the run's record as this call found it, once its turn came."""
         with run_log_scope(request.run_id, self._run_dir(request.run_id)):
-            return await self._step_run_serialised(request)
+            return await self._step_run_serialised(request, on_begin)
 
-    async def _step_run_serialised(self, request: StepRequest) -> RunResponse:
+    async def _step_run_serialised(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
         lock = self._run_locks.get(request.run_id)
         if lock is None:
             lock = self._run_locks[request.run_id] = asyncio.Lock()
         async with lock:
             # The executor has one "current run" that capture and execute read, so
-            # steps of different runs must not interleave on it: each step selects
-            # its run first and holds the executor until it ends.
+            # steps of different runs must not interleave on it: each step holds the
+            # executor until it ends, and selects its run once it knows it may step.
             async with self._executor_lock:
-                if hasattr(self.executor, "set_current_run_id"):
-                    self.executor.set_current_run_id(request.run_id)
                 try:
-                    return await self._step_run_locked(request)
+                    return await self._step_run_locked(request, on_begin)
                 finally:
                     await self._flush_recovered_errors(request.run_id)
 
@@ -1921,7 +1924,9 @@ class AgentLoop:
         record.recovered_errors = merged
         await self.run_store.save_state(record)
 
-    async def _step_run_locked(self, request: StepRequest) -> RunResponse:
+    async def _step_run_locked(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
         """Run one step as a sequence of stages over a typed ``StepContext`` (KAN-155).
 
         capture -> perceive -> decide -> gate -> execute/verify (once, no retry)
@@ -1929,7 +1934,7 @@ class AgentLoop:
         (run not steppable, perception failed, run cancelled, action gated for a
         human) returns the step's ``RunResponse``; otherwise it returns ``None``.
         """
-        begun = await self._begin_step(request)
+        begun = await self._begin_step(request, on_begin)
         if isinstance(begun, RunResponse):
             return begun
         ctx = begun
@@ -1962,11 +1967,15 @@ class AgentLoop:
         response = await self._finish_step_stage(ctx)
         return await self._pause_for_cancelled_dialog(ctx, response)
 
-    async def _begin_step(self, request: StepRequest) -> StepContext | RunResponse:
+    async def _begin_step(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> StepContext | RunResponse:
         """Load the run; refuse a run that may not step; build the step's context."""
         record = await self.run_store.get_run(request.run_id)
         if record is None:
             raise ValueError(f"Run {request.run_id!r} not found")
+        if on_begin is not None:
+            on_begin(record)  # before anything changes it
         if record.status not in {RunStatus.PENDING, RunStatus.RUNNING}:
             # Paused (by hand or by a gate), cancelled or finished: a step must not run.
             # A gate pause is approved only through resume_run, never by stepping.
@@ -1979,6 +1988,9 @@ class AgentLoop:
         # A run loaded from disk may have started in another environment provider: refuse
         # before this step changes anything (a no-op for browser runs and runs created here).
         self.check_resume_environment(record)
+        # Only now: a refused step must not take the executor off the run a person drives (KAN-479).
+        if hasattr(self.executor, "set_current_run_id"):
+            self.executor.set_current_run_id(record.run_id)
         if record.step_count >= record.max_steps:
             updated = await self.fail_for_max_steps(record)
             try:

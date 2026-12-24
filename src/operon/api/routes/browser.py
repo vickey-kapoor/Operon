@@ -20,12 +20,12 @@ from operon.api.dependencies import (
     require_checkpoints,
     resume_and_schedule,
     resume_interrupted_and_schedule,
-    step_count_of,
     step_or_fail,
     test_safe_mode_enabled,
     validate_run_id,
 )
 from operon.api.runtime import loops as _loops
+from operon.api.runtime.events import StepStart
 from operon.core.run_logging import run_scope_for_store
 from operon.core.secret_text import error_for_api, intent_for_api, mask_for_api
 from operon.models.common import (
@@ -84,9 +84,9 @@ async def step_run(request: StepRequest) -> RunResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
     async def _step() -> RunResponse:
-        steps_before = await step_count_of(loop, request.run_id)
-        response = await loop.step_run(request)
-        await publish_step_outcome(loop, response, steps_before=steps_before)
+        start = StepStart()
+        response = await loop.step_run(request, on_begin=start.note)
+        await publish_step_outcome(loop, response, start)
         return response
 
     async def _release() -> None:

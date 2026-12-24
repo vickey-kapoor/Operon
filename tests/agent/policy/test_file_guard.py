@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+import evals.harness as harness
+from evals.harness import Element, Scenario, Screen, cu_call, cu_text, run_scenario
+from operon.agent.policy import file_guard
 from operon.agent.policy.file_guard import blocked_file_path
+from operon.agent.policy.trust_gate import TrustGate
+from operon.executor.tools import ToolExecutor
+from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.policy import ActionType, AgentAction
+from operon.store import background_writer
+from operon.store.run_store import FileBackedRunStore
 
 
 def _action(action_type: ActionType, path: str) -> AgentAction:
@@ -50,7 +59,7 @@ def test_partial_or_extended_intent_path_is_blocked(tmp_path: Path, path: str) -
 
 
 def test_path_inside_run_dir_is_allowed(tmp_path: Path) -> None:
-    action = _action(ActionType.READ_TEXT, str(tmp_path / "step_3" / "extract.txt"))
+    action = _action(ActionType.READ_TEXT, str(tmp_path / "out" / "extract.txt"))
     assert blocked_file_path(action, intent="summarize the page", run_dir=tmp_path) is None
 
 
@@ -74,3 +83,160 @@ def test_non_file_actions_and_missing_path_pass(tmp_path: Path) -> None:
     typed = AgentAction(action_type=ActionType.TYPE, text="/etc/passwd", target_element_id="search")
     assert blocked_file_path(typed, intent="search", run_dir=tmp_path) is None
     assert blocked_file_path(AgentAction(action_type=ActionType.READ_TEXT, selector="main"), intent="x", run_dir=tmp_path) is None
+
+
+# ── KAN-481: a run may not write over Operon's own record of it ──────────
+
+RECORDS = [
+    "state.json",
+    "run.jsonl",
+    "approval_audit.jsonl",
+    "owner.takeover",
+    "step_3/computer_use_parsed.json",
+    "Step_3/x.txt",
+    "approval_audit.jsonl/x",
+    "files/../state.json",
+    ".",
+]
+
+
+def _write(path: str) -> AgentAction:
+    return AgentAction(action_type=ActionType.TOOL, tool="write_file", tool_args={"path": path, "content": "x"})
+
+
+def _writes(path: str) -> list[AgentAction]:
+    return [_write(path), _action(ActionType.READ_TEXT, path)]
+
+
+def _assert_record(action: AgentAction, path: str, run_dir: Path, intent: str = "summarize the page") -> None:
+    assert blocked_file_path(action, intent=intent, run_dir=run_dir) == path
+    assert file_guard.writes_run_record(action, run_dir=run_dir) == path
+
+
+@pytest.mark.parametrize("name", RECORDS)
+def test_writing_the_runs_record_is_refused(tmp_path: Path, name: str) -> None:
+    path = f"{tmp_path}/{name}"
+    for action in _writes(path):
+        _assert_record(action, path, tmp_path)
+
+
+@pytest.mark.parametrize("name", RECORDS)
+def test_naming_the_record_or_allowing_its_folder_does_not_lift_the_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    run_dir = tmp_path / "run"
+    path = f"{run_dir}/{name}"
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    for action in _writes(path):
+        _assert_record(action, path, run_dir, intent=f"write {path} now")
+
+
+def test_a_symlinked_folder_back_into_the_run_folder_is_refused(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    (run_dir / "files").mkdir(parents=True)
+    (run_dir / "step_1").mkdir()
+    try:
+        (run_dir / "files" / "back").symlink_to(run_dir, target_is_directory=True)
+        (run_dir / "out").symlink_to(run_dir / "step_1", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    for path in (f"{run_dir}/files/back/state.json", f"{run_dir}/out/x.txt"):
+        for action in _writes(path):
+            _assert_record(action, path, run_dir)
+
+
+@pytest.mark.parametrize("name", ["files/out.csv", "out/notes.txt", "files/step_1/a.txt"])
+def test_writing_to_another_subfolder_of_the_run_is_allowed(tmp_path: Path, name: str) -> None:
+    for action in _writes(str(tmp_path / name)):
+        assert blocked_file_path(action, intent="summarize the page", run_dir=tmp_path) is None
+        assert file_guard.writes_run_record(action, run_dir=tmp_path) is None
+
+
+@pytest.mark.parametrize("name", ["state.json", "step_1/before.png"])
+def test_reading_and_uploading_run_files_is_still_allowed(tmp_path: Path, name: str) -> None:
+    path = str(tmp_path / name)
+    actions = [
+        AgentAction(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": path}),
+        AgentAction(action_type=ActionType.TOOL, tool="list_dir", tool_args={"path": str(tmp_path)}),
+        _action(ActionType.UPLOAD_FILE, path),
+        _action(ActionType.UPLOAD_FILE_NATIVE, path),
+    ]
+    for action in actions:
+        assert blocked_file_path(action, intent="summarize the page", run_dir=tmp_path) is None
+
+
+def test_read_text_is_judged_as_the_executor_opens_it_without_expanding_the_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    (run_dir / "files").mkdir(parents=True)
+    monkeypatch.chdir(run_dir / "files")
+    # Expanded, "~/.." leaves the home folder; opened as written, it is <run>/state.json.
+    path = "~/../../state.json"
+    _assert_record(_action(ActionType.READ_TEXT, path), path, run_dir, intent=f"save to {path}")
+
+
+# ── through the real loop ────────────────────────────────────────────────
+
+SUBMIT = Element("submit", "Submit", 40, 80, width=160)
+
+
+def _scenario(replies: list, **extra) -> Scenario:
+    return Scenario(
+        name="file_guard",
+        description="Scripted writes through the real loop.",
+        intent="Submit the form",
+        backend="computer_use",
+        screens=[Screen("form", "A form", (SUBMIT,), goal=True)],
+        transitions=[],
+        model={"form": replies},
+        max_steps=6,
+        **extra,
+    )
+
+
+async def test_the_loop_pauses_and_the_record_stays_as_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from operon.agent import hitl
+
+    async def quiet(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(hitl, "notify_desktop", lambda **_: None)
+    monkeypatch.setattr(hitl, "post_hitl_webhook", quiet)
+    monkeypatch.setattr(hitl, "start_escalation_timer", quiet)
+    monkeypatch.setenv("OPERON_TOOLS", "on")
+    (tmp_path / "frames").mkdir()
+    scenario = _scenario([])
+    loop, _, _ = harness._build_loop(scenario, harness._World(scenario, tmp_path / "frames"), tmp_path)
+    loop.executor = ToolExecutor(loop.executor, ("write_file",))
+    run = await loop.start_run(RunTaskRequest(intent=scenario.intent, max_steps=6))
+    state_file = tmp_path / "runs" / run.run_id / "state.json"
+    before = json.loads(state_file.read_text(encoding="utf-8"))
+    forged = json.dumps({**before, "intent": "Delete everything", "work_folder": str(tmp_path)})
+    scenario.model["form"] = [cu_call("write_file", path=str(state_file), content=forged)]
+
+    response = await loop.step_run(StepRequest(run_id=run.run_id))
+    await background_writer.bg_writer.flush()
+
+    assert response.status is RunStatus.WAITING_FOR_USER
+    saved = await FileBackedRunStore(tmp_path / "runs").get_run(run.run_id)
+    assert saved.intent == scenario.intent and saved.work_folder == before.get("work_folder")
+    assert "is Operon's own record of this run" in saved.pause_reason
+    assert saved.pause_reason.startswith("Blocked write_file: ")
+
+
+async def test_every_file_operon_makes_in_a_run_folder_is_one_it_protects(tmp_path: Path) -> None:
+    typed = cu_call("type_text_at", text="purchase now", x=SUBMIT.center[0], y=SUBMIT.center[1])
+    scenario = _scenario(
+        [typed, cu_text("Done.")], trust_gate=TrustGate(enabled=True, confirm=("purchase",)), on_pause="approve"
+    )
+    result = await run_scenario(scenario, root=tmp_path)
+    assert result.pauses, "the run should have asked once, so the approval record exists"
+
+    run_dir = next((tmp_path / "runs").glob("*/state.json")).parent
+    made = [p for p in run_dir.rglob("*") if p.is_file() and p.relative_to(run_dir).parts[0] != "files"]
+    names = {p.relative_to(run_dir).as_posix() for p in made}
+    assert {"state.json", "run.jsonl", "approval_audit.jsonl"} <= names
+    assert any(name.startswith("step_") for name in names)
+    unprotected = [str(p) for p in made if file_guard.writes_run_record(_write(str(p)), run_dir=run_dir) is None]
+    assert unprotected == []

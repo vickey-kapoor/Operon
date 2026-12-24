@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse, Response
@@ -17,10 +18,12 @@ from operon.api.observer import (
     artifact_is_secret,
     artifact_path_for_request,
     build_run_bundle,
+    cleaned_artifact,
     list_runs,
     load_run_snapshot,
     reconcile_orphaned_browser_run,
 )
+from operon.api.run_export import needs_cleaning
 from operon.api.run_usage import usage_dashboard
 from operon.api.runtime import loops as _loops
 from operon.core.secret_text import mask_for_api
@@ -91,7 +94,7 @@ async def observer_settings() -> dict:
 
 
 @router.get("/observer/api/artifact")
-async def observer_artifact(path: str = Query(..., min_length=1)) -> FileResponse:
+async def observer_artifact(path: str = Query(..., min_length=1)) -> Response:
     """Serve a local artifact from the runs directory."""
     try:
         artifact_path = artifact_path_for_request(path)
@@ -102,7 +105,15 @@ async def observer_artifact(path: str = Query(..., min_length=1)) -> FileRespons
     if await asyncio.to_thread(artifact_is_secret, artifact_path):
         # KAN-409: a file the export drops for a secret step is "not found", so it does not confirm it exists.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found")
-    return FileResponse(artifact_path)
+    if not needs_cleaning(artifact_path):
+        return FileResponse(artifact_path)
+    # KAN-422: text and JSON are served masked, as the cleaned export holds them; the cleaned bytes are returned,
+    # nothing is written into the run folder. A file that cannot be cleaned or judged is not found.
+    cleaned = await asyncio.to_thread(cleaned_artifact, artifact_path)
+    if cleaned is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found")
+    media_type = mimetypes.guess_type(artifact_path.name)[0] or "application/octet-stream"
+    return Response(content=cleaned, media_type=media_type)
 
 
 @router.get("/observer/api/export/{run_id}")

@@ -100,7 +100,7 @@ jobs:
             exit 0
           fi
           target='' zoom=off
-          usage="Use: /bench grounding [zoom|zoom=always], or /bench batch with grounding and osworld cells."
+          usage="Use: /bench grounding [zoom|zoom=always], or /bench batch with grounding, osworld, mind2web and webarena cells."
           own="Operon's own suites no longer run on paid runs (KAN-184). $usage"
           # Only the first line is the command; words after it are ignored.
           for word in $(printf '%s\n' "$BODY" | head -n 1 | tr '[:upper:]' '[:lower:]'); do
@@ -110,6 +110,8 @@ jobs:
               thin|gemini) ;;  # the only harness and model; accepted so earlier commands still parse
               full|same-critic) echo "::error::The Full harness was removed (KAN-183); '$word' no longer exists. Runs are thin."; exit 1 ;;
               osworld) echo "::error::OSWorld runs the default branch on its own VM; start it as a batch cell (Actions > this workflow) or with the OSWorld workflow."; exit 1 ;;
+              mind2web) echo "::error::Mind2Web runs only the default branch; start it as a batch cell (Actions > this workflow) or with the Mind2Web workflow."; exit 1 ;;
+              webarena) echo "::error::WebArena runs only the default branch; start it as a batch cell (Actions > this workflow) or with the WebArena workflow."; exit 1 ;;
               browser|desktop|hybrid|core|smoke|all|safety|apps|hard|long|dynamic|x2|x3|x5|tools|azure|season=*|model=*) echo "::error::$own"; exit 1 ;;
               zoom|zoom=dense) zoom=dense ;;  # KAN-82: OPERON_ZOOM; dense needs a screen side >= 2000 px
               zoom=always) zoom=always ;;

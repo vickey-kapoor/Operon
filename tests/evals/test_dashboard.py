@@ -860,6 +860,14 @@ def test_result_free_text_is_cleaned_before_it_reaches_the_database(tmp_path, mo
     assert secret not in json.dumps(rows) and rows[0]["note"] == "fine" and rows[0]["steps"] == 3
 
 
+def test_a_grade_note_is_cleaned_like_the_other_free_text() -> None:
+    from evals.dashboard import clean_result_text
+
+    secret = "SSWS 00abcdef" + "ghijkl"
+    rows = clean_result_text([{"task": "t", "grade_note": f"Authorization: {secret}"}])
+    assert rows[0]["grade_note"] == "Authorization: [secret]"
+
+
 def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkeypatch) -> None:
     import sys
 

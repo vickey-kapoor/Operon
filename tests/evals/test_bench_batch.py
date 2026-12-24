@@ -312,6 +312,9 @@ def test_the_bench_comment_parser_refuses_own_suites_and_a_bare_bench() -> None:
     text = (WORKFLOWS / "benchmark.yml").read_text(encoding="utf-8")
     assert "KAN-184" in text and "/bench grounding" in text
     assert "OSWorld runs the default branch on its own VM; start it as a batch cell" in text
+    assert "grounding, osworld, mind2web and webarena cells" in text
+    for suite, name in (("mind2web", "Mind2Web"), ("webarena", "WebArena")):
+        assert f'{suite}) echo "::error::{name} runs only the default branch; start it as a batch cell' in text
     assert "live-bench.yml" not in text and "live-desktop-bench.yml" not in text and "start-vm" not in text
 
 

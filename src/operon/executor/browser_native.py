@@ -47,7 +47,12 @@ from operon.core.held_keys import (
 )
 from operon.core.key_names import history_direction
 from operon.core.logging_utils import url_origin_for_log
-from operon.core.paths import browser_artifacts_dir, runs_dir, safe_run_dir
+from operon.core.paths import (
+    browser_artifacts_dir,
+    desktop_artifacts_dir,
+    runs_dir,
+    safe_run_dir,
+)
 from operon.core.secret_text import cut_without_fragment
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -2149,7 +2154,7 @@ class NativeBrowserExecutor(Executor):
         if configured is None:
             return None
         folder = configured.expanduser().resolve()
-        for shared in (runs_dir(), browser_artifacts_dir(), self._artifact_dir):
+        for shared in (runs_dir(), browser_artifacts_dir(), desktop_artifacts_dir(), self._artifact_dir):
             if folder.is_relative_to(shared.resolve()):
                 logger.warning(
                     "OPERON_BROWSER_HAR_DIR is inside a folder of run files (%s): no HAR is recorded", shared
@@ -2239,6 +2244,9 @@ class NativeBrowserExecutor(Executor):
         # holds this lock, so wait for it: the process ends next, and an unfinished close writes no HAR.
         async with self._session_lock:
             pass
+        # cleanup_run's closes take no lock. asyncio.wait raises nothing: each error is logged by its done callback.
+        if self._close_tasks:
+            await asyncio.wait(set(self._close_tasks))
         await self.close_persistent_browser()
 
     def _video_dir_for_run(self, run_id: str) -> Path:

@@ -76,7 +76,7 @@ from evals.osworld import load_subset
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
 # Free-text fields of a result that can echo what was on screen or typed; cleaned before they go to the database.
-FREE_TEXT_RESULT_FIELDS = ("log", "error", "note", "judge_reason")
+FREE_TEXT_RESULT_FIELDS = ("log", "error", "note", "judge_reason", "grade_note")
 TASK_COLUMNS = (
     "task", "category", "outcome", "steps", "seconds", "cost_usd", "input_tokens",
     "output_tokens", "cache_read_tokens", "cache_write_tokens", "judge_cost_usd", "attempt",

@@ -20,6 +20,7 @@ LOGIN = "admin:fake-pass-496"
 def executor(tmp_path, monkeypatch):
     monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "true")
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "runs"))
+    monkeypatch.setenv("OPERON_DESKTOP_ARTIFACTS_ROOT", str(tmp_path / "desktop"))
     return NativeBrowserExecutor(artifact_dir=tmp_path / "artifacts", headless=True, record_video=False)
 
 
@@ -40,7 +41,7 @@ def test_the_context_records_the_har_and_sends_the_headers(executor, tmp_path, m
     assert (tmp_path / "har").is_dir()
 
 
-@pytest.mark.parametrize("shared", ["runs", "artifacts"])
+@pytest.mark.parametrize("shared", ["runs", "artifacts", "desktop"])
 def test_a_har_folder_among_the_run_files_is_refused(executor, tmp_path, monkeypatch, shared, caplog):
     monkeypatch.setenv("OPERON_BROWSER_HAR_DIR", str(tmp_path / shared / "har"))
     kwargs, _ = executor._context_kwargs("run-1")

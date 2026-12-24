@@ -11,9 +11,6 @@ on:
       - src/operon/executor/browser_native.py
       - src/operon/core/settings.py
       - .github/workflows/webarena-free.yml
-  # TEMPORARY: remove before the pull request is ready.
-  push:
-    branches: [claude/project-thread-kr3qsw]
 
 permissions:
   contents: read

@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from evals import bench_runner, live_bench
 from evals.bench_runner import GEMINI_MODELS
+from operon.api import run_usage
 from operon.models import usage
 from operon.models.catalog import catalog
 from operon.models.usage import estimate_usage_cost
@@ -119,3 +121,28 @@ def test_kan_510_the_price_date_is_the_utc_date(monkeypatch) -> None:
 
     monkeypatch.setattr(usage, "datetime", Clock)
     assert usage.price_date() == date(2027, 1, 1)
+
+
+def test_kan_510_a_run_over_new_year_keeps_each_call_at_its_own_days_price(tmp_path, monkeypatch) -> None:
+    """The totals the benchmark cost caps read are sums of the saved costs: nothing is priced again when read."""
+    step_costs = []
+    for index, day in enumerate((date(2026, 12, 31), date(2027, 1, 1)), start=1):
+        monkeypatch.setattr(usage, "price_date", lambda day=day: day)
+        input_cost, output_cost, total = estimate_usage_cost(provider="gemini", model="gemini-3.6-flash",
+                                                             input_tokens=1_000_000, output_tokens=1_000_000)
+        step = tmp_path / "run-1" / f"step_{index}"
+        step.mkdir(parents=True)
+        # A file every total below counts in every step folder, logged or not.
+        (step / "intent_check_usage.json").write_text(usage.ModelUsage(
+            provider="gemini", model="gemini-3.6-flash", request_kind="intent_check", input_tokens=1_000_000,
+            output_tokens=1_000_000, input_cost_usd=input_cost, output_cost_usd=output_cost,
+            estimated_cost_usd=total).model_dump_json(), encoding="utf-8")
+        step_costs.append(total)
+    assert step_costs == [pytest.approx(0.75 + 3.75), pytest.approx(1.50 + 7.50)]
+
+    # Read on a later day, at the 2027 price: the 2026 call keeps its 2026 cost.
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(run_usage, "runs_dir", lambda: tmp_path)
+    assert bench_runner.run_cost("run-1", tmp_path) == pytest.approx(13.5)  # OSWorld, WAA, Mind2Web, WebArena
+    assert live_bench.run_usage("run-1")["cost_usd"] == pytest.approx(13.5)
+    assert run_usage.summarize_run_usage("run-1").estimated_cost_usd == pytest.approx(13.5)

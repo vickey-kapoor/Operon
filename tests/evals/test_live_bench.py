@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from urllib.parse import urlparse
 
@@ -611,3 +612,12 @@ def test_an_old_judge_model_id_is_read_as_the_current_one(monkeypatch, argv) -> 
     """KAN-510: the alias applies to the flag and to OPERON_BENCH_JUDGE_MODEL."""
     monkeypatch.setenv("OPERON_BENCH_JUDGE_MODEL", "gemini-3.5-flash")
     assert live_bench.build_parser("core", "browser").parse_args(argv).judge_model == "gemini-3.6-flash"
+
+
+@pytest.mark.parametrize("mode", ["browser", "desktop"])
+def test_kan_510_the_report_records_the_old_model_name_as_3_6_flash(mode, monkeypatch) -> None:
+    monkeypatch.setenv(f"OPERON_{mode.upper()}_MODEL", "gemini-3.5-flash")
+    args = argparse.Namespace(mode=mode, suite="core", judge_model="gemini-3.6-flash", only=None, category=None)
+    report = live_bench.build_report(args=args, results=[], profile=None, started_at="20261224T000000Z", repeat=1,
+                                     planned=0, stopped=None, complete=True)
+    assert report[f"{mode}_model"] == "gemini-3.6-flash"

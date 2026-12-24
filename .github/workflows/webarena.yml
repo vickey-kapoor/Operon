@@ -82,7 +82,7 @@ jobs:
         run: |
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
           case "$GEMINI_MODEL_ID" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.6-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.6-flash ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
           if [ -n "$LIMIT" ] && ! [[ "$LIMIT" =~ ^([0-9]|1[0-9]|2[0-5])$ ]]; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
           # The 25 frozen task numbers of evals/webarena_tasks.json (a test keeps them equal).

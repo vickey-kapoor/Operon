@@ -1118,7 +1118,8 @@ def build_report(
         "cell": cell_name(args.mode, harness_label(args.mode, profile)),
         "started_at": started_at,
         # The effective model and backend: Gemini defaults when the env var is unset.
-        model_key: profile.model if profile is not None else (os.getenv(f"OPERON_{env_mode}_MODEL") or DEFAULT_MODEL),
+        model_key: profile.model if profile is not None
+        else current_gemini_model(os.getenv(f"OPERON_{env_mode}_MODEL") or DEFAULT_MODEL),
         "judge_model": args.judge_model,
         "backend": os.getenv(f"OPERON_{env_mode}_BACKEND") or "computer_use",
         "harness_profile": harness_label(args.mode, profile),

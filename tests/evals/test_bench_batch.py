@@ -398,7 +398,8 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     assert gem["type"] == "choice" and gem["default"] == bench_runner.DEFAULT_GEMINI_MODEL, fix
     assert gem["options"] == list(bench_runner.GEMINI_MODELS), fix
     text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml").read_text(encoding="utf-8")
-    # The old names still pass (a saved command or a pinned call, KAN-510); the choice menu lists only real models.
+    # The old names still pass where a model is typed or passed in: a pinned workflow_call here, and the text inputs
+    # of Mind2Web and WebArena (KAN-510). This workflow's manual menu is a choice list without them.
     allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS, *bench_runner.GEMINI_ALIASES]) + ")"
     assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 4, fix  # start-vm and the OSWorld, OSWorld 2.0 and WAA jobs
     assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": bench_runner.DEFAULT_GEMINI_MODEL}
@@ -816,3 +817,58 @@ def test_kan_510_a_cell_with_the_old_model_name_is_the_default_cell(kind: str) -
     assert old.gemini_model == "" and old.label.startswith("Gemini · ")
     with pytest.raises(BatchError, match="in the batch twice"):
         parse_batch(f"{kind} model=gemini-3.5-flash\n{kind}", 0)
+
+
+# ---------- KAN-510: the old name of the default next to a registry model ----------
+
+
+@pytest.mark.parametrize(("model", "gemini_model"), [("claude-fable-5-2", "gemini-3.5-flash"),
+                                                     ("gpt-6.2-sol", "gemini-3.5-flash")])
+def test_kan_510_the_old_default_name_next_to_a_registry_model_passes(model, gemini_model) -> None:
+    done = _check_the_inputs(MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model)
+    assert done.returncode == 0, done.stdout + done.stderr
+    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model,
+                          OSWORLD_GEMINI_MODEL=gemini_model, ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+_GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 4, 3), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
+                     ("webarena.yml", "GEMINI_MODEL_ID", 1, 1)]
+
+
+def _workflow_lines(name: str, *needles: str) -> list[str]:
+    lines = (WORKFLOWS / name).read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if all(needle in line for needle in needles)]
+
+
+def _bash(script: str, **env: str) -> subprocess.CompletedProcess[str]:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **env}, capture_output=True,
+                          text=True, timeout=30, check=False)
+
+
+@pytest.mark.parametrize(("name", "var", "checks", "runners"), _GEMINI_WORKFLOWS)
+def test_kan_510_every_model_pair_check_takes_the_old_default_name(name, var, checks, runners) -> None:
+    lines = _workflow_lines(name, '[ -n "$MODEL" ]', "gemini_model is for Gemini runs")
+    assert len(lines) == checks
+    for line in lines:
+        for gemini_model in ("", bench_runner.DEFAULT_GEMINI_MODEL, *bench_runner.GEMINI_ALIASES):
+            done = _bash(line, MODEL="claude-opus-5-5", **{var: gemini_model})
+            assert done.returncode == 0, f"{gemini_model}: {done.stdout}{done.stderr}"
+        assert _bash(line, MODEL="claude-opus-5-5", **{var: "gemini-4-carbon"}).returncode == 1
+
+
+@pytest.mark.parametrize(("name", "var", "checks", "runners"), _GEMINI_WORKFLOWS)
+def test_kan_510_no_runner_step_passes_a_gemini_model_with_a_registry_model(name, var, checks, runners) -> None:
+    lines = _workflow_lines(name, "args+=(--gemini-model")
+    assert len(lines) == runners
+    for line in lines:
+        # OSWorld passes --model on its own line; Mind2Web and WebArena use one if/elif line.
+        if "args+=(--model" not in line:
+            line = 'if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi\n' + line
+        script = f'args=()\n{line}\necho "${{args[*]}}"'
+        done = _bash(script, MODEL="claude-opus-5-5", **{var: "gemini-3.5-flash"})
+        assert done.returncode == 0 and done.stdout.strip() == "--model claude-opus-5-5", done.stdout + done.stderr
+        done = _bash(script, MODEL="", **{var: "gemini-3.5-flash"})
+        assert done.returncode == 0 and done.stdout.strip() == "--gemini-model gemini-3.5-flash", done.stdout + done.stderr

@@ -536,11 +536,16 @@ def check_model_flags(parser: argparse.ArgumentParser, args: argparse.Namespace,
 def read_model_id(args: argparse.Namespace, env: dict[str, str], run: Callable[..., subprocess.CompletedProcess],
                   what: str) -> str | None:
     """KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
-    With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked."""
-    model_id = None if args.model else operon_model_id(args.operon_python, env, run)
-    if model_id is None and not args.model:
+    With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked.
+    A Gemini run that cannot be asked records the model ``benchmark_env`` sets for it (KAN-510): a report with no
+    model id is read by the dashboard as an old run of the old default."""
+    if args.model:
+        return None
+    model_id = operon_model_id(args.operon_python, env, run)
+    if model_id is None:
+        model_id = args.gemini_model or DEFAULT_GEMINI_MODEL
         print(f"::warning::Could not read the {what} from the Operon interpreter; "
-              "the dashboard will show the default model.")
+              f"the report records {model_id}, the model this run sets.")
     return model_id
 
 

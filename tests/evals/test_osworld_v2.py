@@ -837,6 +837,16 @@ def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:
     assert MARKER not in json.dumps(report)
 
 
+@pytest.mark.parametrize(("argv", "expected"), [
+    ([], "gemini-3.6-flash"), (["--gemini-model", "gemini-3.8-flash"], "gemini-3.8-flash"),
+    (["--model", "claude-sonnet-5-5"], None), (["--demo"], None)])
+def test_a_report_with_no_child_model_id_names_the_model_the_run_sets(argv: list[str], expected: str | None) -> None:
+    """KAN-510: a child that stopped before saving leaves no model id; a demo claims no model."""
+    args = runner.build_parser().parse_args(argv)
+    report = runner.public_report({}, [], args, planned=1, suite_size=1, complete=False, started_at="now")
+    assert report["model_id"] == expected
+
+
 def test_the_fixed_words_match_operons_own() -> None:
     assert set(runner.CAUSES) == {c.value for c in RunFailureCause}
     assert set(runner.RUN_STATUSES) == {s.value for s in RunStatus}

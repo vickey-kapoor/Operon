@@ -604,3 +604,10 @@ def test_backends_used_counts_legacy_combined_raw_as_computer_use(tmp_path, monk
     (tmp_path / "r" / "step_1").mkdir(parents=True)
     (tmp_path / "r" / "step_1" / "combined_raw.json").write_text("{}", encoding="utf-8")
     assert live_bench._backends_used("r") == (1, 0)
+
+
+@pytest.mark.parametrize("argv", [[], ["--judge-model", "gemini-3.5-flash"]])
+def test_an_old_judge_model_id_is_read_as_the_current_one(monkeypatch, argv) -> None:
+    """KAN-510: the alias applies to the flag and to OPERON_BENCH_JUDGE_MODEL."""
+    monkeypatch.setenv("OPERON_BENCH_JUDGE_MODEL", "gemini-3.5-flash")
+    assert live_bench.build_parser("core", "browser").parse_args(argv).judge_model == "gemini-3.6-flash"

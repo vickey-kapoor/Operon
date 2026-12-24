@@ -99,6 +99,7 @@ from evals import (
     hybrid_tasks,
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
+from evals.bench_runner import current_gemini_model
 from evals.categories import (
     CATEGORY_NAMES,
     category_of,
@@ -1330,7 +1331,9 @@ def build_parser(default_suite: str = "core", default_mode: str = "browser") -> 
     parser.add_argument("--no-approve", action="store_true", help="do not approve pauses for confirmation")
     parser.add_argument("--approve-pauses", type=int, default=None,
                         help=f"pauses to approve per task (default {DEFAULT_PAUSES}; {LONG_PAUSES} for the long suite)")
-    parser.add_argument("--judge-model", default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_MODEL))
+    # KAN-510: argparse applies the type to the default too, so an old id in the environment is renamed as well.
+    parser.add_argument("--judge-model", type=current_gemini_model,
+                        default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_MODEL))
     parser.add_argument("--out-dir", default=str(BENCH_DIR))
     parser.add_argument("--keep-screens", action="store_true", help="copy each graded screenshot next to the report")
     parser.add_argument("--videos", action="store_true", help="write one MP4 per shown task under <report>/videos")

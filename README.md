@@ -179,7 +179,7 @@ model credits.
   python -m evals.osworld --osworld-repo ~/OSWorld --max-cost-usd 8
   ```
 
-  The full run costs about $3. (Our own runs go through a manual GitHub Actions workflow on a
+  The full run costs about $1.50 until 2026-12-31 and about $3 from 2027, estimated from Gemini's prices. (Our own runs go through a manual GitHub Actions workflow on a
   Google Cloud VM, which others can't use; the command above is the way to reproduce it.
   Every paid run waits for the owner's approval in GitHub, and none starts on a schedule.)
 

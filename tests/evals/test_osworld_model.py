@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -312,6 +313,7 @@ def test_main_without_a_model_asks_the_operon_interpreter_for_the_model_id(tmp_p
 
 @pytest.mark.parametrize("failure", ["exit", "oserror", "timeout"])
 def test_a_failed_model_id_question_still_writes_the_report(tmp_path, monkeypatch, failure) -> None:
+    """KAN-510: the report names the model the run set, never nothing (the dashboard reads that as the old default)."""
     def run(cmd, env=None, **kw):
         if "-c" in cmd:
             if failure == "oserror":
@@ -322,7 +324,16 @@ def test_a_failed_model_id_question_still_writes_the_report(tmp_path, monkeypatc
         return _Done()
 
     report = _drive(tmp_path, monkeypatch, run)
-    assert report["model_id"] is None and report["complete"] is True
+    assert report["model_id"] == bench_runner.DEFAULT_GEMINI_MODEL and report["complete"] is True
+
+
+@pytest.mark.parametrize(("gemini_model", "profile", "expected"), [
+    ("", "", "gemini-3.6-flash"), ("gemini-3.8-flash", "", "gemini-3.8-flash"), ("", "claude-sonnet-5-5", None)])
+def test_an_unreadable_model_id_is_the_model_the_run_sets(capsys, gemini_model, profile, expected) -> None:
+    args = argparse.Namespace(model=profile, gemini_model=gemini_model, operon_python="py")
+    assert bench_runner.read_model_id(args, {}, lambda cmd, **kw: _Done(returncode=1), "model id") == expected
+    out = capsys.readouterr().out
+    assert (f"records {expected}, the model this run sets" in out) if expected else not out
 
 
 def test_an_unreadable_model_id_prints_one_warning(tmp_path, monkeypatch, capsys) -> None:

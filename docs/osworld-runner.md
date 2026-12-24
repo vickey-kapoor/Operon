@@ -76,8 +76,9 @@ A hybrid run is its own cell and label (`· hybrid`).
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
 both run the same commit; a repeated cell is refused, so each pair is its own batch and that day's one paid run. The
 pair's caps add up to $16, above the $10 default batch cap that `/bench batch` uses, so start it by hand with the
-`max_total_usd` input set to 16, with Vickey's OK for that amount. The default `cap=3` is below the last full run's
-$3.11, so set the same higher cap on both arms, and leave out a run whose report shows `budget_stop`. Both arms have
+`max_total_usd` input set to 16, with Vickey's OK for that amount. The last full 25-task run's saved
+$3.11 used the old 3.5 Flash price (about half that until 2026-12-31, estimated), and the default `cap=3` leaves
+little or no room from 2027, so set the same higher cap on both arms, and leave out a run whose report shows `budget_stop`. Both arms have
 the same step limit and job timeout, but structure reads and shell commands take longer, so compare `timed_out` per
 arm too. A hybrid file call outside the allowed folders stops its task, which counts against that arm only, so count
 those stops per arm from each result's `stop_reason`. The dashboard keeps the latest run of each cell, so average the

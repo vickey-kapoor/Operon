@@ -9,6 +9,7 @@ from evals.judge_check import (
     Label,
     check_row,
     judge_labels,
+    main,
     read_labels,
     score,
     template,
@@ -103,3 +104,20 @@ def test_check_row_keeps_disagreements_and_drops_local_paths() -> None:
         {"task": "hn_new", "screenshot": "hn_new.png", "label": False, "judge": True},
         {"task": "go_back", "screenshot": "go_back.png", "label": True, "judge": None},
     ]
+
+
+def test_an_old_judge_model_id_is_read_as_the_current_one(tmp_path, monkeypatch, capsys) -> None:
+    """KAN-510: the judge is built and named with the model that answers."""
+    asked: list[str] = []
+    monkeypatch.setenv("OPERON_BENCH_JUDGE_MODEL", "gemini-3.5-flash")
+    monkeypatch.setattr("evals.live_bench.gemini_judge", lambda model: asked.append(model))
+
+    async def nothing(*a, **k):
+        return []
+
+    monkeypatch.setattr("evals.judge_check.judge_labels", nothing)
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text('{"task": "click_link", "screenshot": "a.png", "label": true}\n', encoding="utf-8")
+
+    assert main(["run", str(labels), "--json"]) == 0
+    assert asked == ["gemini-3.6-flash"] and json.loads(capsys.readouterr().out)["judge_model"] == "gemini-3.6-flash"

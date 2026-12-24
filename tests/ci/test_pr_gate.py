@@ -1341,6 +1341,7 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/grounding.yml",
         ".github/workflows/osworld-bench.yml",
         ".github/workflows/mind2web.yml",
+        ".github/workflows/webarena.yml",
         ".github/workflows/pr-gate.yml",
         ".github/workflows/gate-dryrun-called.yml",
         ".github/workflows/brand-new.yml",
@@ -1600,6 +1601,7 @@ def test_dashboard_import_names_current_paid_workflows() -> None:
         "Run click-accuracy test (engine)",
         "Run OSWorld test tasks (own VM)",
         "Run Online-Mind2Web web tasks (engine)",
+        "Run WebArena-Verified web tasks (engine)",
     ):
         assert banned not in line, banned
 
@@ -3224,6 +3226,8 @@ def test_no_paid_entry_point_runs_pytest() -> None:
         "evals/app_tasks.py",
         "evals/hybrid_state.py",
         "evals/safety_tasks.py",
+        "evals/webarena_free.py",
+        "evals/webarena_prompt.txt",  # KAN-496: a paid run reads it, so it is not a .md (docs under evals/ are risky)
     ],
 )
 def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
@@ -3290,7 +3294,7 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 
 # Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
 # only notice a listed workflow starting to look like a paid one.
-_PAID_WORKFLOWS = ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "gate-dryrun.yml", "gate-dryrun-called.yml")
+_PAID_WORKFLOWS = ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "gate-dryrun.yml", "gate-dryrun-called.yml")
 _PAID_WORDS = (
     "paid-runs",
     "environment:",
@@ -3825,7 +3829,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run ci.yml --repo "$REPO" --ref "$branch"' in run
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
-    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml"):
+    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
     for needle in ("-*", "/*", "*..*"):

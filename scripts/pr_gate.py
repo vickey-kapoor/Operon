@@ -225,8 +225,8 @@ PAID_RUN_PATTERNS = _patterns("paid")
 # needs-vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
 # tests/ are not scanned.
 # KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld,
-# Mind2Web and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
-# (live_bench, osworld, mind2web, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
+# Mind2Web, WebArena and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
+# (live_bench, osworld, mind2web, webarena, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
 # hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ is needs-vickey, except the report helpers
 # and Markdown files below.
 EVALS_FREE = _patterns("evals-free")

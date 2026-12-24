@@ -91,6 +91,8 @@ def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None
       pickFilter("mind2web", "mind2web", "f-mode", "desktop"),
       pickFilter("browser", "full", "f-suite", "mind2web"),
       pickFilter("mind2web", "mind2web", "f-suite", "smoke"),
+      pickFilter("browser", "full", "f-mode", "webarena"),
+      pickFilter("webarena", "webarena", "f-suite", "smoke"),
     ]));"""
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     assert json.loads(done.stdout) == [
@@ -98,9 +100,11 @@ def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None
         {"mode": "osworld", "suite": "osworld"}, {"mode": "browser", "suite": "smoke"},
         {"mode": "mind2web", "suite": "mind2web"}, {"mode": "desktop", "suite": "full"},
         {"mode": "mind2web", "suite": "mind2web"}, {"mode": "browser", "suite": "smoke"},
+        {"mode": "webarena", "suite": "webarena"}, {"mode": "browser", "suite": "smoke"},
     ]
     html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
     assert 'data-v="osworld"' in html and html.count('data-v="mind2web"') == 2
+    assert html.count('data-v="webarena"') == 2
 
 
 def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> None:
@@ -108,8 +112,20 @@ def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> N
     script = _function_source(source, "checkNote")
     script += """
     const row = (mode, ownDone = false) => ({ ownDone, bySuite: new Map([["s", { mode }]]) });
-    process.stdout.write(JSON.stringify([checkNote(row("osworld")), checkNote(row("browser")), checkNote(row("browser", true)), checkNote(row("mind2web"))]));"""
+    process.stdout.write(JSON.stringify([checkNote(row("osworld")), checkNote(row("browser")), checkNote(row("browser", true)), checkNote(row("mind2web")), checkNote(row("webarena"))]));"""
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-    osworld, browser, own, mind2web = json.loads(done.stdout)
+    osworld, browser, own, mind2web, webarena = json.loads(done.stdout)
     assert osworld == "Scored by OSWorld's own checker" and browser.startswith("Judged by Operon") and own is None
     assert mind2web == "Graded by Online-Mind2Web's official grader (WebJudge)"
+    assert webarena.startswith("Graded by WebArena-Verified's official checker.")
+    assert "One site (shop admin) only: compares only roughly with published scores over all 812 tasks." in webarena
+
+
+def test_every_suite_colour_slot_is_defined() -> None:
+    source = APP_JS.read_text(encoding="utf-8")
+    slots = re.search(r"const SUITE_SLOTS = \[(.*?)\];", source, re.S)
+    assert slots
+    names = re.findall(r'"([^"]+)"', slots.group(1))
+    assert "webarena|webarena" in names
+    style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
+    assert style.count(f"--series-{len(names)}:") == 3  # light, system dark and forced dark

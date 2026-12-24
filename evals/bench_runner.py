@@ -71,6 +71,9 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
     "OPERON_SHORT_CONTEXT": "off",
+    # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
+    "OPERON_BROWSER_HAR_DIR": "",
+    "OPERON_BROWSER_EXTRA_HEADERS": "",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
@@ -376,6 +379,31 @@ def checkout_version() -> str | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return value if isinstance(value, str) and value else None
+
+
+def cost_cap(parser: argparse.ArgumentParser, value: float | None) -> float:
+    """``--max-cost-usd``, or else MAX_RUN_COST_USD; 0 means no cap. Used by the browser benchmarks."""
+    if value is not None:
+        return value
+    try:
+        return float(os.environ.get("MAX_RUN_COST_USD") or 0.0)
+    except ValueError:
+        parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
+
+
+def new_run_folder(base: Path, prefix: str) -> Path:
+    """``<base>/<prefix>-<timestamp>[-n]``, made now: a second run into the same out dir cannot overwrite an earlier
+    one's files."""
+    base.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    name, n = f"{prefix}-{stamp}", 1
+    while True:
+        try:
+            (base / name).mkdir()
+            return base / name
+        except FileExistsError:
+            n += 1
+            name = f"{prefix}-{stamp}-{n}"
 
 
 def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, Any], *, url: Callable[[], str],

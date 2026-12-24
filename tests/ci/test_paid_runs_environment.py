@@ -619,17 +619,15 @@ def test_osworld_v2_needs_the_hugging_face_token_to_be_set_before_the_vm_starts(
     assert _start_vm_keys(BENCHMARK="osworld", HF_TOKEN_SET="false").returncode == 0
 
 
-def test_an_empty_osworld_v2_task_list_stops_before_the_vm_starts() -> None:
+def test_an_osworld_v2_run_with_no_task_stops_before_the_vm_starts() -> None:
     step = _step("start-vm", "Check there is an OSWorld 2.0 task to run")
     assert step["if"] == "inputs.dry_run != 'true' && inputs.benchmark == 'osworld-v2'"
     steps = _osworld_job("start-vm")["steps"]
     assert steps.index(step) < next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
-    subset = json.loads((REPO / "evals/osworld_v2_subset.json").read_text(encoding="utf-8"))
     done = _bash(step["run"], {"LIMIT": "5", "ONLY": ""})
-    if subset["tasks"]:
-        assert done.returncode == 0, done.stdout + done.stderr
-    else:
-        assert done.returncode == 1 and "osworld_v2_subset.json is empty" in done.stdout, done.stdout + done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
+    done = _bash(step["run"], {"LIMIT": "5", "ONLY": "999"})
+    assert done.returncode == 1 and "no OSWorld 2.0 task to run" in done.stdout, done.stdout + done.stderr
 
 
 def test_the_osworld_v2_job_timeout_is_sized_by_the_runner(tmp_path: Path) -> None:

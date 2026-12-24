@@ -198,7 +198,8 @@ and its cells run one after another.
 Start it by hand only: Actions > **Run OSWorld test tasks (own VM)** > Run workflow > `benchmark=osworld-v2`. It spends
 model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch.
 
-- **Task list.** `evals/osworld_v2_subset.json` names the tasks by number and sha256. It is empty today, and an empty list
+- **Task list.** `evals/osworld_v2_subset.json` names the tasks by number and sha256. It holds the first five of the 17
+  tasks that can run on our setup (Actions run 51591832900, 2026-12-24), picked by the written rule. An empty list
   (or an `only` that matches nothing) stops the run before the VM starts.
 - **Approve.** Two clicks, as for OSWorld: the VM start, then the task job. The VM bills between them.
 - **Inputs.** `limit`, `only` (a task number), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`

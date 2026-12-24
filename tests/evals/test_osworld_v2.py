@@ -749,16 +749,22 @@ def test_leftovers_of_a_killed_run_are_deleted_at_start(tmp_path: Path) -> None:
         assert private.stat().st_mode & 0o777 == 0o700
 
 
-def test_the_committed_task_list_is_empty_and_stops_before_any_download(tmp_path: Path,
-                                                                       capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_committed_task_list_is_what_the_written_rule_picks() -> None:
+    # The 17 tasks the free task-list run found runnable (Actions run 51591832900, 2026-12-24).
+    can_run = "001 002 004 010 012 029 040 042 049 054 059 063 066 076 088 094 105".split()
+    assert [task["number"] for task in runner.load_subset()] == tool.pick(can_run)
+
+
+def test_an_empty_task_list_stops_before_any_download(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     class NoNetwork:
         def open(self, *args: Any, **kwargs: Any) -> None:
             raise AssertionError("nothing may be downloaded")
 
-    assert runner.load_subset() == []
-    assert runner.main(["--work-dir", str(tmp_path)], opener=NoNetwork()) == 1
+    empty, work = tmp_path / "subset.json", tmp_path / "work"
+    empty.write_text(json.dumps({"release": tool.RELEASE, "tasks": []}), encoding="utf-8")
+    assert runner.main(["--subset", str(empty), "--work-dir", str(work)], opener=NoNetwork()) == 1
     assert "Nothing was downloaded" in capsys.readouterr().out
-    assert not list(tmp_path.iterdir())
+    assert not work.exists()
 
 
 @pytest.mark.parametrize("name", ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "HF_TOKEN"])

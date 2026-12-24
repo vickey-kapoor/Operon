@@ -183,8 +183,8 @@ print task text, file names or error messages from the datasets.
 
 **Running the tasks** (`evals/osworld_v2.py`, costs credits, needs Vickey's OK for the run and cost): Actions > Run
 OSWorld test tasks (own VM) > `benchmark=osworld-v2`, started by hand only, two Approve clicks. It runs the tasks in
-`evals/osworld_v2_subset.json` (empty today, so nothing can run until a list is committed; the run stops before the VM
-starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
+`evals/osworld_v2_subset.json` (the first five of the 17 runnable tasks, picked by the rule above; with no task to run it
+stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at
 `max_task_cost_usd` (default $2) and a task starts only while `max_cost_usd` can still cover it (the default $2 covers
 one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only; a pass

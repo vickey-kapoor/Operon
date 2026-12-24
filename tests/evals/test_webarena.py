@@ -15,6 +15,7 @@ from evals import webarena as w
 from operon.models.common import MAX_INTENT_CHARS
 
 RUN_ID = "0123456789abcdef"
+NETWORK_LOG = "the network log of this run"  # what the fake run records; it must never leave the private folder
 
 
 def dataset_row(task_id: int, kind: str, template: int, sites: list[str] | None = None) -> dict:
@@ -262,7 +263,7 @@ class FakeRun:
         (run_dir / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
         (run_dir / "state.json").write_text(json.dumps({"status": "succeeded"}), encoding="utf-8")
         if self.har:
-            (Path(env["OPERON_BROWSER_HAR_DIR"]) / f"{RUN_ID}.har").write_text(w.DEMO_LOGIN, encoding="utf-8")
+            (Path(env["OPERON_BROWSER_HAR_DIR"]) / f"{RUN_ID}.har").write_text(NETWORK_LOG, encoding="utf-8")
         if self.interrupt:
             raise KeyboardInterrupt
         if self.timeout:
@@ -274,7 +275,7 @@ class FakeRun:
         out = Path(cmd[cmd.index("--output-dir") + 1])
         task_id = int(cmd[cmd.index("--task-ids") + 1])
         folder = out / str(task_id)
-        assert (folder / "network.har").read_text(encoding="utf-8") == w.DEMO_LOGIN
+        assert (folder / "network.har").read_text(encoding="utf-8") == NETWORK_LOG
         config = json.loads(Path(cmd[cmd.index("--config") + 1]).read_text(encoding="utf-8"))
         assert config["environments"]["__SHOPPING_ADMIN__"]["urls"] == [w.ADMIN_URL]
         self.graded_answers.append((folder / "agent_response.json").read_text(encoding="utf-8"))
@@ -332,7 +333,7 @@ def test_a_passing_task_is_graded_and_leaves_no_network_log(tmp_path: Path, priv
     assert "GEMINI_API_KEY" not in fake.checker_env
     everything = "".join(p.read_text(encoding="utf-8", errors="replace")
                          for p in (tmp_path / "out").rglob("*") if p.is_file() and "runs" not in p.parts)
-    assert w.DEMO_PASSWORD not in everything
+    assert w.DEMO_PASSWORD not in everything and NETWORK_LOG not in everything
     assert list((tmp_path / "out").rglob("eval_result.json"))
     assert_nothing_left(tmp_path, private_tmp)
 

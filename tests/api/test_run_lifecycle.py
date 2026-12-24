@@ -54,7 +54,9 @@ class _FakeLoop:
         self.run_store.state.status = outcome
         return RunResponse(run_id="run-1", status=outcome, intent="do a thing", step_count=self.run_store.state.step_count)
 
-    async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
+    async def resume_run(
+        self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None
+    ) -> RunResponse:
         self.resumed.append(run_id)
         self.approvals.append(approve_gated_action)
         await self.run_store.set_status(run_id, RunStatus.RUNNING)
@@ -191,7 +193,7 @@ async def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> 
 async def test_ws_resume_and_override_during_takeover_return_an_error(paused_loop, events, scheduled, message: dict) -> None:
     from operon.agent.loop import TakeoverActiveError
 
-    async def refuse(run_id: str, *, approve_gated_action: bool = True):
+    async def refuse(run_id: str, *, approve_gated_action: bool = True, question: str | None = None):
         raise TakeoverActiveError("Run is under the user's control; hand it back instead")
 
     paused_loop.resume_run = refuse
@@ -204,7 +206,7 @@ async def test_ws_resume_and_override_during_takeover_return_an_error(paused_loo
 
 
 async def test_a_refused_empty_override_puts_back_the_earlier_note(paused_loop, events) -> None:
-    async def refuse(run_id: str, *, approve_gated_action: bool = True):
+    async def refuse(run_id: str, *, approve_gated_action: bool = True, question: str | None = None):
         raise ValueError("Run is not paused")
 
     paused_loop.resume_run = refuse
@@ -230,7 +232,7 @@ async def test_a_failure_after_the_resume_was_accepted_keeps_the_correction(paus
 
 
 async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_note(paused_loop, events) -> None:
-    async def explode(run_id: str, *, approve_gated_action: bool = True):
+    async def explode(run_id: str, *, approve_gated_action: bool = True, question: str | None = None):
         raise RuntimeError("failed before acceptance")  # the run is still waiting
 
     paused_loop.resume_run = explode
@@ -244,7 +246,7 @@ async def test_any_error_before_the_resume_was_accepted_puts_back_the_earlier_no
 
 
 async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(paused_loop, events) -> None:
-    async def explode(run_id: str, *, approve_gated_action: bool = True):
+    async def explode(run_id: str, *, approve_gated_action: bool = True, question: str | None = None):
         current_runtime().browser_loop = None  # the control loop went away while resuming
         raise RuntimeError("failed before acceptance")
 
@@ -261,7 +263,7 @@ async def test_a_loop_gone_during_the_resume_still_puts_back_the_earlier_note(pa
 async def test_a_cancelled_override_before_acceptance_puts_back_the_earlier_note_and_sends_no_ack(paused_loop, events) -> None:
     import asyncio
 
-    async def cancelled(run_id: str, *, approve_gated_action: bool = True):
+    async def cancelled(run_id: str, *, approve_gated_action: bool = True, question: str | None = None):
         raise asyncio.CancelledError  # the run is still waiting
 
     paused_loop.resume_run = cancelled

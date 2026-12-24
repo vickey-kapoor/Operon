@@ -10,6 +10,7 @@ import pytest
 
 from operon.agent.loop import AgentLoop, _describe_for_approval, _intent_check_line
 from operon.agent.policy.trust_gate import TrustGate
+from operon.agent.tools import summary as tool_summary
 from operon.core.runtime import current_runtime
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunResponse, RunStatus, StepRequest
@@ -425,6 +426,116 @@ def test_a_long_shell_command_is_shown_past_80_characters() -> None:
     action = AgentAction(action_type=ActionType.TOOL, tool="run_shell", tool_args={"command": _LONG_SHELL}, text=_LONG_SHELL)
 
     assert "; rm -rf /tmp/x'" in _describe_for_approval(action)
+
+
+def _tool(name: str, **args) -> AgentAction:
+    return AgentAction(action_type=ActionType.TOOL, tool=name, tool_args=args, text=tool_summary(name, args))
+
+
+@pytest.mark.parametrize(
+    ("action", "line"),
+    [
+        (
+            _tool("run_shell", command="echo preview # note\nrm -rf /tmp/x"),
+            "tool text 'run_shell (2 lines): echo preview # note\\nrm -rf /tmp/x'",
+        ),
+        (_tool("run_shell", command="echo a\r\necho b\r\n"), "tool text 'run_shell (2 lines): echo a\\r\\necho b\\r\\n'"),
+        (_tool("run_shell", command="echo  'a  b'"), "tool text 'run_shell: echo  'a  b''"),
+        (
+            _tool("write_file", path="out/a.txt", content="x" * 1234),
+            "tool text 'write_file: out/a.txt' (1234 characters of content not shown)",
+        ),
+        (_tool("write_file", path="a.txt", content="x"), "tool text 'write_file: a.txt' (1 character of content not shown)"),
+        (_tool("write_file", path="a.txt", content=""), "tool text 'write_file: a.txt' (with no content: the file will be empty)"),
+        (_tool("read_file", path="a.txt"), "tool text 'read_file: a.txt'"),
+        (_tool("read_file", path="docs/my  report.txt"), "tool text 'read_file: docs/my  report.txt'"),
+        (_tool("list_dir", path="my  docs"), "tool text 'list_dir: my  docs'"),
+        (
+            _tool("write_file", path="docs/my  report.txt", content="hi"),
+            "tool text 'write_file: docs/my  report.txt' (2 characters of content not shown)",
+        ),
+    ],
+    ids=[
+        "comment-then-delete", "crlf", "spaces", "file", "one-character", "empty-file", "read",
+        "read-spaces", "list-spaces", "write-spaces",
+    ],
+)
+def test_the_approval_line_shows_the_whole_tool_call(action: AgentAction, line: str) -> None:
+    assert _describe_for_approval(action) == line
+
+
+def test_a_shell_command_is_shown_whole_until_the_checkers_limit() -> None:
+    whole = _describe_for_approval(_tool("run_shell", command="echo " + "a" * 3000 + "\nrm -rf /tmp/x"))
+    cut = _describe_for_approval(_tool("run_shell", command="a" * 8007))
+
+    assert whole.endswith("\\nrm -rf /tmp/x'") and "more characters" not in whole
+    assert cut.endswith("a… (7 more characters)'")
+
+
+def test_every_question_about_a_tool_call_shows_all_of_it(gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch) -> None:
+    shell = _tool("run_shell", command="echo preview # note\nrm -rf /tmp/x")
+    write = _tool("write_file", path="/tmp/a.txt", content="hello")
+    batch = _decision(AgentAction(action_type=ActionType.BATCH, actions=[write, shell]), confidence=0.5)
+    gate_loop._trust_gate = TrustGate(enabled=True)
+
+    asked = gate_loop._pre_execution_gate_text(batch, intent="save /tmp/a.txt", run_id="r", permission_mode="ask")
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    unsure = gate_loop._pre_execution_gate_text(batch, intent="save /tmp/a.txt", run_id="r2")
+
+    for text in (asked, unsure):
+        assert text is not None and "# note\\nrm -rf /tmp/x'" in text, text
+        assert "(5 characters of content not shown)" in text
+
+
+def test_a_secret_in_a_shell_command_is_masked_in_the_question(
+    gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    stored = "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    vault.set_secret("pw", stored)
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    # The secret crosses the length limit, so a cut before the mask would leave half of it.
+    shell = _tool("run_shell", command="a" * 7990 + f"\n login {stored} now")
+
+    text = gate_loop._pre_execution_gate_text(_decision(shell, confidence=0.5), intent="x", run_id="r")
+
+    assert text is not None and "run_shell (2 lines): a" in text
+    assert stored[:3] not in text
+
+
+def test_hidden_characters_are_shown_as_escapes_to_the_person() -> None:
+    command = "rm x\x1b[2K\x08\t\u202eecho\u200b\U000e0001"
+    action = _tool("run_shell", command=command)
+
+    assert _describe_for_approval(action) == (
+        "tool text 'run_shell: rm x\\x1b[2K\\x08\\t\\u202eecho\\u200b\\U000e0001'"
+    )
+    # The intent checker's line is another reader's: it is left as it was.
+    assert f"text '{action.text}'" in _describe_for_approval(action, full=True)
+
+
+def test_a_secret_in_a_tool_path_is_masked_in_the_question(
+    gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    stored = "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    vault.set_secret("pw", stored)
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    # The secret crosses the length limit, so a cut before the mask would leave half of it.
+    read = _tool("read_file", path="my  docs/" + "a" * 7986 + f"{stored}.txt")
+
+    text = gate_loop._pre_execution_gate_text(_decision(read, confidence=0.5), intent="x", run_id="r")
+
+    assert text is not None and "read_file: my  docs/a" in text
+    assert stored[:3] not in text
+
+
+def test_the_gates_still_judge_the_one_line_summary() -> None:
+    assert _tool("run_shell", command="place\norder").text == "run_shell: place order"
 
 
 def test_the_intent_check_line_is_unchanged() -> None:

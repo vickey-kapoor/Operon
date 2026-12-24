@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -125,6 +126,7 @@ from operon.agent.subtask_planner import (
     subtask_note,
 )
 from operon.agent.task_note import build_task_note
+from operon.agent.tools import FILE_TOOLS, RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
@@ -340,11 +342,15 @@ def _masked_or_withheld(text: str) -> str:
 
 
 def _masked_fields(action: AgentAction) -> AgentAction:
-    """A copy of ``action`` with its typed text, URL and key masked, for a description only. Masked field by
-    field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
-    updates = {
+    """A copy of ``action`` with its typed text, URL, key and shell command or file path masked, for a description only.
+    Masked field by field and before the description cuts them, so a mask never swallows the next thing
+    named (KAN-407)."""
+    updates: dict[str, Any] = {
         name: _masked_or_withheld(value) for name in ("text", "url", "key") if (value := getattr(action, name))
     }
+    name, value = _exact_argument(action)
+    if value:
+        updates["tool_args"] = {**(action.tool_args or {}), name: _masked_or_withheld(value)}
     return action.model_copy(update=updates) if updates else action
 
 
@@ -450,11 +456,31 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
 _APPROVAL_TEXT_LIMIT = 500
 
 
+def _exact_argument(action: AgentAction) -> tuple[str, str]:
+    """The name and exact value of the argument a person reads for a tool call: a shell command or a file
+    path; ("", "") for anything else."""
+    name = "command" if action.tool == RUN_SHELL else "path" if action.tool in FILE_TOOLS else ""
+    value = (action.tool_args or {}).get(name)
+    return (name, value) if isinstance(value, str) else ("", "")
+
+
+def _content_not_shown(action: AgentAction) -> str:
+    """What a ``write_file`` question says about the text it leaves out; "" for anything else (KAN-486)."""
+    content = (action.tool_args or {}).get("content") if action.tool == WRITE_FILE else None
+    if not isinstance(content, str):
+        return ""
+    if not content:
+        return "(with no content: the file will be empty)"
+    return f"({len(content)} character{'' if len(content) == 1 else 's'} of content not shown)"
+
+
 def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
     """One line a person can approve: the action type, its target and everything it does.
 
     ``full`` is the start of the intent check's line: the whole typed text, and nothing that line adds itself
-    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first."""
+    (a drag's end, Enter). A person's line cuts long text and escapes line breaks and hidden characters; mask
+    ``action`` first. It shows a shell command or file path itself, not ``action.text``: that summary, which the
+    gates judge, joins whitespace, so a second command can read as part of a comment (KAN-486)."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -469,10 +495,17 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         forward, back = ("right", "left") if action.horizontal else ("up", "down")
         parts.append(f"{forward if amount > 0 else back} {abs(amount)}")
     if action.text:
-        text = action.text
-        if not full and len(text) > _APPROVAL_TEXT_LIMIT:
-            text = f"{text[:_APPROVAL_TEXT_LIMIT]}… ({len(text) - _APPROVAL_TEXT_LIMIT} more characters)"
-        parts.append(f"text '{text}'")
+        text, limit, head = action.text, _APPROVAL_TEXT_LIMIT, ""
+        if not full and (exact := _exact_argument(action)[1]):
+            count = len(exact.splitlines())
+            # As much as the intent check may read: an argument cut short could hide what a yes runs.
+            text, limit = exact, _INTENT_ARG_CAP
+            head = f"{action.tool}{f' ({count} lines)' if count > 1 else ''}: "
+        if not full and len(text) > limit:
+            text = f"{text[:limit]}… ({len(text) - limit} more characters)"
+        parts.append(f"text '{head}{text}'")
+        if not full and (note := _content_not_shown(action)):
+            parts.append(note)
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
@@ -486,7 +519,19 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
     line = " ".join(parts)
-    return line if full else _one_line(line)
+    return line if full else _show_hidden(_one_line(line))
+
+
+def _show_hidden(text: str, *, keep: str = "") -> str:
+    """``text`` with control, invisible format and line or paragraph separator characters (Unicode Cc, Cf, Zl and
+    Zp) written as escapes, so ESC, backspace or a bidi override cannot erase or reorder what a person reads
+    (KAN-486). The characters in ``keep`` stay as they are."""
+    return "".join(
+        c.encode("unicode_escape").decode("ascii")
+        if c not in keep and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+        else c
+        for c in text
+    )
 
 
 def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
@@ -2628,7 +2673,8 @@ class AgentLoop:
         if held is None:
             return decision
         held = self._apply_monitor_origin(held, ctx.perception)
-        text = f"{_masked_or_withheld(decision.action.text or '')} {_yes_runs(self._named_actions(ctx.run_id, held))}"
+        # The model's words stay on one line, so they cannot draw a list of their own (KAN-486).
+        text = f"{_one_line(_masked_or_withheld(decision.action.text or ''))} {_yes_runs(self._named_actions(ctx.run_id, held))}"
         return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
 
     @staticmethod
@@ -3328,7 +3374,8 @@ class AgentLoop:
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
-        shown = _masked_or_withheld(message)  # a page can echo what was typed; masked before the cut
+        # A page can echo what was typed, so masked before the cut; on one line, so it cannot draw a list (KAN-486).
+        shown = _show_hidden(_one_line(_masked_or_withheld(message)))
         shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
@@ -4497,7 +4544,8 @@ class AgentLoop:
             reason = getattr(decision.action, "text", None)
             if reason and (step_ctx is None or decision is step_ctx.decision):
                 reason = _masked_or_withheld(reason)
-            state.pause_reason = reason or hitl_message
+            # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
+            state.pause_reason = _show_hidden(reason or hitl_message, keep="\n\t")
 
         if log_step:
             executed_action = ExecutedAction(

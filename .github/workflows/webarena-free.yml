@@ -1,88 +1,53 @@
-# TEMPORARY probe (KAN-496): does WebArena-Verified's shop admin site fit on GitHub's free runner? $0, no secrets.
-name: Check the WebArena site fits a free machine
+# KAN-496: the real shop admin site, the real operon run and the official WebArena-Verified checker, scripted model. $0, no secrets.
+name: Check WebArena on the real site (free)
 
 on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - evals/webarena*
+      - evals/bench_runner.py
+      - evals/mind2web.py
+      - src/operon/executor/browser_native.py
+      - tests/webarena_site/**
+      - .github/workflows/webarena-free.yml
+  # TEMPORARY: remove before the pull request is ready.
   push:
     branches: [claude/project-thread-kr3qsw]
-    paths: ['.github/workflows/webarena-free.yml']
 
-permissions: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: webarena-free-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  probe:
-    name: Start the shop admin site
+  check:
+    name: Run three tasks on the shop admin site
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions:
-      contents: read
+    timeout-minutes: 30
     env:
-      IMAGE: am1n3e/webarena-verified-shopping_admin@sha256:d0531dd27ed98d0c459ff9e88118bf2ed8b660b0ed99c38837db46c065a5be13
+      UV_PYTHON: "3.14"
     steps:
-      - name: The machine
-        run: nproc; free -m; df -h /
-      - name: Pull the image
-        run: |
-          s=$(date +%s); docker pull -q "$IMAGE"; echo "PULL_SECONDS=$(( $(date +%s) - s ))"
-          docker image inspect "$IMAGE" --format '{{.Size}}'; df -h /
-      - name: Install the browser and the official checker
-        run: |
-          python3 -m venv "$RUNNER_TEMP/v"
-          "$RUNNER_TEMP/v/bin/pip" -q install playwright webarena-verified==1.2.3
-          "$RUNNER_TEMP/v/bin/playwright" install --with-deps chromium > /dev/null
-      - name: Start it three times, browse it, grade it
-        run: |
-          mkdir -p out
-          cat > "$RUNNER_TEMP/browse.py" <<'PY'
-          import json, sys, time
-          from pathlib import Path
-          from playwright.sync_api import sync_playwright
-          n = sys.argv[1]; out = Path("out")
-          with sync_playwright() as p:
-              b = p.chromium.launch()
-              c = b.new_context(viewport={"width": 1280, "height": 800}, record_har_path=str(out / f"net{n}.har"),
-                                extra_http_headers={"X-M2-Admin-Auto-Login": "admin:admin1234"})
-              pg = c.new_page()
-              for name, url in [("home", "/admin"), ("customers", None), ("orders", "/admin/sales/order/")]:
-                  s = time.time()
-                  if url:
-                      pg.goto("http://localhost:7780" + url, timeout=120000)
-                  else:
-                      href = pg.locator("a[href*='customer/index']").first.get_attribute("href"); print("link", href)
-                      pg.locator("#menu-magento-customer-customer > a").click(); time.sleep(2)
-                      pg.screenshot(path=str(out / f"{n}-menu.png"))
-                      print("menu item box", pg.locator("li.item-customer-manage a").first.bounding_box())
-                      pg.locator("li.item-customer-manage a").first.click()
-                  try: pg.wait_for_load_state("networkidle", timeout=60000)
-                  except Exception as e: print("not idle", type(e).__name__)
-                  print("PAGE", name, round(time.time() - s, 1), "s", pg.url, pg.title())
-                  pg.screenshot(path=str(out / f"{n}-{name}.png"))
-              c.close(); b.close()
-          print("har bytes", (out / f"net{n}.har").stat().st_size)
-          PY
-          for n in 1 2 3; do
-            docker rm -f site >/dev/null 2>&1 || true
-            s=$(date +%s)
-            docker run -d --name site -p 127.0.0.1:7780:80 -p 127.0.0.1:7781:8877 "$IMAGE" >/dev/null
-            until curl -s -m 5 http://127.0.0.1:7781/status | tee "out/status$n.json" | grep -q '"success": *true'; do
-              [ $(( $(date +%s) - s )) -gt 400 ] && { echo "status never healthy"; break; }; sleep 2; done
-            echo "ENV_CTRL_HEALTHY=$(( $(date +%s) - s ))"
-            docker exec site cat /tmp/env-ctrl-init.log | tail -20 || true
-            until [ "$(curl -s -o /dev/null -m 60 -w '%{http_code}' http://localhost:7780/admin)" = 200 ]; do
-              [ $(( $(date +%s) - s )) -gt 600 ] && { echo "page never 200"; break; }; sleep 2; done
-            echo "ADMIN_200=$(( $(date +%s) - s ))"
-            "$RUNNER_TEMP/v/bin/python" "$RUNNER_TEMP/browse.py" "$n"
-            docker stats --no-stream site; free -m; df -h /
-          done
-          docker exec site cat /tmp/env-ctrl-init.log | tail -40
-          curl -s http://127.0.0.1:7781/status | head -c 1500
-          mkdir -p g/157; cp out/net3.har g/157/network.har
-          echo '{"task_type":"NAVIGATE","status":"SUCCESS","retrieved_data":null,"error_details":null}' > g/157/agent_response.json
-          echo '{"environments":{"__SHOPPING_ADMIN__":{"urls":["http://localhost:7780/admin"]}}}' > cfg.json
-          "$RUNNER_TEMP/v/bin/webarena-verified" eval-tasks --config cfg.json --output-dir g --task-ids 157 || true
-          cat g/157/eval_result.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: probe
-          path: out/*.png
-          retention-days: 7
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Run the check
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        run: uv run pytest tests/webarena_site -m webarena_site -o addopts="" -v -s --tb=short

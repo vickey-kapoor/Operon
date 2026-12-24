@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install what an OSWorld 2.0 run (KAN-497) needs: on the OSWorld VM (operon-osworld, run by the
-# "Run OSWorld test tasks (own VM)" workflow) and on the free job's runner. Safe to repeat.
+# "Run OSWorld 2.0 test tasks (own VM)" workflow, osworld-v2-bench.yml, or "Run OSWorld test tasks (own VM)",
+# osworld-bench.yml) and on the free job's runner. Safe to repeat.
 #
 # Usage: setup-v2.sh REPO_DIR        (the Operon checkout to install)
 #

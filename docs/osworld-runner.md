@@ -236,7 +236,8 @@ Limits to know:
   processes. The task files are pinned by hash to the released ones and checked, not sandboxed.
 - Google stops the VM 17 hours (1020 minutes) after it starts (`max_run_duration` in `infra/gcp/main.tf`). A task is
   given 130 minutes, so at most 6 tasks fit in one run: the job's `30 + 130 * tasks + 90` minutes plus 60 for the second
-  Approve. `start-vm` refuses a longer run before the VM starts. A longer list has to be run in parts with `only`.
+  Approve. A longer run is refused before the VM starts, by the free `check` job in `osworld-v2-bench.yml` and by
+  `start-vm` in `osworld-bench.yml`. A longer list has to be run in parts with `only`.
 - The public report is rewritten while the run goes on (`complete: false` until the end), so a cancelled run keeps the
   finished scores and the spend, the running task's included as far as its usage files show it.
 - If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.

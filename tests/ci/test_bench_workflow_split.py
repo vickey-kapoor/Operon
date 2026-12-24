@@ -248,6 +248,15 @@ def test_the_shared_sign_in_and_stop_match_osworld_benchs() -> None:
     assert body(new_stop) == body(old["stop-vm"])
 
 
+def test_the_machine_start_uses_mains_code() -> None:
+    # The start job holds the runner token and runs a script from the checkout, so it must never be another branch's.
+    steps = _wf(START)["jobs"]["start-vm"]["steps"]
+    checkouts = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkouts) == 1
+    assert checkouts[0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert checkouts[0]["with"]["persist-credentials"] is False
+
+
 def test_a_dry_run_signs_in_and_reads_the_vm_but_changes_nothing() -> None:
     steps = _wf(START)["jobs"]["start-vm"]["steps"]
     names = [s.get("name") or str(s.get("uses")) for s in steps]

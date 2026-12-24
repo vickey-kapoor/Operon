@@ -507,6 +507,23 @@ Both jobs print the ten slowest pytest durations. Windows real input still runs 
 Pushes to main, nightly runs and manual dispatches run both full suites and all five deferred jobs,
 including the dashboard Node tests in Scripted evals. Dispatch CI on the PR branch for pre-merge E2E evidence.
 
+Chromium and Linux desktop E2E each use two pytest workers on one runner. Each browser worker
+owns its fixture server, and all five repetitions of a reliability scenario run together. Linux desktop
+workers each start a separate XFCE container from the same image and keep tests grouped by file.
+Windows desktop and live-server tests remain serial.
+
+Terraform still reports a required check on every PR. It skips the expensive steps only when the
+merge tree matches the base for the infrastructure inputs; its workflow file (`ci.yml`) counts as an
+input. An unavailable diff runs the check. Pushes, scheduled runs and dispatches always run it.
+npm audit and pip-audit run on every PR, because their results also depend on the advisory database,
+not only on our files.
+
+The gate reuses queued, active or successful full CI for the same branch and commit. A PR-only run
+cannot supply full E2E evidence. Main pushes and dispatches supersede one another, while nightly
+runs stay independent. An explicit manual run remains available for retesting. If a reused
+in-progress run on main is later cancelled or fails for infrastructure reasons, the nightly run is
+what covers that commit.
+
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the
 Gemini client) and a `FakeExecutor` over a scripted

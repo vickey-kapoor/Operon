@@ -48,6 +48,12 @@ def test_the_stop_row_shows_the_answer_field() -> None:
     assert "Final answer: " in _JS and "step-answer" in _JS
 
 
+def test_the_approval_reason_keeps_repeated_spaces() -> None:
+    # A command or a path with two spaces must not be shown with one (KAN-486).
+    rule = re.search(r"^\.approve-why \{([^}]*)\}", _CSS, re.M)
+    assert rule and "white-space: pre-wrap" in rule.group(1)
+
+
 def test_a_cost_under_half_a_cent_is_never_shown_as_zero() -> None:
     import json
     import shutil

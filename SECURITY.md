@@ -76,8 +76,7 @@ to `main`, and weekly. Each job is a separate check:
 - **Python dependencies (pip-audit):** audits the versions pinned in `uv.lock` against known
   advisories. Fails when any pinned package has one.
 - **Dashboard dependencies (npm audit):** audits `dashboard/package-lock.json`. Fails on a high or
-  critical advisory. On a pull request the audit step runs only when the dashboard inputs or the
-  workflow file changed; it always runs on a push to `main`, on the weekly run and on manual runs.
+  critical advisory.
 - **Python code (bandit):** static scan of `src`. Fails on a Medium or higher finding that is not in
   `.bandit-baseline.json`.
 - **Workflows (zizmor):** audits `.github/workflows` for injection, token and trigger mistakes.

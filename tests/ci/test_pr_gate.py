@@ -5379,10 +5379,13 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
         pytest.skip("needs bash and jq")
     branch = "main" if job == "start-main-ci" else "feature/test"
     script = _wf()["jobs"][job]["steps"][0]["run"]
-    fake = """
+    fake = r"""
     gh() {
       case "$*" in
-        "api "*"/actions/"*) echo "$RUNS"; [ "$FAIL" != runs ] ;;
+        "api "*"/actions/"*)
+          # The server filters by the query, so a lookup that drops a filter finds nothing here.
+          [ "${2#*\?}" = "$QUERY" ] || { echo "unexpected lookup: $2" >&2; return 2; }
+          echo "$RUNS"; [ "$FAIL" != runs ] ;;
         "api "*) echo "$TIP"; [ "$FAIL" != sha ] ;;
         "workflow run "*) echo "$3" ;;
         *) exit 2 ;;
@@ -5393,7 +5396,8 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
     def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail=""):
         run = dict(head_sha=sha, head_branch=ref, event=event, status=status, conclusion=conclusion)
         runs = json.dumps({"workflow_runs": [] if empty else [run]})
-        env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=runs, FAIL=fail)
+        query = f"branch=main&head_sha={tip}" if branch == "main" else f"event=workflow_dispatch&head_sha={HEAD}"
+        env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=runs, FAIL=fail, QUERY=query)
         return subprocess.check_output(["bash", "-ec", fake + script], env=env, text=True).splitlines()
 
     assert "ci.yml" not in dispatch()

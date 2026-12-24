@@ -177,25 +177,23 @@ def test_without_xdist_the_config_dir_is_unchanged() -> None:
     assert _config_dir_under(None).endswith(os.path.join(".var", "test-user-config"))
 
 
-def test_only_unchanged_pr_inputs_can_skip_terraform_or_npm_audit() -> None:
+def test_only_terraform_can_skip_on_unchanged_pr_inputs_and_npm_audit_always_runs() -> None:
+    checkout, probe, *checks = JOBS["terraform"]["steps"]
+    assert checkout["with"]["fetch-depth"] >= 2
+    assert probe["if"] == "github.event_name == 'pull_request'"
+    assert probe["env"]["BASE"] == "${{ github.event.pull_request.base.sha }}"
+    assert probe["run"].splitlines() == [
+        'if git diff --quiet --no-renames "$BASE" HEAD -- infra .gitattributes .github/workflows/ci.yml; then',
+        '  echo "unchanged=true" >> "$GITHUB_OUTPUT"',
+        "fi",
+    ]
+    assert checks and all(step["if"] == "steps.inputs.outputs.unchanged != 'true'" for step in checks)
+
+    # The audit's result depends on the advisory database, so unchanged files never skip it.
     security = yaml.safe_load((ROOT / ".github/workflows/security.yml").read_text(encoding="utf-8"))
-    for job, paths in (
-        (JOBS["terraform"], "infra .gitattributes .github/workflows/ci.yml"),
-        (
-            security["jobs"]["npm-audit"],
-            "dashboard .npmrc package.json package-lock.json npm-shrinkwrap.json .gitattributes .github/workflows/security.yml",
-        ),
-    ):
-        checkout, probe, *checks = job["steps"]
-        assert checkout["with"]["fetch-depth"] >= 2
-        assert probe["if"] == "github.event_name == 'pull_request'"
-        assert probe["env"]["BASE"] == "${{ github.event.pull_request.base.sha }}"
-        assert probe["run"].splitlines() == [
-            f'if git diff --quiet --no-renames "$BASE" HEAD -- {paths}; then',
-            '  echo "unchanged=true" >> "$GITHUB_OUTPUT"',
-            "fi",
-        ]
-        assert checks and all(step["if"] == "steps.inputs.outputs.unchanged != 'true'" for step in checks)
+    audit = security["jobs"]["npm-audit"]
+    assert "if" not in audit and all("if" not in step for step in audit["steps"])
+    assert "npm audit --package-lock-only --audit-level=high" in [step.get("run") for step in audit["steps"]]
 
 
 def test_a_push_and_a_dispatch_on_main_share_a_concurrency_group() -> None:

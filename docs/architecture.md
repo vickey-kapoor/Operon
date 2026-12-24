@@ -512,17 +512,17 @@ owns its fixture server, and all five repetitions of a reliability scenario run 
 workers each start a separate XFCE container from the same image and keep tests grouped by file.
 Windows desktop and live-server tests remain serial.
 
-Terraform and npm audit still report a required check on every PR. They skip the expensive steps
-only when the merge tree matches the base for infrastructure or dashboard inputs respectively; each
-check's own workflow file (`ci.yml` or `security.yml`) counts as an input.
-An unavailable diff runs the check. Pushes, scheduled checks and dispatches always run both checks
-in their respective workflows, including the weekly npm advisory scan. A gate merge starts no Security
-run on main, so a new advisory against an unchanged lockfile shows in the weekly run at the latest.
-pip-audit runs on every PR.
+Terraform still reports a required check on every PR. It skips the expensive steps only when the
+merge tree matches the base for the infrastructure inputs; its workflow file (`ci.yml`) counts as an
+input. An unavailable diff runs the check. Pushes, scheduled runs and dispatches always run it.
+npm audit and pip-audit run on every PR, because their results also depend on the advisory database,
+not only on our files.
 
 The gate reuses queued, active or successful full CI for the same branch and commit. A PR-only run
 cannot supply full E2E evidence. Main pushes and dispatches supersede one another, while nightly
-runs stay independent. An explicit manual run remains available for retesting.
+runs stay independent. An explicit manual run remains available for retesting. If a reused
+in-progress run on main is later cancelled or fails for infrastructure reasons, the nightly run is
+what covers that commit.
 
 The backends take an injected client, so tests script the model: `evals/harness.py` builds a
 real `AgentLoop` with `FakeComputerUseClient` (same `generate_turn` and `run_step` shape as the

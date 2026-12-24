@@ -156,7 +156,8 @@ _MUTATORS = ("append", "extend", "insert", "update", "pop", "remove", "clear", "
 _ADDRESS_PORT_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):(\d+)")
 _PORT_AT_END_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):\d+\Z")
 _ADDRESS_NO_PORT_RE = re.compile(r"://(?:0\.0\.0\.0|\{vm_ip\})(?![:\d.])")
-_PLACEHOLDER_RE = re.compile(r"\{vm_ip\}(?!:\d)")  # the machine in a template, with no number after it
+# The machine in a template with no number after it, or an address whose port is filled in later.
+_PLACEHOLDER_RE = re.compile(r"\{vm_ip\}(?!:\d)|(?<![\d.])0\.0\.0\.0(?=:(?!\d))")
 # Calls that build one string from parts, or call something later: the next argument is not the port.
 _WEAVERS = ("format", "format_map", "join", "partial")
 
@@ -1248,7 +1249,7 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
     out: set[str] = set()
     done: set[int] = set()  # address uses already judged
     inside: set[int] = set()  # parts of a string already looked at as a whole
-    ported: set[int] = set()  # strings ending "{vm_ip}:" whose port is the next part
+    ported: set[int] = set()  # strings ending "{vm_ip}:" or "0.0.0.0:" whose port is the next part
     # The file's own functions may add a port of their own to an address they are given.
     functions = {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     local = functions | {n.name for n in nodes if isinstance(n, ast.ClassDef)}

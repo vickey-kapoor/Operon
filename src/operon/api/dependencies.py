@@ -20,7 +20,6 @@ from operon.api.runtime.common import (
 from operon.api.runtime.events import (
     mark_run_failed,
     publish_step_outcome,
-    step_count_of,
 )
 from operon.api.runtime.loops import (
     desktop_loop_holds_run,
@@ -85,7 +84,6 @@ __all__ = [
     "get_desktop_agent_loop",
     "mark_run_failed",
     "publish_step_outcome",
-    "step_count_of",
     "require_checkpoints",
     "resume_and_schedule",
     "resume_interrupted_and_schedule",

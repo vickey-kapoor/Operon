@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import hashlib
 import http.client
 import json
@@ -44,6 +45,7 @@ import time
 import urllib.error
 import urllib.request
 import warnings
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,7 +76,8 @@ UNCLEAR = (
     "passes a module", "unusual setting", "unknown metric", "unknown setup step", "unknown port",
     "unusual task class", "network call", "starts a program", "could not be read",
 )
-# Far above any real task file or checkout module; a deeper or bigger one would take minutes to read.
+# Limits for task files only (checkout modules are not limited). Far above any real task file; a deeper or
+# bigger one would take minutes to read.
 _MAX_SOURCE_BYTES = 1_000_000
 _MAX_DEPTH = 200
 
@@ -143,7 +146,6 @@ _ALIASED_MODULES = ("sys", "os", "posix", "asyncio")
 _STEP_ONLY_WORDS = ("login",)
 _INSTANCE_TYPES = (None, "t3.medium", "t3.large")
 _MACHINE_ATTRS = ("platform", "image", "instance_type", "volume_size", "user_simulator")
-_PORT_RE = re.compile(r":(3000|8000)(?!\d)")
 
 # The parameters of a checkout helper whose value picks which function runs.
 _METRIC_PARAMS = ("metric_name", "metric_names")
@@ -153,6 +155,9 @@ _MUTATORS = ("append", "extend", "insert", "update", "pop", "remove", "clear", "
 # An address that stands for the machine (the checkout swaps 0.0.0.0 for it), written in one string.
 _ADDRESS_PORT_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):(\d+)")
 _ADDRESS_NO_PORT_RE = re.compile(r"://(?:0\.0\.0\.0|\{vm_ip\})(?![:\d.])")
+_PLACEHOLDER_RE = re.compile(r"\{vm_ip\}(?!:\d)")  # the machine in a template, with no number after it
+# Calls that build one string from parts, or call something later: the next argument is not the port.
+_WEAVERS = ("format", "format_map", "join", "partial")
 
 # What a task class must rest on.
 _TASK_BASE = "desktop_env.task_base.BaseTask"
@@ -1224,12 +1229,34 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
     out: set[str] = set()
     done: set[int] = set()  # address uses already judged
     inside: set[int] = set()  # parts of a string already looked at as a whole
+    ported: set[int] = set()  # strings ending "{vm_ip}:" whose port is the next part
+    # The file's own functions may add a port of their own to an address they are given.
+    functions = {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    local = functions | {n.name for n in nodes if isinstance(n, ast.ClassDef)}
+    local |= {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    woven: set[int] = set()  # calls and argument groups where neighbours do not say which port is used
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            if _last_name(node.func) in _WEAVERS:
+                woven.add(id(node))
+                woven |= {id(n) for arg in node.args for n in ast.walk(arg)}
+            elif _last_name(node.func) in local:
+                woven.add(id(node))
+            given = [*node.args, *(k.value for k in node.keywords)]
+            if any(_last_name(arg) in functions for arg in given):  # one of them is handed on with its arguments
+                woven.add(id(node))
+                woven |= {id(n) for arg in given for n in ast.walk(arg)}
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            woven |= {id(n) for n in ast.walk(node.right)}
     for node in nodes:  # outer nodes come first
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             if _ADDRESS_NO_PORT_RE.search(node.value) or any(
                 int(port) not in CONTAINER_PORTS for port in _ADDRESS_PORT_RE.findall(node.value)
             ):
                 out.add("ports")
+            for found in _PLACEHOLDER_RE.finditer(node.value):
+                if not (id(node) in ported and node.value[found.end():] == ":"):
+                    out.add("unknown port")
         if not isinstance(node, (ast.BinOp, ast.JoinedStr)) or id(node) in inside:
             continue
         pieces = _pieces(node, inside)
@@ -1240,6 +1267,7 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
             text = texts[i]
             if text is not None and text.endswith(("0.0.0.0:", "{vm_ip}:")) and i + 1 < len(pieces):
                 out.add(_port(pieces[i + 1], values))
+                ported.add(id(piece))
             if not is_address(piece):
                 continue
             done.add(id(piece))
@@ -1255,6 +1283,8 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
                 out.add("ports" if url and ends else "unknown port")  # no port in a URL means 80 or 443
 
     for node in nodes:
+        if id(node) in woven:
+            continue  # an address in here stays unjudged, so it is an unknown port
         if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2 and is_address(node.elts[0]):
             done.add(id(node.elts[0]))
             out.add(_port(node.elts[1], values))
@@ -1597,7 +1627,6 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
     for edge in scan.edges:
         reasons |= index.tainted.get(edge, set())
 
-    vm_ip = guest_port = False
     for node in _walk(tree):
         name = getattr(node, "attr", getattr(node, "id", None))
         if isinstance(node, (ast.Attribute, ast.Name)):
@@ -1616,11 +1645,6 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
                 if node.value not in _STEP_ONLY_WORDS:
                     reasons |= index.string_names.get(node.value, set())
                     reasons |= index.string_names.get("get_" + node.value, set())
-                guest_port |= bool(_PORT_RE.search(node.value))
-                vm_ip |= "vm_ip" in node.value
-            elif type(node.value) is int:
-                guest_port |= node.value in (3000, 8000)
-        vm_ip |= name == "vm_ip"
     for word in _step_types(task, values):
         reasons |= index.string_names.get(word, set())
     if _unjudged_setting(task) or _unread_fields(task, values):
@@ -1631,13 +1655,17 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
             unclear.add("unusual setting")
         elif reason:
             reasons.add(reason)
-    if vm_ip and guest_port:
-        reasons.add("ports")
     if not tree.body:
         unclear.add("empty")
     if unclear:
         reasons.add("unclear")
     return reasons, unclear
+
+
+def _error_name(exc: Exception) -> str:
+    """The class name of a built-in error. Any other name could be made from task content."""
+    name = type(exc).__name__
+    return name if getattr(builtins, name, None) is type(exc) else "other"
 
 
 def pick(numbers: list[str]) -> list[str]:
@@ -1754,6 +1782,7 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
     index = Index(repo)
     results: dict[str, set[str]] = {}
     whys: list[set[str]] = []
+    errors: Counter[str] = Counter()
     for number in numbers:
         at[:] = ["download", number]
         name = f"task_{number}.py"
@@ -1766,7 +1795,8 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
         at[:] = ["classify", number]
         try:
             results[number], why = classify(body, index)
-        except Exception:  # one odd file must not stop the run; the error could quote the task, so it is dropped
+        except Exception as exc:  # one odd file must not stop the run; its message could quote the task
+            errors[_error_name(exc)] += 1
             results[number], why = _unread()
         whys.append(why)
 
@@ -1779,6 +1809,11 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
         if reason == "unclear":
             for word in UNCLEAR:
                 say(f"    {word}: {sum(word in why for why in whys)}")
+                if word == "could not be read":
+                    for name, count in sorted(errors.items()):
+                        say(f"      {name}: {count}")
+    if all("could not be read" in why for why in whys):
+        raise Stopped("not one task file could be read, so the check itself may be broken")
     say(f"Can run first: {len(eligible)} tasks: {' '.join(eligible) or 'none'}")
     picked = pick(eligible)
     if len(picked) < FIRST_TASKS:

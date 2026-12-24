@@ -499,6 +499,70 @@ def test_a_task_we_cannot_be_sure_of_is_left_out(index: tool.Index, source: str,
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        plain("requests.get(f'http://{env.vm_ip}:5000/state', timeout=3000)", top=REQUESTS),
+        plain("requests.get(f'http://{env.vm_ip}:5000/state', timeout=8000)", top=REQUESTS),
+        task("u = f'http://{env.vm_ip}:5000/x'\n        n = 8000"),
+        task("u = f'http://{env.vm_ip}:5000/x'\n        s = 'wait :3000'"),
+        task("u = 'http://{vm_ip}:5000/x'\n        n = 3000"),
+    ],
+)
+def test_a_number_that_is_not_the_machines_port(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == set()
+
+
+GO = "def go(host, p=0):\n    return f'http://{host}:3000'\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        task("u = 'http://' + env.vm_ip + ':3000'"),
+        task("u = 'http://' + env.vm_ip + ':' + '8000'"),
+        task("p = 3000\n        u = 'http://' + env.vm_ip + ':' + str(p)"),
+        task("u = '%s:3000' % env.vm_ip"),
+        task("u = '%s:3000/%d' % (env.vm_ip, 5000)"),
+        task("u = 'http://{}:3000'.format(env.vm_ip)"),
+        task("u = 'http://{}:3000/{}'.format(env.vm_ip, 5000)"),
+        task("u = ':'.join([env.vm_ip, '3000'])"),
+        task("u = ''.join([env.vm_ip, ':3000'])"),
+        task("u = '{vm_ip}' + ':3000'"),
+        task("u = '{vm_ip}:{p}'.format(p=3000)"),
+        task("u = '{vm_ip}:%d' % 3000"),
+        task("s = (env.vm_ip, 3000)"),
+        task("go(env.vm_ip)", top=GO),
+        task("go(env.vm_ip, 5000)", top=GO),
+        task("from functools import partial\n        partial(go, env.vm_ip, 5000)", top=GO),
+        task("connect(env.vm_ip, 8000)"),
+        task("Thread(target=go, args=(env.vm_ip, 5000))", top=GO),
+        task("pool.submit(go, env.vm_ip, 5000)", top=GO),
+    ],
+)
+def test_an_odd_address_shape_is_still_left_out(index: tool.Index, source: str) -> None:
+    found, why = tool.classify(source.encode(), index)
+    assert "ports" in found or "unknown port" in why
+
+
+class OddError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(("error", "name"), [(KeyError, "KeyError"), (OddError, "other")])
+def test_not_one_task_read_fails_and_names_only_built_in_errors(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, error: type[Exception], name: str
+) -> None:
+    def broken(source: bytes, index: tool.Index) -> tuple[set[str], set[str]]:
+        raise error(MARKER)
+
+    monkeypatch.setattr(tool, "classify", broken)
+    code, out = run(Opener(release(repo, monkeypatch, {"001": task(), "002": task()})))
+    assert code == 1 and f"    could not be read: 2\n      {name}: 2\n" in out
+    assert "stopped: not one task file could be read" in out and "Can run first" not in out
+    assert MARKER not in out and "OddError" not in out
+
+
+@pytest.mark.parametrize(
     "top",
     [
         "from desktop_env.task_base import MultiPhaseTask as Base\n",
@@ -745,7 +809,7 @@ def test_one_file_the_check_fails_on_does_not_stop_the_run(
     monkeypatch.setattr(tool, "classify", odd)
     code, out = run(Opener(routes))
     assert code == 0 and "    could not be read: 1\n" in out and "Can run first: 2 tasks: 001 003\n" in out
-    assert error.__name__ not in out
+    assert f"      {error.__name__}: 1\n" in out
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])

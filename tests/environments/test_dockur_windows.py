@@ -100,6 +100,8 @@ def test_registered_windows_and_not_on_host():
 
 def test_operon_envs_lists_it_with_its_problems(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(dw.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(dw.shutil, "which", lambda name: None)  # override the Docker-present fixture
+    monkeypatch.setenv("PATH", "")
     list_environments()
     out = capsys.readouterr().out
     assert "dockur-windows" in out and "/dev/kvm is missing" in out

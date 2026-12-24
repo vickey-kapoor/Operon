@@ -17,9 +17,15 @@ RUN apt-get update \
       python3-gi gir1.2-atspi-2.0 at-spi2-core \
  && rm -rf /var/lib/apt/lists/*
 
-# Operon and its dependencies. At run time the provider mounts the host's current
-# source over /opt/operon-src (read-only), so code changes need no rebuild.
-COPY pyproject.toml README.md LICENSE /opt/operon/
+# Cache runtime dependencies independently of source and documentation edits.
+COPY pyproject.toml /opt/operon/
+RUN --mount=type=secret,id=ca_bundle,required=false \
+    if [ -f /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi \
+ && python -c "import tomllib; print(*tomllib.load(open('/opt/operon/pyproject.toml', 'rb'))['project']['dependencies'], sep='\n')" > /tmp/runtime.txt \
+ && pip install --no-cache-dir -r /tmp/runtime.txt && rm /tmp/runtime.txt
+
+# Still install the actual checkout, including package metadata and CLI entry points.
+COPY README.md LICENSE /opt/operon/
 COPY src /opt/operon/src
 # Behind a TLS-inspecting proxy, pass its CA bundle: --secret id=ca_bundle,src=<file>.
 RUN --mount=type=secret,id=ca_bundle,required=false \

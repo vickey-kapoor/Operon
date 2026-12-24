@@ -12,6 +12,7 @@ from typing import Any
 
 from operon.api.run_outcome import done_fields
 from operon.core.paths import runs_dir, safe_run_dir
+from operon.core.secret_text import mask_for_api
 from operon.models.logs import PreStepFailureLog, StepLog
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage, UsageAggregate, step_missing_usage
@@ -67,6 +68,16 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
         for path in run_dir.glob("step_*/*_usage.json"):
             if _usage_from_path(path) is None:
                 aggregate.unreadable_usage_files += 1
+        # The intent check's call (KAN-407) sits in the gate stage, in no step log's debug fields.
+        for path in run_dir.glob("step_*/intent_check_usage.json"):
+            check_usage = _usage_from_path(path)
+            if check_usage is not None:
+                _merge_usage(aggregate, check_usage)
+        # The planner model's calls (KAN-396) are in no step log either.
+        for path in run_dir.glob("step_*/subtask_planner_*_usage.json"):
+            planner_call_usage = _usage_from_path(path)
+            if planner_call_usage is not None:
+                _merge_usage(aggregate, planner_call_usage)
     step_dir = latest_step_dir(run_dir) if run_dir.exists() else None
     if step_dir is not None:
         step_index = int(step_dir.name.split("_", 1)[1])
@@ -105,7 +116,7 @@ def usage_dashboard(limit: int = 50) -> dict[str, Any]:
         runs.append(
             {
                 "run_id": state.run_id,
-                "intent": state.intent,
+                "intent": mask_for_api(state.intent),
                 "status": state.status.value,
                 **done_fields(state),
                 "step_count": state.step_count,

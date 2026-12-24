@@ -10,6 +10,7 @@ import sys
 from functools import cache, partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 import yaml
@@ -384,7 +385,7 @@ def test_a_backup_review_does_not_merge_a_needs_vickey_pr(labels: list[str], ris
         backup_runs=[_backup_run()],
     )
     assert not ok
-    assert any("needs Vickey" in w for w in why), why
+    assert any("needs-vickey, not merged by the gate" in w for w in why), why
 
 
 def test_a_lookalike_backup_comment_is_rejected() -> None:
@@ -647,7 +648,7 @@ def test_a_verifier_or_top_review_marker_does_not_block_a_risky_pr() -> None:
 def test_needs_vickey_is_never_ready_even_with_every_check(labels: list[dict[str, str]], risk: str) -> None:
     ok, why = _ready(pr=_pr(labels=labels), risk=risk, checks=TOP_CHECKS, comments=[_codex(), _marker(), _top()])
     assert not ok
-    assert any("needs Vickey" in w for w in why), why
+    assert any("needs-vickey, not merged by the gate" in w for w in why), why
 
 
 def _risky(checks: list[dict[str, Any]]) -> tuple[bool, list[str]]:
@@ -852,7 +853,7 @@ def test_cli_low_risk_label_with_a_workflow_file_is_not_ready(tmp_path: Path, ca
     assert gate.main(args) == 0
     out = capsys.readouterr()
     assert out.out.strip() == "not-ready"
-    assert "needs Vickey" in out.err
+    assert "needs-vickey, not merged by the gate" in out.err
 
 
 def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1138,8 +1139,8 @@ def test_every_risky_pattern_matches_something(pattern: str) -> None:
     assert any(gate._matches(pattern, p) for p in _tracked_paths()), pattern
 
 
-# No composite action is committed yet; the folder still waits for Vickey (a new action file is needs-vickey).
-# KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one waits.
+# No composite action is committed yet; a new action file in the folder is still needs-vickey.
+# KAN-343: GitHub reads .github/CODEOWNERS first, so no CODEOWNERS or docs/CODEOWNERS is committed; adding one is needs-vickey.
 PAID_RUN_MAY_BE_EMPTY: tuple[str, ...] = (".github/actions/**", "CODEOWNERS", "docs/CODEOWNERS")
 
 
@@ -1191,8 +1192,8 @@ def test_kan_230_paths_are_paid_run(path: str) -> None:
     ],
 )
 def test_kan_279_terraform_infra_waits_for_vickey(path: str) -> None:
-    # A change to the cloud infrastructure (VM size, permissions, auto-stop) decides cost and access: it waits for
-    # Vickey's merge, whether the file is edited, added, removed, or renamed or copied in or out of infra/.
+    # A change to the cloud infrastructure (VM size, permissions, auto-stop) decides cost and access: it is
+    # needs-vickey, whether the file is edited, added, removed, or renamed or copied in or out of infra/.
     assert gate.is_paid_run_path(path), path
     for status in ("modified", "added", "removed"):
         risk, _ = gate.classify([CF(path, status)], is_fork=False)
@@ -1324,7 +1325,7 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
     ],
 )
 def test_rules_files_are_risky_not_needs_vickey(path: str) -> None:
-    """KAN-231: the rules files merge after the top review; they no longer wait for Vickey."""
+    """KAN-231: the rules files are risky, so the gate may merge them itself once CI and Codex are clean."""
     assert not gate.is_paid_run_path(path)
     assert gate.classify([CF(path)], is_fork=False)[0] == "risky"
 
@@ -1656,7 +1657,7 @@ def test_label_step_drops_a_stale_paid_run_label() -> None:
 @pytest.mark.parametrize("risk", ["low-risk", "risky"])
 def test_a_stale_paid_run_label_still_blocks_a_merge(risk: str) -> None:
     ok, why = _ready(pr=_pr(labels=[{"name": risk}, {"name": "paid-run"}]), risk=risk, comments=[_codex(), _marker(), _top()])
-    assert not ok and any("needs Vickey" in w for w in why), why
+    assert not ok and any("needs-vickey, not merged by the gate" in w for w in why), why
 
 
 def test_no_pr_controlled_text_in_run_scripts() -> None:
@@ -1934,6 +1935,7 @@ exit 0
 # merge-ready answers from FAKE_VERDICT; every other pr_gate.py command (paused) runs for real.
 FAKE_SWEEP_PY = """#!/bin/sh
 if [ "$2" = merge-ready ]; then echo "$FAKE_VERDICT"; exit 0; fi
+if [ "$2" = delete-branch ] && [ -n "$FAKE_DELETE_BRANCH_CRASH" ]; then exit 1; fi
 exec "$REAL_PYTHON" "$@"
 """
 
@@ -1982,6 +1984,334 @@ def test_sweep_reports_merged_in_github_output(tmp_path: Path, verdict: str, pau
     if pause_after_merge:
         assert "Auto-work is paused" in done.stdout  # the second PR hit the pause and the script left early
         assert sum(c.startswith("pr merge") for c in calls) == 1
+
+
+PULL_PATH = "repos/o/r/pulls/7"
+REF_PATH = "repos/o/r/git/ref/heads/feat%2Fa%2Fb"
+HEAD_PULLS = "repos/o/r/pulls?state=open&per_page=100&head=o:feat%2Fa%2Fb"
+BASE_PULLS = "repos/o/r/pulls?state=open&per_page=100&base=feat%2Fa%2Fb"
+DELETE_ARGS = ["api", "--method", "DELETE", "repos/o/r/git/refs/heads/feat%2Fa%2Fb"]
+
+
+def _merged_pr(ref: str = "feat/a/b", head_repo: str = "o/r", **head: Any) -> dict[str, Any]:
+    return _pr(
+        head={"sha": HEAD, "ref": ref, "repo": {"full_name": head_repo}, **head},
+        base={"ref": "release", "repo": {"full_name": "o/r", "default_branch": "trunk"}},
+    )
+
+
+def _ref(sha: str = HEAD, ref: str = "refs/heads/feat/a/b") -> dict[str, Any]:
+    return {"ref": ref, "object": {"sha": sha}}
+
+
+def _pull_now(ref: str = "feat/a/b", sha: str = HEAD, **over: Any) -> dict[str, Any]:
+    return {"number": 7, "merged": True, "head": {"ref": ref, "sha": sha}, **over}
+
+
+def _fake_branch_gh(
+    monkeypatch: pytest.MonkeyPatch, pr: dict[str, Any] | None = None, delete_rc: int | None = 0, **answers: Any
+) -> list[list[str]]:
+    """Fake the one ``gh`` runner, and ``time.sleep`` (each wait is recorded as a ``["sleep", seconds]`` call).
+
+    The replies are built from ``pr``'s own repository, branch, sha and number, so only the check under test can keep
+    the branch. ``answers`` overrides ``pull``, ``ref``, ``head`` and ``base`` (None is a failed call). A list of
+    ``pulls`` answers the pull request reads one by one. ``delete_rc`` None means ``gh`` did not run.
+    """
+    import subprocess
+
+    pr = _merged_pr() if pr is None else pr
+    head, base = pr.get("head") or {}, pr.get("base") or {}
+    base_repo = base.get("repo")
+    repo = (base_repo.get("full_name") if isinstance(base_repo, dict) else None) or "o/r"
+    branch, sha, number = head.get("ref", "feat/a/b"), head.get("sha", HEAD), pr.get("number")
+    enc = quote(str(branch), safe="")
+    owner = quote(repo.split("/")[0], safe="")
+    pull = answers.get("pull", {"number": number, "merged": True, "head": {"ref": branch, "sha": sha}})
+    pulls = list(answers.get("pulls", []))
+    replies = {
+        f"repos/{repo}/git/ref/heads/{enc}": answers.get("ref", _ref(sha=sha, ref=f"refs/heads/{branch}")),
+        f"repos/{repo}/pulls?state=open&per_page=100&head={owner}:{enc}": answers.get("head", []),
+        f"repos/{repo}/pulls?state=open&per_page=100&base={enc}": answers.get("base", []),
+    }
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes] | None:
+        calls.append(args)
+        if "DELETE" in args:
+            return None if delete_rc is None else subprocess.CompletedProcess(args, delete_rc, b"", b"")
+        if args[-1] == f"repos/{repo}/pulls/{number}":
+            reply = pulls.pop(0) if pulls else pull
+        else:
+            reply = replies.get(args[-1])
+        return subprocess.CompletedProcess(args, 1 if reply is None else 0, json.dumps(reply).encode(), b"")
+
+    monkeypatch.setattr(gate.gate_common, "run_gh", run)
+    monkeypatch.setattr(gate.time, "sleep", lambda seconds: calls.append(["sleep", str(seconds)]))
+    return calls
+
+
+def test_a_merged_branch_is_deleted_by_its_encoded_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_branch_gh(monkeypatch)
+    assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" deleted.'
+    assert calls == [["api", PULL_PATH], ["api", REF_PATH], ["api", HEAD_PULLS], ["api", BASE_PULLS], DELETE_ARGS]
+
+
+def test_the_merged_pr_still_listed_as_open_does_not_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_branch_gh(monkeypatch, head=[{"number": 7}])
+    gate.delete_merged_branch(_merged_pr())
+    assert calls[-1] == DELETE_ARGS
+
+
+@pytest.mark.parametrize("late", [[_pull_now(merged=False)], [None, _pull_now(merged=False)]])
+def test_a_merge_github_does_not_show_yet_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, late: list[dict[str, Any] | None]
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, pulls=late)
+    assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" deleted.'
+    reads = [["api", PULL_PATH], ["sleep", "2"]] * len(late) + [["api", PULL_PATH]]
+    assert calls == [*reads, ["api", REF_PATH], ["api", HEAD_PULLS], ["api", BASE_PULLS], DELETE_ARGS]
+
+
+@pytest.mark.parametrize("pull", [_pull_now(merged=False, state="open"), None])
+def test_the_merge_is_read_three_times_and_no_more(
+    monkeypatch: pytest.MonkeyPatch, pull: dict[str, Any] | None
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, pull=pull)
+    assert gate.delete_merged_branch(_merged_pr()) == 'Branch "feat/a/b" kept: GitHub does not show the pull request as merged.'
+    read, wait = ["api", PULL_PATH], ["sleep", "2"]
+    assert calls == [read, wait, read, wait, read]
+
+
+NO_HEAD = "Branch kept: the pull request data has no head or base."
+FORK = "Branch kept: the pull request is from a fork, or its repository is unknown."
+BAD_REPO = "Branch kept: the repository name is unreadable."
+NO_REF = "Branch kept: the head branch or sha is missing."
+PROTECTED = "kept: it is the main, default or base branch."
+NO_NUMBER = "kept: the pull request number is missing."
+NOT_MERGED = "kept: GitHub does not show the pull request as merged."
+NO_BRANCH = "not found or unreadable, nothing deleted."
+MOVED = "kept: it moved after the merge."
+NO_LIST = "kept: the open pull requests could not be read."
+IN_USE = "kept: another open pull request uses it."
+
+
+def _bad_repo_pr() -> dict[str, Any]:
+    repo = {"full_name": "o/r/extra", "default_branch": "trunk"}
+    return _pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": repo}, base={"ref": "release", "repo": repo})
+
+
+# Each of these is refused before GitHub is asked anything.
+@pytest.mark.parametrize(
+    ("pr", "reason"),
+    [
+        (_pr(head=None), NO_HEAD),
+        (_pr(base=None), NO_HEAD),
+        (_merged_pr(head_repo="someone/r"), FORK),
+        (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": None}), FORK),
+        # A repository that is not an object, on either side.
+        (_pr(head={"sha": HEAD, "ref": "feat/a/b", "repo": "o/r"}), FORK),
+        (_pr(base={"ref": "release", "repo": None}), FORK),
+        (_pr(base={"ref": "release", "repo": "o/r"}), FORK),
+        (_bad_repo_pr(), BAD_REPO),
+        (_merged_pr(ref=""), NO_REF),
+        (_merged_pr(sha="abc"), NO_REF),
+        (_merged_pr(sha=None), NO_REF),
+        (_merged_pr(sha=5), NO_REF),
+        # One row for each of the three names: the branch matches only that one.
+        (_merged_pr(ref="main"), PROTECTED),
+        (_merged_pr(ref="trunk"), PROTECTED),
+        (_merged_pr(ref="release"), PROTECTED),
+        ({**_merged_pr(), "number": None}, NO_NUMBER),
+        ({**_merged_pr(), "number": 0}, NO_NUMBER),
+    ],
+)
+def test_a_branch_that_may_still_be_needed_is_kept(
+    monkeypatch: pytest.MonkeyPatch, pr: dict[str, Any], reason: str
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, pr)
+    said = gate.delete_merged_branch(pr)
+    assert said.endswith(reason), said
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        ({"pull": _pull_now(merged=False, state="open")}, NOT_MERGED),
+        ({"pull": None}, NOT_MERGED),
+        ({"pull": {"number": 7, "head": {"ref": "feat/a/b", "sha": HEAD}}}, NOT_MERGED),
+        ({"pull": _pull_now(merged="true")}, NOT_MERGED),
+        ({"pull": _pull_now(number=8)}, NOT_MERGED),
+        ({"pull": _pull_now(head=None)}, NOT_MERGED),
+        ({"pull": _pull_now(ref="feat/other")}, NOT_MERGED),
+        ({"pull": _pull_now(sha="b" * 40)}, NOT_MERGED),
+        ({"ref": None}, NO_BRANCH),
+        ({"ref": _ref(ref="refs/heads/feat/a/bc")}, NO_BRANCH),
+        ({"ref": {"ref": "refs/heads/feat/a/b"}}, NO_BRANCH),
+        ({"ref": {"ref": "refs/heads/feat/a/b", "object": {"sha": ""}}}, NO_BRANCH),
+        ({"ref": _ref(sha="b" * 40)}, MOVED),
+        ({"head": None}, NO_LIST),
+        ({"base": None}, NO_LIST),
+        ({"base": {"message": "Not Found"}}, NO_LIST),
+        ({"head": ["x"]}, NO_LIST),
+        ({"head": [{"number": 7}, {"number": 8}]}, IN_USE),
+        ({"base": [{"number": 9}]}, IN_USE),
+    ],
+)
+def test_a_branch_is_kept_when_what_github_says_does_not_allow_the_delete(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any], reason: str
+) -> None:
+    calls = _fake_branch_gh(monkeypatch, **answers)
+    assert gate.delete_merged_branch(_merged_pr()) == f'Branch "feat/a/b" {reason}'
+    assert not any("DELETE" in c for c in calls)
+
+
+@pytest.mark.parametrize("delete_rc", [1, None])
+def test_a_delete_that_fails_is_a_workflow_warning(monkeypatch: pytest.MonkeyPatch, delete_rc: int | None) -> None:
+    pr = _merged_pr(ref="x\n::error::y")
+    _fake_branch_gh(monkeypatch, pr, delete_rc=delete_rc)
+    said = gate.delete_merged_branch(pr)
+    assert said == '::warning::Branch "x\\n::error::y" may not have been deleted: the delete call failed.'
+    assert "\n" not in said
+
+
+def test_a_percent_in_a_branch_name_is_not_decoded_in_the_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    pr = _merged_pr(ref="x%0A::error::x")
+    _fake_branch_gh(monkeypatch, pr, delete_rc=1)
+    said = gate.delete_merged_branch(pr)
+    assert said == '::warning::Branch "x%250A::error::x" may not have been deleted: the delete call failed.'
+
+
+def test_a_branch_name_cannot_write_a_workflow_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_branch_gh(monkeypatch)
+    said = gate.delete_merged_branch(_merged_pr(ref="##[error]x\n::error::y"))
+    assert said.startswith("Branch ") and "\n" not in said and "##[" not in said
+
+
+def test_delete_branch_returns_0_when_the_delete_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fake_branch_gh(monkeypatch, delete_rc=1)
+    path = tmp_path / "pr.json"
+    path.write_text(json.dumps(_merged_pr()), encoding="utf-8")
+    assert gate.main(["delete-branch", "--pr", str(path)]) == 0
+    assert capsys.readouterr().out.startswith('::warning::Branch "feat/a/b" may not have been deleted')
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[1]", '{"head": "x", "base": 1}'])
+def test_delete_branch_returns_0_for_an_unreadable_pr_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], content: str | None
+) -> None:
+    calls = _fake_branch_gh(monkeypatch)
+    path = tmp_path / "pr.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert gate.main(["delete-branch", "--pr", str(path)]) == 0
+    assert capsys.readouterr().out.startswith("Branch kept")
+    assert calls == []
+
+
+FAKE_DELETE_GH = """#!/bin/sh
+echo "$@" >> "$FAKE_GH_LOG"
+pr() {
+  merged=false
+  grep -q "^pr merge $1 " "$FAKE_GH_LOG" && merged=true
+  printf '{"number":%s,"merged":%s,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","ref":"feat/x%s","repo":{"full_name":"o/r"}},' "$1" "$merged" "$1"
+  printf '"base":{"ref":"main","repo":{"full_name":"o/r","default_branch":"main"}},"mergeable_state":"clean"}\n'
+}
+case "$*" in
+  "pr list"*"--label low-risk"*) echo 5; echo 6 ;;
+  "pr merge"*) exit "${FAKE_MERGE_RC:-0}" ;;
+  "api --method DELETE"*) exit "${FAKE_DELETE_RC:-0}" ;;
+  "api repos/o/r/pulls/5") pr 5 ;;
+  "api repos/o/r/pulls/6") pr 6 ;;
+  "api repos/o/r/git/ref/heads/feat%2Fx"*)
+    n=${2##*x}
+    printf '{"ref":"refs/heads/feat/x%s","object":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}\n' "$n" ;;
+  "api repos/o/r/pulls?state=open"*) echo '[]' ;;
+  "api"*"issues?state=open"*) echo '[]' ;;
+  "api"*"/comments"*) echo '[]' ;;
+  "api"*"/files"*) echo '[]' ;;
+  "api"*"/status") echo '{}' ;;
+esac
+exit 0
+"""
+
+
+# Records the time limit and the command it wraps; FAKE_TIMEOUT_CUT makes it act like a call that was cut off.
+FAKE_TIMEOUT = """#!/bin/sh
+echo "$1 $4" >> "$FAKE_TIMEOUT_LOG"
+[ -n "$FAKE_TIMEOUT_CUT" ] && exit 124
+shift
+exec "$@"
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize(
+    ("verdict", "merge_rc", "delete_rc", "failure", "deletes", "merged"),
+    [
+        ("ready", 0, 0, "", 2, 1),
+        ("ready", 0, 1, "", 2, 1),
+        ("ready", 0, 0, "crash", 0, 1),
+        ("ready", 0, 0, "cut-off", 0, 1),
+        ("not-ready", 0, 0, "", 0, 0),
+        ("ready", 1, 0, "", 0, 0),
+    ],
+)
+def test_sweep_deletes_the_branch_only_after_a_merge(
+    tmp_path: Path, verdict: str, merge_rc: int, delete_rc: int, failure: str, deletes: int, merged: int
+) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    if not bash or not jq:
+        pytest.skip("needs bash and jq")
+    script = tmp_path / "sweep.sh"
+    script.write_text(_sweep_run(), encoding="utf-8")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    for name, body in (("gh", FAKE_DELETE_GH), ("python3", FAKE_SWEEP_PY), ("timeout", FAKE_TIMEOUT)):
+        f = fakebin / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(0o755)
+    log = tmp_path / "gh.log"
+    out = tmp_path / "github_output"
+    env = {
+        "PATH": os.pathsep.join([str(fakebin), str(Path(jq).parent), str(Path(bash).parent)]),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(out),
+        "REPO": "o/r",
+        "AUTO_MERGE": "on",
+        "FAKE_VERDICT": verdict,
+        "FAKE_MERGE_RC": str(merge_rc),
+        "FAKE_DELETE_RC": str(delete_rc),
+        "FAKE_DELETE_BRANCH_CRASH": "1" if failure == "crash" else "",
+        "FAKE_TIMEOUT_CUT": "1" if failure == "cut-off" else "",
+        "FAKE_TIMEOUT_LOG": str(tmp_path / "timeout.log"),
+        "FAKE_GH_LOG": str(log),
+        "REAL_PYTHON": sys.executable,
+        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+    }
+    done = subprocess.run([bash, str(script)], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    deleted = [i for i, c in enumerate(calls) if c.startswith("api --method DELETE")]
+    assert [calls[i] for i in deleted] == [f"api --method DELETE repos/o/r/git/refs/heads/feat%2Fx{n}" for n in (5, 6)][:deletes]
+    merges = [i for i, c in enumerate(calls) if c.startswith("pr merge")]
+    assert len(merges) == (2 if verdict == "ready" else 0)  # a failed delete or merge does not stop the next PR
+    if deletes:
+        assert merges[0] < deleted[0] < merges[1] < deleted[1]
+    for n in (5, 6):
+        assert (f"::warning::PR {n}: merged, but its branch may not have been deleted" in done.stdout) == bool(failure)
+    limits = tmp_path / "timeout.log"
+    # Every delete, and nothing else, runs under the 60 s limit.
+    assert (limits.read_text(encoding="utf-8").splitlines() if limits.exists() else []) == (
+        ["60 delete-branch"] * 2 if merged else []
+    )
+    assert out.read_text(encoding="utf-8").splitlines() == [f"merged={merged}", "updated="]
 
 
 def test_sweep_checks_the_pause_again_before_each_merge_and_note() -> None:
@@ -2410,11 +2740,11 @@ def test_classify_names_the_kind_of_each_needs_vickey_file() -> None:
     for name, kind in cases.items():
         risk, why = gate.classify([CF(name, "modified")], False)
         assert risk == "needs-vickey", name
-        assert why == [f"needs Vickey's merge ({kind}): {name}"], name
+        assert why == [f"needs-vickey, not merged by the gate ({kind}): {name}"], name
 
 
 def test_a_needs_vickey_pr_also_shows_a_pending_who_did_what_line() -> None:
-    waits = f"needs Vickey's merge: {gate.NEEDS_VICKEY_SUMMARY}"
+    waits = f"needs-vickey, not merged by the gate: {gate.NEEDS_VICKEY_SUMMARY}"
     pending = _pr(body=f"{_RC}\n{_WDW_389}", labels=[{"name": "needs-vickey"}])
     assert _ready(pr=pending, risk="needs-vickey") == (False, [waits, gate.PENDING_STEP_REASON])
     clean = _pr(body=f"{_RC}\nWho did what: Plan: Opus · Review: Fable 5.2 (PASS)\n", labels=[{"name": "needs-vickey"}])
@@ -2643,7 +2973,7 @@ def _free_modules() -> set[str]:
     return {Path(p).with_suffix("").as_posix().replace("/", ".") for p in gate.EVALS_FREE}
 
 
-# Eval modules that still wait for Vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
+# Eval modules that are still needs-vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
 # evals.waa (KAN-184) left this set when osworld-bench.yml started running it (benchmark=waa).
 _UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
@@ -3004,7 +3334,7 @@ def _job_level_uses(text: str) -> list[str]:
 
 
 # Drift check, not a security check: the secrets each free workflow reads today. A risky edit that reaches a new one
-# (dashboard-data gaining RUNNER_ADMIN_TOKEN, say) fails here and so needs this test changed, which waits for Vickey.
+# (dashboard-data gaining RUNNER_ADMIN_TOKEN, say) fails here and so needs this test changed, which is needs-vickey.
 _FREE_WORKFLOW_SECRETS = {
     ".github/workflows/ci.yml": set(),
     ".github/workflows/security.yml": set(),
@@ -3151,7 +3481,7 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
     assert "if" not in job and "paths" not in ci[True]["pull_request"]
     assert "permissions" not in job and ci["permissions"] == {"contents": "read"}
     steps = job["steps"]
-    # The whole job, pinned: any change to a step is a change to this test, which waits for Vickey (KAN-319).
+    # The whole job, pinned: any change to a step is a change to this test, which is needs-vickey (KAN-319).
     # shellcheck is pinned and passed explicitly, so a runner without it fails the job instead of skipping the check.
     assert [(s.get("uses"), s.get("run"), s.get("with"), s.get("env")) for s in steps] == [
         (
@@ -3262,7 +3592,7 @@ def _writes(level: object, where: str) -> set[tuple[str, str]]:
 def test_drift_a_free_workflow_grants_no_new_write_permission(path: str) -> None:
     """KAN-319: a workflow edit that merges after review must not widen a token to write (workflow or job level).
 
-    Only the grants in _FREE_WORKFLOW_WRITES exist; a new one changes this test, which waits for Vickey.
+    Only the grants in _FREE_WORKFLOW_WRITES exist; a new one changes this test, which is needs-vickey.
     """
     doc = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     found = _writes(doc.get("permissions"), "<workflow>")
@@ -4978,7 +5308,7 @@ def test_codeowners_owns_a_new_file_under_every_needs_vickey_rule() -> None:
         rules = _codeowners_rules(reference=reference)
         for path in everything:
             assert _is_owned(path, rules), (
-                f"{path} waits for Vickey in the gate but .github/CODEOWNERS does not own it (reference reading: {reference})"
+                f"{path} is needs-vickey in the gate but .github/CODEOWNERS does not own it (reference reading: {reference})"
             )
 
 

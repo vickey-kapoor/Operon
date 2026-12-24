@@ -54,6 +54,7 @@ from operon.core.key_names import (
     unknown_keys,
 )
 from operon.core.paths import desktop_artifacts_dir
+from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.core.vault import (
     SecretError,
@@ -65,6 +66,7 @@ from operon.environments.base import (
     EnvironmentProvider,
     EnvironmentUnavailableError,
     ProviderCheck,
+    request_may_have_run,
 )
 from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
 from operon.executor.scroll_units import WIN_WHEEL_DELTA, wheel_clicks
@@ -282,22 +284,6 @@ _ASCII_CHAR_S = 0.03
 _SPECIAL_CHAR_S = 0.15
 
 
-# Errors that mean an action's first command may already have run on the VM: no answer in time, the reply
-# dropped or unreadable, or a server error status (OSWorld's server answers 500 on its own exceptions,
-# its command timeout included). A 4xx (say, no /execute endpoint) means the command never ran.
-_REACHED_VM_ERRORS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError, httpx.ReadError,
-                      httpx.DecodingError)
-
-
-def _may_have_run(exc: Exception) -> bool:
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code >= 500
-    # A reply that is not JSON came back after the command ran. This holds only because nothing before
-    # the send can raise ValueError: the script is built from repr() of the text and int coordinates,
-    # so encoding the request never fails. Keep it that way, or check before the send instead.
-    return isinstance(exc, (*_REACHED_VM_ERRORS, ValueError))
-
-
 def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """Sorted spans with overlapping ones joined (empty spans dropped)."""
     merged: list[tuple[int, int]] = []
@@ -405,6 +391,26 @@ def _type_snippets(action: AgentAction, pieces: list[str], guest: GuestOS = LINU
     return snippets
 
 
+# Pause between two wheel clicks, the value DesktopExecutor uses: sent back to back over a window that is not active
+# yet, a click can be lost while the window manager activates it (KAN-451, KAN-463).
+_NOTCH_GAP_S = 0.03
+
+
+def _linux_wheel(fn: str, clicks: int, at: str) -> str:
+    """The statements that send ``clicks`` wheel clicks one at a time. ``_pause=False`` leaves out pyautogui's own
+    0.1 s pause between two clicks; the last click keeps it, so a held key is released as long after it as before."""
+    if abs(clicks) <= 1:
+        return f"pyautogui.{fn}({clicks}{at})"
+    notch = 1 if clicks > 0 else -1
+    return (
+        "import time\n"
+        f"for _ in range({abs(clicks) - 1}):\n"
+        f"    pyautogui.{fn}({notch}{at}, _pause=False)\n"
+        f"    time.sleep({_NOTCH_GAP_S})\n"
+        f"pyautogui.{fn}({notch}{at})"
+    )
+
+
 def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | None:
     t = action.action_type
     x, y = action.x, action.y
@@ -444,7 +450,7 @@ def _plain_snippet(action: AgentAction, guest: GuestOS = LINUX_GUEST) -> str | N
             if not action.horizontal:
                 return f"{move}pyautogui.scroll({units})"
             return f"import ctypes\n{move}ctypes.windll.user32.mouse_event({_MOUSEEVENTF_HWHEEL}, 0, 0, {units}, 0)"
-        return f"pyautogui.{fn}({clicks}{at})"
+        return _linux_wheel(fn, clicks, at)
     if t is ActionType.DRAG:
         return (
             "import time\n"
@@ -630,6 +636,11 @@ class OSWorldExecutor:
         return CaptureFrame(artifact_path=str(path), width=width, height=height), response.content
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
+        result, _ = await self.execute_with_input(action)
+        return result
+
+    async def execute_with_input(self, action: AgentAction) -> tuple[ExecutedAction, bool]:
+        """``execute``, plus whether input may have reached the VM (KAN-439)."""
         result, did_input = await self._execute_one(action)
         if did_input and self._post_action_wait_s > 0:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
@@ -644,7 +655,7 @@ class OSWorldExecutor:
             after = await self._capture_after()
             if after is not None:
                 result = result.model_copy(update={"artifact_path": after})
-        return result
+        return result, did_input
 
     async def _grab_signature(self) -> bytes | None:
         """A screen signature for settle detection and the launch wait; None on any error (never raises)."""
@@ -752,12 +763,12 @@ class OSWorldExecutor:
                 try:
                     launch_reply = await self._shell(self._guest.launch(command))
                 except (httpx.HTTPError, ValueError) as exc:
-                    if not _may_have_run(exc):
+                    if not request_may_have_run(exc):
                         raise  # nothing ran: the outer handler reports it as no input
                     return _failed(action, f"OSWorld VM gave no good answer, the launch may have run: {exc}"), True
                 if self._guest.checks_launch_reply and (launch_reply.get("status") == "error"
                                                         or launch_reply.get("returncode", 0) not in (0, None)):
-                    shown = json.dumps(launch_reply)[:300]
+                    shown = mask_then_cut(json.dumps(launch_reply), 300)
                     return _failed(action, f"VM refused launch_app: {shown}"), True  # may have run: counts as input
                 seen = await self._wait_for_screen_change(before) if waiting else True
                 note = "" if seen else f" (no screen change seen within {_LAUNCH_WAIT_S:g} s)"
@@ -825,22 +836,27 @@ class OSWorldExecutor:
                     reply = await self._shell([self._guest.interpreter, "-c", script])
                 except (httpx.HTTPError, ValueError) as exc:
                     if index == 0:
-                        if _may_have_run(exc):
+                        if request_may_have_run(exc):
                             # The request may have reached the VM (no answer in time, the reply dropped or
                             # unreadable, or a server error): whatever the action, it may have clicked, pressed,
                             # selected the field or typed already, so count it as input. A connect or pool timeout, a connect error or a 4xx
                             # (nothing ran) still goes to the outer handler as no input.
-                            return _failed(action, redact(f"OSWorld VM gave no good answer, the {t.value} may "
-                                                          f"have partly run: {exc}", masks)), True
+                            no_answer = redact(f"OSWorld VM gave no good answer, the {t.value} may have partly run: {exc}", masks)
+                            # KAN-432: the rest of a long text was never sent, so none of it is confirmed.
+                            return (_typed_failed(action, no_answer, 0, bool(secret_values))
+                                    if pieces is not None and len(pieces) > 1 else _failed(action, no_answer)), True
                         raise
                     return _typed_failed(action, redact(f"OSWorld VM unreachable {_typed_phrase(typed, total, bool(secret_values))}: {exc}",
                                                         masks), typed, bool(secret_values)), True
                 if reply.get("status") == "error" or reply.get("returncode", 0) not in (0, None):
                     so_far = f" {_typed_phrase(typed, total, bool(secret_values))}" if index else ""
-                    shown = json.dumps(redact(reply, masks))[:300]
+                    shown = mask_then_cut(json.dumps(redact(reply, masks)), 300)  # any stored value, not only the typed ones
                     # A refused TYPE may have clicked and selected the field before the typer raised: count it as input.
-                    refused = redact(f"VM refused {t.value}{so_far}: {shown}", masks)
-                    return (_typed_failed(action, refused, typed, bool(secret_values)) if index
+                    # KAN-457: the done check reads the prefix "VM refused type: ", so the note goes after it.
+                    half = "the field may hold part of the text: " if t is ActionType.TYPE and not index else ""
+                    refused = redact(f"VM refused {t.value}{so_far}: {half}{shown}", masks)
+                    # KAN-432: a TYPE refused on its first command confirms none of its text (typed is 0).
+                    return (_typed_failed(action, refused, typed, bool(secret_values)) if t is ActionType.TYPE
                             else _failed(action, refused)), index > 0 or t is ActionType.TYPE
                 if pieces is not None:
                     typed += len(pieces[index])

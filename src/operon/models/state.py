@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
 from operon.models.common import RunFailureCause, RunStatus, StopReason, StrictModel
 from operon.models.execution import ExecutedAction
 from operon.models.perception import ScreenPerception
-from operon.models.plan import RunningPlan
+from operon.models.plan import RunningPlan, SubtaskPlannerState
 from operon.models.progress import ProgressState
 from operon.models.verification import VerificationResult
 
@@ -29,6 +29,8 @@ class PendingApproval(StrictModel):
     # A page dialog the executor cancelled (KAN-172): its kind and message.
     dialog_kind: str | None = None
     dialog_message: str | None = None
+    # A tool call raised it, so a yes never replays the turn (KAN-446).
+    dialog_from_tool: bool = False
 
 
 class AgentState(StrictModel):
@@ -43,6 +45,12 @@ class AgentState(StrictModel):
     current_subgoal: str | None = Field(default=None, min_length=1)
     # KAN-388 (OPERON_RUNNING_PLAN): the model's own last plan, saved as it wrote it. Nothing acts on it.
     running_plan: RunningPlan | None = None
+    # KAN-396 (OPERON_SUBTASK_PLANNER): None when the planner model is off.
+    subtask_planner: SubtaskPlannerState | None = None
+    # KAN-393 (a run started with review_plan): "wanted" until a decision is held for the person, "waiting"
+    # while they look at the plan, "done" once they OK it. None: not asked for. Not None also keeps the
+    # running plan on for this run.
+    plan_review: Literal["wanted", "waiting", "done"] | None = None
     step_count: int = Field(default=0, ge=0)
     max_steps: int = Field(default=25, ge=1, le=200)
     observation_history: list[ScreenPerception] = Field(default_factory=list)
@@ -53,6 +61,20 @@ class AgentState(StrictModel):
     # ("checked") and how they came out ("accepted", "rejected", "error"). With OPERON_DONE_PROOF
     # (KAN-332) it also holds "proof_notes": how many unproven dones were sent back as a note.
     done_checks: dict[str, int] = Field(default_factory=dict)
+    # KAN-407: the intent checks of risky auto-approved actions (OPERON_INTENT_CHECK): how many ran
+    # ("checked": checks run, each a model call, or a pause where no call could be made, such as a withheld
+    # instruction) and how they came out ("fits", "does_not_fit", "error"). "too_long" counts the
+    # pauses where an argument was too long for the checker to read whole: no call was made, so it is not
+    # in "checked" and has no verdict.
+    intent_checks: dict[str, int] = Field(default_factory=dict)
+    # KAN-407: what the person said after the start (a correction, a decline's words, a hand-back note, a
+    # message), oldest first and bounded. Only text the person sent (Operon's fixed decline and hand-back
+    # wording is left out); the intent check reads it as their later instructions. Filled only with
+    # OPERON_INTENT_CHECK on; empty on runs saved before the field existed.
+    person_instructions: list[str] = Field(default_factory=list)
+    # One id per entry above, to pair a saved copy with the person's own words held in memory. Unique across
+    # restarts; runs saved before the field existed have fewer ids than entries (the older entries have none).
+    person_instruction_ids: list[str] = Field(default_factory=list)
     # KAN-158: errors the loop caught and carried on from, by site (see
     # AgentLoop._recovered); reported per task by the live benchmarks.
     recovered_errors: dict[str, int] = Field(default_factory=dict)
@@ -85,6 +107,10 @@ class AgentState(StrictModel):
     # Front door (KAN-89). The run's permission mode (ask | risky | auto); None means
     # the server default (OPERON_PERMISSION_MODE).
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
+    # KAN-397: the absolute paths of the files the person uploaded with the task, and the one folder they
+    # let the run work in. Saved raw: a resumed run reads and guards by them.
+    task_files: list[str] = Field(default_factory=list)
+    work_folder: str | None = None
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

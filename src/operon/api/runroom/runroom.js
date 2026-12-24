@@ -38,6 +38,7 @@
   }
 
   function showConnect(message) {
+    closePicker(); // a modal dialog would leave the panel behind it, out of reach
     $("connect").hidden = false;
     var err = $("connect-error");
     err.hidden = !message;
@@ -45,9 +46,16 @@
     $("connect-key").focus();
   }
 
-  function ApiError(status, detail) {
+  function ApiError(status, detail, said) {
     this.status = status;
     this.detail = detail;
+    this.said = !!said; // the detail is the server's own words, not a stand-in
+  }
+
+  // KAN-439: no answer, an unreadable success, or a 5xx without Operon's own words: what was sent may
+  // have gone through. The page says so and never sends it again by itself.
+  function noGoodAnswer(e) {
+    return !(e && e.status) || (e.status >= 500 && !e.said);
   }
 
   function detailText(body) {
@@ -73,9 +81,15 @@
         showConnect(getKey() ? "That key was not accepted." : "");
         throw new ApiError(401, "Invalid or missing API key");
       }
-      return res.json().catch(function () { return null; }).then(function (body) {
-        if (!res.ok) throw new ApiError(res.status, detailText(body) || ("Request failed (" + res.status + ")"));
-        return body;
+      var unread = {};
+      return res.json().catch(function () { return unread; }).then(function (body) {
+        if (!res.ok) {
+          var said = detailText(body);
+          throw new ApiError(res.status, said || ("Request failed (" + res.status + ")"), said);
+        }
+        if (body !== unread) return body;
+        if (init.method !== "GET") throw new ApiError(0, "");
+        return null;
       });
     });
   }
@@ -114,6 +128,7 @@
   function route() {
     var id = runIdFromPath();
     stopRunWork();
+    closePicker();
     if (id) showRun(id); else showHome();
     renderSidebarCurrent();
     if (!window.matchMedia(WIDE).matches) setSidebar(false);
@@ -214,14 +229,220 @@
     setSidebar(wide && saved !== "closed");
   }
 
+  // ---- files or a folder for a task (KAN-397, shown only when the server has the setting on) ----
+  var given = { on: false, maxFiles: 10, maxBytes: 0, files: [], folder: null };
+  var picker = { listing: null, token: 0 };
+
+  function loadTaskFiles() {
+    if (!getKey()) return;
+    api("/app/api/task-files").then(function (body) {
+      given.on = !!(body && body.on);
+      if (body) { given.maxFiles = body.max_files; given.maxBytes = body.max_bytes; }
+      if (!given.on) { given.files = []; given.folder = null; }
+      renderGiven();
+    }).catch(function () { /* the next visit to the home page tries again */ });
+  }
+
+  function fileChip(text, remove) {
+    var li = el("li", "file-chip");
+    li.appendChild(el("span", "file-chip-name", text));
+    if (remove) {
+      var b = el("button", "chip-remove", "\u00d7");
+      b.type = "button";
+      b.setAttribute("aria-label", "Remove " + text);
+      b.addEventListener("click", remove);
+      li.appendChild(b);
+    }
+    return li;
+  }
+
+  function renderGiven() {
+    $("task-files").hidden = !given.on;
+    var list = $("file-chips");
+    list.textContent = "";
+    given.files.forEach(function (item) {
+      list.appendChild(fileChip(item.file.name, function () {
+        given.files = given.files.filter(function (other) { return other !== item; });
+        renderGiven();
+        $("upload-btn").focus();
+      }));
+    });
+    if (given.folder) {
+      list.appendChild(fileChip(given.folder.path, function () {
+        given.folder = null;
+        renderGiven();
+        $("folder-btn").focus();
+      }));
+    }
+    list.hidden = !list.firstChild;
+    $("upload-btn").disabled = !!given.folder;
+    $("folder-btn").disabled = given.files.length > 0;
+  }
+
+  function addFiles() {
+    var picked = Array.prototype.slice.call($("file-input").files);
+    $("file-input").value = "";
+    if (!picked.length) return;
+    if (given.folder) {
+      $("home-error").textContent = "A folder is picked. Remove it to upload files.";
+      $("home-error").hidden = false;
+      return;
+    }
+    var all = given.files.concat(picked.map(function (file) { return { file: file }; }));
+    var bytes = all.reduce(function (sum, item) { return sum + item.file.size; }, 0);
+    var problem = "";
+    if (all.length > given.maxFiles) problem = "A task takes at most " + given.maxFiles + " files.";
+    else if (bytes > given.maxBytes) problem = "The files are over " + Math.floor(given.maxBytes / 1048576) + " MB in total.";
+    $("home-error").textContent = problem;
+    $("home-error").hidden = !problem;
+    if (problem) return;
+    given.files = all;
+    renderGiven();
+  }
+
+  function readFile(item) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(reader.error); };
+      reader.onload = function () {
+        var url = String(reader.result);
+        var at = url.indexOf("base64,");
+        resolve({ name: item.file.name, data: at < 0 ? "" : url.slice(at + 7) });
+      };
+      reader.readAsDataURL(item.file);
+    });
+  }
+
+  // The server says its separator: a backslash can be part of a folder's name.
+  function childPath(listing, name) {
+    var parent = listing.path, sep = listing.sep;
+    return parent.charAt(parent.length - 1) === sep ? parent + name : parent + sep + name;
+  }
+
+  function showListing(listing) {
+    picker.listing = listing;
+    $("folder-path").value = listing.path;
+    $("folder-up").disabled = !listing.parent;
+    $("folder-use").disabled = !listing.usable;
+    var list = $("folder-list");
+    list.textContent = "";
+    listing.folders.forEach(function (name) {
+      var li = el("li");
+      var b = el("button", "folder-item", name);
+      b.type = "button";
+      b.addEventListener("click", function () { openFolder(childPath(listing, name)); });
+      li.appendChild(b);
+      list.appendChild(li);
+    });
+    if (!listing.folders.length) list.appendChild(el("li", "field-value", "No folders inside."));
+  }
+
+  function openFolder(path) {
+    var token = ++picker.token;
+    $("folder-use").disabled = true;
+    $("folder-error").hidden = true;
+    api("/app/api/folders" + (path ? "?path=" + encodeURIComponent(path) : "")).then(function (listing) {
+      if (token !== picker.token) return;
+      showListing(listing);
+      $("folder-path").focus();
+    }).catch(function (e) {
+      if (token !== picker.token) return;
+      $("folder-error").textContent = (e && e.detail) || "Could not open that folder.";
+      $("folder-error").hidden = false;
+    });
+  }
+
+  function openPicker() {
+    picker.listing = null;
+    $("folder-list").textContent = "";
+    $("folder-path").value = "";
+    $("folder-up").disabled = true;
+    $("folder-panel").showModal();
+    $("folder-path").focus();
+    openFolder(given.folder ? given.folder.path : "");
+  }
+
+  function closePicker() {
+    if (!$("folder-panel").open) return;
+    picker.token += 1;
+    $("folder-panel").close();
+    $("folder-btn").focus();
+  }
+
+  function initTaskFiles() {
+    $("upload-btn").addEventListener("click", function () { $("file-input").click(); });
+    $("file-input").addEventListener("change", addFiles);
+    $("folder-btn").addEventListener("click", openPicker);
+    $("folder-cancel").addEventListener("click", closePicker);
+    $("folder-panel").addEventListener("cancel", function (ev) { ev.preventDefault(); closePicker(); }); // Escape
+    // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
+    $("folder-panel").addEventListener("keydown", function (ev) {
+      if (ev.key !== "Tab") return;
+      var stops = Array.prototype.slice.call(this.querySelectorAll("input, button:not(:disabled)"));
+      var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
+      if (document.activeElement !== edge) return;
+      ev.preventDefault();
+      stops[ev.shiftKey ? stops.length - 1 : 0].focus();
+    });
+    $("folder-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      openFolder($("folder-path").value.trim());
+    });
+    // "Use this folder" means the listed one, never a path typed and not yet opened.
+    $("folder-path").addEventListener("input", function () {
+      var listing = picker.listing;
+      $("folder-use").disabled = !listing || !listing.usable || $("folder-path").value !== listing.path;
+    });
+    $("folder-up").addEventListener("click", function () {
+      if (picker.listing && picker.listing.parent) openFolder(picker.listing.parent);
+    });
+    $("folder-use").addEventListener("click", function () {
+      if (!picker.listing || !picker.listing.usable) return;
+      if (given.files.length) { // they arrived while the picker was open
+        $("folder-error").textContent = "Files are attached. Remove them to work in a folder.";
+        $("folder-error").hidden = false;
+        return;
+      }
+      given.folder = { path: picker.listing.path };
+      renderGiven();
+      closePicker();
+    });
+  }
+
+  var shownRunFiles = "";
+
+  // Rebuilt only when what it names changes: a poll must not reset its scroll or be read out again.
+  function renderRunFiles(run) {
+    var sig = JSON.stringify([run.files || [], run.work_folder || null]);
+    if (sig === shownRunFiles) return;
+    shownRunFiles = sig;
+    var list = $("run-files");
+    list.textContent = "";
+    (run.files || []).forEach(function (name) { list.appendChild(fileChip(String(name))); });
+    if (run.work_folder) list.appendChild(fileChip("Folder: " + run.work_folder));
+    list.hidden = !list.firstChild;
+  }
+
   // ---- home ----
+  function dropPendingPointer() {
+    if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
+    control.clickAt = null;
+    control.clickRunId = null;
+    if (control.wheelTimer) { clearTimeout(control.wheelTimer); control.wheelTimer = null; }
+    control.wheelDy = 0;
+    control.wheelAt = null;
+    control.wheelRunId = null;
+  }
+
   function showHome() {
+    dropPendingPointer();
     currentRunId = null;
     setHeaderForHome();
     document.title = "Operon Run room";
     $("home").hidden = false;
     $("run").hidden = true;
     $("task-input").focus();
+    loadTaskFiles();
   }
 
   function sendTask(ev) {
@@ -243,18 +464,43 @@
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     var mode = $("mode-select").value;
     if (mode) body.permission_mode = mode;
-    api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      // Keep a draft typed while this request was in flight (KAN-391).
-      if ($("task-input").value.trim() === intent) $("task-input").value = "";
+    if ($("review-plan").checked) body.review_plan = true;
+    var sent = given.files.slice();
+    var folder = given.folder;
+    function done() {
       send.disabled = false;
       send.textContent = "Send";
-      refreshRuns();
-      navigate("/app/runs/" + encodeURIComponent(run.run_id));
-    }).catch(function (e) {
-      send.disabled = false;
-      send.textContent = "Send";
-      if (e && e.status === 401) return;
-      err.textContent = (e && e.detail) || "Could not start the run.";
+    }
+    function post(files) {
+      if (files.length) body.files = files;
+      if (folder) body.work_folder = folder.path;
+      api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+        $("review-plan").checked = false;
+        // Keep a draft typed while this request was in flight (KAN-391), and files added meanwhile (KAN-397).
+        if ($("task-input").value.trim() === intent) $("task-input").value = "";
+        given.files = given.files.filter(function (item) { return sent.indexOf(item) < 0; });
+        if (given.folder === folder) given.folder = null;
+        renderGiven();
+        done();
+        refreshRuns();
+        navigate("/app/runs/" + encodeURIComponent(run.run_id));
+      }).catch(function (e) {
+        done();
+        if (e && e.status === 401) return;
+        if (noGoodAnswer(e)) {
+          err.textContent = "Operon gave no good answer; the run may have started. Check Past runs before you send it again.";
+          refreshRuns();
+        } else {
+          err.textContent = e.detail || "Could not start the run.";
+        }
+        err.hidden = false;
+      });
+    }
+    // With no files the request goes at once, as before.
+    if (!sent.length) { post([]); return; }
+    Promise.all(sent.map(readFile)).then(post, function () {
+      done();
+      err.textContent = "Could not read a file. Remove it and add it again.";
       err.hidden = false;
     });
   }
@@ -274,8 +520,12 @@
   }
 
   function showRun(id) {
+    if (currentRunId !== id) dropPendingPointer();
     currentRunId = id;
     lastRun = null;
+    $("control-btn").hidden = true;
+    $("control-banner").hidden = true;
+    control.was = false;
     $("home").hidden = true;
     $("run").hidden = false;
     $("run").classList.remove("expanded");
@@ -286,6 +536,7 @@
     $("message-input").value = "";
     $("steps").textContent = "";
     clearFinish();
+    renderRunFiles({});
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
     $("stop-run").hidden = true;
@@ -341,8 +592,10 @@
     counter.textContent = "Step " + run.step_count + " of " + run.max_steps;
     $("stop-run").hidden = !!run.done;
     setComposer(run);
+    renderRunFiles(run);
     renderSteps(run);
     updateLiveView(run);
+    updateControl(run);
   }
 
   // ---- step log (KAN-390) ----
@@ -413,7 +666,7 @@
 
   function toolCard(t) {
     var card = el("div", "tool-card");
-    card.appendChild(el("div", "tool-ran", t.name + " ran: " + (t.ran || "")));
+    card.appendChild(el("div", "tool-ran", t.name + (t.ok === false ? " tried: " : " ran: ") + (t.ran || "")));
     var result = String(t.result || "");
     if (result) {
       var res = el("div", "tool-result", result.length > RESULT_SHORT ? result.slice(0, RESULT_SHORT) + "..." : result);
@@ -582,7 +835,8 @@
   var CATEGORY_WORDS = {
     payment: "make a payment", send: "send or post something", delete: "delete something",
     account: "change your account", install: "install or allow something", login: "sign in",
-    irreversible_submit: "submit something that cannot be undone"
+    irreversible_submit: "submit something that cannot be undone",
+    intent: "take a step that may not match what you asked for"
   };
   var answered = null; // { runId, text } shown in place of the card once the person answered
 
@@ -606,7 +860,13 @@
       refreshNow();
     }).catch(function (e) {
       btns.forEach(function (b) { b.disabled = false; });
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not send your answer.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; your answer may have arrived. Check the run before you answer again.");
+        return;
+      }
+      window.alert(e.detail || "Could not send your answer.");
     });
   }
 
@@ -656,11 +916,74 @@
     return card;
   }
 
+  // KAN-393: the plan before the start. One step per line; only textContent and value are ever set.
+  function buildPlanReview(run) {
+    var steps = (run.plan && run.plan.steps) || [];
+    var withheld = steps.length > 0 && steps.every(function (item) { return !item.text; });
+    var card = el("section", "approve-card plan-review");
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", "Plan review");
+    card.appendChild(el("h3", "approve-title", "Check the plan before Operon starts"));
+    card.appendChild(el("p", "approve-why", run.waiting.reason || "Paused."));
+    var box = null;
+    if (withheld) {
+      card.appendChild(el("p", "approve-why", "The plan cannot be shown, so it cannot be edited."));
+    } else {
+      var label = el("label", "plan-edit-label", "The plan, one step per line");
+      label.htmlFor = "plan-edit";
+      box = el("textarea", "text-input plan-edit");
+      box.id = "plan-edit";
+      box.rows = Math.max(4, steps.length + 1);
+      box.value = steps.map(function (item) { return String(item.text); }).join("\n");
+      card.appendChild(label);
+      card.appendChild(box);
+    }
+    var actions = el("div", "approve-actions");
+    var start = el("button", "btn-approve", "Start with this plan");
+    start.type = "button";
+    var again = el("button", "btn-decline", "Ask for a new plan");
+    again.type = "button";
+    actions.appendChild(start);
+    actions.appendChild(again);
+    card.appendChild(actions);
+    var form = el("form", "decline-form");
+    form.hidden = true;
+    var note = el("input", "text-input");
+    note.type = "text";
+    note.maxLength = 900;
+    note.setAttribute("aria-label", "What to change in the plan (optional)");
+    note.placeholder = "Optional note: what to change";
+    var send = el("button", "btn-decline", "Send");
+    send.type = "submit";
+    form.appendChild(note);
+    form.appendChild(send);
+    card.appendChild(form);
+    var all = [start, again, send];
+    start.addEventListener("click", function () {
+      var lines = box ? box.value.split("\n").map(function (l) { return l.trim(); }).filter(Boolean) : [];
+      // With no plan and nothing written (or nothing shown), this is a plain OK.
+      var body = box && (steps.length || lines.length) ? { plan: lines } : null;
+      answer(run, "approve", body, "You started with the plan. Continuing\u2026", all);
+    });
+    again.addEventListener("click", function () {
+      form.hidden = false;
+      note.focus();
+    });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var text = note.value.trim();
+      answer(run, "decline", text ? { note: text } : {}, "You asked for a new plan.", all);
+    });
+    return card;
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
     var w = run.waiting;
-    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you");
-    var sig = asks ? [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|") : "";
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan");
+    // A plan card holds typed text, so only a new pause (a later step) may redraw it.
+    var sig = !asks ? "" : w.kind === "plan" ? [run.run_id, w.kind, run.step_count].join("|")
+      : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason].join("|");
     // A poll that was already in flight when the person answered still reports the old pause. Until the run
     // moves past that step, that is the card they just answered, not a new one: never draw it again.
     var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step;
@@ -668,7 +991,7 @@
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
-        tail.appendChild(buildApproval(run));
+        tail.appendChild(w.kind === "plan" ? buildPlanReview(run) : buildApproval(run));
         stepLog.approvalSig = sig;
       }
       return;
@@ -705,13 +1028,23 @@
     $("message-input").disabled = off;
     $("message-send").disabled = off;
     $("composer-stop").disabled = off;
+    // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
+    var hand = !off && !!run.in_takeover;
+    $("message-send").textContent = hand ? "Hand back with note" : "Send";
+    $("message-input").placeholder = hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
     if (off) $("message-note").hidden = true;
   }
 
   function stopRun() {
     if (!currentRunId || !window.confirm("Stop this run?")) return;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).then(refreshNow).catch(function (e) {
-      if (e && e.status !== 401) window.alert((e && e.detail) || "Could not stop the run.");
+      if (e && e.status === 401) return;
+      if (noGoodAnswer(e)) {
+        refreshNow();
+        window.alert("Operon gave no good answer; the run may have been stopped. Check it before you try again.");
+        return;
+      }
+      window.alert(e.detail || "Could not stop the run.");
     });
   }
 
@@ -720,6 +1053,7 @@
     var input = $("message-input");
     var text = input.value.trim();
     if (!text || !currentRunId || input.disabled) return;
+    if (inControl()) { toggleControl(text); return; }
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
@@ -729,7 +1063,9 @@
       note.hidden = false;
     }).catch(function (e) {
       if (e && e.status === 401) return;
-      note.textContent = (e && e.detail) || "Could not send the message.";
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
+        : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
   }
@@ -864,6 +1200,7 @@
     // Forget the loaded screenshot and drop any fetch in flight, so it loads again when shown.
     live.shotPath = null;
     live.shotToken++;
+    control.picture = null;
   }
 
   function closeLive() {
@@ -968,6 +1305,253 @@
     }
   }
 
+  // ---- take control and hand back (KAN-392) ----
+  // The server decides who has control (run.in_takeover); the page only mirrors it. On a browser run the
+  // person's clicks, keys and wheel on the live image go to /input, which the server refuses unless the run is
+  // in takeover. Input is sent whenever the run has a live view (a browser, or a remote desktop the API
+  // streams); a desktop run with no live view is driven with the person's own mouse and keyboard.
+  var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
+  var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false, inputErrors: 0 };
+
+  function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
+  function drivesLive() { return inControl() && !!lastRun.live_view; }
+
+  function controlError(text) { $("control-error").textContent = text || ""; }
+
+  function updateControl(run) {
+    var btn = $("control-btn");
+    var on = !!run.in_takeover && !run.done;
+    btn.hidden = !!run.done;
+    btn.textContent = on ? "Hand back" : "Control";
+    btn.classList.toggle("on", on);
+    btn.disabled = control.busy;
+    $("control-banner").hidden = !on;
+    $("live-box").classList.toggle("in-control", on);
+    var img = $("live-img");
+    var keys = $("live-keys");
+    var drive = on && !!run.live_view;
+    img.classList.toggle("drivable", drive);
+    $("live-box").classList.toggle("drivable", drive);
+    keys.tabIndex = drive ? 0 : -1;
+    keys.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "Type into the live view");
+    $("control-hint").textContent = run.live_view
+      ? "Click and type in the live view. Press Ctrl+Escape to leave the live view, then Hand back when you are done."
+      : run.environment === "desktop"
+        ? "Use your own mouse and keyboard. Press Hand back when you are done."
+        : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.";
+    if (on && !control.was && drive && !img.hidden) keys.focus();
+    if (!drive) { keys.blur(); keys.value = ""; }
+    if (!on) controlError("");
+    control.was = on;
+  }
+
+  // Hand back may carry a note (the composer's text): the route takes {"note": text}, as the CLI sends it.
+  function toggleControl(noteText) {
+    if (!currentRunId || !lastRun || control.busy) return;
+    var handing = inControl();
+    var runId = currentRunId;
+    var path = "/app/api/runs/" + encodeURIComponent(runId) + (handing ? "/handback" : "/takeover");
+    var typed = typeof noteText === "string" ? noteText : $("message-input").value;
+    var text = handing ? typed.trim() : "";
+    var opts = { method: "POST" };
+    if (text) opts.body = { note: text };
+    control.busy = true;
+    $("control-btn").disabled = true;
+    controlError("");
+    // Hand back only after queued clicks and keys have been sent: /input is refused once the person is no longer in control.
+    var ready = Promise.resolve();
+    if (handing) {
+      flushPointer();
+      ready = control.queue;
+    }
+    ready.then(function () {
+      return api(path, opts);
+    }).then(function (run) {
+      // Keep a draft typed while this hand-back was in flight, and only clear the run that sent the note.
+      var input = $("message-input");
+      if (text && currentRunId === runId && input.value.trim() === text) input.value = "";
+      if (run && run.run_id === currentRunId) lastRun = Object.assign({}, lastRun, { in_takeover: run.in_takeover });
+    }).catch(function (e) {
+      if (e && e.status === 401) return;
+      window.alert(noGoodAnswer(e)
+        ? "Operon gave no good answer; the change may have gone through. Check who has control before you try again."
+        : e.detail || "Could not change who has control.");
+    }).then(function () {
+      control.busy = false;
+      refreshNow();
+    });
+  }
+
+  function sendInput(body) {
+    var id = currentRunId;
+    // An input made before an error was on screen must not clear it: the person has not seen it yet (KAN-435).
+    var errorsSeen = control.inputErrors;
+    // One at a time, in the order the person made them.
+    control.queue = control.queue.then(function () {
+      if (!drivesLive() || currentRunId !== id) return null;
+      return api("/app/api/runs/" + encodeURIComponent(id) + "/input", { method: "POST", body: body }).then(function () {
+        if (control.inputErrors === errorsSeen) controlError("");
+      }).catch(function (e) {
+        if (e && e.status === 401) return;
+        control.inputErrors += 1;
+        // No answer at all, or any 5xx without Operon's own words (a call that crashed part-way): the input may
+        // have run (KAN-435).
+        if (noGoodAnswer(e)) {
+          controlError("Operon gave no good answer; your input may have run. Check the screen before you send it again.");
+          return;
+        }
+        controlError(e.detail);
+      });
+    });
+  }
+
+  // Where a pointer event landed on the picture, as fractions of the screenshot (the image is letterboxed by
+  // object-fit: contain, so the picture is smaller than the element). Null outside the picture.
+  function imageRatio(ev) {
+    var img = $("live-img");
+    var rect = img.getBoundingClientRect();
+    var nw = img.naturalWidth, nh = img.naturalHeight;
+    // A new live frame is set about ten times a second, and until it has loaded the image reports size 0 while the
+    // last frame is still on screen. The person is pointing at that frame, so use its size: never drop the input.
+    if ((!nw || !nh) && control.picture) { nw = control.picture.w; nh = control.picture.h; }
+    if (!nw || !nh || !rect.width || !rect.height) return null;
+    var scale = Math.min(rect.width / nw, rect.height / nh);
+    var w = nw * scale, h = nh * scale;
+    var x = (ev.clientX - rect.left - (rect.width - w) / 2) / w;
+    var y = (ev.clientY - rect.top - (rect.height - h) / 2) / h;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+    return { x_ratio: x, y_ratio: y };
+  }
+
+  function keyBody(ev) {
+    var k = ev.key;
+    if (k === "Control" || k === "Shift" || k === "Alt" || k === "Meta") return null;
+    // AltGr on a Windows European layout reports ctrl and alt together: a printable character with both is text.
+    var altGr = k.length === 1 && ((ev.ctrlKey && ev.altKey) || (ev.getModifierState && ev.getModifierState("AltGraph")));
+    if (altGr && !ev.metaKey) return { input_type: "type", text: k };
+    var chord = ev.ctrlKey || ev.altKey || ev.metaKey;
+    if (!chord && k.length === 1) return { input_type: "type", text: k };
+    var name = k.length === 1 ? k.toLowerCase() : k;
+    if (k.length !== 1 && !NAMED_KEYS.test(k)) return null;
+    var parts = [];
+    if (ev.ctrlKey) parts.push("ctrl");
+    if (ev.altKey) parts.push("alt");
+    if (ev.metaKey) parts.push("meta");
+    if (ev.shiftKey && (k.length !== 1 || chord)) parts.push("shift");
+    parts.push(name);
+    return { input_type: "key", key: parts.join("+") };
+  }
+
+  function flushWheel() {
+    control.wheelTimer = null;
+    var dy = Math.max(-5000, Math.min(5000, Math.round(control.wheelDy)));
+    var at = control.wheelAt;
+    var runId = control.wheelRunId;
+    control.wheelDy = 0;
+    control.wheelAt = null;
+    control.wheelRunId = null;
+    // A wheel buffered on one run must not scroll another after the page switches.
+    if (dy && at && runId && currentRunId === runId) sendInput({ input_type: "scroll", x_ratio: at.x_ratio, y_ratio: at.y_ratio, delta_y: dy });
+  }
+
+  // A double-click is one dblclick, not two clicks. Wait briefly so the second click can cancel the first.
+  function flushClick() {
+    if (!control.clickTimer) return;
+    clearTimeout(control.clickTimer);
+    control.clickTimer = null;
+    var at = control.clickAt;
+    var runId = control.clickRunId;
+    control.clickAt = null;
+    control.clickRunId = null;
+    // A click buffered on one run must not land on another after the page switches.
+    if (at && runId && currentRunId === runId) sendInput({ input_type: "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+  }
+
+  // Send a scroll that is still waiting, so a click or key made after it cannot reach the run first.
+  function flushWaitingWheel() {
+    if (control.wheelTimer) { clearTimeout(control.wheelTimer); flushWheel(); }
+  }
+
+  // Send any waiting scroll and click before the input that follows them. A waiting click always came after a
+  // waiting scroll (the wheel and click handlers each send what the other left waiting), so the scroll goes first.
+  function flushPointer() {
+    flushWaitingWheel();
+    flushClick();
+  }
+
+  function initControl() {
+    var img = $("live-img");
+    var keys = $("live-keys");
+    $("control-btn").addEventListener("click", function () { toggleControl(); });
+    img.addEventListener("load", function () {
+      if (img.naturalWidth && img.naturalHeight) control.picture = { w: img.naturalWidth, h: img.naturalHeight };
+    });
+    img.addEventListener("click", function (ev) {
+      if (!drivesLive()) return;
+      keys.focus();
+      var at = imageRatio(ev);
+      if (!at) return;
+      // The scroll came first, so it lands first, whether this press turns out a click or a double-click.
+      flushWaitingWheel();
+      if (ev.detail >= 2) return;
+      // A second single click is its own click. Send the one still waiting, then wait on this one.
+      if (control.clickTimer) flushClick();
+      control.clickAt = at;
+      control.clickRunId = currentRunId;
+      control.clickTimer = setTimeout(flushClick, 250);
+    });
+    img.addEventListener("dblclick", function (ev) {
+      if (!drivesLive()) return;
+      ev.preventDefault();
+      flushWaitingWheel();
+      var waiting = !!control.clickTimer;
+      if (waiting) { clearTimeout(control.clickTimer); control.clickTimer = null; }
+      control.clickAt = null;
+      control.clickRunId = null;
+      var at = imageRatio(ev);
+      if (!at) return;
+      // A slow double-click: the 250 ms timer already sent the first click, so only the second press is left.
+      // dblclick would make the run's browser click twice more.
+      sendInput({ input_type: waiting ? "dblclick" : "click", x_ratio: at.x_ratio, y_ratio: at.y_ratio });
+    });
+    // The capture field is editable, so an input method can compose in it; the image cannot take composition.
+    keys.addEventListener("keydown", function (ev) {
+      if (!drivesLive() || ev.isComposing) return;
+      // The click that focused the field, and a scroll still waiting, have to land before the key that follows them.
+      flushPointer();
+      // Tab and Escape go to the run, so this is the local way out of the live view.
+      if (ev.key === "Escape" && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        keys.blur();
+        $("control-btn").focus();
+        return;
+      }
+      var body = keyBody(ev);
+      if (!body) return;
+      ev.preventDefault();
+      sendInput(body);
+    });
+    keys.addEventListener("compositionend", function (ev) {
+      var text = ev.data;
+      keys.value = "";
+      if (!drivesLive() || !text) return;
+      flushPointer();
+      sendInput({ input_type: "type", text: text });
+    });
+    img.addEventListener("wheel", function (ev) {
+      if (!drivesLive()) return;
+      var at = imageRatio(ev);
+      if (!at) return;
+      ev.preventDefault();
+      flushClick();
+      var px = ev.deltaMode === 1 ? ev.deltaY * 40 : ev.deltaY;
+      control.wheelDy += px;
+      control.wheelAt = at;
+      control.wheelRunId = currentRunId;
+      if (!control.wheelTimer) control.wheelTimer = setTimeout(flushWheel, 80);
+    }, { passive: false });
+  }
+
   // ---- wiring ----
   function init() {
     readFragmentKey();
@@ -988,6 +1572,7 @@
     $("set-max").value = String(settings.maxSteps);
 
     $("task-form").addEventListener("submit", sendTask);
+    initTaskFiles();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });
@@ -1009,6 +1594,7 @@
       setLiveButton();
       if (lastRun) updateLiveView(lastRun);
     });
+    initControl();
     $("expand").addEventListener("click", function () {
       var expanded = $("run").classList.toggle("expanded");
       $("expand").setAttribute("aria-pressed", expanded ? "true" : "false");
@@ -1046,6 +1632,7 @@
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
+      if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }
     });
 

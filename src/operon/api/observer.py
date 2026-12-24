@@ -9,11 +9,21 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from operon.agent.done_proof import step_outcome
 from operon.agent.failure_cause import note_failure
 from operon.agent.loop_flag import loop_flag_text
 from operon.api.legacy_rationale import said_summary, shown_rationale
 from operon.api.plan_view import plan_field
-from operon.api.run_export import MANIFEST_NAME, clean_entries, manifest_bytes
+from operon.api.run_export import (
+    MANIFEST_NAME,
+    artifact_is_withheld,
+    clean_artifact_bytes,
+    clean_entries,
+    effective_secret_steps,
+    manifest_bytes,
+    run_holds_secret,
+    screenshot_is_secret,
+)
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
     latest_step_dir,
@@ -26,11 +36,15 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
+from operon.core.secret_text import clean_json_text, default_masker, mask_for_api
+from operon.core.vault import SecretError
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.logs import ModelDebugArtifacts, PreStepFailureLog, StepLog
+from operon.models.progress import ProgressState
 from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.store.approval_audit import read_events
+from operon.store.masked import state_json
 from operon.store.replay import load_run_replay
 from operon.store.run_lifecycle import record_run_end
 
@@ -69,7 +83,7 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
         runs.append(
             {
                 "run_id": state.run_id,
-                "intent": state.intent,
+                "intent": mask_for_api(state.intent),
                 "status": state.status.value,
                 **done_fields(state),
                 "action_channels": dict(state.action_channels),
@@ -123,7 +137,7 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
     if partial_current_step is not None and partial_is_newer:
         steps.append(partial_current_step)
         steps.sort(key=lambda item: item["step_index"])
-    return {
+    snapshot = {
         "run": {
             "run_id": state.run_id,
             "intent": state.intent,
@@ -151,7 +165,101 @@ def load_run_snapshot(run_id: str) -> dict[str, Any]:
         "event_log": event_log,
         "approval_audit": approval_audit,
     }
+    return _public_snapshot(snapshot, run_dir)
 
+
+_STEP_PARTS = ("steps", "pre_step_failures", "event_log", "approval_audit")
+
+
+# The run fields that hold no free text: ids, enums, counters and flags. An allow-list, so a field added to the
+# snapshot later is withheld here until someone decides it is safe (KAN-409).
+_SAFE_RUN_KEYS = (
+    "run_id", "status", "outcome", "done_checked", "action_channels", "structure_problems", "step_count",
+    "headless", "stop_reason", "failure_cause", "current_phase",
+)
+
+
+def _withheld_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """The snapshot when a stored secret cannot be read, so no text can be checked: only the structural run
+    fields and the usage numbers stay, every free text, step part and recording path is left out."""
+    run = snapshot["run"]
+    return {
+        "run": {**{key: run.get(key) for key in _SAFE_RUN_KEYS}, "session_video_path": None},
+        "usage": snapshot["usage"],
+        "progress_state": ProgressState().model_dump(mode="json"),
+        "current_step": None,
+        **{key: [] for key in _STEP_PARTS},
+    }
+
+
+def _public_snapshot(snapshot: dict[str, Any], run_dir: Path) -> dict[str, Any]:
+    """The snapshot as the export would share it (KAN-409): every text through the one masker, and the
+    image paths of a secret step left out (``run_export``'s rule). Fails closed: an unreadable stored
+    secret withholds the step parts, and steps whose secret status cannot be told show no images."""
+    try:
+        secret: set[int] | None = effective_secret_steps(run_dir)
+    except (OSError, SecretError):
+        secret = None
+    if run_holds_secret(run_dir):
+        snapshot["run"]["session_video_path"] = None  # the export drops the recording of such a run
+
+    def hide(step_index: Any, is_before: bool) -> bool:
+        return secret is None or not isinstance(step_index, int) or screenshot_is_secret(step_index, is_before, secret)
+
+    def hide_images(step: dict[str, Any] | None) -> None:
+        if not step:
+            return
+        index = step.get("step_index")
+        for key, is_before in (("before_artifact_path", True), ("after_artifact_path", False)):
+            if step.get(key) and hide(index, is_before):
+                step[key] = None
+
+    for step in (*snapshot["steps"], *snapshot["pre_step_failures"]):
+        hide_images(step)
+    hide_images(snapshot["current_step"])
+    for event in snapshot["event_log"]:
+        if event.get("event") == "screenshot_captured" and hide(event.get("step_index"), True):
+            event["detail"] = None
+    try:
+        needles = default_masker().needles()
+    except SecretError:
+        return _withheld_snapshot(snapshot)
+    # Mask after parsing the JSON, so a secret with quotes or non-ASCII characters is found however it is escaped.
+    cleaned: dict[str, Any] = json.loads(clean_json_text(json.dumps(snapshot, default=str), needles))
+    return cleaned
+
+
+def _run_judging(artifact_path: Path) -> tuple[Path, Path] | None:
+    """``(run folder, path inside it)`` of the run whose rules judge ``artifact_path``, or None when no run does."""
+    root = os.path.realpath(runs_root())
+    resolved = os.path.realpath(artifact_path)
+    prefix = root.rstrip(os.sep) + os.sep
+    if not resolved.startswith(prefix):
+        # The browser artifact folder holds ``<run_id>/session_video/...``: judge it by that run's own folder.
+        browser_prefix = os.path.realpath(browser_artifacts_root()).rstrip(os.sep) + os.sep
+        if not resolved.startswith(browser_prefix):
+            return None  # the desktop artifact folder holds no run.jsonl to judge by
+        parts = Path(resolved[len(browser_prefix):]).parts
+        if len(parts) < 2:
+            return None
+        return Path(prefix) / parts[0], Path(*parts[1:])
+    relative = Path(resolved[len(prefix):])
+    if len(relative.parts) < 2:
+        return None
+    return Path(prefix) / relative.parts[0], Path(*relative.parts[1:])
+
+
+def artifact_is_secret(artifact_path: Path) -> bool:
+    """True when ``artifact_path`` is a file of a run that the cleaned export would drop for a secret (KAN-409)."""
+    judged = _run_judging(artifact_path)
+    return judged is not None and artifact_is_withheld(*judged)
+
+
+def cleaned_artifact(artifact_path: Path) -> bytes | None:
+    """The bytes of a text or other non-image, non-media artifact as the cleaned export would hold it (KAN-422):
+    masked, or None to refuse it (a binary the export drops in a run with a secret, or a secret that cannot be read)."""
+    judged = _run_judging(artifact_path)
+    return clean_artifact_bytes(None if judged is None else judged[0], artifact_path)
 
 def artifact_path_for_request(path_value: str) -> Path:
     """Resolve and validate an artifact path for local observer access."""
@@ -213,7 +321,7 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
             kept, dropped = clean_entries(run_dir, entries)
             for arcname, data in kept:
                 bundle.writestr(arcname, data)
-            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped))
+            bundle.writestr(MANIFEST_NAME, manifest_bytes(dropped, run_dir))
 
     return buffer.getvalue()
 
@@ -238,7 +346,7 @@ def reconcile_orphaned_browser_run(run_id: str, *, has_live_session: bool) -> Ag
         state.stop_reason = StopReason.EXECUTION_NO_PROGRESS
     note_failure(state, cause=RunFailureCause.INTERRUPTED, detail="the run's browser session is gone (server restarted or browser closed)")
     record_run_end(state_path.parent / "run.jsonl", state, "interrupted", status=RunStatus.FAILED, critical=True)  # KAN-257
-    state_path.write_text(state.model_dump_json(indent=2), encoding="utf-8")
+    state_path.write_text(state_json(state, indent=2), encoding="utf-8")
     return state
 
 
@@ -294,6 +402,8 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
             "detail": entry.executed_action.detail,
             "failure_category": entry.executed_action.failure_category.value if entry.executed_action.failure_category is not None else None,
             "trace": _load_json(entry.executed_action.execution_trace_artifact_path),
+            # KAN-454: ``action`` is what was asked for; this is how far it got.
+            **step_outcome(entry.executed_action),
         },
         "verification": entry.verification_result.model_dump(mode="json"),
         "usage": {
@@ -321,8 +431,8 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
 
 def _pre_step_payload(entry: PreStepFailureLog) -> dict[str, Any]:
     diagnostics = _load_json(_perception_debug(entry).diagnostics_artifact_path) or {}
-    parsed_perception = _load_json(_perception_debug(entry).parsed_artifact_path) or {}
-    visible_elements = parsed_perception.get("visible_elements", []) if isinstance(parsed_perception, dict) else []
+    parsed_perception = _saved_perception(_load_json(_perception_debug(entry).parsed_artifact_path)) or {}
+    visible_elements = parsed_perception.get("visible_elements", [])
     return {
         "step_id": entry.step_id,
         "step_index": entry.step_index,
@@ -390,7 +500,7 @@ def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
             "failure_reason": None,
             "trace": selector_trace,
         },
-        "execution": _partial_execution_payload(execution_trace),
+        "execution": _partial_execution_payload(execution_trace, _saved_action(step_dir)),
         "verification": None,
         "recovery": None,
         "plan": None,
@@ -403,15 +513,41 @@ def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
     }
 
 
+# What a step's model call saves, by backend (KAN-478): the Gemini and Claude backends, then the model adapter and
+# OpenAI backends. No backend writes the last name of each today; runs saved by older versions hold it.
+_PROMPT_FILES = ("computer_use_prompt.txt", "model_prompt.json", "perception_prompt.txt")
+_PARSED_FILES = ("computer_use_parsed.json", "model_parsed.json", "perception_parsed.json")
+_USAGE_FILES = ("computer_use_usage.json", "model_usage.json", "perception_usage.json")
+
+
+def _first_existing(step_dir: Path, names: tuple[str, ...]) -> str | None:
+    return next((path for name in names if (path := _existing_path(step_dir / name)) is not None), None)
+
+
+def _saved_perception(parsed: Any) -> dict[str, Any] | None:
+    """What the model saw, from any backend's parsed file; None when the file says nothing about it (a withheld one).
+
+    Gemini and Claude save it under ``perception``. The model adapter and OpenAI save only the decision, so its words
+    (or else the calls it made) are the summary. Older runs saved the perception as the whole file."""
+    if not isinstance(parsed, dict):
+        return None
+    if isinstance(perception := parsed.get("perception"), dict):
+        return perception
+    if isinstance(decision := parsed.get("decision"), dict):
+        words = decision.get("words_only") or shown_rationale(decision.get("rationale") or "")
+        return {"summary": words or decision.get("active_subgoal")}
+    return parsed if "summary" in parsed or "visible_elements" in parsed else None
+
+
 def _partial_perception_payload(step_dir: Path, before_artifact_path: str) -> dict[str, Any] | None:
-    parsed_perception = _load_json(_existing_path(step_dir / "perception_parsed.json"))
+    parsed_perception = _saved_perception(_load_json(_first_existing(step_dir, _PARSED_FILES)))
     diagnostics = _load_json(_existing_path(step_dir / "perception_diagnostics.json"))
     retry_log = _read_text(_existing_path(step_dir / "perception_retry_log.txt"))
-    usage = _load_json(_existing_path(step_dir / "perception_usage.json"))
+    usage = _load_json(_first_existing(step_dir, _USAGE_FILES))
     if parsed_perception is None and diagnostics is None and retry_log is None:
         return None
 
-    if isinstance(parsed_perception, dict):
+    if parsed_perception is not None:
         elements = parsed_perception.get("visible_elements", [])
         summary = said_summary(parsed_perception.get("summary"))
         focused_element_id = parsed_perception.get("focused_element_id")
@@ -440,15 +576,21 @@ def _partial_perception_payload(step_dir: Path, before_artifact_path: str) -> di
     }
 
 
-def _partial_execution_payload(execution_trace: Any) -> dict[str, Any]:
-    if execution_trace is None:
-        return {"action": None, "detail": None, "failure_category": None, "trace": None}
-    action = execution_trace.get("action") if isinstance(execution_trace, dict) else None
-    failure_category = execution_trace.get("failure_category") if isinstance(execution_trace, dict) else None
+def _saved_action(step_dir: Path) -> dict[str, Any] | None:
+    """The action a backend saved before it ran; None for an older run's file, which holds no decision."""
+    parsed = _load_json(_first_existing(step_dir, _PARSED_FILES))
+    decision = parsed.get("decision") if isinstance(parsed, dict) else None
+    return decision.get("action") if isinstance(decision, dict) else None
+
+
+def _partial_execution_payload(execution_trace: Any, saved_action: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(execution_trace, dict):
+        return {"action": None, "detail": None, "failure_category": None, "trace": execution_trace}
     return {
-        "action": action,
-        "detail": execution_trace.get("final_outcome") if isinstance(execution_trace, dict) else None,
-        "failure_category": failure_category,
+        # The trace names no action and calls its failure ``final_failure_category`` (KAN-478); older ones did not.
+        "action": execution_trace.get("action") or saved_action,
+        "detail": execution_trace.get("final_outcome"),
+        "failure_category": execution_trace.get("final_failure_category") or execution_trace.get("failure_category"),
         "trace": execution_trace,
     }
 
@@ -637,11 +779,23 @@ def _current_phase(state, current_step: dict[str, Any] | None, pre_step_failure:
 
 
 
-def _read_text(path_value: str | None) -> str | None:
+def _artifact_file(path_value: str | None) -> Path | None:
+    """A file a run's log names, only if it sits inside the artifact roots (KAN-410).
+
+    run.jsonl is data: a copied, shared or edited run folder can name any path, and the observer turns what it reads
+    into a page. So a path outside the roots the observer serves files from is treated as missing.
+    """
     if not path_value:
         return None
-    path = Path(path_value)
-    if not path.exists():
+    try:
+        return artifact_path_for_request(path_value)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _read_text(path_value: str | None) -> str | None:
+    path = _artifact_file(path_value)
+    if path is None:
         return None
     return path.read_text(encoding="utf-8")
 
@@ -661,10 +815,8 @@ def _perception_debug(entry: StepLog | PreStepFailureLog) -> ModelDebugArtifacts
 
 
 def _load_json(path_value: str | None) -> Any:
-    if not path_value:
-        return None
-    path = Path(path_value)
-    if not path.exists():
+    path = _artifact_file(path_value)
+    if path is None:
         return None
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -678,13 +830,13 @@ def _partial_step_phase(step_dir: Path) -> str:
         return "recover"
     if (step_dir / "execution_trace.json").exists():
         return "verify"
-    if (step_dir / "selector_trace.json").exists():
-        return "execute"
+    if any((step_dir / name).exists() for name in ("computer_use_parsed.json", "model_parsed.json", "selector_trace.json")):
+        return "execute"  # one model call sees and decides, so its saved answer means the action is next (KAN-478)
     if (step_dir / "policy_decision.json").exists():
         return "choose"
     if (step_dir / "perception_parsed.json").exists() or (step_dir / "perception_diagnostics.json").exists():
         return "choose"
-    if (step_dir / "perception_raw.txt").exists() or (step_dir / "perception_prompt.txt").exists():
+    if (step_dir / "perception_raw.txt").exists() or _first_existing(step_dir, _PROMPT_FILES) is not None:
         return "perceive"
     if (step_dir / "before.png").exists():
         return "capture"
@@ -725,10 +877,8 @@ def _partial_step_events(step: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _image_dimensions(path_value: str | None) -> dict[str, int] | None:
-    if not path_value:
-        return None
-    path = Path(path_value)
-    if not path.exists():
+    path = _artifact_file(path_value)
+    if path is None:
         return None
     try:
         from PIL import Image

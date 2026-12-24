@@ -886,10 +886,10 @@
       "step": 11,
       "action": {
         "action_type": "wait_for_user",
-        "text": "The action involves saving settings, which is a final, irreversible action that modifies account settings, requiring user confirmation under the Data-1 policy."
+        "text": "The action involves saving settings, which is a final, irreversible action that modifies account settings, requiring user confirmation under the Data-1 policy. A yes runs: click at (584, 261)"
       },
       "success": true,
-      "detail": "Paused for user: The action involves saving settings, which is a final, irreversible action that modifies account settings, requiring user confirmation under the Data-1 policy.",
+      "detail": "Paused for user: The action involves saving settings, which is a final, irreversible action that modifies account settings, requiring user confirmation under the Data-1 policy. A yes runs: click at (584, 261)",
       "failure_category": null,
       "batch_failed_index": null,
       "monitor_origin": [

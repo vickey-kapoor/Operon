@@ -48,7 +48,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from evals.osworld import checkout_version
+from evals.bench_runner import GEMINI_API_BASE_URL, checkout_version
 from operon.agent.actions.zoom import zoom_settings
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -317,7 +317,10 @@ class BackendFactory:
         from operon.core.paths import prompts_dir
 
         if self._client is None:
-            self._client = GeminiComputerUseHttpClient(model=self.model, thinking_level=self.effort)
+            self._client = GeminiComputerUseHttpClient(
+                model=self.model, thinking_level=self.effort,
+                # Settings' default endpoint, never the shell's GEMINI_API_BASE_URL (KAN-401).
+                api_base_url=GEMINI_API_BASE_URL)
         return BrowserComputerUseBackend(
             client=self._client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt"
         )

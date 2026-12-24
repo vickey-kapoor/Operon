@@ -133,8 +133,12 @@ def _held(payload: dict[str, Any], action: NeutralAction) -> dict[str, Any]:
     return payload
 
 
-def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[str, Any]:
-    """The executor payload for one turn's non-terminal actions (a batch when several)."""
+def to_payload(
+    actions: list[NeutralAction], mapper: CoordinateMapper, action_ends: list[int] | None = None
+) -> dict[str, Any]:
+    """The executor payload for one turn's non-terminal actions (a batch when several).
+    ``action_ends`` gets, per action given, how many payload actions there are after it."""
+    ends = action_ends if action_ends is not None else []
     payloads: list[dict[str, Any]] = []
     for action in actions:
         name, args = action.name, action.args or {}
@@ -143,6 +147,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
         if name in TERMINAL_ACTIONS:
             raise InvalidAction(f"{name} must be the only action in its turn")
         if name == "screenshot":
+            ends.append(len(payloads))
             continue  # every turn already ends with a fresh screenshot
         if name in {"click", "double_click", "triple_click", "right_click", "middle_click"}:
             x, y = _xy(args, mapper, required=True)
@@ -170,6 +175,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
             if text == "" and args.get("press_enter"):
                 # A bare "\n" (how UI-TARS and OpenCUA submit) is an Enter key press.
                 payloads.append(key_action("Enter"))
+                ends.append(len(payloads))
                 continue
             if not isinstance(text, str) or not text:
                 raise InvalidAction("type needs non-empty text")
@@ -252,6 +258,7 @@ def to_payload(actions: list[NeutralAction], mapper: CoordinateMapper) -> dict[s
                 raise InvalidAction("wait seconds must be a number")
             seconds = min(max(raw_seconds, 0.1), 30.0)
             payloads.append({"action_type": "wait", "wait_ms": int(seconds * 1000)})
+        ends.append(len(payloads))
     if not payloads:
         return {"action_type": "wait", "wait_ms": 250}
     if len(payloads) == 1:

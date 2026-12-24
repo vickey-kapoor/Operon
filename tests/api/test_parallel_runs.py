@@ -82,7 +82,7 @@ def timed_steps(monkeypatch):
     """Replace the step body with a sleep that records (loop id, start, end)."""
     spans: list[tuple[int, float, float]] = []
 
-    async def fake_step(self, request):
+    async def fake_step(self, request, on_begin=None):
         begin = time.monotonic()
         await asyncio.sleep(STEP_SECONDS)
         spans.append((id(self), begin, time.monotonic()))

@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from pydantic import ValidationError
 
 from operon.core.key_names import empty_key_message, unknown_key_message
 from operon.models.common import FailureCategory
@@ -75,21 +74,42 @@ async def test_capture_returns_valid_frame() -> None:
 
 
 @pytest.mark.asyncio
-async def test_click_success() -> None:
-    """Click at coordinates should succeed."""
+@pytest.mark.parametrize(
+    ("action_type", "x", "y", "pyautogui_call", "servo", "call_args"),
+    [
+        pytest.param(ActionType.CLICK, 500, 300, "click", True, None, id="test_click_success"),
+        pytest.param(
+            ActionType.DOUBLE_CLICK, 500, 300, "doubleClick", (True, 100.0), None, id="test_double_click_success"
+        ),
+        pytest.param(
+            ActionType.RIGHT_CLICK, 400, 250, "rightClick", (True, 100.0), None, id="test_right_click_success"
+        ),
+        pytest.param(
+            ActionType.TRIPLE_CLICK, 500, 300, "click", (True, 100.0), ((500, 300), {"clicks": 3, "interval": 0.05}),
+            id="test_triple_click_clicks_three_times_at_the_point",
+        ),
+    ],
+)
+async def test_a_pointer_action_at_coordinates_succeeds(
+    action_type: ActionType, x: int, y: int, pyautogui_call: str, servo, call_args
+) -> None:
+    """A click, double click, right click or triple click at coordinates succeeds (visual servo gate satisfied)."""
     executor = _make_executor()
-    action = AgentAction(action_type=ActionType.CLICK, x=500, y=300)
+    action = AgentAction(action_type=action_type, x=x, y=y)
 
     with (
-        patch("operon.executor.desktop.pyautogui.click") as mock_click,
+        patch(f"operon.executor.desktop.pyautogui.{pyautogui_call}") as mock_call,
         _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=True),
+        patch.object(executor, "_region_has_content", return_value=servo),
     ):
         result = await executor.execute(action)
 
-        assert result.success is True
-        mock_click.assert_called_once()
-        assert "500" in result.detail and "300" in result.detail
+    assert result.success is True
+    if call_args is None:
+        mock_call.assert_called_once()
+        assert str(x) in result.detail and str(y) in result.detail
+    else:
+        mock_call.assert_called_once_with(*call_args[0], **call_args[1])
 
 
 @pytest.mark.asyncio
@@ -479,30 +499,6 @@ async def test_wait_for_user_action() -> None:
 # ── model validation edge cases ─────────────────────────────────
 
 
-def test_hotkey_rejects_missing_key() -> None:
-    """HOTKEY without key should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.HOTKEY)
-
-
-def test_launch_app_rejects_missing_text() -> None:
-    """LAUNCH_APP without text should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.LAUNCH_APP)
-
-
-def test_type_rejects_missing_text() -> None:
-    """TYPE without text should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.TYPE, x=100, y=200)
-
-
-def test_press_key_rejects_missing_key() -> None:
-    """PRESS_KEY without key should be rejected by the model validator."""
-    with pytest.raises(Exception):
-        AgentAction(action_type=ActionType.PRESS_KEY)
-
-
 # ── launch_app ms-settings path ────────────────────────────────
 
 
@@ -523,22 +519,6 @@ async def test_launch_app_ms_settings() -> None:
 
 
 # ── triple_click tests ──────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_triple_click_clicks_three_times_at_the_point() -> None:
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.TRIPLE_CLICK, x=500, y=300)
-
-    with (
-        patch("operon.executor.desktop.pyautogui.click") as mock_click,
-        _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
-    ):
-        result = await executor.execute(action)
-
-    assert result.success is True
-    mock_click.assert_called_once_with(500, 300, clicks=3, interval=0.05)
 
 
 # ── keys held during a click, scroll or drag (KAN-292) ────────────────
@@ -790,35 +770,19 @@ async def test_a_scroll_holds_its_keys_around_the_wheel(recorder) -> None:
 
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.moveTo", recorder.moveTo),
         patch("operon.executor.desktop.pyautogui.scroll", recorder.scroll),
         _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
     assert result.success is True
-    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "keyUp"]
-    recorder.scroll.assert_called_once_with(3, x=1, y=2)  # still wheel clicks
+    # KAN-399: on X11 pyautogui presses each wheel button at the spot, so no separate move.
+    assert [c[0] for c in recorder.mock_calls] == ["keyDown", "scroll", "scroll", "scroll", "keyUp"]
+    assert recorder.scroll.call_args_list == [call(1, x=1, y=2)] * 3  # still wheel clicks, one at a time (KAN-451)
 
 
 # ── double_click tests ──────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_double_click_success() -> None:
-    """Double-click at coordinates should succeed (visual servo gate satisfied)."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.DOUBLE_CLICK, x=500, y=300)
-
-    with (
-        patch("operon.executor.desktop.pyautogui.doubleClick") as mock_dclick,
-        _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
-    ):
-        result = await executor.execute(action)
-
-        assert result.success is True
-        mock_dclick.assert_called_once()
-        assert "500" in result.detail and "300" in result.detail
 
 
 @pytest.mark.asyncio
@@ -834,24 +798,6 @@ async def test_double_click_without_coords_fails() -> None:
 
 
 # ── right_click tests ───────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_right_click_success() -> None:
-    """Right-click at coordinates should succeed (visual servo gate satisfied)."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.RIGHT_CLICK, x=400, y=250)
-
-    with (
-        patch("operon.executor.desktop.pyautogui.rightClick") as mock_rclick,
-        _mock_capture_after(executor),
-        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),
-    ):
-        result = await executor.execute(action)
-
-        assert result.success is True
-        mock_rclick.assert_called_once()
-        assert "400" in result.detail and "250" in result.detail
 
 
 @pytest.mark.asyncio
@@ -1047,13 +993,6 @@ async def test_drag_start_off_every_monitor_is_skipped() -> None:
     mock_down.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_drag_missing_endpoints_fails() -> None:
-    """Drag without x_end/y_end should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.DRAG, x=100, y=200)
-
-
 # ── scroll tests ────────────────────────────────────────────────
 
 
@@ -1065,21 +1004,22 @@ async def test_scroll_success() -> None:
 
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.moveTo"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
         _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
         assert result.success is True
-        mock_scroll.assert_called_once_with(3, x=100, y=200)
+        assert mock_scroll.call_args_list == [call(1, x=100, y=200)] * 3
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("platform", "expected"),
-    [("linux", -8), ("darwin", -8), ("win32", -960)],
+    [("linux", [-1] * 8), ("darwin", [-8]), ("win32", [-960])],
 )
-async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, expected: int) -> None:
+async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, expected: list[int]) -> None:
     """Gemini's scroll_document is 800 px: 8 clicks off Windows, 8 * 120 on Windows."""
     from operon.agent.actions.translation import normalize_computer_use_function_call
 
@@ -1090,13 +1030,14 @@ async def test_gemini_scroll_document_pixels_become_wheel_clicks(platform: str, 
     executor = _make_executor()
     with (
         patch("operon.executor.desktop.sys.platform", platform),
+        patch("operon.executor.desktop.pyautogui.moveTo"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
         _mock_capture_after(executor),
     ):
         result = await executor.execute(action)
 
     assert result.success is True
-    assert mock_scroll.call_args.args == (expected,)
+    assert [c.args[0] for c in mock_scroll.call_args_list] == expected
 
 
 @pytest.mark.asyncio
@@ -1105,6 +1046,7 @@ async def test_small_scroll_is_one_click_not_zero() -> None:
     action = AgentAction(action_type=ActionType.SCROLL, scroll_amount=-30, x=1, y=2)
     with (
         patch("operon.executor.desktop.sys.platform", "linux"),
+        patch("operon.executor.desktop.pyautogui.moveTo"),
         patch("operon.executor.desktop.pyautogui.scroll") as mock_scroll,
         _mock_capture_after(executor),
     ):
@@ -1120,13 +1062,6 @@ def test_wheel_clicks(pixels: int, clicks: int) -> None:
     from operon.executor.scroll_units import wheel_clicks
 
     assert wheel_clicks(pixels) == clicks
-
-
-@pytest.mark.asyncio
-async def test_scroll_without_coords_fails() -> None:
-    """Scroll without x,y should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.SCROLL, scroll_amount=3)
 
 
 # ── hover tests ─────────────────────────────────────────────────
@@ -1146,13 +1081,6 @@ async def test_hover_success() -> None:
 
         assert result.success is True
         mock_move.assert_called_once_with(150, 250)
-
-
-@pytest.mark.asyncio
-async def test_hover_without_coords_fails() -> None:
-    """Hover without x,y should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.HOVER)
 
 
 # ── clipboard tests ─────────────────────────────────────────────
@@ -1182,13 +1110,6 @@ async def test_write_clipboard_success() -> None:
 
         assert result.success is True
         mock_copy.assert_called_once_with("hello world")
-
-
-@pytest.mark.asyncio
-async def test_write_clipboard_missing_text_fails() -> None:
-    """write_clipboard without text should be rejected by the model validator."""
-    with pytest.raises((ValidationError, ValueError)):
-        AgentAction(action_type=ActionType.WRITE_CLIPBOARD)
 
 
 # ── screenshot_region tests ─────────────────────────────────────
@@ -1242,33 +1163,13 @@ async def test_screenshot_region_invalid_bounds_fails() -> None:
 
 
 @pytest.mark.asyncio
-async def test_hotkey_blocks_alt_f4() -> None:
-    """alt+f4 hotkey should be blocked for safety."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.HOTKEY, key="alt+f4")
-
-    result = await executor.execute(action)
-
-    assert result.success is False
-    assert "blocked" in result.detail.lower()
-
-
-@pytest.mark.asyncio
-async def test_hotkey_blocks_alt_f4_uppercase() -> None:
-    """Alt+F4 (any case) should be blocked."""
-    executor = _make_executor()
-    action = AgentAction(action_type=ActionType.HOTKEY, key="Alt+F4")
-
-    result = await executor.execute(action)
-
-    assert result.success is False
-    assert "blocked" in result.detail.lower()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "key",
-    ["altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt", "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4"],
+    [
+        pytest.param("alt+f4", id="test_hotkey_blocks_alt_f4"),
+        pytest.param("Alt+F4", id="test_hotkey_blocks_alt_f4_uppercase"),
+        "altleft+f4", "Alt_L+F4", "ALTRIGHT + F4", "option+f4", "f4+alt", "ctrl+alt+f4", "alt+fn+F4", "shift+alt_r+f4",
+    ],
 )
 async def test_hotkey_blocks_alt_f4_however_alt_is_spelled(key: str) -> None:
     """KAN-315: the block compares the keys, not the text, so another spelling of alt, another

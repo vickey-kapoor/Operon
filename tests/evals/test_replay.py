@@ -418,14 +418,21 @@ def test_file_roots_are_kept():
     assert kept == {"OPERON_ALLOWED_FILE_ROOTS": "C:/Users/runner/Documents"}
 
 
-def test_the_resolved_profile_is_not_a_recordable_setting():
-    kept = rp.recordable_settings({"OPERON_HARNESS_PROFILE": "thin", "harness_profile_resolved": "thin"})
-    assert kept == {"OPERON_HARNESS_PROFILE": "thin"}
-
-
-def test_the_operon_version_is_not_a_recordable_setting():
-    kept = rp.recordable_settings({"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"})
-    assert kept == {"OPERON_HARNESS_PROFILE": "thin"}
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(
+            {"OPERON_HARNESS_PROFILE": "thin", "harness_profile_resolved": "thin"},
+            id="test_the_resolved_profile_is_not_a_recordable_setting",
+        ),
+        pytest.param(
+            {"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"},
+            id="test_the_operon_version_is_not_a_recordable_setting",
+        ),
+    ],
+)
+def test_a_derived_value_is_not_a_recordable_setting(settings):
+    assert rp.recordable_settings(settings) == {"OPERON_HARNESS_PROFILE": "thin"}
 
 
 def test_a_secondary_monitor_origin_replays(tmp_path):
@@ -644,18 +651,18 @@ def test_a_match_says_how_many_steps_it_matches(recording):
     assert result.message.endswith("matches all 4 steps")
 
 
-def test_an_early_change_matches_up_to_the_step_before(recording):
-    recording["steps"][0]["action"]["text"] = "word"
+@pytest.mark.parametrize(
+    ("index", "field", "value", "matched"),
+    [
+        pytest.param(0, "text", "word", 0, id="test_an_early_change_matches_up_to_the_step_before"),
+        pytest.param(2, "key", "ctrl+p", 2, id="test_a_late_change_matches_up_to_the_step_before"),
+    ],
+)
+def test_a_change_matches_up_to_the_step_before(recording, index, field, value, matched):
+    recording["steps"][index]["action"][field] = value
     result = asyncio.run(rp.replay(recording))
-    assert (result.matched_steps, result.total_steps) == (0, 4)
-    assert "matches up to step 0 of 4" in result.message
-
-
-def test_a_late_change_matches_up_to_the_step_before(recording):
-    recording["steps"][2]["action"]["key"] = "ctrl+p"
-    result = asyncio.run(rp.replay(recording))
-    assert (result.matched_steps, result.total_steps) == (2, 4)
-    assert "matches up to step 2 of 4" in result.message
+    assert (result.matched_steps, result.total_steps) == (matched, 4)
+    assert f"matches up to step {matched} of 4" in result.message
 
 
 def test_a_run_that_ends_early_matches_the_steps_it_ran(recording):
@@ -843,9 +850,15 @@ def test_record_refuses_a_run_with_the_done_check_on(tmp_path):
     run_dir = _edit_settings(tmp_path, OPERON_DONE_CHECK=False, OPERON_PLANNER=True)
     with pytest.raises(rp.RecordingError, match="OPERON_PLANNER"):
         rp.record_run(run_dir, task="t", mode="desktop")
+    run_dir = _edit_settings(tmp_path, OPERON_PLANNER=False, OPERON_INTENT_CHECK=True)
+    with pytest.raises(rp.RecordingError, match="OPERON_INTENT_CHECK"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+    run_dir = _edit_settings(tmp_path, OPERON_INTENT_CHECK=False, OPERON_SUBTASK_PLANNER=True)
+    with pytest.raises(rp.RecordingError, match="OPERON_SUBTASK_PLANNER"):
+        rp.record_run(run_dir, task="t", mode="desktop")
 
 
-@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER"])
+@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER", "OPERON_INTENT_CHECK", "OPERON_SUBTASK_PLANNER"])
 def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_client_is_built(
         tmp_path, monkeypatch, name):
     from operon.clients.gemini import GeminiHttpClient
@@ -882,27 +895,28 @@ def test_the_gemini_tool_fingerprint_is_the_list_the_backend_sends():
     assert view["prompt"]["extra_sha256"] == rp._sha(backend._skill_text.encode("utf-8"))
 
 
-def test_the_done_proof_line_is_part_of_the_prompt_fingerprint(tmp_path):
+@pytest.mark.parametrize(
+    ("flag", "sha_key", "label"),
+    [
+        pytest.param(
+            "OPERON_DONE_PROOF", "proof_sha256", "done-proof",
+            id="test_the_done_proof_line_is_part_of_the_prompt_fingerprint",
+        ),
+        pytest.param(
+            "OPERON_BATCH_HINT", "batch_sha256", "batch hint",
+            id="test_the_batch_hint_is_part_of_the_prompt_fingerprint",
+        ),
+    ],
+)
+def test_a_prompt_line_is_part_of_the_prompt_fingerprint(flag, sha_key, label):
     settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
     with rp.loop_environment(settings):
         off = rp.model_view("desktop", settings, (1280, 720))
-    with rp.loop_environment({**settings, "OPERON_DONE_PROOF": "on"}):
-        on = rp.model_view("desktop", {**settings, "OPERON_DONE_PROOF": "on"}, (1280, 720))
-    assert "proof_sha256" not in off["prompt"] and "proof_sha256" in on["prompt"]
+    with rp.loop_environment({**settings, flag: "on"}):
+        on = rp.model_view("desktop", {**settings, flag: "on"}, (1280, 720))
+    assert sha_key not in off["prompt"] and sha_key in on["prompt"]
     changes = rp.model_view_changes(off, on)
-    assert changes and "done-proof" in changes[0]
-    assert rp.model_view_changes(on, on) == []
-
-
-def test_the_batch_hint_is_part_of_the_prompt_fingerprint():
-    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
-    with rp.loop_environment(settings):
-        off = rp.model_view("desktop", settings, (1280, 720))
-    with rp.loop_environment({**settings, "OPERON_BATCH_HINT": "on"}):
-        on = rp.model_view("desktop", {**settings, "OPERON_BATCH_HINT": "on"}, (1280, 720))
-    assert "batch_sha256" not in off["prompt"] and "batch_sha256" in on["prompt"]
-    changes = rp.model_view_changes(off, on)
-    assert changes and "batch hint" in changes[0]
+    assert changes and label in changes[0]
     assert rp.model_view_changes(on, on) == []
 
 
@@ -919,6 +933,19 @@ def test_keep_screenshots_is_recorded_and_a_change_is_a_note():
     old = {k: v for k, v in off.items() if k != "keep_screenshots"}
     assert rp.model_view_changes(old, off) == []
     assert rp.model_view_changes(old, on)
+
+
+def test_short_context_is_recorded_only_when_on_and_a_change_is_a_note():
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_SHORT_CONTEXT": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_SHORT_CONTEXT": "on"}, (1280, 720))
+    assert "short_context" not in off and on["short_context"] is True
+    for old, new, said in ((off, on, "condensed"), (on, off, "whole")):
+        changes = rp.model_view_changes(old, new)
+        assert changes and said in changes[0] and "only a paid run" in changes[0]
+    assert rp.model_view_changes(on, on) == []
 
 
 def test_a_change_to_the_give_up_schema_shows_up(recording, monkeypatch):
@@ -955,3 +982,155 @@ def test_the_running_plan_note_is_part_of_the_prompt_fingerprint():
     changes = rp.model_view_changes(off, on)
     assert changes and "running-plan" in changes[0]
     assert rp.model_view_changes(on, on) == []
+
+
+MARKER = "KAN410-OUTSIDE-MARKER"
+
+
+def _point_step_one_at(run_dir: Path, **moves: Path) -> None:
+    """Rewrite run.jsonl so step 1's before/prompt/raw paths name ``moves`` (a crafted or edited log)."""
+    key = {"before": "before_artifact_path", "prompt": "prompt_artifact_path", "raw": "raw_response_artifact_path"}
+    lines = []
+    for line in (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines():
+        row = json.loads(line) if line.strip() else {}
+        if row.get("step_index") == 1 and "executed_action" in row:
+            for name, target in moves.items():
+                if name == "before":
+                    row["before_artifact_path"] = str(target)
+                else:
+                    row["perception_debug"][key[name]] = str(target)
+        lines.append(json.dumps(row) if row else line)
+    (run_dir / "run.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _fresh_run(tmp_path: Path) -> Path:
+    real_run(tmp_path)
+    return next((tmp_path / "runs").iterdir())
+
+
+def test_a_run_log_path_outside_the_run_folder_never_reaches_the_recording(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    clean = rp.record_run(run_dir, task="t", mode="desktop")
+    outside = tmp_path / "elsewhere" / "step_1"
+    outside.mkdir(parents=True)
+    (outside / "computer_use_prompt.txt").write_text(f"{MARKER} prompt", encoding="utf-8")
+    (outside / "computer_use_raw.json").write_text(json.dumps({"marker": MARKER}), encoding="utf-8")
+    (outside / "computer_use_answers.json").write_text(json.dumps([{"marker": MARKER}]), encoding="utf-8")
+    (outside / "before.png").write_bytes((run_dir / "step_1" / "before.png").read_bytes())
+    _point_step_one_at(run_dir, before=outside / "before.png", prompt=outside / "computer_use_prompt.txt",
+                       raw=outside / "computer_use_raw.json")
+    recording = rp.record_run(run_dir, task="t", mode="desktop")  # falls back to the run's own step_1
+    assert MARKER not in json.dumps(recording)
+    assert recording["turns"] == clean["turns"]
+
+
+def test_a_run_log_path_outside_with_no_copy_inside_is_not_read_at_all(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "prompt.txt").write_text(f"{MARKER} prompt", encoding="utf-8")
+    (outside / "raw.json").write_text(json.dumps({"marker": MARKER}), encoding="utf-8")
+    _point_step_one_at(run_dir, prompt=outside / "prompt.txt", raw=outside / "raw.json")
+    with pytest.raises(rp.RecordingError, match="not saved"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+
+
+def test_a_symlink_in_the_run_folder_that_points_out_is_refused(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "answers.json").write_text(json.dumps([{"marker": MARKER}]), encoding="utf-8")
+    answers = run_dir / "step_1" / "computer_use_answers.json"
+    answers.unlink()
+    try:
+        answers.symlink_to(outside / "answers.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    recording = rp.record_run(run_dir, task="t", mode="desktop")  # the step's one raw answer instead
+    assert MARKER not in json.dumps(recording)
+    raw = run_dir / "step_1" / "computer_use_raw.json"
+    (outside / "raw.json").write_text(json.dumps({"marker": MARKER}), encoding="utf-8")
+    raw.unlink()
+    raw.symlink_to(outside / "raw.json")
+    with pytest.raises(rp.RecordingError, match="not saved"):
+        rp.record_run(run_dir, task="t", mode="desktop")
+
+
+def test_a_path_inside_the_run_folder_is_still_found(tmp_path):
+    step = tmp_path / "run" / "step_1"
+    step.mkdir(parents=True)
+    target = step / "computer_use_raw.json"
+    target.write_text("{}")
+    link = step / "link.json"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        link = None
+    run_dir = tmp_path / "run"
+    assert rp._local(str(target), run_dir) == target.resolve()
+    if link is not None:
+        assert rp._local(str(link), run_dir) == target.resolve()  # a link that stays inside is fine
+    assert rp._local(str(tmp_path / "elsewhere" / "x.json"), run_dir) is None
+
+
+def test_a_normal_run_still_records_with_its_own_absolute_paths(tmp_path):
+    run_dir = _fresh_run(tmp_path)
+    assert len(rp.record_run(run_dir, task="t", mode="desktop")["turns"]) == 4
+
+
+def test_the_typed_prefix_count_reaches_the_replayed_action(tmp_path):
+    # KAN-438: a replay that dropped the count would read a stopped type as a different one.
+    from operon.models.policy import ActionType, AgentAction
+
+    action = {"action_type": "type", "text": "hello"}
+    row = {"step_index": 1, "executed_action": {
+        "action": action, "success": False, "detail": "stopped", "typed_prefix_chars": 0}}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    steps = rp.logged_steps(tmp_path)
+    assert steps[0]["typed_prefix_chars"] == 0
+    older = {k: v for k, v in steps[0].items() if k != "typed_prefix_chars"}  # an earlier recording
+    screen = rp.ReplayExecutor(64, 48, tmp_path, [steps[0], older])
+    typed = AgentAction(action_type=ActionType.TYPE, text="hello", x=1, y=2)
+    assert asyncio.run(screen.execute(typed)).typed_prefix_chars == 0
+    assert asyncio.run(screen.execute(typed)).typed_prefix_chars is None
+
+
+_TYPE = {"action_type": "type", "text": "hello", "x": 1, "y": 2}
+_CLICK = {"action_type": "click", "x": 3, "y": 4}
+_ASKED = "Stopped before typing: the page asked a question"
+
+
+def _batch(*actions: dict) -> dict:
+    return {"action_type": "batch", "actions": list(actions)}
+
+
+# Each row is a success that a page dialog stopped before "hello" was typed.
+@pytest.mark.parametrize("executed", [
+    pytest.param({"action": _TYPE, "detail": _ASKED, "stopped_before_typing": True}, id="type"),
+    pytest.param({"action": _batch(_CLICK, _TYPE), "batch_failed_index": 0,
+                  "detail": "Batch stopped after click: the page asked a question (click)"}, id="batch-at-0"),
+    pytest.param({"action": _batch(_batch(_CLICK, _TYPE), _CLICK), "batch_failed_index": 0,
+                  "inner_stopped_indexes": [0],
+                  "detail": "Batch stopped after batch: the page asked a question (batch)"}, id="nested-at-0"),
+    pytest.param({"action": _TYPE, "detail": _ASKED}, id="old-type"),
+    pytest.param({"action": _batch(_batch(_CLICK, _TYPE), _CLICK), "batch_failed_index": 0,
+                  "detail": "Batch stopped after batch: the page asked a question; inner batch stopped at 0 (batch)"},
+                 id="old-nested"),
+])
+def test_a_dialog_stopped_success_replays_as_far_as_it_got(tmp_path, executed):
+    from operon.agent.done_proof import _collect_executed
+    from operon.models.policy import AgentAction
+
+    action = AgentAction.model_validate(executed["action"])
+    original = {**executed, "action": action.model_dump(mode="json"), "success": True}
+    row = {"step_index": 1, "executed_action": original}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    screen = rp.ReplayExecutor(64, 48, tmp_path, rp.logged_steps(tmp_path))
+    result = asyncio.run(screen.execute(action))
+
+    wanted: list = []
+    _collect_executed(original, wanted)
+    found: list = []
+    _collect_executed(result.model_dump(mode="json"), found)
+    assert found == wanted
+    assert "type" not in [done.action_type for done in found]

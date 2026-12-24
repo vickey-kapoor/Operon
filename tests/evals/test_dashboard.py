@@ -153,7 +153,7 @@ def test_grounding_reports_are_imported_as_cost_only_runs(tmp_path) -> None:
 
 
 def _osworld_report(started_at: str | None = "20261129T101500Z") -> dict:
-    """The shape evals/osworld.py writes (run_one and error_result results)."""
+    """The shape evals/bench_runner.py writes for an OSWorld run (run_one and error_result results)."""
     common = {"run_id": "r", "log": None, "run_status": "done", "done_checks": None, "steps_without_usage": 0,
               "unreadable_usage_files": 0}
     results = [
@@ -334,9 +334,16 @@ def test_to_rows_splits_a_report_into_a_run_and_its_tasks() -> None:
     assert "final_screenshot" not in tasks[0]["result"]
 
 
-def test_main_needs_a_database_url(tmp_path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("import", id="test_main_needs_a_database_url"),
+        pytest.param("import-scorecard", id="test_import_scorecard_needs_a_database_url"),
+    ],
+)
+def test_a_dashboard_command_needs_a_database_url(command, tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    assert main(["import", str(tmp_path)]) == 2
+    assert main([command, str(tmp_path)]) == 2
     assert "DATABASE_URL" in capsys.readouterr().err
 
 
@@ -826,12 +833,6 @@ def test_the_free_scores_table_grants_select_only_when_the_role_exists() -> None
     assert FREE_SCORES_SCHEMA.index("DO $$") < guard < grant < FREE_SCORES_SCHEMA.index("END IF")
 
 
-def test_import_scorecard_needs_a_database_url(tmp_path, monkeypatch, capsys) -> None:
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    assert main(["import-scorecard", str(tmp_path)]) == 2
-    assert "DATABASE_URL" in capsys.readouterr().err
-
-
 @pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
 def test_free_score_reimport_replaces_the_row_and_the_grant_block_runs_without_the_role(tmp_path) -> None:
     import psycopg
@@ -872,6 +873,38 @@ def test_result_text_is_cleaned_not_dropped_when_operon_is_not_importable(monkey
     assert rows[0]["error"] == "Authorization: [secret]"
     assert rows[0]["judge_reason"] == "fine" and rows[0]["note"] == "n"
     assert "log" not in rows[0]
+
+
+def test_result_text_is_cleaned_with_shape_rules_when_no_operon_module_is_importable(monkeypatch) -> None:
+    import sys
+
+    from evals import dashboard
+
+    for name in ("operon", "operon.core", "operon.core.secret_text", "operon.core.vault", "operon.api.run_export"):
+        monkeypatch.setitem(sys.modules, name, None)  # every import of Operon now fails, as in the import job
+    assert dashboard._secret_errors() == ()
+    secret = "SSWS 00abcdef" + "ghijkl"
+    rows = dashboard.clean_result_text([{"task": "t", "error": f"Authorization: {secret}", "note": "n"}])
+    assert rows[0]["error"] == "Authorization: [secret]" and rows[0]["note"] == "n"
+
+
+def test_result_text_is_left_out_when_a_stored_secret_cannot_be_read(tmp_path, monkeypatch, capsys) -> None:
+    from evals.dashboard import clean_result_text
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    folder = vault.vault_dir()
+    folder.mkdir(parents=True)
+    (folder / "broken.secret").write_bytes(b"\xff\xfe\x80")  # a real stored secret that is not valid UTF-8
+    assert vault.stored_secret_values() == []  # the default read skips it
+    with pytest.raises(vault.SecretError):
+        vault.stored_secret_values(strict=True)
+    secret = "hunter2-vault-" + "value"  # the text that must not reach the output (the entry's own value is unreadable)
+    rows = clean_result_text([{"task": "t", "log": f"typed {secret}", "error": "boom", "note": "n", "steps": 3}])
+    assert "log" not in rows[0] and "error" not in rows[0] and secret not in json.dumps(rows)
+    assert rows[0]["steps"] == 3
+    err = capsys.readouterr().err
+    assert "stored secret could not be read" in err and secret not in err and "broken" not in err
 
 
 # ---------- KAN-258: compare each benchmark run with the last good one and flag a drop ----------

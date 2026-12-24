@@ -534,6 +534,74 @@ async def _answers(tmp_path: Path, executed: ExecutedAction) -> tuple[DesktopCom
     return backend, [client.turns[0], responses]
 
 
+def _ran(*outputs: str) -> ExecutedAction:
+    return ExecutedAction(
+        action=AgentAction(action_type=ActionType.WAIT, wait_ms=1),
+        success=True,
+        detail="ok",
+        tool_outputs=[ToolOutput(tool="read_file", ok=True, output=out) for out in outputs] or None,
+    )
+
+
+async def _dialog_turn(tmp_path: Path, names: list[str]):
+    """A turn whose click (call 1) raised a page dialog after call 0 ran."""
+    args = {"read_file": {"path": "a.txt"}, "click_at": {"x": 1, "y": 1}}
+    client = ScriptedClient([{"name": name, "args": args[name]} for name in names])
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=("read_file",)
+    )
+    state = AgentState(run_id="r", intent="Read a.txt", status=RunStatus.RUNNING)
+    await backend.perceive(_frame(tmp_path, "1.png"), state)
+    backend.note_not_executed("r", "the page's confirm dialog was cancelled", ran=1)
+    return backend, client, state
+
+
+def _responses(client: ScriptedClient) -> list[dict]:
+    return [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["read_file", "click_at", "read_file"], ["read_file", "click_at"]],
+    ids=["tool-after", "click-last"],
+)
+async def test_tools_run_before_a_page_dialog_keep_their_results(tmp_path: Path, names: list[str]) -> None:
+    backend, client, state = await _dialog_turn(tmp_path, names)
+    history = [_ran("A")]
+    assert backend.drop_held_calls_before("r", 1, len(names)) is True
+    await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": history}))  # replay
+    history = [*history, _ran(*["B"] * names[1:].count("read_file"))]
+
+    await backend.perceive(_frame(tmp_path, "3.png"), state.model_copy(update={"action_history": history}))
+
+    expected = [{"output": "A"}, {}, {"output": "B"}]
+    assert _responses(client) == expected[: len(names)]
+
+
+async def test_a_declined_dialog_keeps_the_result_of_the_tool_that_ran(tmp_path: Path) -> None:
+    backend, client, state = await _dialog_turn(tmp_path, ["read_file", "click_at", "read_file"])
+    backend.discard_held_actions("r", "the person declined")
+
+    await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": [_ran("A")]}))
+
+    assert _responses(client) == [
+        {"output": "A"}, {"error": "the person declined"}, {"error": "Not run: the person declined"}
+    ]
+
+
+async def test_actions_from_before_the_conversation_do_not_answer_its_calls(tmp_path: Path) -> None:
+    client = ScriptedClient([{"name": "read_file", "args": {"path": "a.txt"}}])
+    backend = DesktopComputerUseBackend(
+        client=client, prompt_path=prompts_dir() / "desktop_computer_use_prompt.txt", tools=("read_file",)
+    )
+    state = AgentState(run_id="r", intent="Read a.txt", status=RunStatus.RUNNING, action_history=[_ran("old")])
+    await backend.perceive(_frame(tmp_path, "1.png"), state)  # e.g. the first turn after a restart
+
+    await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": [_ran("old"), _ran("new")]}))
+
+    assert _responses(client) == [{"output": "new"}]
+
+
 async def test_each_tool_call_is_answered_with_its_own_output(tmp_path: Path) -> None:
     executed = ExecutedAction(
         action=AgentAction(action_type=ActionType.WAIT, wait_ms=1),
@@ -560,7 +628,10 @@ async def test_a_tool_call_after_a_failed_click_is_answered_as_not_run(tmp_path:
     )
     _, (_, responses) = await _answers(tmp_path, executed)
     assert responses[0]["response"] == {"output": "a,b"}
-    assert responses[2]["response"] == {"error": "Not run: Batch failed on click: missed"}
+    assert responses[2]["response"] == {
+        "error": "Not run: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. "
+        "Batch failed on click: missed"
+    }
 
 
 def test_services_declare_the_tools_and_the_loop_wraps_the_executor(monkeypatch) -> None:
@@ -601,3 +672,20 @@ async def test_the_thin_policy_passes_a_tool_call_through(tmp_path: Path) -> Non
     )
     chosen = await ThinPolicy(Delegate()).choose_action(state, perception)
     assert chosen.action.action_type is ActionType.TOOL and chosen.action.tool_args == {"path": "a.txt"}
+
+
+def test_action_ends_counts_a_merged_click_and_type_as_two_calls() -> None:
+    click = {"name": "click_at", "args": {"x": 1, "y": 1}}
+    typing = {"name": "type", "args": {"text": "hello"}}
+    ends: list[int] = []
+    normalize_computer_use_actions([click, typing, click], screen_width=100, screen_height=100, action_ends=ends)
+    assert ends == [1, 1, 2]
+
+
+def test_action_ends_stops_before_a_call_that_is_not_run() -> None:
+    click = {"name": "click_at", "args": {"x": 1, "y": 1}}
+    ends: list[int] = []
+    normalize_computer_use_actions(
+        [click, {"name": "middle_click", "args": {}}, click], screen_width=100, screen_height=100, action_ends=ends
+    )
+    assert ends == [1]

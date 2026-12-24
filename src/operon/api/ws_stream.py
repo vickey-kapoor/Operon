@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketState
 
 from operon.agent import control as _control
 from operon.core.runtime import StreamState, current_runtime
+from operon.core.secret_text import error_for_api, mask_for_api
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -126,18 +127,31 @@ async def _sender(ws: WebSocket, q: asyncio.Queue) -> None:
             await ws.send_text(json.dumps(item))
 
 
+def _message_type(msg: Any) -> str:
+    """A control message's ``type`` as a log or a reply may show it: it is the client's own text (KAN-430)."""
+    kind = msg.get("type") if isinstance(msg, dict) else None
+    shown = mask_for_api(kind) if isinstance(kind, str) and len(kind) <= 40 else None
+    return shown or "unparsed"
+
+
 async def _receiver(ws: WebSocket, scope: str = "control") -> None:
     """Consume control messages from observable clients. A ``view`` client only watches."""
     async for raw in ws.iter_text():
+        msg: Any = None
         try:
             msg = json.loads(raw)
             if scope != "control":
-                publish_event({"type": "control_ack", "action": msg.get("type"), "error": "view-only stream"})
+                publish_event({"type": "control_ack", "action": _message_type(msg), "error": "view-only stream"})
                 continue
             await _handle_control(msg)
-        except Exception:
-            # One bad message must not drop the connection, but it must not vanish either.
-            logger.warning("ignoring WebSocket control message that failed: %.200r", raw, exc_info=True)
+        except Exception as exc:
+            # One bad message must not drop the connection, but it must not vanish either. The message
+            # and the exception's text can hold a typed hint or password, so neither is logged (KAN-430).
+            logger.warning(
+                "ignoring WebSocket control message that failed: type=%r, error=%s",
+                _message_type(msg),
+                type(exc).__name__,
+            )
 
 
 async def _resume_active_run(*, approve_gated_action: bool = True) -> None:
@@ -188,7 +202,7 @@ async def _handle_control(msg: dict) -> None:
         try:
             run = await _control_loop().pause_run(_stream().active_run_id)
         except Exception as exc:
-            publish_event({"type": "control_ack", "action": "pause", "error": str(exc)})
+            publish_event({"type": "control_ack", "action": "pause", "error": error_for_api(exc)})
             return
         publish_event({"type": "control_ack", "action": "pause", "status": run.status.value})
 
@@ -199,7 +213,7 @@ async def _handle_control(msg: dict) -> None:
                 await _resume_active_run()
                 publish_event({"type": "control_ack", "action": "resume"})
             except Exception as exc:
-                publish_event({"type": "control_ack", "action": "resume", "error": str(exc)})
+                publish_event({"type": "control_ack", "action": "resume", "error": error_for_api(exc)})
         else:
             publish_event({"type": "control_ack", "action": "resume"})
 
@@ -217,12 +231,12 @@ async def _handle_control(msg: dict) -> None:
             except BaseException as exc:  # CancelledError restores, then re-raises
                 if not isinstance(exc, Exception):
                     raise
-                publish_event({"type": "control_ack", "action": "override", "hint": hint, "error": str(exc)})
+                publish_event({"type": "control_ack", "action": "override", "hint": mask_for_api(hint), "error": error_for_api(exc)})
                 return
         elif run_id is not None:
             # No loop to resume (the hint is stored for the next step). An empty hint clears one.
             _control.set_override_hint(run_id, hint)
-        publish_event({"type": "control_ack", "action": "override", "hint": hint})
+        publish_event({"type": "control_ack", "action": "override", "hint": mask_for_api(hint)})
 
 
 async def _frame_pusher(q: asyncio.Queue) -> None:

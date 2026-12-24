@@ -19,6 +19,7 @@ from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
     ModelBlockedError,
+    drop_replaced,
     restore_hints,
     snapshot_hints,
 )
@@ -30,12 +31,15 @@ from operon.agent.running_plan import (
     visible_words,
 )
 from operon.agent.screenshot_trim import claude_messages_for_model
+from operon.agent.short_context import claude_messages_short, dialog_stop_text
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
 from operon.clients.anthropic_computer_use import (
     TOOLSET_NAME,
     AnthropicComputerUseHttpClient,
 )
+from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import cut_without_fragment, saved_json
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.capture import CaptureFrame
@@ -88,6 +92,8 @@ class _ConversationState:
     not_executed_reason: str | None = None
     # Actions of the turn that did run before a gate or dialog stopped it (a stopped batch).
     not_executed_ran: int = 0
+    # A page dialog stopped the action after those, which ran at least in part (KAN-472).
+    not_executed_part_ran: bool = False
 
 
 def encode_screenshot(path: Path, max_long_edge: int = _MAX_LONG_EDGE) -> tuple[str, str, int, int]:
@@ -170,13 +176,14 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         open_spans, open_unknown = dict(conversation.call_spans), conversation.unknown_call_ids
         open_pointer, open_pointers = conversation.pointer, dict(conversation.pending_pointers)
         not_executed_reason = conversation.not_executed_reason
-        not_executed_ran = conversation.not_executed_ran  # _next_user_message resets it
+        not_executed_ran = conversation.not_executed_ran  # _next_user_message resets both
+        not_executed_part_ran = conversation.not_executed_part_ran
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
         saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
         user_message = await self._next_user_message(
             conversation, state=state, image=image, media_type=media_type
         )
-        bg_writer.enqueue(prompt_path, json.dumps(_without_images(user_message), indent=2))
+        bg_writer.enqueue(prompt_path, saved_json(_without_images(user_message), indent=2))
         conversation.messages.append(user_message)
 
         usages: list[ModelUsage] = []
@@ -187,7 +194,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             try:
                 response = await self.client.generate_turn(
                     system=self.system_prompt + batch_instruction(),
-                    messages=claude_messages_for_model(conversation.messages, get_settings().keep_screenshots),
+                    messages=self._messages_to_send(conversation.messages, state.run_id),
                 )
             except AnthropicClientError as exc:
                 # Leave the conversation as it was so a later turn can answer the same calls.
@@ -197,14 +204,15 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
+                conversation.not_executed_part_ran = not_executed_part_ran
                 restore_hints(self._advisory_hints, saved_hints)
                 raise BackendCompatibilityError(str(exc)) from exc
             if isinstance(usage := self.client.latest_usage(), ModelUsage):
                 usages.append(usage)
             # computer_use_raw.json is the final turn; every turn (zooms included) is kept in the list.
             turns.append(response)
-            bg_writer.enqueue(raw_path, json.dumps(response, indent=2))
-            bg_writer.enqueue(turns_path, json.dumps(turns, indent=2))
+            bg_writer.enqueue(raw_path, saved_json(response, indent=2))
+            bg_writer.enqueue(turns_path, saved_json(turns, indent=2))
 
             if response.get("stop_reason") == "refusal":
                 del conversation.messages[history_length:]
@@ -213,6 +221,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.pointer, conversation.pending_pointers = open_pointer, open_pointers
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
+                conversation.not_executed_part_ran = not_executed_part_ran
                 details = response.get("stop_details") or {}
                 category = details.get("category") or "refusal"
                 raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
@@ -312,7 +321,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         )
         bg_writer.enqueue(
             parsed_path,
-            json.dumps(
+            saved_json(
                 {
                     "perception": perception.model_dump(mode="json"),
                     "decision": self._cached_decision.model_dump(mode="json"),
@@ -327,6 +336,20 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             usage=_record_usage(usages, step_dir / "computer_use_usage.json"),
         )
         return perception
+
+    def _messages_to_send(self, messages: list[dict], run_id: str) -> list[dict]:
+        """The stored conversation as it is sent: older screenshots dropped (OPERON_KEEP_SCREENSHOTS), then
+        older turns condensed (OPERON_SHORT_CONTEXT). With both off, ``messages`` itself."""
+        settings = get_settings()
+        sent = claude_messages_for_model(messages, settings.keep_screenshots)
+        if not settings.short_context:
+            return sent
+        return claude_messages_short(
+            sent,
+            self.person_notes_for(run_id),
+            zoom_not_run=(_ZOOM_NOT_RUN, "Error: there is no zoom tool, so this call was not run."),
+            cache=self.summary_cache_for(run_id),
+        )
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:
         if self._cached_decision is None:
@@ -351,19 +374,18 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
 
     def add_advisory_hints(self, hints: list[str], source: str = "", run_id: str = "") -> None:
         bucket = self._advisory_hints.setdefault(run_id, [])
-        if source == "task_note":
-            # One running note at a time: a stale one must not stack up when no model turn ran.
-            bucket[:] = [(h, s) for h, s in bucket if s != "task_note"]
+        drop_replaced(bucket, source)
         bucket.extend((h, source) for h in hints if h)
 
     def clear_advisory_hints(self, run_id: str = "") -> None:
         self._advisory_hints.pop(run_id, None)
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         conversation = self._conversations.get(run_id)
         if conversation is not None and conversation.pending_calls:
-            conversation.not_executed_reason = reason.strip()[:300] or "blocked by a gate"
+            conversation.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             conversation.not_executed_ran = ran
+            conversation.not_executed_part_ran = part_ran
 
     async def _next_user_message(
         self,
@@ -383,7 +405,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
                 retry_counts=json.dumps(state.retry_counts, sort_keys=True),
                 advisory_hints="\n".join(f"- {h}" for h in hints) if hints else "none",
-            ) + task_suffix(get_settings()) + plan_prompt_text(get_settings().running_plan, state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
             return {"role": "user", "content": [{"type": "text", "text": prompt}, image_block]}
 
         if not conversation.pending_calls:
@@ -403,15 +425,19 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         if gated:
             # A gate paused the run before these calls ran. Say so, so Claude proposes
             # the action again once the human has looked; an approval then lets it run.
+            part_ran = conversation.not_executed_part_ran
             error = (
-                f"Not executed: the run paused for a human before this action ran "
+                # Only the call on the dialog's action hears this; the calls before and after are answered below.
+                dialog_stop_text(0, conversation.not_executed_reason or "")
+                if part_ran
+                else f"Not executed: the run paused for a human before this action ran "
                 f"({conversation.not_executed_reason}). Check the screen and propose the next action again."
             )
             conversation.not_executed_reason = None
-            if conversation.not_executed_ran and conversation.call_spans:
-                # A page dialog stopped a batch part-way: the calls before it ran, answer each for itself.
+            if (part_ran or conversation.not_executed_ran) and conversation.call_spans:
+                # A page dialog stopped the turn: the calls before its action ran, answer each for itself.
                 failed_at = conversation.not_executed_ran
-            conversation.not_executed_ran = 0
+            conversation.not_executed_ran, conversation.not_executed_part_ran = 0, False
         elif recorded:
             executed = state.action_history[-1]
             ran = executed.action.action_type
@@ -487,7 +513,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
     @staticmethod
     def _plan_reminder(state: AgentState) -> str:
         """The last saved running plan (KAN-388) for a later turn; empty with the flag off."""
-        if not get_settings().running_plan:
+        if not running_plan_on():
             return ""
         return plan_reminder(getattr(state, "running_plan", None))
 

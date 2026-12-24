@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from evals import osworld
+from evals import bench_runner, osworld
 
 
 def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
@@ -32,7 +32,7 @@ def test_a_model_run_selects_the_model_backend(profile) -> None:
 def test_the_allow_list_names_real_registry_profiles() -> None:
     from operon.agent.backends.model_adapter.registry import load_registry
 
-    assert set(osworld.MODEL_LABELS) <= set(load_registry())
+    assert set(bench_runner.MODEL_LABELS) <= set(load_registry())
 
 
 class _FakeEnv:
@@ -53,8 +53,8 @@ def _stub_task(monkeypatch) -> None:
     task = {"domain": "chrome", "id": "abcd1234", "instruction": "x"}
     monkeypatch.setattr(osworld, "load_subset", lambda *a: [task])
     monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
 
 
 def _read_report(tmp_path: Path) -> dict:
@@ -250,17 +250,17 @@ def test_a_task_result_carries_the_runs_done_check_counts(tmp_path) -> None:
     run_dir = tmp_path / "r1"
     run_dir.mkdir()
     (run_dir / "state.json").write_text(json.dumps({"done_checks": {"checked": 2, "rejected": 1, "accepted": 1}}), "utf-8")
-    assert osworld.run_done_checks("r1", tmp_path) == {"checked": 2, "rejected": 1, "accepted": 1}
-    assert osworld.run_done_checks("missing", tmp_path) == {} and osworld.run_done_checks(None, tmp_path) == {}
+    assert bench_runner.run_done_checks("r1", tmp_path) == {"checked": 2, "rejected": 1, "accepted": 1}
+    assert bench_runner.run_done_checks("missing", tmp_path) == {} and bench_runner.run_done_checks(None, tmp_path) == {}
 
 
 def test_a_cost_cap_stop_is_recorded_as_budget_stop(tmp_path, monkeypatch) -> None:
     tasks = [{"domain": "chrome", "id": f"id{i}", "instruction": "x"} for i in range(3)]
     monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
     monkeypatch.setattr(osworld, "task_config", lambda repo, t: {})
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
-    monkeypatch.setattr(osworld, "run_cost", lambda *a: 2.0)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda *a: 2.0)
 
     osworld.main(["--osworld-repo", str(tmp_path), "--max-cost-usd", "3", "--out", str(tmp_path / "out")],
                  env_factory=lambda repo: _FakeEnv(), run=lambda *a, **k: _Done())
@@ -286,7 +286,7 @@ def test_a_crash_in_the_task_loop_leaves_the_report_incomplete(tmp_path, monkeyp
 
 
 def _drive(tmp_path, monkeypatch, run):
-    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
     _stub_task(monkeypatch)
     code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"),
                          "--operon-python", "operon-py"], env_factory=lambda repo: _FakeEnv(), run=run)
@@ -348,7 +348,7 @@ def test_the_model_id_question_loads_the_env_files_before_the_settings() -> None
         seen.append(cmd[2])
         return _Done(stdout="m\n")
 
-    osworld.operon_model_id("py", {}, run)
+    bench_runner.operon_model_id("py", {}, run)
     code = seen[0]
     assert "load_dotenv(" in code and "load_user_env()" in code
     assert code.index("load_user_env()") < code.index("get_settings()")
@@ -368,7 +368,7 @@ def test_main_never_imports_operon_settings_in_its_own_process(tmp_path, monkeyp
 
 def test_operon_model_id_runs_the_given_python_once(tmp_path, monkeypatch) -> None:
     calls = []
-    assert osworld.operon_model_id("py", {}, lambda cmd, **kw: calls.append(cmd) or _Done(stdout="m\n")) == "m"
+    assert bench_runner.operon_model_id("py", {}, lambda cmd, **kw: calls.append(cmd) or _Done(stdout="m\n")) == "m"
     assert len(calls) == 1 and calls[0][0] == "py"
 
 
@@ -376,7 +376,7 @@ def test_checkout_commit_is_none_when_git_fails() -> None:
     def boom(*a, **k):
         raise OSError("no git")
 
-    assert osworld.checkout_commit(boom) is None
+    assert bench_runner.checkout_commit(boom) is None
 
 
 # --- save_recordings (KAN-249) -------------------------------------------------------------------------------
@@ -452,17 +452,17 @@ def test_save_recordings_never_raises_on_bad_output_or_a_hung_record(tmp_path: P
 def test_every_model_label_is_a_registry_profile_and_the_new_ones_are_listed() -> None:
     from operon.agent.backends.model_adapter.registry import load_registry
 
-    assert set(osworld.MODEL_LABELS) <= set(load_registry())
-    assert {"claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"} <= set(osworld.MODEL_LABELS)
-    assert osworld.MODEL_LABELS["openai-computer-use"] == "GPT computer use"  # the old cell keeps its name
-    assert set(osworld.GEMINI_MODELS) == {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"}
+    assert set(bench_runner.MODEL_LABELS) <= set(load_registry())
+    assert {"claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"} <= set(bench_runner.MODEL_LABELS)
+    assert bench_runner.MODEL_LABELS["openai-computer-use"] == "GPT computer use"  # the old cell keeps its name
+    assert set(bench_runner.GEMINI_MODELS) == {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"}
 
 
 def test_gemini_model_sets_the_desktop_model_and_nothing_else_does(monkeypatch) -> None:
     monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")
     assert osworld.operon_env("http://vm:5000", "/runs", gemini_model="gemini-3.8-flash")["OPERON_DESKTOP_MODEL"] == "gemini-3.8-flash"
     # An empty model is the default Gemini, never the runner's own setting (KAN-361, Fable review on #504).
-    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_DESKTOP_MODEL"] == osworld.DEFAULT_GEMINI_MODEL
+    assert osworld.operon_env("http://vm:5000", "/runs")["OPERON_DESKTOP_MODEL"] == bench_runner.DEFAULT_GEMINI_MODEL
     assert osworld.operon_env("http://vm:5000", "/runs", gemini_model="")["OPERON_DESKTOP_MODEL"] != "runner-own-model"
 
 
@@ -477,7 +477,7 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
         tasks_ran_with.append(env["OPERON_DESKTOP_MODEL"])  # the task's own `operon run` (Codex on #504)
         return _Done()
 
-    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
     _stub_task(monkeypatch)
     code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py",
                          "--gemini-model", "gemini-3.8-flash"], env_factory=lambda repo: _FakeEnv(), run=fake_run)
@@ -485,6 +485,27 @@ def test_main_passes_the_gemini_model_asks_for_its_id_and_labels_the_report(tmp_
     assert tasks_ran_with == ["gemini-3.8-flash"]
     report = _read_report(tmp_path)
     assert report["model_id"] == "gemini-3.8-flash" and report["label"] == "Gemini 3.8 Flash · OSWorld"
+
+
+@pytest.mark.parametrize("extra", [[], ["--gemini-model", "gemini-4-carbon"]])
+def test_kan_401_main_gives_the_task_and_the_probe_the_default_endpoints_not_the_shells(tmp_path, monkeypatch, extra) -> None:
+    seen = []
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+
+    def fake_run(cmd, env=None, **kw):
+        seen.append(("probe" if "-c" in cmd else "task", env))
+        return _Done(stdout="a-model-id\n")
+
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
+    _stub_task(monkeypatch)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--operon-python", "operon-py", *extra],
+                        env_factory=lambda repo: _FakeEnv(), run=fake_run)
+    assert code == 0 and {kind for kind, _ in seen} == {"probe", "task"}
+    for _kind, env in seen:
+        assert env["OPERON_MODEL_REGISTRY"] == "" and env["OPENAI_API_BASE_URL"] == ""
+        assert env["GEMINI_API_BASE_URL"] == bench_runner.GEMINI_API_BASE_URL
+        assert env["ANTHROPIC_API_BASE_URL"] == bench_runner.ANTHROPIC_API_BASE_URL
 
 
 @pytest.mark.parametrize(("argv", "message"), [
@@ -507,7 +528,7 @@ def test_main_refuses_a_wrong_gemini_model_before_anything_runs(tmp_path, capsys
 def test_recordings_are_saved_only_for_the_default_gemini_model(tmp_path, monkeypatch, extra, saved) -> None:
     # The free replay's expected_score baseline is the default Gemini model (KAN-361), so another model saves none.
     calls = []
-    monkeypatch.setattr(osworld, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
     _stub_task(monkeypatch)
     monkeypatch.setattr(osworld, "save_recordings", lambda *a, **kw: calls.append(kw) or 0)
     monkeypatch.setenv("OPERON_DESKTOP_MODEL", "runner-own-model")
@@ -519,13 +540,33 @@ def test_recordings_are_saved_only_for_the_default_gemini_model(tmp_path, monkey
 def test_kan_373_every_model_setting_is_set_not_inherited(monkeypatch) -> None:
     from operon.core.settings import Settings
 
-    for name in ("OPERON_DESKTOP_MODEL", "GEMINI_MODEL", "OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL"):
+    for name in ("OPERON_DESKTOP_MODEL", "GEMINI_MODEL", "OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL",
+                 "OPERON_INTENT_CHECK", "OPERON_INTENT_CHECK_MODEL", "OPERON_SUBTASK_PLANNER",
+                 "OPERON_SUBTASK_PLANNER_MODEL"):
         monkeypatch.setenv(name, "inherited-from-the-runner")
     env = osworld.operon_env("http://vm:5000", "/runs")
-    assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == osworld.DEFAULT_GEMINI_MODEL
-    assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.5-flash" == osworld.DONE_CHECK_MODEL
-    assert env["OPERON_PLANNER_MODEL"] == "gemini-3.5-flash-lite" == osworld.PLANNER_MODEL
+    assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == bench_runner.DEFAULT_GEMINI_MODEL
+    assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.5-flash" == bench_runner.DONE_CHECK_MODEL
+    assert env["OPERON_PLANNER_MODEL"] == "gemini-3.5-flash-lite" == bench_runner.PLANNER_MODEL
+    assert env["OPERON_INTENT_CHECK"] == "off" and env["OPERON_INTENT_CHECK_MODEL"] == bench_runner.INTENT_CHECK_MODEL
     clean = Settings.from_env({})
     assert (clean.done_check_model, clean.planner_model) == (env["OPERON_DONE_CHECK_MODEL"], env["OPERON_PLANNER_MODEL"])
+    assert clean.intent_check_model == env["OPERON_INTENT_CHECK_MODEL"]
+    assert env["OPERON_SUBTASK_PLANNER"] == "off" and clean.subtask_planner is False
+    assert clean.subtask_planner_model == env["OPERON_SUBTASK_PLANNER_MODEL"] == bench_runner.SUBTASK_PLANNER_MODEL
     chosen = osworld.operon_env("http://vm:5000", "/runs", gemini_model="gemini-4-carbon")
     assert chosen["GEMINI_MODEL"] == chosen["OPERON_DESKTOP_MODEL"] == "gemini-4-carbon"
+
+
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for kwargs in ({}, {"model": "claude-sonnet-5-5"}, {"gemini_model": "gemini-4-carbon"}):
+        env = osworld.operon_env("http://vm:5000", "/runs", **kwargs)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""

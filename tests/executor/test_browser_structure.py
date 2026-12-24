@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
 
+from operon.agent.structure.backend import RawControl
 from operon.agent.structure.registry import backend_of
+from operon.agent.structure.runner import StructureRunner
+from operon.core import vault
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.executor.browser_structure import MAX_CONTROLS, BrowserStructureBackend
 
@@ -39,7 +43,7 @@ async def backend():
 
         class _Ex:
             async def _current_page(self):
-                return page
+                return be.page
 
             async def settle_now(self, delay):
                 return None
@@ -269,3 +273,265 @@ async def test_a_shadow_root_button_is_listed_and_clickable_unless_an_overlay_co
     assert [c.name for c in snap.controls] == ["Shadow free"]
     assert (await backend.act(snap.controls[0], "click", None)).ok
     assert await backend.page.evaluate("window.log") == ["free"]
+
+
+async def test_a_settle_that_fails_after_the_click_keeps_the_ok_result(backend):
+    # KAN-400: the click ran; only the wait after it failed, so the control is not reported as failed.
+    async def boom(delay):
+        raise RuntimeError("settle exploded")
+
+    backend._executor.settle_now = boom
+    snap = await backend.read()
+    result = await backend.act(_find(snap, "button", "Save", 0), "click", None)
+    assert result.ok, result.note
+    assert "wait after it failed" in result.note and "settle exploded" in result.note
+    assert await backend.page.title() == "first"
+
+
+async def _open_page_with_a_held_script(backend, held: asyncio.Event, target: str = "_self"):
+    """A page whose link opens /next, which stays half-loaded until ``held`` is set."""
+
+    async def serve(route):
+        path = route.request.url.removeprefix("http://operon.test")
+        if path == "/slow.js":
+            await held.wait()
+            await route.fulfill(content_type="text/javascript", body="document.title = 'loaded'")
+        elif path == "/next":
+            await route.fulfill(content_type="text/html", body="<title>half</title><script src=/slow.js></script><button>Buy</button>")
+        else:
+            await route.fulfill(content_type="text/html", body=f"<title>start</title><a href=/next target={target}>Go</a>")
+
+    await backend.page.context.route("http://operon.test/**", serve)
+    await backend.page.goto("http://operon.test/")
+    return _find(await backend.read(), "link", "Go")
+
+
+async def test_a_click_that_opens_a_page_waits_for_it_to_load(backend):
+    # KAN-418: the next look must not see the old or half-loaded page.
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held)
+    asyncio.get_running_loop().call_later(1.0, held.set)
+    result = await backend.act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    snap = await backend.read()
+    assert "|loaded|" in snap.window and _find(snap, "button", "Buy")
+
+
+async def test_a_click_that_opens_a_new_tab_waits_for_that_tab(backend):
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held, target="_blank")
+    # The executor's popup listener moves the run to the new tab the same way.
+    backend.page.on("popup", lambda popup: setattr(backend, "page", popup))
+    backend.ex.settle_now = asyncio.sleep  # the real pause, in which the new tab reaches the run
+    asyncio.get_running_loop().call_later(1.5, held.set)
+    result = await backend.act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    snap = await backend.read()
+    assert "|loaded|" in snap.window and _find(snap, "button", "Buy")
+
+
+async def test_a_page_slower_than_the_load_limit_is_not_a_failed_click(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._LOAD_TIMEOUT_MS", 200)
+    held = asyncio.Event()
+    link = await _open_page_with_a_held_script(backend, held)
+    try:
+        result = await backend.act(link, "click", None)
+        assert not held.is_set()  # the click came back while the page was still loading
+        assert result.ok and result.note == "clicked"
+    finally:
+        held.set()
+
+
+class _FakeElement:
+    async def scroll_into_view_if_needed(self, timeout):
+        return None
+
+    async def click(self, timeout):
+        return None
+
+
+class _FakePage:
+    """Counts load waits; needs no Chromium, so this check also runs where no browser is installed."""
+
+    def __init__(self):
+        self.load_waits = []
+
+    async def evaluate_handle(self, script, handle):
+        return self
+
+    def as_element(self):
+        return _FakeElement()
+
+    async def wait_for_load_state(self, timeout):
+        self.load_waits.append(timeout)
+
+
+async def test_a_click_waits_for_its_page_and_the_new_tab_inside_one_limit():
+    # KAN-418, without a browser: both waits are bounded by the same 5 s.
+    clicked_page, new_tab = _FakePage(), _FakePage()
+
+    class _Ex:
+        page = clicked_page
+
+        async def _current_page(self):
+            return self.page
+
+        async def settle_now(self, delay):
+            self.page = new_tab  # the new tab reaches the run during the pause
+
+        def _dialog_pending(self):
+            return False
+
+    link = RawControl(handle="1", role="link", name="Go")
+    result = await BrowserStructureBackend(_Ex()).act(link, "click", None)
+    assert result.ok and result.note == "clicked"
+    assert len(clicked_page.load_waits) == 1 and len(new_tab.load_waits) == 1
+    assert 0 < new_tab.load_waits[0] <= clicked_page.load_waits[0] <= 5000
+
+
+@pytest.mark.parametrize("wait_fails", [False, True], ids=["settled", "wait-failed"])
+async def test_a_question_during_the_settle_after_a_type_is_a_stop(wait_fails):
+    # KAN-446, without a browser: a page timer or change handler can ask after the keys went in.
+    class _Field(_FakeElement):
+        async def evaluate(self, script):
+            return True
+
+        async def focus(self):
+            return None
+
+        async def fill(self, value, timeout):
+            return None
+
+    class _Page(_FakePage):
+        def as_element(self):
+            return _Field()
+
+    class _Ex:
+        asked = False
+
+        async def _current_page(self):
+            return _Page()
+
+        async def settle_now(self, delay):
+            self.asked = True
+            if wait_fails:
+                raise RuntimeError("settle exploded")
+
+        def _dialog_pending(self):
+            return self.asked
+
+    field = RawControl(handle="1", role="textbox", name="Name")
+    result = await BrowserStructureBackend(_Ex()).act(field, "type", "Ada")
+    assert not result.ok and result.note.startswith("typed, then the page asked a question")
+
+
+# ── KAN-439: a click or typing that may have reached the page is uncertain ──
+
+_HANG = "const t = Date.now(); while (Date.now() - t < 3000) {}"
+
+
+async def test_a_click_the_page_never_answers_may_have_acted_and_a_covered_one_did_not(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._ACT_TIMEOUT_MS", 1000)
+    await backend.page.set_content(f'<title>t</title><button onclick="{_HANG}">Buy</button><button>Under</button>')
+    snap = await backend.read()
+    find = backend.page.evaluate_handle
+
+    async def find_then_cover(script, arg):
+        # The overlay appears after the control was found, so Playwright's click is what meets it.
+        element = await find(script, arg)
+        await backend.page.evaluate(
+            "() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0';"
+            " document.body.appendChild(d); }"
+        )
+        return element
+
+    monkeypatch.setattr(backend.page, "evaluate_handle", find_then_cover)
+    covered = await backend.act(_find(snap, "button", "Under"), "click", None)
+    assert covered.note.startswith("click failed: ") and "Timeout" in covered.note, covered.note
+    assert not covered.ok and not covered.uncertain, covered.note
+    monkeypatch.setattr(backend.page, "evaluate_handle", find)
+    await backend.page.evaluate("document.querySelector('div').remove()")
+    hung = await backend.act(_find(snap, "button", "Buy"), "click", None)
+    assert not hung.ok and hung.uncertain and hung.note.startswith("click failed: "), hung.note
+
+
+async def test_typing_the_page_never_answers_may_have_acted_and_a_readonly_field_did_not(backend, monkeypatch):
+    monkeypatch.setattr("operon.executor.browser_structure._ACT_TIMEOUT_MS", 1000)
+    await backend.page.set_content(
+        f'<title>t</title><input aria-label="Slow" oninput="{_HANG}"><input aria-label="Fixed" readonly>'
+    )
+    snap = await backend.read()
+    readonly = await backend.act(_find(snap, "textbox", "Fixed"), "type", "hello")
+    assert not readonly.ok and not readonly.uncertain, readonly.note
+    hung = await backend.act(_find(snap, "textbox", "Slow"), "type", "hello")
+    assert not hung.ok and hung.uncertain and hung.note.startswith("type failed: "), hung.note
+
+
+_STARTED = "Call log:\n    - fill(\"waiting for element to be visible\")\n  - attempting fill action\n"
+_WAITING = _STARTED + "    - waiting for element to be visible, enabled and editable\n"
+_REFUSED = _STARTED + "    2 \u00d7 waiting for element to be visible, enabled and editable\n      - element is not editable\n"
+
+
+_ACT_ERRORS = [
+    ("click", "Timeout 5000ms exceeded.\nCall log:\n  - attempting click action\n    - performing click action\n", True),
+    ("click", "Timeout 5000ms exceeded.\nCall log:\n    - <div></div> intercepts pointer events\n    - waiting 500ms\n", False),
+    ("click", "Element is not attached to the DOM\nCall log:\n    - waiting for element to be visible\n", False),
+    ("click", "Target page, context or browser has been closed", False),
+    ("click", "Connection closed while reading from the driver", True),
+    ("type", "Timeout 5000ms exceeded.\n" + _WAITING, True),
+    ("select", "Timeout 5000ms exceeded.\nCall log:\n    2 \u00d7 waiting for element to be visible and enabled\n", True),
+    ("type", "Timeout 5000ms exceeded.\n" + _REFUSED, False),
+    ("type", "Element is not an <input>\n" + _WAITING, False),
+    ("type", "Target page, context or browser has been closed", False),
+]
+
+
+async def test_the_error_of_an_acting_call_says_whether_it_may_have_acted():
+    # Without a browser, on messages recorded from the locked Playwright.
+    for op, message, uncertain in _ACT_ERRORS:
+        result = await _act_that_raises(op, message)
+        assert not result.ok and result.uncertain is uncertain, (op, message)
+        assert result.note == f"{op} failed: {message.splitlines()[0][:120]}"
+
+
+async def _act_that_raises(op: str, message: str):
+    class _Element(_FakeElement):
+        async def _boom(self, *args, **kwargs):
+            raise RuntimeError(message)
+
+        click = fill = select_option = _boom
+
+        async def evaluate(self, script, arg=None):
+            if "selectedOptions" in script or "findIndex" in script:
+                return 0
+            return "select" if "tagName.toLowerCase()" in script and op == "select" else True
+
+        async def focus(self):
+            return None
+
+    class _Page(_FakePage):
+        def as_element(self):
+            return _Element()
+
+    class _Ex:
+        async def _current_page(self):
+            return _Page()
+
+        def _dialog_pending(self):
+            return False
+
+    control = RawControl(handle="1", role="button", name="Go")
+    return await BrowserStructureBackend(_Ex()).act(control, op, None if op == "click" else "hello")
+
+
+async def test_a_long_stored_secret_in_a_field_leaves_no_fragment(backend, monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    secret = "Zq7" + "x" * 237
+    vault.set_secret("long", secret)
+    await backend.page.fill("#nm", secret)
+
+    out = await StructureRunner(lambda: backend).run("read_controls", {})
+
+    line = next(row for row in out.output.splitlines() if 'textbox "Your name"' in row)
+    assert out.ok and ' value="' in line
+    assert "Zq7" not in out.output and "xxxx" not in out.output

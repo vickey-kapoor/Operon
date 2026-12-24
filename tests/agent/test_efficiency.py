@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from evals.__main__ import waste_cell
 from evals.harness import run_scenario
 from evals.scenarios import cu_click_then_done, cu_relaunch_runaway
@@ -12,6 +14,8 @@ from operon.agent.efficiency import (
     efficiency_for_response,
     run_efficiency,
 )
+from operon.models.policy import ActionType, AgentAction
+from tests.fixtures.batches import batch, failed_batch, stopped_batch
 
 
 def _step(action: dict, *, status: str = "success", ok: bool = True, category: str | None = None,
@@ -297,6 +301,14 @@ async def test_save_efficiency_never_runs_on_a_pause(monkeypatch) -> None:
     assert calls == []
 
 
+@pytest.fixture(autouse=True)
+def _artifact_roots(tmp_path, monkeypatch) -> None:
+    """The run folder under test (``tmp_path``) is a trusted root; the other roots are empty folders (KAN-410)."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPERON_BROWSER_ARTIFACTS_ROOT", str(tmp_path / "_browser"))
+    monkeypatch.setenv("OPERON_DESKTOP_ARTIFACTS_ROOT", str(tmp_path / "_desktop"))
+
+
 def _write_run(tmp_path, steps) -> None:
     (tmp_path / "run.jsonl").write_text("\n".join(json.dumps(s) for s in steps) + "\n", encoding="utf-8")
 
@@ -369,3 +381,56 @@ async def test_response_helper_refuses_a_run_id_that_leaves_the_root(tmp_path) -
 
     (tmp_path / "runs").mkdir()
     assert await efficiency_for_response(Run(), Store()) is None
+
+
+def test_a_recorded_path_outside_the_artifact_roots_is_never_opened(tmp_path, tmp_path_factory, monkeypatch) -> None:
+    """KAN-410: a copied or edited run folder can name any file; it is not opened, and the step folder is used."""
+    from operon.agent import efficiency
+
+    outside = tmp_path_factory.mktemp("elsewhere")
+    runs = tmp_path / "runs_root"
+    run_dir = runs / "r1"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(runs))
+    marker = _shot(outside / "marker.png", focus=3)
+    rows = []
+    for index in (1, 2):
+        (run_dir / f"step_{index}").mkdir()
+        _shot(run_dir / f"step_{index}" / "after.png")
+        rows.append(_with_shot(_step(CLICK_A), marker, index))
+    opened: list[str] = []
+    real = efficiency._thumb
+    monkeypatch.setattr(efficiency, "_thumb", lambda path: opened.append(path) or real(path))
+    # The marker differs from after.png: had it been opened, the second step would not read as a revisit.
+    assert efficiency._revisits(rows, run_dir) == [None, True]
+    assert marker not in opened
+
+
+def test_a_recorded_path_that_is_not_a_regular_file_is_not_used(tmp_path) -> None:
+    from operon.agent.efficiency import _resolve_after
+
+    (tmp_path / "folder.png").mkdir()
+    assert _resolve_after(tmp_path, {"step_index": 1}, str(tmp_path / "folder.png")) is None
+    (tmp_path / "step_1" / "after.png").mkdir(parents=True)
+    assert _resolve_after(tmp_path, {"step_index": 1}, None) is None
+
+
+def test_a_recorded_desktop_screenshot_inside_the_desktop_root_is_used(tmp_path, monkeypatch) -> None:
+    from operon.agent.efficiency import _revisits
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    desktop = tmp_path / "desk"
+    desktop.mkdir()
+    monkeypatch.setenv("OPERON_DESKTOP_ARTIFACTS_ROOT", str(desktop))
+    rows = [_with_shot(_step(CLICK_A), _shot(desktop / f"d{i}.png"), i + 1) for i in range(2)]
+    assert _revisits(rows, run_dir) == [None, True]
+
+
+def test_actions_per_model_call_counts_only_what_ran_in_nested_batches() -> None:
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=2)
+    inner = batch(click, click, click)
+    outer = batch(click, inner, click)
+    for executed, ran in ((stopped_batch(outer, 1, stopped_batch(inner, 0)), 2), (failed_batch(outer, 1, failed_batch(inner, 2)), 3)):
+        row = {"executed_action": executed.model_dump(mode="json"), "decision_source": "[LLM] gemini"}
+        assert compute_efficiency([row])["actions_per_model_call"] == ran

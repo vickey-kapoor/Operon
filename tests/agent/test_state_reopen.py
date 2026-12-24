@@ -138,14 +138,16 @@ async def test_set_status_ends_an_interrupted_run_again_with_its_own_row(
 # `json_schema_extra={"ending": True}` (so AgentState.reopen() clears it) or be added here.
 NOT_ENDING = {
     # What the run is and how it was started.
+    "plan_review",
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
-    "max_steps", "started_at",
+    "max_steps", "started_at", "task_files", "work_folder",
+    "person_instructions", "person_instruction_ids",
     # Progress and history that a resumed run carries on from.
     "status", "current_subgoal", "step_count", "observation_history", "action_history",
     "verification_history", "retry_counts", "progress_state", "artifact_paths", "target_failure_counts",
     "force_fresh_perception", "last_rule_trace",
     # Run totals: they only grow, and a resume must keep them.
-    "done_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
+    "done_checks", "intent_checks", "recovered_errors", "action_channels", "structure_problems", "approval_count",
     "takeover_count",
     # The person's control of the run, handled by hand-back and takeover, not by a resume.
     "in_takeover",
@@ -155,6 +157,8 @@ NOT_ENDING = {
     "efficiency", "loop_flag",
     # The model's own last plan (KAN-388): kept across a resume, so the model sees it again.
     "running_plan",
+    # The planner model's plan position, reports and call count (KAN-396): a resumed run goes on from them.
+    "subtask_planner",
 }
 
 

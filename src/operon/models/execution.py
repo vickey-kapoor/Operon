@@ -8,6 +8,11 @@ from operon.models.common import FailureCategory, LoopStage, StrictModel
 from operon.models.policy import AgentAction
 from operon.models.selector import OriginalTargetSignature, SelectorTrace, TargetIntent
 
+# KAN-458: the browser executor writes these words in the detail of an upload or a key press that failed
+# after its click, and the done check reads them.
+UPLOAD_CLICKED = "the upload control was clicked"
+POINT_CLICKED = "the point was clicked"
+
 
 class ExecutionTargetSnapshot(StrictModel):
     """Observed DOM state for the action target before or after execution."""

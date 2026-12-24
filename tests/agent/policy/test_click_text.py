@@ -187,6 +187,19 @@ def test_loop_skips_ocr_in_auto_mode_or_once_approved(tmp_path: Path) -> None:
     assert reader.sizes == []
 
 
+def test_loop_reads_the_click_in_auto_mode_when_the_intent_check_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KAN-407: a coordinate-only click needs its label read, or auto mode never flags it for the check."""
+    frame = CaptureFrame(artifact_path=_screen(tmp_path / "s.png"), width=1280, height=720)
+    reader = _Recorder(["Place order"])
+    loop = _loop_with(reader)
+    monkeypatch.setenv("OPERON_INTENT_CHECK", "on")
+    text = asyncio.run(loop._click_text_for_gate(_CLICK, frame, run_id="r", permission_mode="auto"))
+    assert text is not None and "place order" in text
+    assert len(reader.sizes) == 1
+
+
 def test_gate_stage_wiring_pauses_on_the_frame_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
@@ -235,8 +248,8 @@ def test_gate_stage_rechecks_a_stop_that_came_in_during_ocr(tmp_path: Path) -> N
     loop._run_cancelled = AsyncMock(side_effect=[False, True])  # stopped while OCR ran
     loop._gate_pause_decision = AsyncMock(return_value=None)
     ctx = SimpleNamespace(
-        run_id="r", record=SimpleNamespace(run_id="r", intent="x", step_count=1), state=None,
-        decision=SimpleNamespace(action=AgentAction(action_type=ActionType.WAIT, wait_ms=10)), frame=None
+        run_id="r", record=SimpleNamespace(run_id="r", intent="x", step_count=1), state=None, step_index=1,
+        decision=SimpleNamespace(action=AgentAction(action_type=ActionType.WAIT, wait_ms=10)), frame=None, plan_now=None
     )
     response = asyncio.run(loop._gate_stage(ctx))
     assert response is not None and response.status is RunStatus.CANCELLED

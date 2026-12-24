@@ -29,6 +29,7 @@ from operon.store.checkpoints import (
     mark_interrupted_runs,
 )
 from operon.store.run_store import FileBackedRunStore
+from tests.fixtures.batches import untyped
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
 from tests.fixtures.links import link_dir_or_skip
 
@@ -526,3 +527,26 @@ def test_the_scan_skips_a_folder_whose_state_names_another_run(tmp_path: Path) -
 
     assert mark_interrupted_runs(tmp_path) == [run_id]  # only the folder that is that run
     assert _on_disk(tmp_path, "run-copy").status is RunStatus.RUNNING  # the copy is left alone
+
+
+def test_the_resume_hint_does_not_call_a_failed_click_clicked() -> None:
+    from operon.agent.resume_hint import build_resume_hint
+
+    state = AgentState(run_id="r", intent="Save the form", status=RunStatus.RUNNING, step_count=1)
+    state.action_history = [ExecutedAction(action=CLICK_SAVE, success=False, detail="nope")]
+
+    line = build_resume_hint(state).splitlines()[-1]
+
+    assert line.startswith("- tried to click (") and line.endswith(" -> failed")
+
+
+def test_the_resume_hint_does_not_call_a_stopped_type_typed() -> None:
+    from operon.agent.resume_hint import build_resume_hint
+
+    action = AgentAction(action_type=ActionType.TYPE, text="hello", x=4, y=5)
+    state = AgentState(run_id="r", intent="Save the form", status=RunStatus.RUNNING, step_count=1)
+    state.action_history = [untyped(action)]
+
+    line = build_resume_hint(state).splitlines()[-1]
+
+    assert line == "- clicked (4,5); the page asked a question before anything was typed -> done"

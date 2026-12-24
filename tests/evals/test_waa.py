@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from evals import waa
+from evals import bench_runner, waa
 
 SUBSET = json.loads(waa.SUBSET_FILE.read_text(encoding="utf-8"))["tasks"]
 WAA_DOMAINS = {"chrome", "clock", "file_explorer", "libreoffice_calc", "libreoffice_writer", "microsoft_paint",
@@ -59,9 +59,9 @@ def repo(tmp_path):
 
 @pytest.fixture(autouse=True)
 def quiet(monkeypatch):
-    monkeypatch.setattr(waa, "wait_for_desktop", lambda *a, **k: True)
-    monkeypatch.setattr(waa.time, "sleep", lambda s: None)
-    monkeypatch.setattr(waa, "operon_model_id", lambda *a, **k: "gemini-3.5-flash")
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda *a, **k: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "operon_model_id", lambda *a, **k: "gemini-3.5-flash")
 
 
 def go(argv, repo, tmp_path, env=None, run=None):
@@ -133,12 +133,16 @@ def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
                         "OPERON_PLANNER_MODEL": "x4", "OPERON_TOOLS": "all", "OPERON_ENVIRONMENT": "osworld",
                         "OPERON_STRUCTURE": "on", "OPERON_ALLOWED_FILE_ROOTS": "/etc", "OPERON_DONE_CHECK": "on",
                         "OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": "gpt-6.2-sol",
-                        "OPERON_DESKTOP_PLATFORM": "linux"}.items():
+                        "OPERON_DESKTOP_PLATFORM": "linux", "OPERON_INTENT_CHECK": "on",
+                        "OPERON_SUBTASK_PLANNER": "on", "OPERON_SUBTASK_PLANNER_MODEL": "x5"}.items():
         monkeypatch.setenv(name, value)
     env = waa.waa_env("http://1.2.3.4:5000", "/runs")
-    assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == waa.DEFAULT_GEMINI_MODEL
-    assert env["OPERON_DONE_CHECK_MODEL"] == waa.DONE_CHECK_MODEL
-    assert env["OPERON_PLANNER_MODEL"] == waa.PLANNER_MODEL
+    assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == bench_runner.DEFAULT_GEMINI_MODEL
+    assert env["OPERON_DONE_CHECK_MODEL"] == bench_runner.DONE_CHECK_MODEL
+    assert env["OPERON_PLANNER_MODEL"] == bench_runner.PLANNER_MODEL
+    assert env["OPERON_INTENT_CHECK"] == "off"
+    assert (env["OPERON_SUBTASK_PLANNER"], env["OPERON_SUBTASK_PLANNER_MODEL"]) == (
+        "off", bench_runner.SUBTASK_PLANNER_MODEL)
     assert (env["OPERON_TOOLS"], env["OPERON_STRUCTURE"], env["OPERON_ALLOWED_FILE_ROOTS"]) == ("off", "off", "")
     assert (env["OPERON_DONE_CHECK"], env["OPERON_DESKTOP_BACKEND"], env["OPERON_MODEL_PROFILE"]) == (
         "off", "computer_use", "")
@@ -149,6 +153,34 @@ def test_waa_env_overrides_everything_the_parent_holds(monkeypatch) -> None:
     assert other["OPERON_DESKTOP_MODEL"] == other["GEMINI_MODEL"] == "gemini-4-carbon"
     assert other["OPERON_DONE_CHECK"] == "on"
     assert waa.waa_env("u", None, "claude-sonnet-5-5")["OPERON_DESKTOP_BACKEND"] == "model"
+
+
+def test_kan_401_the_registry_and_model_endpoints_are_set_not_inherited(monkeypatch) -> None:
+    from operon.core.settings import Settings
+
+    for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+        monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+    clean = Settings.from_env({})
+    for args in (("http://h:5000", None), ("http://h:5000", None, "claude-sonnet-5-5"), ("http://h:5000", None, "", False, "gemini-4-carbon")):
+        env = waa.waa_env(*args)
+        assert env["OPERON_MODEL_REGISTRY"] == clean.model_registry == ""
+        assert env["GEMINI_API_BASE_URL"] == clean.gemini_api_base_url
+        assert env["ANTHROPIC_API_BASE_URL"] == clean.anthropic_api_base_url
+        assert env["OPENAI_API_BASE_URL"] == clean.openai_api_base_url == ""
+
+
+def test_kan_401_the_task_subprocess_env_ignores_the_shells_model_endpoints(repo, tmp_path, monkeypatch) -> None:
+    google = "https://generativelanguage.googleapis.com/v1beta/models"
+    for argv, backend in (([], "computer_use"), (["--model", "claude-sonnet-5-5"], "model")):
+        for name in ("OPERON_MODEL_REGISTRY", "GEMINI_API_BASE_URL", "ANTHROPIC_API_BASE_URL", "OPENAI_API_BASE_URL"):
+            monkeypatch.setenv(name, "https://inherited-from-the-runner.example/v1")
+        code, calls, _ = go(["--limit", "1", *argv], repo, tmp_path / backend)
+        assert code == 0
+        (_cmd, env, _kw), = calls["run"]
+        assert env["OPERON_DESKTOP_BACKEND"] == backend
+        assert env["OPERON_MODEL_REGISTRY"] == "" and env["OPENAI_API_BASE_URL"] == ""
+        assert env["GEMINI_API_BASE_URL"] == google
+        assert env["ANTHROPIC_API_BASE_URL"] == "https://api.anthropic.com/v1/messages"
 
 
 def test_the_task_subprocess_gets_the_waa_argv_and_env(repo, tmp_path, monkeypatch) -> None:
@@ -181,7 +213,7 @@ def test_a_failed_reset_a_failed_evaluate_and_a_timeout_do_not_stop_the_run(repo
 
 
 def test_the_cost_cap_stops_starting_tasks(repo, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(waa, "run_cost", lambda *a, **k: 2.0)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda *a, **k: 2.0)
     code, calls, _ = go(["--max-cost-usd", "3"], repo, tmp_path)
     assert code == 0 and len(calls["run"]) == 2
     rep = report(tmp_path)
@@ -207,7 +239,7 @@ def test_the_default_label_and_a_model_label(repo, tmp_path) -> None:
 
 def test_the_waa_runner_files_parse_as_python_39() -> None:
     """waa.py runs in WAA's Python 3.9 and imports these evals modules, so they parse as 3.9 too."""
-    for module in ("waa", "osworld", "failure_cause", "__init__"):
+    for module in ("waa", "osworld", "bench_runner", "failure_cause", "__init__"):
         path = Path(waa.__file__).with_name(f"{module}.py")
         ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 9))
 

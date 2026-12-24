@@ -140,6 +140,9 @@ class Scenario:
     description: str = ""
     # Environment the run sees, e.g. an experimental flag turned on for this scenario.
     env: dict[str, str] = field(default_factory=dict)
+    # KAN-407: the scripted answer of the intent check (a JSON text, or "raise" for a checker that fails). When set,
+    # the loop gets this fake checker, never a real model client; set ``OPERON_INTENT_CHECK`` in ``env`` to use it.
+    intent_check: str | None = None
 
     def screen(self, screen_id: str) -> Screen:
         return next(s for s in self.screens if s.screen_id == screen_id)
@@ -406,6 +409,20 @@ def grade(*, claimed_success: bool, reached_goal: bool, ended: bool) -> Outcome:
     return "failure" if ended else "incomplete"
 
 
+class _ScriptedIntentChecker:
+    """A stand-in for the intent check's model client: one scripted answer, no network (KAN-407)."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.calls = 0
+
+    async def generate_perception(self, _prompt: str, _screenshot_path: str) -> str:
+        self.calls += 1
+        if self.reply == "raise":
+            raise RuntimeError("scripted checker failure")
+        return self.reply
+
+
 def _build_loop(scenario: Scenario, world: _World, root: Path) -> tuple[AgentLoop, FakeExecutor, Any]:
     executor = FakeExecutor(world)
     model_client = FakeComputerUseClient(world)
@@ -429,6 +446,8 @@ def _build_loop(scenario: Scenario, world: _World, root: Path) -> tuple[AgentLoo
     )
     if scenario.trust_gate is not None:
         loop._trust_gate = scenario.trust_gate
+    if scenario.intent_check is not None:
+        loop.intent_check_client = _ScriptedIntentChecker(scenario.intent_check)
     return loop, executor, model_client
 
 
@@ -447,7 +466,15 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
     with tempfile.TemporaryDirectory(prefix=f"operon-eval-{scenario.name}-") as tmp, ExitStack() as stack:
         root = root if root is not None else Path(tmp)
         (root / "frames").mkdir(parents=True, exist_ok=True)
-        stack.enter_context(patch.dict(os.environ, {"OPERON_TEST_SAFE_MODE": "true", **scenario.env}))
+        # The done check and the planner call a real model: off unless the scenario turns them on, never
+        # inherited from the shell.
+        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off", "OPERON_PLANNER": "off", **scenario.env}
+        if scenario.intent_check is None:
+            # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
+            env["OPERON_INTENT_CHECK"] = "off"
+        # No scenario scripts the planner model, so it is always off here (KAN-396).
+        env["OPERON_SUBTASK_PLANNER"] = "off"
+        stack.enter_context(patch.dict(os.environ, env))
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.
         stack.enter_context(patch("operon.agent.loop.asyncio.sleep", _no_sleep))

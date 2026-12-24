@@ -259,10 +259,31 @@ async def test_a_dialog_pause_is_answered_after_a_restart(
 
     if approve:
         assert loop._peek(run_id).dialog_approved == ("confirm", "Delete?")
-        assert any("approved the page's confirm dialog" in h and "Repeat the action" in h for h in hints)
+        assert any("approved the page's confirm dialog" in h and "repeat only the part that opened it" in h for h in hints)
     else:
         assert loop._peek(run_id).dialog_approved is None
         assert any("declined the page's confirm dialog" in h for h in hints)
+
+
+async def test_a_tool_calls_dialog_is_never_repeated_blindly_after_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    read = AgentAction(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": "a.txt"})
+    loop, executor = build_loop(monkeypatch, tmp_path, [read])
+    answers = iter([None, ("confirm", "Delete?", None)])
+    executor.pop_pending_dialog = lambda run_id: next(answers, None)
+    run_id = loop.run_store.create_run("Read a.txt").run_id
+    await loop.step_run(StepRequest(run_id=run_id))
+    assert loop.pending_gate(run_id) == "dialog"
+    await bg_writer.flush()
+    assert _on_disk(tmp_path, run_id).pending_approval.dialog_from_tool is True
+
+    restarted, executor, hints = _restart(monkeypatch, tmp_path)
+    executor.arm_accept_next_dialog = lambda *a: None
+    await restarted.resume_run(run_id)
+
+    said = [h for h in hints if "approved the page's confirm dialog" in h]
+    assert len(said) == 1 and "may already have run" in said[0] and "repeat only the part that opened it" not in said[0]
 
 
 @pytest.mark.parametrize("approve", [True, False])

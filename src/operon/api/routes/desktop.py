@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from operon.agent.efficiency import efficiency_for_response
 from operon.agent.loop import StartUrlBlockedError, TakeoverActiveError
+from operon.agent.subtask_planner import PlannerConfigError
 from operon.api import frontdoor as _frontdoor
 from operon.api.dependencies import (
     get_desktop_agent_loop,
@@ -20,6 +21,7 @@ from operon.api.dependencies import (
 from operon.api.runtime import loops as _loops
 from operon.core.run_logging import run_scope_for_store
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import error_for_api, intent_for_api
 from operon.environments import DEFAULT_ENVIRONMENT, environment_name
 from operon.models.common import (
     CleanupRequest,
@@ -47,7 +49,7 @@ async def _saved_run(run_id: str):
 
 
 def _response_of(run) -> RunResponse:
-    return RunResponse(run_id=run.run_id, status=run.status, intent=run.intent, step_count=run.step_count)
+    return RunResponse(run_id=run.run_id, status=run.status, intent=intent_for_api(run.intent), step_count=run.step_count)
 
 
 @router.post("/desktop/run-task", response_model=RunResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -59,8 +61,8 @@ async def desktop_run_task(request: RunTaskRequest) -> RunResponse:
         return await _frontdoor.begin_run(
             request, "desktop", auto_run=False, loop_factory=get_desktop_agent_loop, close_apps_when_done=False
         )
-    except StartUrlBlockedError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (StartUrlBlockedError, PlannerConfigError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
     except _frontdoor.FrontDoorError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
@@ -74,7 +76,10 @@ async def desktop_step_run(request: StepRequest) -> RunResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     if saved.status in _TERMINAL:
         return _response_of(saved)  # nothing to step: do not start a machine for it
-    await _loops.ensure_desktop_provider()
+    try:
+        await _loops.ensure_desktop_provider_for_run(saved)  # a run of another provider never boots this one
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
     loop = get_desktop_agent_loop()
     return await step_or_fail(loop, request.run_id, lambda: loop.step_run(request), route="desktop")
 
@@ -89,12 +94,12 @@ async def desktop_resume_run(request: ResumeRequest) -> RunResponse:
             raise ValueError(f"Run {request.run_id!r} not found")
         if saved.status is not RunStatus.WAITING_FOR_USER:  # the loop would refuse it: no machine needed
             raise ValueError(f"Run {request.run_id!r} is {saved.status.value}, not waiting_for_user")
-        await _loops.ensure_desktop_provider()
+        await _loops.ensure_desktop_provider_for_run(saved)
         return await get_desktop_agent_loop().resume_run(request.run_id)
     except TakeoverActiveError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
 
 @router.post("/desktop/run/{run_id}/resume-interrupted", response_model=RunResponse)
@@ -108,10 +113,10 @@ async def desktop_resume_interrupted(run_id: str) -> RunResponse:
             raise ValueError(f"Run {run_id!r} not found")
         if saved.stop_reason is not StopReason.INTERRUPTED:
             raise ValueError(f"Run {run_id!r} was not interrupted")
-        await _loops.ensure_desktop_provider()
+        await _loops.ensure_desktop_provider_for_run(saved)
         return await resume_interrupted_and_schedule(get_desktop_agent_loop(), run_id)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc
 
 
 @router.post("/desktop/stop", response_model=RunResponse)
@@ -121,6 +126,15 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
     run = await _saved_run(request.run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    # A billed start in flight is something this process launched: wait for it, then cancel through the driving
+    # loop. One that failed leaves nothing to drive, so the saved-run path below stops the run. A failed start's
+    # requester may begin another at once, so look again after each wait and read: the decision below follows
+    # the last check with no await, so a stop never joins a start it did not see.
+    while run.status not in _TERMINAL and _loops.start_in_flight():
+        await _loops.wait_for_pending_start()
+        run = await _saved_run(request.run_id)  # it may have ended while the start ran
+        if run is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     if run.status not in _TERMINAL and _loops.nothing_started_here():
         # A run an earlier process left behind: nothing here launched anything, so cancel it from its saved state.
         store = _loops.desktop_read_view().run_store
@@ -143,7 +157,7 @@ async def desktop_stop_run(request: StopRunRequest) -> RunResponse:
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
-        intent=run.intent,
+        intent=intent_for_api(run.intent),
         step_count=run.step_count,
     )
 
@@ -161,7 +175,8 @@ async def desktop_cleanup(request: CleanupRequest) -> CleanupResponse:
     validate_run_id(request.run_id)
     runtime = current_runtime()
     if runtime.desktop_loop is None and runtime.desktop_provider is None and environment_name() != DEFAULT_ENVIRONMENT:
-        # Nothing was started in this process, so it launched nothing: never start a machine to say so.
+        # Nothing was started in this process (a start still in flight has launched no apps yet), so it
+        # launched nothing: never start a machine, wait for one, or build the loop to say so.
         return CleanupResponse(run_id=request.run_id, closed_count=0, detail="No applications to close")
     loop = get_desktop_agent_loop()
     executor = loop.executor
@@ -185,7 +200,7 @@ async def desktop_get_run(run_id: str) -> RunResponse:
     return RunResponse(
         run_id=run.run_id,
         status=run.status,
-        intent=run.intent,
+        intent=intent_for_api(run.intent),
         step_count=run.step_count,
         efficiency=await efficiency_for_response(run, run_store),
     )

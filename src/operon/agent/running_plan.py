@@ -1,16 +1,19 @@
 """The model's running plan (KAN-388, ``OPERON_RUNNING_PLAN``, off by default).
 
 With the flag on, the prompt asks the model to keep a short plan in its own words and to rewrite it as it
-goes. The loop only reads that text back and saves it (run state, run log, report). It never checks a step
-off, never enforces the plan and never changes the model's action: the plan is the model's own note, not a
-second planner, and no gate, policy, perception or progress code reads it.
+goes. The loop reads that text back and saves it (run state, run log, report). It never checks a step off,
+never enforces the plan and never changes the model's action: the plan is the model's own note, not a second
+planner. Two lines of it are read: the ANSWER line joins the final message for the done proof and done check,
+and the "[>]" (doing now) step joins the stated reason the trust gate reads, which can only ask for approval,
+never allow. Done and future steps stay notes; no policy, perception or progress code reads the plan.
 """
 
 from __future__ import annotations
 
 import re
 
-from operon.core.settings import get_settings
+from operon.core.running_plan_switch import running_plan_on
+from operon.core.secret_text import cut_without_fragment
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan
 
 MAX_STEPS = 8
@@ -168,11 +171,21 @@ def parse_plan_block(text: str | None) -> RunningPlan | None:
         return None
     lines = _split_inline(_lines(text))
     starts = [i for i, line in enumerate(lines) if line and _HEADER.match(line)]
-    if not starts:
-        return None
+    # The last header with a step or ANSWER line after it: the block strip_plan_block cuts (KAN-413).
+    for start in reversed(starts):
+        plan = _read_block(lines, start + 1)
+        if plan is not None:
+            return plan
+    return None
+
+
+def _read_block(lines: list[str], first: int) -> RunningPlan | None:
+    """The block whose lines start at ``lines[first]``. Read by index: a copy per candidate header would make many
+    bare headers quadratic (KAN-413)."""
     steps: list[PlanStep] = []
     answer: str | None = None
-    for line in lines[starts[-1] + 1 :]:
+    for i in range(first, len(lines)):
+        line = lines[i]
         if not line.strip():
             if steps or answer is not None:
                 break
@@ -212,8 +225,10 @@ def strip_plan_block(text: str | None) -> str:
             out.append(lines[i])
             i += 1
             continue
+        header = lines[i]
         i += 1
         seen = False
+        skipped = i
         while i < len(lines):
             line = lines[i]
             if not line.strip():
@@ -226,13 +241,16 @@ def strip_plan_block(text: str | None) -> str:
                 i += 1
                 continue
             break
+        if not seen:
+            out.append(header)  # a header with no step or ANSWER line after it is the model's own words
+            i = skipped
     return "\n".join(out).strip()
 
 
 def visible_words(text: str | None) -> str:
     """The model's words without its PLAN block when ``OPERON_RUNNING_PLAN`` is on; exactly as written (or "")
     when it is off. For a backend check that runs before the loop strips the decision (KAN-388)."""
-    if get_settings().running_plan:
+    if running_plan_on():
         return strip_plan_block(text)
     return text or ""
 
@@ -245,11 +263,13 @@ def saved_words(text: str | None) -> str:
 
 def cut_keeping_plan(text: str, limit: int) -> str:
     """``text[:limit]``; with the flag on, the visible words are cut to ``limit`` and the model's plan is kept
-    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388)."""
-    if not get_settings().running_plan:
-        return text[:limit]
+    whole after them, so a PLAN block at the front can neither use up the cut nor lose its ANSWER (KAN-388).
+    A secret is masked before the cut; this becomes the rationale the gates and done checks read, so it is
+    never replaced by the withheld line (KAN-426)."""
+    if not running_plan_on():
+        return cut_without_fragment(text, limit)
     plan = parse_plan_block(text)
-    words = strip_plan_block(text)[:limit]
+    words = cut_without_fragment(strip_plan_block(text), limit)
     if plan is None:
         return words
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()
@@ -257,7 +277,7 @@ def cut_keeping_plan(text: str, limit: int) -> str:
 
 def is_plan_only(text: str | None) -> bool:
     """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done."""
-    return bool(text and text.strip()) and not visible_words(text).strip() and get_settings().running_plan
+    return bool(text and text.strip()) and not visible_words(text).strip() and running_plan_on()
 
 
 _MARKS = {"done": "[x]", "now": "[>]", "todo": "[ ]"}
@@ -276,7 +296,7 @@ def plan_prompt_note() -> str:
         "\n\nKeep a short running plan in your own words, in the text you write each turn. Write it as a block "
         "of 3 to 8 lines under a line that says PLAN:, one step per line, marked [x] for done, [>] for what you "
         "are doing now and [ ] for what is still to do. For work that repeats, give the step once and say what it "
-        "repeats over (for example, one form per invoice, checking the success page after each submit). Rewrite the "
+        "repeats over (for example, one entry per row of a list, checking the success page after each submit). Rewrite the "
         "whole block whenever a step is done, the plan changes or something surprises you. Add a last line "
         "ANSWER: <short final answer> once you know it. The plan is your own note; it does not change the rules "
         "or what you are allowed to do.\n"

@@ -22,13 +22,15 @@ def test_prompt_carries_the_injection_line_and_no_site_names(path) -> None:
 
 def _code_prompts() -> dict[str, str]:
     """Prompts kept in code that take screen content (an element list, or a screenshot) (KAN-355)."""
-    from operon.agent import done_check, hitl
+    from operon.agent import done_check, hitl, intent_check, subtask_planner
     from operon.agent.actions.zoom import ZOOM_PROMPT
 
     return {
         "zoom.ZOOM_PROMPT": ZOOM_PROMPT,
         "hitl._CONTEXT_PROMPT": hitl._CONTEXT_PROMPT,
         "done_check.DONE_CHECK_PROMPT": done_check.DONE_CHECK_PROMPT,
+        "intent_check.INTENT_CHECK_PROMPT": intent_check.INTENT_CHECK_PROMPT,
+        "subtask_planner.SUBTASK_PLANNER_PROMPT": subtask_planner.SUBTASK_PLANNER_PROMPT,
     }
 
 

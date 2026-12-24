@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from evals import osworld
+from evals import bench_runner, osworld
+from operon.agent.done_proof import check_done, read_rows
 from operon.core.key_names import KNOWN_KEYS, UNKNOWN_KEY_MESSAGE, unknown_key_message
 from operon.core.settings import get_settings
 from operon.environments.osworld import (
@@ -74,11 +75,13 @@ def test_setting_read(monkeypatch):
          "_unknown = [_k for _k in ['enter'] if _k not in pyautogui.KEYBOARD_KEYS or (_mapping is not None and (_mapping.get(_k) is None or (_x11 and _mapping.get(_k) == 0)))]\n"
          f"if _unknown: raise SystemExit({UNKNOWN_KEY_MESSAGE!r}.format(', '.join(_unknown), 'Return'))\n"
          "pyautogui.press('enter')"),
-        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300), "pyautogui.scroll(-3, x=5, y=6)"),
-        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-800), "pyautogui.scroll(-8, x=5, y=6)"),
+        (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300),
+         "import time\nfor _ in range(2):\n    pyautogui.scroll(-1, x=5, y=6, _pause=False)\n    time.sleep(0.03)\n"
+         "pyautogui.scroll(-1, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=30), "pyautogui.scroll(1, x=5, y=6)"),
         (AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=200, horizontal=True),
-         "pyautogui.hscroll(2, x=5, y=6)"),
+         "import time\nfor _ in range(1):\n    pyautogui.hscroll(1, x=5, y=6, _pause=False)\n    time.sleep(0.03)\n"
+         "pyautogui.hscroll(1, x=5, y=6)"),
     ],
 )
 def test_snippets(action, expected):
@@ -133,7 +136,26 @@ def test_a_ctrl_scroll_snippet_runs_the_wheel_with_ctrl_held():
     snippet = _snippet(
         AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=-300, modifiers=["Control"]))
 
-    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", "scroll(-3,)", "keyUp('ctrl',)"]
+    assert _run_on_fake_vm(snippet) == ["keyDown('ctrl',)", *["scroll(-1,)"] * 3, "keyUp('ctrl',)"]
+
+
+@pytest.mark.parametrize("pixels, notch", [(800, 1), (-800, -1)])
+@pytest.mark.parametrize("name", ["scroll", "hscroll"])
+def test_linux_wheel_clicks_are_sent_one_at_a_time_with_a_pause(monkeypatch, name, pixels, notch):
+    """KAN-463: wheel clicks sent back to back can lose one while the window manager activates the window."""
+    import time
+    from unittest.mock import MagicMock, call
+
+    from operon.executor import desktop
+
+    log = MagicMock()
+    monkeypatch.setattr(time, "sleep", log.sleep)
+    exec(_snippet(AgentAction(action_type=ActionType.SCROLL, x=5, y=6, scroll_amount=pixels,
+                              horizontal=name == "hscroll")), {"pyautogui": log})
+
+    pause = call.sleep(desktop._NOTCH_GAP_S)  # the same pause as on the desktop (KAN-451)
+    turn = getattr(call, name)
+    assert log.mock_calls == [*[turn(notch, x=5, y=6, _pause=False), pause] * 7, turn(notch, x=5, y=6)]
 
 
 def test_a_failed_click_snippet_still_releases_its_keys():
@@ -345,14 +367,14 @@ def test_subset_is_fixed_and_valid():
 
 
 def test_parse_run_id():
-    assert osworld.parse_run_id("x\nRun 1a2b3c4d-1111-2222-3333-444455556666 started: desktop, auto mode") \
+    assert bench_runner.parse_run_id("x\nRun 1a2b3c4d-1111-2222-3333-444455556666 started: desktop, auto mode") \
         == "1a2b3c4d-1111-2222-3333-444455556666"
-    assert osworld.parse_run_id("nothing") is None
+    assert bench_runner.parse_run_id("nothing") is None
 
 
 def test_run_one_scores_with_osworld_not_operon(monkeypatch):
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld, "run_cost", lambda run_id, runs_root=None: 0.12)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.12)
     env = SimpleNamespace(vm_ip="10.1.1.1", server_port=5000, reset=lambda task_config: None, evaluate=lambda: 1.0)
     calls = {}
 
@@ -368,10 +390,10 @@ def test_run_one_scores_with_osworld_not_operon(monkeypatch):
 
 
 def test_run_one_waits_for_apps_to_settle_before_the_checker_runs(monkeypatch):
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld, "run_cost", lambda run_id, runs_root=None: 0.0)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.0)
     order: list[object] = []
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: order.append(("sleep", s)))
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: order.append(("sleep", s)))
     env = SimpleNamespace(vm_ip="10.1.1.1", server_port=5000, reset=lambda task_config: None,
                           evaluate=lambda: order.append("evaluate") or 1.0)
     osworld.run_one(env, {"domain": "chrome", "id": "abc", "instruction": "x"}, {}, max_steps=5, timeout_s=9,
@@ -380,14 +402,14 @@ def test_run_one_waits_for_apps_to_settle_before_the_checker_runs(monkeypatch):
 
 
 def test_summarize():
-    s = osworld.summarize([
+    s = bench_runner.summarize([
         {"domain": "os", "passed": True, "cost_usd": 0.1},
         {"domain": "os", "passed": False, "cost_usd": 0.2, "status": "error"},
         {"domain": "vlc", "passed": True, "cost_usd": 0.0, "status": "passed"},
         {"domain": "vlc", "passed": False, "cost_usd": 0.0, "status": "timed_out"},
     ])
     assert s["errors"] == 1 and s["timed_out"] == 1
-    s = osworld.summarize([
+    s = bench_runner.summarize([
         {"domain": "os", "passed": True, "cost_usd": 0.1},
         {"domain": "os", "passed": False, "cost_usd": 0.2},
         {"domain": "vlc", "passed": True, "cost_usd": 0.0},
@@ -397,10 +419,10 @@ def test_summarize():
 
 def test_wait_for_desktop_polls_until_drawn(monkeypatch):
     sizes = iter([9_000, 9_000, 1_600_000])
-    monkeypatch.setattr(osworld.time, "sleep", lambda s: None)
-    monkeypatch.setattr(osworld.httpx if hasattr(osworld, "httpx") else __import__("httpx"), "get",
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner.httpx if hasattr(bench_runner, "httpx") else __import__("httpx"), "get",
                         lambda *a, **k: SimpleNamespace(status_code=200, content=b"x" * next(sizes)))
-    assert osworld.wait_for_desktop("http://vm:5000")
+    assert bench_runner.wait_for_desktop("http://vm:5000")
 
 
 def test_run_cost_reads_usage_files_without_operon(tmp_path):
@@ -408,12 +430,12 @@ def test_run_cost_reads_usage_files_without_operon(tmp_path):
     step.mkdir(parents=True)
     (step / "policy_usage.json").write_text('{"estimated_cost_usd": 0.05}')
     (tmp_path / "r1" / "planner_usage.json").write_text('{"estimated_cost_usd": 0.02}')
-    assert osworld.run_cost("r1", tmp_path) == pytest.approx(0.07)
-    assert osworld.run_cost(None, tmp_path) == 0.0 and osworld.run_cost("missing", tmp_path) == 0.0
+    assert bench_runner.run_cost("r1", tmp_path) == pytest.approx(0.07)
+    assert bench_runner.run_cost(None, tmp_path) == 0.0 and bench_runner.run_cost("missing", tmp_path) == 0.0
 
 
 def test_command_uses_given_python():
-    assert osworld.operon_command("x", 5, "/venv/bin/python")[0] == "/venv/bin/python"
+    assert bench_runner.operon_command(osworld.SPEC, "x", 5, "/venv/bin/python")[0] == "/venv/bin/python"
 
 
 # ── Codex review findings (PR #299) ───────────────────────────────
@@ -840,6 +862,20 @@ def test_kan_301_a_refusal_echoing_the_script_shows_no_part_of_a_secret_at_the_c
     assert "Zq9w" not in result.detail and "wwTAIL" not in result.detail and "TAIL" not in result.detail
 
 
+def test_kan_433_a_stored_secret_across_the_refusal_cut_leaves_no_fragment(tmp_path, monkeypatch):
+    # Stored but not typed by this action, so only the stored-secret mask knows it.
+    secret = "Zq9" + "w" * 80
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, json={"status": "error", "returncode": 1, "error": "e" * 220 + secret})
+
+    executor = _secret_executor(tmp_path, monkeypatch, secret, handler)
+    result = asyncio.run(executor.execute(AgentAction(action_type=ActionType.CLICK, x=1, y=1)))
+    assert not result.success and "VM refused" in result.detail and "Zq9w" not in result.detail
+
+
 def test_kan_301_a_secret_with_quote_and_backslash_is_masked_in_a_refusal(tmp_path, monkeypatch):
     secret = 'pa"ss\\word-9'
 
@@ -979,7 +1015,7 @@ def test_launch_catalog_is_the_osworld_one(monkeypatch):
 def test_timeout_still_counts_the_spend(monkeypatch, tmp_path):
     import subprocess
 
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
     step = tmp_path / "runs" / "abc12345-0000-0000-0000-000000000000" / "step_1"
     step.mkdir(parents=True)
     (step / "policy_usage.json").write_text('{"estimated_cost_usd": 0.4}')
@@ -992,7 +1028,7 @@ def test_timeout_still_counts_the_spend(monkeypatch, tmp_path):
                              runs_root=str(tmp_path / "runs"), run=timing_out)
     assert result["run_id"].startswith("abc12345") and result["cost_usd"] == 0.4
     # even when no start line was read, the newest run folder is found
-    assert osworld.find_run_since(tmp_path / "runs", 0).startswith("abc12345")
+    assert bench_runner.find_run_since(tmp_path / "runs", 0).startswith("abc12345")
 
 
 def test_finished_scores_survive_a_later_failure(monkeypatch, tmp_path):
@@ -1024,8 +1060,8 @@ def _log_env():
 
 
 def test_run_one_saves_the_operon_output_when_startup_fails(monkeypatch, tmp_path):
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld, "run_cost", lambda run_id, runs_root=None: 0.0)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.0)
     result = osworld.run_one(
         _log_env(), {"domain": "os", "id": "2c1ebcd7", "instruction": "i"}, {}, max_steps=1, timeout_s=9,
         settle_s=0, logs_dir=str(tmp_path / "logs"),
@@ -1039,8 +1075,8 @@ def test_run_one_saves_the_operon_output_when_startup_fails(monkeypatch, tmp_pat
 def test_run_one_saves_partial_output_on_timeout(monkeypatch, tmp_path):
     import subprocess
 
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld, "run_cost", lambda run_id, runs_root=None: 0.0)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.0)
 
     def timing_out(cmd, **kw):
         raise subprocess.TimeoutExpired(cmd, 1, output=b"step 3 clicked caf\xc3\xa9", stderr=b"warn")
@@ -1052,8 +1088,8 @@ def test_run_one_saves_partial_output_on_timeout(monkeypatch, tmp_path):
 
 
 def test_run_one_without_logs_dir_writes_nothing(monkeypatch, tmp_path):
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld, "run_cost", lambda run_id, runs_root=None: 0.0)
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner, "run_cost", lambda run_id, runs_root=None: 0.0)
     monkeypatch.chdir(tmp_path)
     result = osworld.run_one(_log_env(), {"domain": "os", "id": "t2", "instruction": "i"}, {}, max_steps=1,
                              timeout_s=9, settle_s=0,
@@ -1491,8 +1527,8 @@ def test_run_usage_gaps_counts_missing_and_unreadable_usage(tmp_path):
     (tmp_path / "r1" / "step_1" / "computer_use_raw.json").write_text("{}")
     (tmp_path / "r1" / "step_2").mkdir()
     (tmp_path / "r1" / "step_2" / "policy_usage.json").write_text("nope")
-    assert osworld.run_usage_gaps("r1", tmp_path) == {"steps_without_usage": 1, "unreadable_usage_files": 1}
-    assert osworld.run_usage_gaps(None, tmp_path) == {"steps_without_usage": 0, "unreadable_usage_files": 0}
+    assert bench_runner.run_usage_gaps("r1", tmp_path) == {"steps_without_usage": 1, "unreadable_usage_files": 1}
+    assert bench_runner.run_usage_gaps(None, tmp_path) == {"steps_without_usage": 0, "unreadable_usage_files": 0}
 
 
 def test_after_screenshot_uses_a_short_timeout_and_never_fails_the_action(tmp_path):
@@ -1529,11 +1565,11 @@ def test_a_step_that_made_no_model_call_is_no_usage_gap(tmp_path):
     step.mkdir(parents=True)
     (step / "computer_use_raw.json").write_text("{}")
     (step / "computer_use_prompt.txt").write_text(f"{NO_MODEL_CALL}: running the calls the person approved.\n")
-    assert osworld.NO_MODEL_CALL == NO_MODEL_CALL
-    assert osworld.run_usage_gaps("r1", tmp_path)["steps_without_usage"] == 0
+    assert bench_runner.NO_MODEL_CALL == NO_MODEL_CALL
+    assert bench_runner.run_usage_gaps("r1", tmp_path)["steps_without_usage"] == 0
     assert not step_missing_usage(step)
     (step / "computer_use_prompt.txt").write_text("a real prompt")
-    assert osworld.run_usage_gaps("r1", tmp_path)["steps_without_usage"] == 1
+    assert bench_runner.run_usage_gaps("r1", tmp_path)["steps_without_usage"] == 1
     assert step_missing_usage(step)
 
 
@@ -1544,17 +1580,17 @@ def test_usage_gaps_reach_the_task_row_the_summary_and_the_dashboard_flag(monkey
     (tmp_path / "r1" / "step_1" / "computer_use_raw.json").write_text("{}")
     (tmp_path / "r1" / "step_2").mkdir()
     (tmp_path / "r1" / "step_2" / "policy_usage.json").write_text("nope")
-    monkeypatch.setattr(osworld, "wait_for_desktop", lambda url: True)
-    monkeypatch.setattr(osworld, "parse_run_id", lambda text: "r1")
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner, "parse_run_id", lambda text: "r1")
     env = SimpleNamespace(vm_ip="10.1.1.1", server_port=5000, reset=lambda task_config: None, evaluate=lambda: 0.0)
     row = osworld.run_one(env, {"domain": "os", "id": "abc", "instruction": "x"}, {}, max_steps=5, timeout_s=9,
                           settle_s=0, runs_root=str(tmp_path),
                           run=lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
     assert row["run_id"] == "r1"
     assert row["steps_without_usage"] == 1 and row["unreadable_usage_files"] == 1
-    summary = osworld.summarize([row, {**row, "id": "def"}])
+    summary = bench_runner.summarize([row, {**row, "id": "def"}])
     assert summary["steps_without_usage"] == 2 and summary["unreadable_usage_files"] == 2
-    assert osworld.summarize([{"domain": "os", "passed": True, "cost_usd": 0.0}])["steps_without_usage"] == 0
+    assert bench_runner.summarize([{"domain": "os", "passed": True, "cost_usd": 0.0}])["steps_without_usage"] == 0
     # The dashboard reads the same summary keys to flag the run.
     prepared = dashboard.prepare({"suite": "osworld", "summary": summary, "results": []}, {})
     assert "2 steps had no usage file and 2 usage files were unreadable" in prepared["config"]["flagged"]
@@ -1704,6 +1740,54 @@ def test_kan_301_a_refused_type_on_the_first_command_still_counts_as_input(tmp_p
     result, did_input = asyncio.run(executor._execute_one(
         AgentAction(action_type=ActionType.TYPE, text="café", x=3, y=4, clear_before_typing=True)))
     assert not result.success and "VM refused" in result.detail and did_input is True
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("text", ["hello", LONG_CHINESE])
+def test_kan_432_a_type_refused_on_the_first_command_confirms_no_text(tmp_path, text, batch):
+    executor = _vm_refusal_executor(tmp_path)
+    action = AgentAction(action_type=ActionType.TYPE, text=text, x=3, y=4)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
+    result = asyncio.run(executor.execute(action))
+    assert not result.success and "VM refused type: " in result.detail and result.typed_prefix_chars == 0
+    # The done check reads this result: the focus click ran, the text is not proven.
+    logged, _ = read_rows([{"step_index": 1, "executed_action": result.model_dump(mode="json")}])
+    assert check_done("I clicked the field.", logged) == ()
+    assert [f.kind for f in check_done(f'I typed "{text[:5]}".', logged)] == ["unlogged_action"]
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_kan_457_a_type_refused_on_the_first_command_says_the_field_may_be_half_filled(tmp_path, batch):
+    action = AgentAction(action_type=ActionType.TYPE, text="hello", x=3, y=4)
+    if batch:
+        action = AgentAction(action_type=ActionType.BATCH, actions=[action])
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(action))
+    assert "VM refused type: the field may hold part of the text: " in result.detail
+    assert result.typed_prefix_chars == 0
+
+
+def test_kan_457_a_refused_click_does_not_speak_of_a_half_filled_field(tmp_path):
+    action = AgentAction(action_type=ActionType.CLICK, x=3, y=4)
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(action))
+    assert not result.success and "may hold part of the text" not in result.detail
+
+
+def test_kan_432_a_refused_key_press_has_no_typed_count(tmp_path):
+    result = asyncio.run(_vm_refusal_executor(tmp_path).execute(AgentAction(action_type=ActionType.PRESS_KEY, key="enter")))
+    assert not result.success and result.typed_prefix_chars is None
+
+
+@pytest.mark.parametrize(("text", "count"), [("hello", None), (LONG_CHINESE, 0)])
+def test_kan_432_no_good_answer_to_the_first_of_many_commands_confirms_no_text(tmp_path, text, count):
+    """One command may have typed it all; with more to send, the whole text was surely not typed."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(200, content=b"")
+        raise httpx.ReadTimeout("timed out")
+
+    result = asyncio.run(_executor(handler, tmp_path).execute(AgentAction(action_type=ActionType.TYPE, text=text)))
+    assert not result.success and "gave no good answer" in result.detail and result.typed_prefix_chars == count
 
 
 def test_kan_301_a_refused_key_press_is_still_no_input(tmp_path):
@@ -1861,6 +1945,8 @@ def test_kan_301_the_executor_cuts_at_the_secrets_real_position(tmp_path, monkey
     httpx.ReadError("connection reset"),
     httpx.ReadTimeout("timed out"),
     httpx.WriteTimeout("timed out"),
+    httpx.WriteError("broken pipe"),
+    httpx.CloseError("reset on close"),
     httpx.DecodingError("bad gzip"),
     "status500",
     "not_json",
@@ -1897,13 +1983,6 @@ def test_kan_301_a_connect_error_on_a_type_is_still_no_input(tmp_path, status):
                                post_action_wait_s=0)
     result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.TYPE, text="hi")))
     assert not result.success and did_input is False
-
-
-def test_kan_301_a_long_type_can_never_hold_keys_across_its_commands():
-    # Only a TYPE takes several commands, and a TYPE cannot carry held keys, so no key is ever held
-    # across separate processes (it would stay down if one command were killed, KAN-292).
-    with pytest.raises(ValueError, match="modifiers are only valid"):
-        AgentAction(action_type=ActionType.TYPE, text=LONG_CHINESE, x=1, y=2, modifiers=["shift"])
 
 
 def test_kan_301_a_no_input_error_is_masked_too(tmp_path, monkeypatch):

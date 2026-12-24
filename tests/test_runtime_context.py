@@ -150,3 +150,14 @@ async def test_stopping_a_run_marks_it_finished(fresh_runtime) -> None:
     assert fresh_runtime.peek_run("r1").finished_at is not None
     tasks.current_runtime().finish_run("unknown")  # never creates a context
     assert fresh_runtime.peek_run("unknown") is None
+
+
+@pytest.mark.parametrize("round_number", [1, 2])
+def test_no_test_starts_with_what_another_left_on_the_runtime(round_number: int) -> None:
+    """The first round leaves its notes and settings behind; the second must not see them (KAN-476)."""
+    runtime = current_runtime()
+    assert runtime.peek_run("run-1") is None
+    assert (runtime.run_loops, runtime.control.confidence_threshold) == ({}, 0.0)
+    control.queue_note("run-1", "left behind")
+    control.set_confidence_threshold(0.7)
+    runtime.run_loops["run-1"] = object()

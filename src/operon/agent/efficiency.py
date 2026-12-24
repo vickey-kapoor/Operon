@@ -11,8 +11,9 @@ total_steps          step records in the run log (completed steps and pre-step f
 model_calls          steps decided by the model: ``decision_source`` is set and is not a
                      ``[RULE]`` decision. None if no step has a ``decision_source``.
 actions_per_model_call
-                     actions executed (a batch counts as its children) / model_calls:
-                     above 1.0 means batching saved model calls.
+                     actions that ran / model_calls: above 1.0 means batching saved model
+                     calls. A batch counts the single actions in it that ran, at any depth
+                     (``done_proof.ran_leaves``), and its tool calls from ``tool_outputs``.
 wall_seconds         sum of the per-step ``total_ms`` in ``step_timing.json``; None if absent.
 seconds_per_step     wall_seconds / total_steps.
 wasted_steps         steps counted once if ANY of these signals holds:
@@ -45,11 +46,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from operon.core.paths import safe_run_dir
+from operon.agent.done_proof import ran_leaves
+from operon.core.paths import (
+    browser_artifacts_dir,
+    desktop_artifacts_dir,
+    runs_dir,
+    safe_run_dir,
+)
+from operon.core.secret_text import REDACTED, WITHHELD
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +75,19 @@ def _get(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, Mapping) else None
 
 
-def _leaf_count(action: Any) -> int:
-    children = _get(action, "actions")
-    if _get(action, "action_type") == "batch" and isinstance(children, list) and children:
-        return len(children)
-    return 1
+def _ran_count(executed: Any) -> int:
+    """How many actions ran, with the same tool rule as ``channels.count_channels``."""
+    ran = ran_leaves(executed).ran
+    outputs = _get(executed, "tool_outputs")
+    if _get(_get(executed, "action"), "action_type") == "batch" and isinstance(outputs, list):
+        return sum(_get(leaf, "action_type") != "tool" for leaf in ran) + len(outputs)
+    return len(ran)
+
+
+def _indeterminate(action: Any) -> bool:
+    """True for a saved action holding a mask (KAN-433): two that read alike may have differed."""
+    saved = json.dumps(action, ensure_ascii=False)
+    return REDACTED in saved or WITHHELD in saved
 
 
 def compute_efficiency(
@@ -95,7 +112,7 @@ def compute_efficiency(
         progressed = status in _PROGRESS_STATUSES
 
         is_blocked = _get(executed_action, "failure_category") in REDUNDANT_CATEGORIES
-        is_repeat = action is not None and action == previous_action and not progressed
+        is_repeat = action is not None and action == previous_action and not progressed and not _indeterminate(action)
         is_noop = _get(action, "action_type") == "wait" and not progressed
         blocked += is_blocked
         failed += is_failed
@@ -109,8 +126,7 @@ def compute_efficiency(
         source = entry.get("decision_source")
         if isinstance(source, str):
             model_calls = (model_calls or 0) + (0 if source.startswith("[RULE]") else 1)
-        if action is not None:
-            executed += _leaf_count(action)
+        executed += _ran_count(executed_action)
 
     timings = [ms for ms in (step_ms or []) if isinstance(ms, (int, float))]
     wall = round(sum(timings) / 1000, 3) if timings else None
@@ -204,15 +220,32 @@ def _change_ratio(a: Any, b: Any) -> float:
     return sum(histogram[_PIXEL_DIFF + 1 :]) / (a.width * a.height)
 
 
+def _recorded_in_artifact_roots(recorded: str) -> str | None:
+    """The recorded path when it is a regular file inside an artifact root (KAN-410), else None.
+
+    A path read from a run file is data: a copied or edited run folder can name any file, so it is opened
+    only when its real path lies inside the runs, browser or desktop artifact roots (the roots the observer
+    serves from). Desktop runs record their screenshots under the desktop root, outside the run folder.
+    """
+    resolved = os.path.realpath(recorded)
+    for root in (runs_dir(), browser_artifacts_dir(), desktop_artifacts_dir()):
+        prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
+        if resolved.startswith(prefix):
+            return resolved if os.path.isfile(resolved) else None
+    return None
+
+
 def _resolve_after(run_dir: Path, entry: Mapping[str, Any], recorded: Any) -> str | None:
-    """The after-screenshot path: the recorded one, else (the run was moved) the step's
-    ``after.png`` inside ``run_dir``."""
-    if isinstance(recorded, str) and recorded and Path(recorded).exists():
-        return recorded
+    """The after-screenshot path: the recorded one when it is a regular file inside an artifact root, else
+    (the run was moved) the step's ``after.png`` inside ``run_dir``, which must be a regular file too."""
+    if isinstance(recorded, str) and recorded:
+        inside = _recorded_in_artifact_roots(recorded)
+        if inside is not None:
+            return inside
     index = entry.get("step_index")
     if isinstance(index, int):
         candidate = run_dir / f"step_{index}" / "after.png"
-        if candidate.exists():
+        if candidate.is_file():
             return str(candidate)
     return None
 
@@ -241,6 +274,9 @@ def _revisits(entries: Sequence[Mapping[str, Any]], run_dir: Path) -> list[bool 
     verdicts: list[bool | None] = []
     for entry in entries:
         executed = _get(entry, "executed_action")
+        if _indeterminate(_get(executed, "action")):
+            verdicts.append(None)
+            continue
         try:
             action = AgentAction.model_validate(_get(executed, "action"))
             signature = action_signature(action)

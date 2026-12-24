@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-18. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-21. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -24,15 +24,14 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
 - A story that fixes a failure found in a paid run adds a free check that fails without the fix (a scripted scenario in `evals/scenarios.py`, or for an executor fix the failing task's `evals/recordings/osw_*.json` with `expected_score`), named on the PR's "Free guard:" line (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
-- **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before Vickey is asked
-  to merge.
+- **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before it is merged.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
-  asking her to merge. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
-- Codex reviews every PR: at most 3 rounds, then ask Vickey. Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
+  merging. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
+- Codex reviews every PR: at most 3 rounds, then park the PR ("Merging" in `CLAUDE.md`). Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
-  once, at the end, on the final commit, with its `operon-top-review` comment, before she is asked to merge. That comment is for her decision on a needs-vickey PR; the auto-merge gate does not read it. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
-  If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, ask Vickey instead of starting another round (she wants no
-  open notes before she reviews, so she decides then). The Codex review after a Fable fix commit does not count toward
+  once, at the end, on the final commit, with its `operon-top-review` comment, before the story thread merges a needs-vickey PR. The auto-merge gate does not read that comment. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
+  If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
+  instead of starting another round. The Codex review after a Fable fix commit does not count toward
   the 3.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
   or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
@@ -41,19 +40,19 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in her cloud Claude Code sessions.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
-- One story at a time; a story waiting only on her "merge" does not count. Bugs are filed in Jira with the `tech-debt`
+- One story at a time; a story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
-- Dependabot PRs are handled without asking her; `needs-vickey` ones wait for her "merge", asked once for all
-  together.
+- Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
 
 ### Approvals
 - Only work on Jira stories she approved: her own "Approved" comment, the `spec-approved` label, the `tech-debt` label, or the `pre-approved` label below. Story
   approval is never given by chat (a "merge" or a paid-run OK is a different thing and is given in chat). Claude never
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
-  per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file still waits for her "merge".
-- A `needs-vickey` PR merges only on her word "merge" for that PR. Before an agent merges one by hand it must
-  post a one-line comment on the PR quoting Vickey's "merge" for that PR (its number, where and when she said it) (KAN-336). Once she turns on code owner review in main's ruleset (KAN-343), her "merge" is her approving review on the head commit in GitHub, and that comment quotes it. The conditions for that hand merge are listed in `CLAUDE.md` "Merging". Never enable GitHub's own auto-merge (off
+  per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file follows the next rule.
+- A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
+  verifier and Fable all stay; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
+  post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `CLAUDE.md` "Merging". Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
@@ -67,8 +66,8 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   the fix grows past about two files, needs a gated file or needs a model call. Once Codex is clean on the head,
   she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
   removes the label if any fails. If the PR comes out anything but `low-risk`, hold it (the gate never merges a
-  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); post that marker when she
-  writes "merge" for that PR.
+  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); if it comes out
+  `needs-vickey`, it follows the needs-vickey rule above.
 
 ### Merging and PRs
 - Ordinary PRs (main's `pr_gate.py classify` says low-risk or risky) never come to her for a merge word (2026-12-18):
@@ -76,12 +75,12 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
   `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), Codex clean on
-  the head (Vickey, 2026-12-08). The operon-verifier app's check runs are not required. A comment does not count as the Codex review. The verifier (any model) and Fable remain the review before Vickey on a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
+  the head (Vickey, 2026-12-08). The operon-verifier app's check runs are not required. A comment does not count as the Codex review. The verifier (any model) and Fable remain the review before the merge of a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
-  except the free ones, model clients, cost and model settings, the merge check, the code owners file, `infra/**`, Claude settings) wait for
-  her "merge". Approval is per PR and per run: an earlier "merge", a "yes" to another question, green checks, a clean
-  Codex review or a reviewer PASS do not count. The rules files (including this one) are only
-  `risky`; every `.claude/` file, skill files too, waits for her since KAN-343.
+  except the free ones, model clients, cost and model settings, the merge check, the code owners file, `infra/**`, Claude settings) are
+  merged by the story thread after the verifier and Fable pass (2026-12-21). Paid-run approval is per run: her standing OK for merges, a "yes" to another
+  question, green checks, a clean Codex review or a reviewer PASS do not count. The rules files (including this one) are only
+  `risky`; every `.claude/` file, skill files too, is `needs-vickey` since KAN-343.
 - The benchmark VM runners are one-job (JIT) runners
   minted per run (KAN-195, KAN-289), so nothing stays registered for such a workflow to use. A lasting runner on a VM
   started by hand could be handed an approved fork PR's job, so Settings > Actions > Runners should list none; delete
@@ -118,37 +117,40 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 - Cloud: Google Cloud first. All infra through Terraform in a PR, no console clicks; she runs `terraform apply`.
 
 ### Working with Vickey
+- **"Only bug me for paid runs" (Vickey, 2026-12-21).** This wins over the list in the next bullet: right away, message her only
+  about a paid run or something that could cost money. Everything else waits for the scheduled reports. Always answer her own messages.
 - Between weekly summaries (KAN-223), message her only when something needs her right away: main is broken and needs
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
   secret or open a security hole. A merged PR or a finished story waits for the summary. Five things stay: the
-  daily 7 AM "list what needs Vickey" check (see "Scheduled messages" below), the Saturday weekly review, the daily pipeline health
-  report in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
+  daily 7 AM "list what needs Vickey" check (see "Scheduled messages" below), the Saturday weekly review, the pipeline health
+  report (Mon and Thu) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
   The summary includes Substack and LinkedIn drafts of the week for her to edit and post; Claude never posts them.
   Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
-  summary (Sundays 6:34 PM Chicago, after the 6 PM health check) is a report only: what got done, the pipeline's state, spend, coming tech debt,
+  summary (Sundays 6:34 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
   flaky results, the Substack and LinkedIn drafts, and one line "daily 7 AM check ran N of 7 days" (it
   counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
   open threads and nothing waiting on her. The daily 7 AM check (7 AM Chicago, every day, weekends too) is
-  the one regular place for what needs her now. "Needs you" means: PRs waiting on her "merge", specs waiting for
+  the one regular place for what needs her now. "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
   "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that
   look finished (she OKs every resolve), and anything in the project file `right-away.md` still unanswered. Below
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
   activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
   item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
-  dropped, only shortened). Other task times (Chicago): Saturday weekly review Saturdays 6 AM, pipeline health daily
-  6 PM (posts in its own thread), Confluence tidy end of Tuesday (Wednesdays 12:00 AM), memory trim Wednesdays
-  12:25 AM, nightly inbox tidy every day 12:00 AM; these last three post nothing to her.
+  dropped, only shortened). Other task times (Chicago), one task per day (Vickey, 2026-12-21: "spread my tasks over entire week", "no 2
+  task should fall on same day"): pipeline health Mondays and Thursdays 6:07 PM (posts in its own thread), inbox
+  tidy Tuesdays 9:13 PM, Confluence tidy Wednesdays 9:22 PM, memory trim Fridays 9:19 PM, Saturday weekly review
+  Saturdays 6 AM; the inbox tidy, Confluence tidy and memory trim post nothing to her.
 - Names say the scope (Vickey, 2026-12-09: "so that I know what each workflow is doing"): plain, short, verb-led,
   sentence case, with the day or time first for a scheduled task. Scheduled tasks: "Saturday: weekly review and
   next-initiative options" (its thread: "Weekly review and next-initiative options: <date>"; the thread after she
   picks: "Pick next initiative and write its spec: <date>"), "Sunday: weekly progress summary and Substack draft",
-  "Daily 7 AM: list what needs Vickey", "Daily 6 PM: check the pipeline is healthy", "Wednesday: tidy Confluence
-  pages" (thread "Tidy Confluence pages: <date>"), "Wednesday: trim project memory" (thread "Trim project memory:
-  <date>"), "Nightly: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
+  "Daily 7 AM: list what needs Vickey", "Mon and Thu 6 PM: check the pipeline is healthy", "Wednesday 9 PM: tidy
+  Confluence pages" (thread "Tidy Confluence pages: <date>"), "Friday 9 PM: trim project memory" (thread "Trim
+  project memory: <date>"), "Tuesday 9 PM: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
   merge)". A new scheduled task or thread gets a name of this kind. GitHub workflow names that are required checks
   (Check code, Security, Red test) stay as they are, since the merge gate and the main branch rule list them by name.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple

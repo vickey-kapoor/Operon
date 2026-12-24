@@ -29,6 +29,7 @@ import pytest
 import requests
 
 from operon.api.auth import client_api_key
+from operon.models.common import MAX_INTENT_CHARS
 from tests.integration.server_check import ensure_server
 
 BASE_URL = "http://127.0.0.1:8080"
@@ -120,8 +121,12 @@ def cleanup(run_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 class TestActiveApiEndpoints:
-    def test_health_serves_json(self):
-        resp = get("/health")
+    @pytest.mark.parametrize("path", [
+        pytest.param("/health", id="test_health_serves_json"),
+        pytest.param("/observer/api/runs", id="test_observer_runs_serves_json"),
+    ])
+    def test_route_serves_json(self, path):
+        resp = get(path)
         assert resp.status_code == 200
         assert "application/json" in resp.headers.get("Content-Type", "")
 
@@ -130,11 +135,6 @@ class TestActiveApiEndpoints:
         body = resp.json()
         # The page should have some UI content — not a blank page
         assert body["status"] == "ok"
-
-    def test_observer_runs_serves_json(self):
-        resp = get("/observer/api/runs")
-        assert resp.status_code == 200
-        assert "application/json" in resp.headers.get("Content-Type", "")
 
     def test_health_and_observer_routes_are_available(self):
         health = get("/health")
@@ -150,33 +150,34 @@ class TestActiveApiEndpoints:
 class TestRunTaskInputValidation:
     """Tests for /desktop/run-task input validation (no real execution)."""
 
-    def test_empty_intent_rejected_with_422(self):
-        resp = post("/desktop/run-task", {"intent": ""})
-        assert resp.status_code == 422, f"Empty intent should be 422, got {resp.status_code}"
-
-    def test_missing_intent_field_rejected_with_422(self):
-        resp = post("/desktop/run-task", {})
-        assert resp.status_code == 422
-
-    def test_extra_unknown_fields_rejected_with_422(self):
+    @pytest.mark.parametrize(("path", "body"), [
+        pytest.param("/desktop/run-task", {"intent": ""}, id="test_empty_intent_rejected_with_422"),
+        pytest.param("/desktop/run-task", {}, id="test_missing_intent_field_rejected_with_422"),
         # StrictModel has extra="forbid"
-        resp = post("/desktop/run-task", {"intent": "Open Notepad", "unknown_field": "value"})
-        assert resp.status_code == 422, "Extra fields should be rejected (extra=forbid)"
+        pytest.param("/desktop/run-task", {"intent": "Open Notepad", "unknown_field": "value"},
+                     id="test_extra_unknown_fields_rejected_with_422"),
+        pytest.param("/desktop/run-task", {"intent": "A" * (MAX_INTENT_CHARS + 1)},
+                     id="test_intent_exceeding_max_length_rejected_with_422"),
+        pytest.param("/desktop/run-task", {"intent": None}, id="test_null_intent_rejected_with_422"),
+        pytest.param("/desktop/run-task", {"intent": 12345}, id="test_integer_intent_rejected_with_422"),
+        # min_length=1 on start_url when provided
+        pytest.param("/desktop/run-task", {"intent": "Open Notepad", "start_url": ""},
+                     id="test_start_url_with_empty_string_rejected"),
+        pytest.param("/desktop/step", {"run_id": ""}, id="test_step_with_empty_run_id_rejected_with_422"),
+        pytest.param("/desktop/step", {}, id="test_step_with_missing_run_id_rejected_with_422"),
+        pytest.param("/desktop/step", {"run_id": "some-id", "extra": "field"},
+                     id="test_step_with_extra_fields_rejected_with_422"),
+        pytest.param("/desktop/cleanup", {"run_id": ""}, id="test_cleanup_with_empty_run_id_rejected_with_422"),
+    ])
+    def test_invalid_body_rejected_with_422(self, path, body):
+        resp = post(path, body)
+        assert resp.status_code == 422, f"POST {path} with {body!r} should be 422, got {resp.status_code}"
 
     def test_intent_at_max_length_accepted(self):
-        from operon.models.common import MAX_INTENT_CHARS
-
         long_intent = "A" * MAX_INTENT_CHARS
         resp = post("/desktop/run-task", {"intent": long_intent})
         # Should be 202 (accepted for processing) or at most fail at execution, not validation
         assert resp.status_code in (202, 200, 500), f"max-length intent got unexpected status: {resp.status_code}"
-
-    def test_intent_exceeding_max_length_rejected_with_422(self):
-        from operon.models.common import MAX_INTENT_CHARS
-
-        too_long = "A" * (MAX_INTENT_CHARS + 1)
-        resp = post("/desktop/run-task", {"intent": too_long})
-        assert resp.status_code == 422, f"over-limit intent should be 422, got {resp.status_code}"
 
     def test_intent_with_xss_payload_rejected_or_sanitized(self):
         xss = '<script>alert("xss")</script>'
@@ -188,45 +189,25 @@ class TestRunTaskInputValidation:
             # The intent stored should be the raw string, not executed
             assert data["intent"] == xss
 
-    def test_intent_with_sql_injection_payload(self):
-        sql = "'; DROP TABLE runs; --"
-        resp = post("/desktop/run-task", {"intent": sql})
-        assert resp.status_code in (202, 422), f"SQL injection got unexpected status {resp.status_code}"
+    @pytest.mark.parametrize("intent", [
+        pytest.param("'; DROP TABLE runs; --", id="test_intent_with_sql_injection_payload"),
+        pytest.param("Open Notepad\nand type some text\ttabbed", id="test_intent_with_newlines_and_special_chars"),
+        pytest.param("   ", id="test_intent_with_only_whitespace_rejected"),
+    ])
+    def test_intent_is_accepted_or_rejected_never_a_500(self, intent):
+        # Whitespace-only: Pydantic min_length=1 is a length check, so this passes it; the
+        # behaviour is recorded rather than pinned to one status.
+        resp = post("/desktop/run-task", {"intent": intent})
+        assert resp.status_code in (202, 422), f"Intent {intent!r} got unexpected status {resp.status_code}"
 
-    def test_intent_with_unicode_characters(self):
-        unicode_intent = "Open Notepad and type: \u4e2d\u6587\u6d4b\u8bd5 \u00e9\u00e0\u00fc"
-        resp = post("/desktop/run-task", {"intent": unicode_intent})
-        assert resp.status_code in (202, 200), f"Unicode intent got {resp.status_code}: {resp.text}"
-
-    def test_intent_with_newlines_and_special_chars(self):
-        multiline = "Open Notepad\nand type some text\ttabbed"
-        resp = post("/desktop/run-task", {"intent": multiline})
-        assert resp.status_code in (202, 422), f"Multiline intent got {resp.status_code}"
-
-    def test_intent_with_only_whitespace_rejected(self):
-        resp = post("/desktop/run-task", {"intent": "   "})
-        # Pydantic min_length=1 is byte-length, whitespace-only passes that check
-        # This is potentially a gap — document the behavior
-        status = resp.status_code
-        # Record rather than assert a specific outcome
-        assert status in (202, 422), f"Whitespace-only intent got {status}"
-
-    def test_null_intent_rejected_with_422(self):
-        resp = post("/desktop/run-task", {"intent": None})
-        assert resp.status_code == 422
-
-    def test_integer_intent_rejected_with_422(self):
-        resp = post("/desktop/run-task", {"intent": 12345})
-        assert resp.status_code == 422
-
-    def test_start_url_is_optional(self):
-        resp = post("/desktop/run-task", {"intent": "Open Notepad"})
-        assert resp.status_code in (202, 200)
-
-    def test_start_url_with_empty_string_rejected(self):
-        # min_length=1 on start_url when provided
-        resp = post("/desktop/run-task", {"intent": "Open Notepad", "start_url": ""})
-        assert resp.status_code == 422, f"Empty start_url should be 422, got {resp.status_code}"
+    @pytest.mark.parametrize("intent", [
+        pytest.param("Open Notepad and type: \u4e2d\u6587\u6d4b\u8bd5 \u00e9\u00e0\u00fc",
+                     id="test_intent_with_unicode_characters"),
+        pytest.param("Open Notepad", id="test_start_url_is_optional"),
+    ])
+    def test_intent_without_start_url_is_accepted(self, intent):
+        resp = post("/desktop/run-task", {"intent": intent})
+        assert resp.status_code in (202, 200), f"Intent {intent!r} got {resp.status_code}: {resp.text}"
 
     def test_malformed_json_returns_422(self):
         raw_resp = SESSION.post(
@@ -243,32 +224,15 @@ class TestRunTaskInputValidation:
 # ---------------------------------------------------------------------------
 
 class TestStepRequestValidation:
-    def test_step_with_empty_run_id_rejected_with_422(self):
-        resp = post("/desktop/step", {"run_id": ""})
-        assert resp.status_code == 422
-
-    def test_step_with_missing_run_id_rejected_with_422(self):
-        resp = post("/desktop/step", {})
-        assert resp.status_code == 422
-
     def test_step_with_nonexistent_run_id_returns_404(self):
         resp = post("/desktop/step", {"run_id": "nonexistent-run-id-xyz-99999"})
         assert resp.status_code == 404, f"Nonexistent run_id should 404, got {resp.status_code}: {resp.text}"
-
-    def test_step_with_extra_fields_rejected_with_422(self):
-        resp = post("/desktop/step", {"run_id": "some-id", "extra": "field"})
-        assert resp.status_code == 422
-
 
 # ---------------------------------------------------------------------------
 # 4. CleanupRequest validation
 # ---------------------------------------------------------------------------
 
 class TestCleanupValidation:
-    def test_cleanup_with_empty_run_id_rejected_with_422(self):
-        resp = post("/desktop/cleanup", {"run_id": ""})
-        assert resp.status_code == 422
-
     def test_cleanup_with_nonexistent_run_id_returns_cleanup_response(self):
         # cleanup should not 404 — it's a best-effort operation
         resp = post("/desktop/cleanup", {"run_id": "nonexistent-xyz-99999"})
@@ -306,48 +270,50 @@ class TestObserverAPI:
         assert "runs" in data, "Response should have 'runs' key"
         assert isinstance(data["runs"], list)
 
-    def test_list_runs_limit_parameter_accepted(self):
-        resp = get("/observer/api/runs", limit=5)
+    @pytest.mark.parametrize("limit", [
+        pytest.param(5, id="test_list_runs_limit_parameter_accepted"),
+        pytest.param(1, id="test_list_runs_limit_at_boundary_1_accepted"),
+    ])
+    def test_list_runs_limit_accepted(self, limit):
+        resp = get("/observer/api/runs", limit=limit)
         assert resp.status_code == 200
         data = resp.json()
-        assert len(data["runs"]) <= 5
+        assert len(data["runs"]) <= limit
 
-    def test_list_runs_limit_too_high_rejected(self):
-        # ge=1, le=100 constraint
-        resp = get("/observer/api/runs", limit=101)
-        assert resp.status_code == 422, f"limit=101 should be 422, got {resp.status_code}"
-
-    def test_list_runs_limit_zero_rejected(self):
-        resp = get("/observer/api/runs", limit=0)
-        assert resp.status_code == 422, f"limit=0 should be 422, got {resp.status_code}"
+    # ge=1, le=100 constraint
+    @pytest.mark.parametrize("limit", [
+        pytest.param(101, id="test_list_runs_limit_too_high_rejected"),
+        pytest.param(0, id="test_list_runs_limit_zero_rejected"),
+    ])
+    def test_list_runs_limit_rejected(self, limit):
+        resp = get("/observer/api/runs", limit=limit)
+        assert resp.status_code == 422, f"limit={limit} should be 422, got {resp.status_code}"
 
     def test_list_runs_limit_at_boundary_100_accepted(self):
         resp = get("/observer/api/runs", limit=100)
         assert resp.status_code == 200
 
-    def test_list_runs_limit_at_boundary_1_accepted(self):
-        resp = get("/observer/api/runs", limit=1)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert len(data["runs"]) <= 1
-
-    def test_observer_run_nonexistent_returns_404(self):
-        resp = get("/observer/api/run/totally-nonexistent-run-id-xyz")
+    @pytest.mark.parametrize("path", [
+        pytest.param("/observer/api/run/totally-nonexistent-run-id-xyz", id="test_observer_run_nonexistent_returns_404"),
+        pytest.param("/desktop/run/nonexistent-xyz-run", id="test_get_nonexistent_run_returns_404"),
+    ])
+    def test_nonexistent_run_returns_404(self, path):
+        resp = get(path)
         assert resp.status_code == 404
 
     def test_observer_artifact_missing_path_param_returns_422(self):
         resp = get("/observer/api/artifact")
         assert resp.status_code == 422
 
-    def test_observer_artifact_path_traversal_rejected(self):
+    @pytest.mark.parametrize("artifact_path", [
         # Attempt path traversal outside runs root
-        resp = SESSION.get(f"{BASE_URL}/observer/api/artifact", params={"path": "../../etc/passwd"}, timeout=10)
-        # Should be 400 (ValueError from artifact_path_for_request) or 404
-        assert resp.status_code in (400, 404), f"Path traversal attempt got {resp.status_code}"
-
-    def test_observer_artifact_nonexistent_file_returns_404(self):
-        resp = SESSION.get(f"{BASE_URL}/observer/api/artifact", params={"path": "runs/nonexistent-run/before.png"}, timeout=10)
-        assert resp.status_code in (400, 404)
+        pytest.param("../../etc/passwd", id="test_observer_artifact_path_traversal_rejected"),
+        pytest.param("runs/nonexistent-run/before.png", id="test_observer_artifact_nonexistent_file_returns_404"),
+    ])
+    def test_observer_artifact_outside_or_missing_is_400_or_404(self, artifact_path):
+        resp = SESSION.get(f"{BASE_URL}/observer/api/artifact", params={"path": artifact_path}, timeout=10)
+        # 400 (ValueError from artifact_path_for_request) or 404
+        assert resp.status_code in (400, 404), f"Artifact path {artifact_path!r} got {resp.status_code}"
 
     def test_observer_run_items_have_expected_fields(self):
         resp = get("/observer/api/runs", limit=20)
@@ -365,10 +331,6 @@ class TestObserverAPI:
 # ---------------------------------------------------------------------------
 
 class TestDesktopGetRun:
-    def test_get_nonexistent_run_returns_404(self):
-        resp = get("/desktop/run/nonexistent-xyz-run")
-        assert resp.status_code == 404
-
     def test_get_run_error_has_detail_field(self):
         resp = get("/desktop/run/nonexistent-xyz-run")
         data = resp.json()

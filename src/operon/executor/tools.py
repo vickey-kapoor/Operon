@@ -15,7 +15,12 @@ from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
 from operon.agent.tools import summary
 from operon.agent.tools.runner import ToolRunner
-from operon.executor.batch_detail import batch_blocked_fields, batch_failure_fields
+from operon.core.secret_text import cut_without_fragment
+from operon.executor.batch_detail import (
+    batch_blocked_fields,
+    batch_failure_fields,
+    batch_stop_fields,
+)
 from operon.models.common import FailureCategory, LoopStage
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.policy import ActionType, AgentAction
@@ -122,26 +127,46 @@ class ToolExecutor:
         detail = f"{name}: " + ("ran" if result.ok else result.output)
         if result.ok:
             return ExecutedAction(
-                action=action, success=True, detail=detail[:500], artifact_path=artifact_path, tool_outputs=[result]
+                action=action, success=True, detail=cut_without_fragment(detail, 500), artifact_path=artifact_path, tool_outputs=[result]
             )
         return ExecutedAction(
             action=action,
             success=False,
-            detail=detail[:500],
+            detail=cut_without_fragment(detail, 500),
             artifact_path=artifact_path,
             failure_category=FailureCategory.EXECUTION_ERROR,
             failure_stage=LoopStage.EXECUTE,
             tool_outputs=[result],
         )
 
+    def _dialog_pending(self) -> bool:
+        """Whether the wrapped executor cancelled a page dialog the loop has not taken yet."""
+        pending = getattr(self.inner, "_dialog_pending", None)
+        return callable(pending) and pending() is True
+
+    def _mark_child(self, index: int | None) -> None:
+        """Tell the wrapped executor which child runs, so a dialog records it (KAN-446)."""
+        self.inner._executing_child = index
+
     async def _run_batch(self, action: AgentAction) -> ExecutedAction:
         """A turn's calls in order, tools here and the rest through the wrapped
-        executor, stopping at the first failure (as the GUI batch does)."""
+        executor, stopping at the first failure or page dialog (as the GUI batch does)."""
+        # A batch nested in the turn keeps the outer index.
+        outermost = getattr(self.inner, "_executing_child", False) is None
+        try:
+            return await self._run_batch_children(action, outermost)
+        finally:
+            if outermost:
+                self._mark_child(None)
+
+    async def _run_batch_children(self, action: AgentAction, outermost: bool) -> ExecutedAction:
         outputs: list[ToolOutput] = []
         done: list[str] = []
         artifact_path: str | None = None
         check = self.__dict__["_child_check"]
         for index, child in enumerate(action.actions or []):
+            if outermost:
+                self._mark_child(index)
             if index > 0 and check is not None:
                 blocked = await check(child)
                 if blocked is not None:
@@ -151,13 +176,24 @@ class ToolExecutor:
                         outputs, artifact_path,
                     )
             result = await self.execute(child)
+            if outermost:
+                self._mark_child(None)
             outputs.extend(result.tool_outputs or [])
-            artifact_path = result.artifact_path or artifact_path
+            artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return self._batch_failed(
                     action, batch_failure_fields(child, result, index), outputs, artifact_path,
                     result,
+                )
+            if self._dialog_pending():
+                # The later calls must not run: the person's answer replays from this index.
+                return ExecutedAction(
+                    action=action,
+                    success=True,
+                    **batch_stop_fields(child, result, index, done),
+                    artifact_path=artifact_path,
+                    tool_outputs=outputs or None,
                 )
         return ExecutedAction(
             action=action,

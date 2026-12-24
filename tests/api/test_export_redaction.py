@@ -9,11 +9,24 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from operon.api.run_export import effective_secret_steps, write_clean_zip
 from operon.api.server import app
 from operon.core import vault
+from operon.core.secret_text import saved_json
+from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
+from operon.models.policy import ActionType
 from operon.models.state import AgentState
+from operon.store.background_writer import bg_writer
+from tests.agent.test_kan426_saved_files import (
+    BACKENDS,
+    _Responses,
+    _state,
+    _step,
+    _unreadable,
+)
 
 RUN_ID = "run-clean"
 VAULT_VALUE = "hunter2-vault-value-XYZ"
@@ -242,9 +255,9 @@ def test_one_export_reads_the_vault_once(run: Path, monkeypatch: pytest.MonkeyPa
     calls: list[int] = []
     real = vault.stored_secret_values
 
-    def counting():
+    def counting(*, strict: bool = False):
         calls.append(1)
-        return real()
+        return real(strict=strict)
 
     monkeypatch.setattr(vault, "stored_secret_values", counting)
     TestClient(app).get(f"/observer/api/export/{RUN_ID}")
@@ -264,3 +277,100 @@ def test_start_and_end_rows_of_the_real_shape_do_not_hide_or_log_a_step(run: Pat
     assert f"runs/{RUN_ID}/step_1/after.png" in archive.namelist()
     for line in archive.read(f"runs/{RUN_ID}/run.jsonl").decode().splitlines():
         json.loads(line)
+
+
+def test_a_crashed_step_saved_with_a_word_like_secret_stored_is_still_a_secret_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    word = "sec" + "ret"
+    vault.set_secret("BANK", word)
+    step = tmp_path / "run" / "step_2"
+    step.mkdir(parents=True)
+    saved = saved_json({"action": {"action_type": "type", "text": "{{secret:BANK}}"}})
+    (step / "policy_decision.json").write_text(saved, encoding="utf-8")
+    vault.delete_secret("BANK")  # only the saved placeholder can say what the step typed
+    assert effective_secret_steps(tmp_path / "run") == {2}
+
+
+# ── KAN-477: a crashed step, found in the files its backend really wrote ──
+
+PLACEHOLDER = "{{secret:bank}}"
+
+
+@pytest.fixture
+def empty_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing is stored (the entry is gone), so only the saved placeholder can say what a step typed."""
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "empty-config"))
+
+
+def _exported_after_crash(run_dir: Path, step: str, out: Path) -> list[str]:
+    """The cleaned zip of a run whose step left an after screenshot and no run.jsonl row."""
+    (run_dir / step / "after.png").write_bytes(b"png-after")
+    write_clean_zip(run_dir, out)
+    with zipfile.ZipFile(out) as archive:
+        return archive.namelist()
+
+
+@pytest.mark.parametrize("name", sorted(BACKENDS))
+async def test_a_crashed_secret_step_is_found_in_the_files_its_backend_wrote(
+    empty_vault: None, name: str, tmp_path: Path
+) -> None:
+    _client, decision, files = await _step(name, PLACEHOLDER, tmp_path)
+
+    assert decision.action.text == PLACEHOLDER and "policy_decision.json" not in files
+    assert effective_secret_steps(tmp_path / "run") == {1}
+    assert "step_1/after.png" not in _exported_after_crash(tmp_path / "run", "step_1", tmp_path / "out.zip")
+
+
+async def test_a_crashed_step_resumed_after_a_safety_check_is_found(empty_vault: None, tmp_path: Path) -> None:
+    client = _Responses(PLACEHOLDER)
+    client.reply["output"][0]["pending_safety_checks"] = [{"id": "sc_1", "message": "Check this."}]
+    backend = BACKENDS["openai"][1](client)
+    state = _state()
+    frames = []
+    for step in ("step_1", "step_2"):
+        (tmp_path / "run" / step).mkdir(parents=True)
+        path = tmp_path / "run" / step / "before.png"
+        Image.new("RGB", (1280, 800), "white").save(path)
+        frames.append(CaptureFrame(artifact_path=str(path), width=1280, height=800))
+    paused = await backend.choose_action(state, await backend.perceive(frames[0], state))
+    resumed = await backend.choose_action(state, await backend.perceive(frames[1], state))
+    await bg_writer.flush()
+
+    assert paused.action.action_type is ActionType.WAIT_FOR_USER and resumed.action.text == PLACEHOLDER
+    assert len(client.sent) == 1
+    # The paused step is logged, as the loop logs it; only the resumed one crashed.
+    row = {"step_index": 1, "executed_action": {"action": paused.action.model_dump(mode="json")}}
+    (tmp_path / "run" / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert effective_secret_steps(tmp_path / "run") == {2}
+    assert "step_2/after.png" not in _exported_after_crash(tmp_path / "run", "step_2", tmp_path / "out.zip")
+
+
+async def test_a_placeholder_only_in_the_models_words_does_not_mark_the_step(empty_vault: None, tmp_path: Path) -> None:
+    client_type, make = BACKENDS["adapter"]
+    client = client_type(PLACEHOLDER)
+    call = client.reply["choices"][0]["message"]["tool_calls"][0]["function"]
+    call["name"], call["arguments"] = "click", json.dumps({"x": 500, "y": 500})
+    backend = make(client)
+    state = _state()
+    step = tmp_path / "run" / "step_1"
+    step.mkdir(parents=True)
+    Image.new("RGB", (1280, 800), "white").save(step / "before.png")
+    frame = CaptureFrame(artifact_path=str(step / "before.png"), width=1280, height=800)
+    decision = await backend.choose_action(state, await backend.perceive(frame, state))
+    await bg_writer.flush()
+
+    assert decision.action.action_type is ActionType.CLICK
+    assert PLACEHOLDER in (step / "model_parsed.json").read_text(encoding="utf-8")
+    assert effective_secret_steps(tmp_path / "run") == set()
+
+
+async def test_a_crashed_step_saved_while_secrets_could_not_be_read_is_marked(
+    empty_vault: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unreadable(monkeypatch)
+    _client, _decision, files = await _step("gemini", PLACEHOLDER, tmp_path)
+
+    assert PLACEHOLDER not in files["computer_use_parsed.json"]
+    assert effective_secret_steps(tmp_path / "run") == {1}

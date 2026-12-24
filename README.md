@@ -118,6 +118,10 @@ browser or desktop and a permission mode, press Send, and watch the run with a l
 The page is served from loopback only. The command passes your API key to the page in the address fragment (never printed,
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
 to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
+Tick **Show me the plan first** to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
+a new one, or start with it. OKing the plan approves no action. `operon run --review-plan` asks the same in the terminal.
+The **Control** button above the live view takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the
+live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Hand back** resumes the run.
 
 **Its own window (KAN-405):** `operon app` starts the API on loopback in the same process and shows the Run room in a small window
 (pywebview, which uses Edge WebView2 on Windows 11, so no second browser engine). Closing the window stops the server. Needs the
@@ -191,7 +195,7 @@ gate, approvals, takeover, secrets vault), evals, replay, the dashboard and CI.
 
 Checks on every pull request: tests, lint, type check, security scans, workflow lint and a
 "red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
-risk and merges low-risk and risky PRs once checks and reviews pass; PRs that touch paid runs wait for the owner.
+risk and merges low-risk and risky PRs once checks and reviews pass; it never merges PRs that touch the paid-run machinery, which are merged by hand after two more reviews, and every paid run waits for the owner's approval.
 
 Removed on 2026-11-18: parts built for an earlier product direction (the Python SDK, YAML
 task files, the MCP server, `operon setup`, the task page, the built-in browser and new PyPI
@@ -231,7 +235,7 @@ flowchart LR
 Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
 code, Codex's clean review of the head is the independent review for an ordinary PR, and a real $0 run of the change is linked in the PR
 (a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the real $0
-check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before Vickey's decision.
+check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before it is merged.
 The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-sonnet-codes).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 

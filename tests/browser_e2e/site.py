@@ -249,7 +249,7 @@ class TestSite:
     def _confirm_page(self) -> Reply:
         body = f'<div id="go" class="btn" style="{_box_style("confirm_btn")}">Delete everything</div>'
         script = """
-function ev(k,v){fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}
+var evq=Promise.resolve();function ev(k,v){evq=evq.then(function(){return fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}).catch(function(){})}
 document.getElementById('go').onclick=function(){
   if(confirm('Delete everything?')){ev('confirm','accepted');this.textContent='Deleted'}
   else{ev('confirm','cancelled')}};
@@ -263,10 +263,11 @@ document.getElementById('go').onclick=function(){
             '<input id="fb" type="text" style="' + _box_style("multi_b") + '">'
         )
         script = """
-function ev(k,v){fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}
+var evq=Promise.resolve();function ev(k,v){evq=evq.then(function(){return fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}).catch(function(){})}
 document.getElementById('fa').oninput=function(){ev('a',this.value)};
 document.getElementById('fb').oninput=function(){ev('b',this.value)};
-document.getElementById('go').onclick=function(){
+document.getElementById('go').onclick=function(e){
+  if(e.shiftKey)ev('shift','held');
   if(confirm('Save changes?')){ev('confirm','accepted')}else{ev('confirm','cancelled')}};
 """
         return _page("Multi", body, script=script)
@@ -296,7 +297,7 @@ document.getElementById('go').onclick=function(){
             "</div>"
         )
         script = """
-function ev(k,v){fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}
+var evq=Promise.resolve();function ev(k,v){evq=evq.then(function(){return fetch('/t/event?kind='+k+'&value='+encodeURIComponent(v))}).catch(function(){})}
 var $=function(i){return document.getElementById(i)};
 $('dd').onclick=function(){$('opts').style.display='block'};
 document.querySelectorAll('.opt').forEach(function(o){o.onclick=function(){

@@ -7,8 +7,8 @@ Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN
 pick how many tasks and the cost cap each time. Those two tiers cost about 4.4x to 5.3x gemini-3.5-flash per token ($8/$40 against $1.50/$9 per million in/out; claude-opus-5-5 and gemini-4-carbon, $4/$20, about 2.2x to 2.7x), so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can under-count by up to 25% of cache-written input. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`src/operon/core/settings.py:144`, read at `src/operon/agent/loop.py:1900`), gemini-3.5-flash by default, whatever `gemini_model` the run uses.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
-`us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there waits for Vickey's
-"merge", KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
+`us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there is
+`needs-vickey`, KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
 
 ```
 start-vm   check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start the VM
@@ -207,6 +207,50 @@ a file of its own.
   starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
   rebuild with `benchmark=waa-image` before then (not checked how WAA's tasks behave near the end of the trial).
 - A failed or stopped build leaves nothing behind: `waa.sh cleanup` deletes `golden.new`, the ISO and the run copy.
+- During the build, `waa.sh` takes a screenshot of the Windows VM every 10 minutes (QEMU's `screendump`); a failed build
+  uploads them as the artifact `waa-build-screens` (14 days; also when the job's time limit cancels it), with
+  `qmp.log` (QEMU's replies, or the error if QMP could not be reached) and `shots.log` (each `docker exec`'s own output and
+  exit status). WAA's pinned LibreOffice links all return 404 (checked 2026-12-21), so the build
+  mounts a `tools_config.json` that points LibreOffice 24.8.2 at The Document Foundation's archive.
+- WAA's setup installs `pywinauto` unpinned, which pulls the newest `pywin32`. pywin32 312 no longer bundles
+  `mfc140u.dll` and the bare Windows has no MFC runtime, so the server crashed on `import win32ui` (server.log of run
+  51339960890). The build mounts a copy of WAA's `server/requirements.txt` with any pywin32 entry dropped and
+  `pywin32==311` added at the end (`PYWIN32_PIN` in `waa.sh`); setup installs that file after pywinauto, so 311
+  replaces 312.
+- Each screenshot is followed by a probe line in `shots.log` (`<time> probe 20.20.20.21:5000 from operon-waa-build: curl
+  exit N, http CODE`; curl exit 7 is refused, 28 timed out), and the first shot adds the container's `ip -br addr` and
+  `ip route`. Once the build is past `DIAG_AFTER` seconds (default 3600) and the probe still is not http 200, `waa.sh`
+  runs `windows_diag` one time: it starts a small receiver in the container (port 8099, six paths, 5 MB limit, stops
+  after 10 minutes) and types three PowerShell commands into Windows' Run box through QMP (Esc first, to close a box or dialog an earlier try left open, then Win+R and a wait of `DIAG_RUN_WAIT`, 8 s, for the box). The first command posts WAA's setup
+  log `C:\oem\ps_script_log.txt` (read with `Get-Content`, because install.bat still has it open for writing), `netstat -ano`
+  and the state of WAA's `WindowsArena_OnLogon` task (last run time and result), which land in the `waa-build-screens` artifact as
+  `diag-log.txt`, `diag-net.txt` and `diag-task.txt` (plus `diag-receiver.log`, the receiver's own output: a listening line, then one line per request), next to a last screenshot and a `shots.log` line listing which of
+  them arrived. The second posts the server's log `C:\oem\server.log` and the logon task's
+  `WindowsArena_OnLogon_Log.txt` (`diag-srv.txt`, `diag-tasklog.txt`; `[]` when the file is missing). The third posts which
+  `python` a PowerShell with the profile runs and the python processes (`diag-py.txt`), then starts the
+  `WindowsArena_OnLogon` task again, so the next screenshots and probes show whether a second start answers. That
+  PowerShell is started with `-ep Bypass`, as the logon task is, so the profile loads. Keys are typed with a pause of at least 60 ms each plus `DIAG_KEY_DELAY`, so QEMU's key queue (it drops events
+  past 1024) never fills. If `diag-task.txt` is still missing at the next shot, the commands are typed once more (once only).
+  If the server is still silent `GIVE_UP_AFTER_DIAG` seconds (default 1500) after `DIAG_AFTER`, `waa.sh`
+  writes `build-shots/gave-up`, removes the build container and fails the job (if the container cannot be removed, the
+  marker is taken back and screenshots go on until the 170-minute limit stops it): a failed build ends at about 85 minutes (about 90 if the commands are typed twice)
+  instead of 170, about $0.30 of VM time instead of about $0.60 (at about $0.20 an hour; estimated, not measured). It never
+  gives up once the server has answered (an http 200 probe, or the "Server is ready to use" line in the container's log).
+  Where the diagnostics ran, `shots.log` and every `diag-*.txt` are also printed in the job log (the last `DIAG_PRINT_LINES`
+  lines of each, default 400; the whole files are in `waa-build-screens`), and the build is
+  never installed: even if it then finishes, the job fails, `golden.new` is not swapped in and an earlier golden image
+  stays. A path posted again by the second try is kept as `diag-<name>-2.txt`.
+  What this costs: a good build whose server first answers later than about 85 minutes is now stopped (setup had finished
+  at about 43 minutes in run 51085641610, so the margin is about 2x), and keys are typed into Windows at 60 minutes, so a
+  setup that is still installing could be disturbed.
+  Not checked on a real build yet. `waa.sh start` runs the same diagnostics when
+  its wait runs out with the container still up, so `waa-start-screens` also holds the `diag-*.txt` files.
+- WAA's setup skips a failed download without saying so, so before the ISO is downloaded `waa.sh build-image` checks
+  every mirror of every tool in that `tools_config.json` from the VM (one line per mirror, ok or dead) and stops, naming
+  the tool, if one has no working mirror.
+- `waa.sh start` does the same for a Windows VM that never answers: it mounts `~/waa-data/run-shots`, takes one
+  screenshot right before it gives up (container still running) and the `waa` job uploads them as `waa-start-screens`.
+  `cleanup` keeps both screenshot folders; the next build or start empties its own at the very beginning.
 - No port of WAA's container is published; its server is reached from inside the container only.
 - Disk: the WAA image is 17 GB to download and the golden image about 30 GB (upstream figure), next to OSWorld's
   files on the 150 GB disk. The script checks free space before each step (estimates, not measured).

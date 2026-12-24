@@ -487,7 +487,7 @@ def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
             "failure_reason": None,
             "trace": selector_trace,
         },
-        "execution": _partial_execution_payload(execution_trace),
+        "execution": _partial_execution_payload(execution_trace, _saved_action(step_dir)),
         "verification": None,
         "recovery": None,
         "plan": None,
@@ -563,15 +563,21 @@ def _partial_perception_payload(step_dir: Path, before_artifact_path: str) -> di
     }
 
 
-def _partial_execution_payload(execution_trace: Any) -> dict[str, Any]:
-    if execution_trace is None:
-        return {"action": None, "detail": None, "failure_category": None, "trace": None}
-    action = execution_trace.get("action") if isinstance(execution_trace, dict) else None
-    failure_category = execution_trace.get("failure_category") if isinstance(execution_trace, dict) else None
+def _saved_action(step_dir: Path) -> dict[str, Any] | None:
+    """The action a backend saved before it ran; None for an older run's file, which holds no decision."""
+    parsed = _load_json(_first_existing(step_dir, _PARSED_FILES))
+    decision = parsed.get("decision") if isinstance(parsed, dict) else None
+    return decision.get("action") if isinstance(decision, dict) else None
+
+
+def _partial_execution_payload(execution_trace: Any, saved_action: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(execution_trace, dict):
+        return {"action": None, "detail": None, "failure_category": None, "trace": execution_trace}
     return {
-        "action": action,
-        "detail": execution_trace.get("final_outcome") if isinstance(execution_trace, dict) else None,
-        "failure_category": failure_category,
+        # The trace names no action and calls its failure ``final_failure_category`` (KAN-478); older ones did not.
+        "action": execution_trace.get("action") or saved_action,
+        "detail": execution_trace.get("final_outcome"),
+        "failure_category": execution_trace.get("final_failure_category") or execution_trace.get("failure_category"),
         "trace": execution_trace,
     }
 

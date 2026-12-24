@@ -9,8 +9,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.api.server import app
 from operon.models.common import FailureCategory, LoopStage, StopReason
+from operon.models.execution import ExecutedAction, ExecutionTrace
 from operon.models.logs import FailureRecord, PreStepFailureLog
 from operon.models.usage import ModelUsage
 from operon.store.background_writer import bg_writer
@@ -105,3 +107,23 @@ async def test_a_withheld_answer_still_gives_the_phase(
     assert "withheld" in json.dumps([p.read_text(encoding="utf-8") for p in (tmp_path / "runs").rglob("*_parsed.json")])
     assert after["run"]["current_phase"] == "execute"
     assert after["current_step"]["perception"] is None
+
+
+@pytest.mark.parametrize("name", sorted(BACKENDS))
+async def test_an_action_that_failed_shows_what_it_was_and_why(name: str, tmp_path: Path) -> None:
+    backend, _during, _after = await _run_backend(name, tmp_path)
+    decision = await backend.choose_action(_state().model_copy(update={"run_id": RUN_ID}), None)
+    failed = ExecutedAction(
+        action=decision.action, success=False, detail="failed",
+        execution_trace=ExecutionTrace(
+            final_outcome="failure", final_failure_category=FailureCategory.EXECUTION_TARGET_NOT_FOUND
+        ),
+    )
+    StepArtifactsManager(None).persist_execution_trace(RUN_ID, 1, failed)
+    await bg_writer.flush()
+
+    after = _view(RUN_ID)
+    execution = after["current_step"]["execution"]
+    assert after["run"]["current_phase"] == "verify"
+    assert (execution["action"]["action_type"], execution["action"]["text"]) == ("type", "hello")
+    assert execution["failure_category"] == "execution_target_not_found"

@@ -502,11 +502,15 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
     return line if full else _show_hidden(_one_line(line))
 
 
-def _show_hidden(text: str) -> str:
-    """``text`` with control and invisible format characters (Unicode Cc and Cf) written as escapes, so ESC,
-    backspace or a bidi override cannot erase or reorder what a person reads (KAN-486)."""
+def _show_hidden(text: str, *, keep: str = "") -> str:
+    """``text`` with control, invisible format and line or paragraph separator characters (Unicode Cc, Cf, Zl and
+    Zp) written as escapes, so ESC, backspace or a bidi override cannot erase or reorder what a person reads
+    (KAN-486). The characters in ``keep`` stay as they are."""
     return "".join(
-        c.encode("unicode_escape").decode("ascii") if unicodedata.category(c) in ("Cc", "Cf") else c for c in text
+        c.encode("unicode_escape").decode("ascii")
+        if c not in keep and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+        else c
+        for c in text
     )
 
 
@@ -2598,7 +2602,8 @@ class AgentLoop:
         if held is None:
             return decision
         held = self._apply_monitor_origin(held, ctx.perception)
-        text = f"{_masked_or_withheld(decision.action.text or '')} {_yes_runs(self._named_actions(ctx.run_id, held))}"
+        # The model's words stay on one line, so they cannot draw a list of their own (KAN-486).
+        text = f"{_one_line(_masked_or_withheld(decision.action.text or ''))} {_yes_runs(self._named_actions(ctx.run_id, held))}"
         return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
 
     @staticmethod
@@ -3298,7 +3303,8 @@ class AgentLoop:
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
-        shown = _masked_or_withheld(message)  # a page can echo what was typed; masked before the cut
+        # A page can echo what was typed, so masked before the cut; on one line, so it cannot draw a list (KAN-486).
+        shown = _show_hidden(_one_line(_masked_or_withheld(message)))
         shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
@@ -4466,7 +4472,8 @@ class AgentLoop:
             reason = getattr(decision.action, "text", None)
             if reason and (step_ctx is None or decision is step_ctx.decision):
                 reason = _masked_or_withheld(reason)
-            state.pause_reason = reason or hitl_message
+            # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
+            state.pause_reason = _show_hidden(reason or hitl_message, keep="\n\t")
 
         if log_step:
             executed_action = ExecutedAction(

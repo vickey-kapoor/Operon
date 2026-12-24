@@ -167,7 +167,8 @@ fine-grained token also needs the permission to read public gated repositories.
 
 The task files are secret and our logs are public, so it prints only task numbers, counts and fixed reason words
 (website, gitlab, moodle, google, ai_model, windows, phases, machine, ports, unclear, and under `unclear` a count for
-each fixed reason it could not be sure, such as "unusual task class" or "network call"). It never runs task code. The five tasks to
+each fixed reason it could not be sure, such as "unusual task class", "network call" or "starts a program": the task
+file itself starts a program or browser on the host). It never runs task code. The five tasks to
 start with are picked by a rule written before anyone read a task (see `evals/osworld_v2_tasks.py`). Keep it that way: never
 print task text, file names or error messages from the datasets.
 

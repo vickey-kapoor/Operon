@@ -14,8 +14,9 @@ readable from the task file itself, or the task is `unclear`.
 
 A few general rules close what a static read cannot see: the task class must rest on OSWorld's own BaseTask,
 every place that sets a machine field must be one that was judged, a network call the task makes itself must go
-to its own machine, the machine's address is only read where its port can be seen, and dynamic code is never
-followed.
+to its own machine, the machine's address is only read where its port can be seen, dynamic code is never
+followed, and a task that starts a program or a browser on the host itself is not looked into (commands it
+sends to the VM through the environment are fine).
 
 The written pick rule, fixed before anyone read a task so nobody chooses easy ones: of the tasks that can
 run, sort the numbers by sha256("osworld-v2.1:<number>") in hex (number as in the offline list, e.g. "007")
@@ -66,7 +67,7 @@ REASONS = ("website", "gitlab", "moodle", "google", "ai_model", "windows", "phas
 UNCLEAR = (
     "syntax", "empty", "dynamic code", "dynamic getattr", "environment read", "unknown import", "unknown name",
     "passes a module", "unusual setting", "unknown metric", "unknown setup step", "unknown port",
-    "unusual task class", "network call",
+    "unusual task class", "network call", "starts a program",
 )
 
 _CONTROLLERS = "desktop_env.controllers."
@@ -117,6 +118,20 @@ _GOOGLE_SYMBOLS = ("SetupController._googledrive_setup", "SetupController._login
 _OURS = ("desktop_env", "evaluation_examples")
 _METHOD_CLASSES = ("SetupController", "DesktopEnv")  # one method reaching a website must not taint the class
 _ENV_ALLOWED = {"OSWORLD_FILE_BASE_URL", "HOME", "TMPDIR"}
+# Modules and functions that start a program or a browser on the host (a command sent to the VM is not one).
+_PROGRAM_MODULES = (
+    "subprocess", "pty", "multiprocessing", "playwright", "selenium", "webbrowser", "asyncio.subprocess",
+    "concurrent.futures.process", "concurrent.futures.ProcessPoolExecutor",
+)
+_PROGRAM_CALL_RE = re.compile(
+    r"(?:os|posix)\.(?:system|popen\w*|startfile|fork\w*|exec[lv]\w*|(?:posix_)?spawn\w*)"
+    r"|asyncio\.create_subprocess_\w+"
+)
+_LOOP_PROGRAM_METHODS = ("subprocess_exec", "subprocess_shell")
+# Modules a task may keep under another name by plain assignment (`s = sys`).
+_ALIASED_MODULES = ("sys", "os", "posix", "asyncio")
+# Setup step types that are also everyday words (a selector, a field name): they count only as a step's "type".
+_STEP_ONLY_WORDS = ("login",)
 _INSTANCE_TYPES = (None, "t3.medium", "t3.large")
 _MACHINE_ATTRS = ("platform", "image", "instance_type", "volume_size", "user_simulator")
 _PORT_RE = re.compile(r":(3000|8000)(?!\d)")
@@ -1248,7 +1263,66 @@ def _network_problems(task: TaskFile, values: Values) -> set[str]:
     return out
 
 
-def _dynamic(task: TaskFile) -> set[str]:
+def _expander(task: TaskFile) -> Callable[[ast.AST], set[str]]:
+    """`task.dotted`, also following a module the file gives another name by assignment."""
+    aliases: dict[str, set[str]] = {}
+
+    def expand(node: ast.AST) -> set[str]:
+        out = task.dotted(node)
+        names: list[str] = []
+        while isinstance(node, ast.Attribute):
+            names.insert(0, node.attr)
+            node = node.value
+        if isinstance(node, ast.Name):
+            out |= {".".join([found, *names]) for found in aliases.get(node.id, ())}
+        return out
+
+    pairs: list[tuple[ast.expr, ast.expr]] = []
+    for node in _walk(task.tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, (ast.Tuple, ast.List)) and isinstance(node.value, (ast.Tuple, ast.List)):
+                    pairs += zip(target.elts, node.value.elts)
+                else:
+                    pairs.append((target, node.value))
+    changed = True
+    while changed:
+        changed = False
+        for target, value in pairs:
+            if isinstance(target, ast.Name):
+                new = (expand(value) & set(_ALIASED_MODULES)) - aliases.get(target.id, set())
+                if new:
+                    aliases.setdefault(target.id, set()).update(new)
+                    changed = True
+    return expand
+
+
+def _is_program(name: str) -> bool:
+    return bool(_PROGRAM_CALL_RE.fullmatch(name)) or any(
+        name == module or name.startswith(module + ".") for module in _PROGRAM_MODULES
+    )
+
+
+def _starts_program(task: TaskFile, expand: Callable[[ast.AST], set[str]]) -> bool:
+    """The file itself starts a program or a browser on the host."""
+    for node in _walk(task.tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias, target, full in _import_bindings(node, _TASK_PACKAGE):
+                if _is_program(full) or _is_program(".".join(target)):
+                    return True
+                if alias == "*" and full in _ALIASED_MODULES and full != "sys":
+                    return True
+        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            if _last_name(node) in _LOOP_PROGRAM_METHODS or any(map(_is_program, expand(node))):
+                return True
+        elif isinstance(node, ast.Call) and _last_name(node.func) == "getattr" and len(node.args) >= 2:
+            if (name := _text_of(node.args[1])) is not None:
+                if any(_is_program(f"{found}.{name}") for found in expand(node.args[0])):
+                    return True
+    return False
+
+
+def _dynamic(task: TaskFile, expand: Callable[[ast.AST], set[str]]) -> set[str]:
     """Code that picks what to run or set while it runs: any of "dynamic code" and "dynamic getattr"."""
     nodes = list(_walk(task.tree))
     called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
@@ -1256,7 +1330,7 @@ def _dynamic(task: TaskFile) -> set[str]:
     for node in nodes:
         if isinstance(node, (ast.Name, ast.Attribute)):
             name = _last_name(node)
-            full = task.dotted(node) | {name}
+            full = expand(node) | {name}
             if name in ("__import__", "__builtins__", "builtins", "__dict__", "__globals__", "__subclasses__"):
                 out.add("dynamic code")
             if full & {"sys.modules", "operator.attrgetter", "operator.methodcaller", "attrgetter", "methodcaller"}:
@@ -1275,7 +1349,9 @@ def _dynamic(task: TaskFile) -> set[str]:
                 names = node.args[-2:-1]
             if not names or _text_of(names[0]) is None:
                 out.add("dynamic getattr")
-            elif _text_of(names[0]) == "__dict__":
+            elif _text_of(names[0]) == "__dict__" or (
+                _text_of(names[0]) == "modules" and "sys" in expand(node.args[0])
+            ):
                 out.add("dynamic code")
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for _alias, _target, full_name in _import_bindings(node, _TASK_PACKAGE):
@@ -1290,10 +1366,21 @@ def _unread_fields(task: TaskFile, values: Values) -> bool:
         node.args.kwarg.arg for node in _walk(task.tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.args.kwarg is not None
     }  # a `**kwargs` passed through: what callers put in it is read where they call
+    owners = values.owners | {"task"} | {
+        name for name, bound in values.names.items()
+        if any(isinstance(value, ast.Call) and task.makes_task(value.func) for value in bound)
+    }
     for node in _walk(task.tree):
+        # A field whose name is worked out while the task runs may be any machine field.
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            if _last_name(node.value) in owners and not isinstance(node.slice, ast.Constant):
+                return True
         if not isinstance(node, ast.Call):
             continue
         func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in ("setdefault", "__setitem__"):
+            if _last_name(func.value) in owners and node.args and not isinstance(node.args[0], ast.Constant):
+                return True
         given: list[ast.expr] = []
         if _last_name(func) in task.task_names | {"__init__", "TASK_CLASS"} or task.is_base(func):
             given += [k.value for k in node.keywords if k.arg is None]
@@ -1302,6 +1389,20 @@ def _unread_fields(task: TaskFile, values: Values) -> bool:
         if any(getattr(value, "id", "") not in varargs and values.fields(value) is None for value in given):
             return True
     return False
+
+
+def _step_types(task: TaskFile, values: Values) -> set[str]:
+    """The words of _STEP_ONLY_WORDS the file writes as the "type" of a setup step."""
+    written: list[ast.expr] = []
+    for node in _walk(task.tree):
+        if isinstance(node, ast.Dict):
+            written += [value for key, value in zip(node.keys, node.values) if _text_of(key) == "type"]
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "dict":
+            written += [keyword.value for keyword in node.keywords if keyword.arg == "type"]
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Subscript) and _text_of(t.slice) == "type" for t in node.targets):
+                written.append(node.value)
+    return {word for value in written if (word := _text_of(values.follow(value))) in _STEP_ONLY_WORDS}
 
 
 def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
@@ -1318,7 +1419,10 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
         unclear.add("unusual task class")
     if _env_unclear(task):
         unclear.add("environment read")
-    unclear |= _dynamic(task)
+    expand = _expander(task)
+    unclear |= _dynamic(task, expand)
+    if _starts_program(task, expand):
+        unclear.add("starts a program")
     values = Values(task)
     unclear |= _helper_unclear(task, index, values)
     ports = _port_problems(tree, values) | _network_problems(task, values)
@@ -1344,13 +1448,16 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
                 reasons.add("phases")
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str):
-                reasons |= index.string_names.get(node.value, set())
-                reasons |= index.string_names.get("get_" + node.value, set())
+                if node.value not in _STEP_ONLY_WORDS:
+                    reasons |= index.string_names.get(node.value, set())
+                    reasons |= index.string_names.get("get_" + node.value, set())
                 guest_port |= bool(_PORT_RE.search(node.value))
                 vm_ip |= "vm_ip" in node.value
             elif type(node.value) is int:
                 guest_port |= node.value in (3000, 8000)
         vm_ip |= name == "vm_ip"
+    for word in _step_types(task, values):
+        reasons |= index.string_names.get(word, set())
     if _unjudged_setting(task) or _unread_fields(task, values):
         unclear.add("unusual setting")
     for name_, value, _where in _machine_settings(task):

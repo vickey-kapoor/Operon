@@ -451,6 +451,43 @@ UNSURE = [
     (plain("getattr(env, env.name)"), "dynamic getattr"),
     (plain("setattr(env, env.name, 1)"), "dynamic getattr"),
     (plain("g = getattr"), "dynamic getattr"),
+    # a program or a browser started on the host itself
+    (plain("subprocess.run(['ls'])", top="import subprocess\n"), "starts a program"),
+    (plain("s.Popen(env.cmd)", top="import subprocess as s\n"), "starts a program"),
+    (plain("go(['ls'])", top="from subprocess import check_output as go\n"), "starts a program"),
+    (plain("os.system('ls')", top="import os\n"), "starts a program"),
+    (plain("o.popen('ls')", top="import os as o\n"), "starts a program"),
+    (plain("run('ls')", top="from os import system as run\n"), "starts a program"),
+    (plain("o = os\n        o.system('ls')", top="import os\n"), "starts a program"),
+    (plain("getattr(os, 'system')('ls')", top="import os\n"), "starts a program"),
+    (plain("os.execvp('ls', [])", top="import os\n"), "starts a program"),
+    (plain("os.spawnl(0, 'ls')", top="import os\n"), "starts a program"),
+    (plain("os.posix_spawn('ls', [], {})", top="import os\n"), "starts a program"),
+    (plain("system('ls')", top="from os import *\n"), "starts a program"),
+    (plain("asyncio.create_subprocess_exec('ls')", top="import asyncio\n"), "starts a program"),
+    (plain("asyncio.create_subprocess_shell('ls')", top="import asyncio\n"), "starts a program"),
+    (plain("env.loop.subprocess_exec(None, 'ls')"), "starts a program"),
+    (plain("pty.spawn('sh')", top="import pty\n"), "starts a program"),
+    (plain(top="import multiprocessing as mp\n"), "starts a program"),
+    (plain(top="from concurrent.futures import ProcessPoolExecutor\n"), "starts a program"),
+    (plain("import playwright"), "starts a program"),
+    (plain(top="from playwright.sync_api import sync_playwright as sp\n"), "starts a program"),
+    (plain(top="import selenium.webdriver as browser\n"), "starts a program"),
+    (plain(top="from selenium import webdriver\n"), "starts a program"),
+    (plain("webbrowser.open(env.url)", top="import webbrowser\n"), "starts a program"),
+    # sys.modules reached another way
+    (plain("getattr(sys, 'modules')", top="import sys\n"), "dynamic code"),
+    (plain("getattr(s, 'modules')", top="import sys as s\n"), "dynamic code"),
+    (plain("s.modules.clear()", top="import sys as s\n"), "dynamic code"),
+    (plain("s = sys\n        s.modules.clear()", top="import sys\n"), "dynamic code"),
+    (plain("a, b = sys, 1\n        c = a\n        getattr(c, 'modules')", top="import sys\n"), "dynamic code"),
+    # a field whose name is worked out while the task runs
+    (plain("self[env.key] = 'ami-1'"), "unusual setting"),
+    (plain("for k, v in env.more:\n            self[k] = v"), "unusual setting"),
+    (plain("self.setdefault(env.key, 1)"), "unusual setting"),
+    (plain("self.__setitem__(env.key, 1)"), "unusual setting"),
+    (plain(end="task = Task001()\ntask[KEY] = 1\nTASK_CLASS = Task001\n"), "unusual setting"),
+    (plain(end="made = Task001()\nmade[KEY] = 1\nTASK_CLASS = Task001\n"), "unusual setting"),
 ]
 
 
@@ -495,6 +532,7 @@ def test_more_ai_services(index: tool.Index, source: str) -> None:
         plain("env.setup_controller._googledrive_setup()"),
         plain("env.setup_controller._login_setup()"),
         plain("env.setup_controller.setup([{'type': 'login', 'parameters': {}}])"),
+        plain("env.setup_controller.setup([{'type': KIND, 'parameters': {}}])", top="KIND = 'login'\n"),
         plain("env.setup_controller.setup([{'type': 'googledrive', 'parameters': {}}])"),
         plain(top="from pydrive.auth import GoogleAuth\n", body="GoogleAuth()"),
         plain(top="from googleapiclient.discovery import build\n"),
@@ -544,6 +582,20 @@ URL = "f'http://{env.vm_ip}:5000/x'"
         plain(f"urllib.request.urlopen(urllib.request.Request({URL}))", top="import urllib.request\n"),
         plain("socket.create_connection((env.vm_ip, 5000))", top="import socket\n"),
         plain("u = 'https://example.com/only-mentioned'", top=REQUESTS),
+        # commands sent to the VM
+        plain("env.controller.execute_python_command('import subprocess; subprocess.Popen([1])')"),
+        plain("env.controller.run_bash_script('google-chrome &')"),
+        plain("env.setup_controller.setup([{'type': 'execute', 'parameters': "
+              "{'command': ['python', '-c', 'import os; os.system(1)']}}])"),
+        # reading sys and os, and a field of the task's own dicts
+        plain("sys.path.append('x')\n        sys.platform.startswith('linux')", top="import sys\n"),
+        plain("s = sys\n        s.path.append('x')", top="import sys\n"),
+        plain("os.path.join('a', 'b')", top="import os\n"),
+        plain("self.cache[env.key] = 1\n        self['note'] = 2"),
+        # "login" used as an everyday word
+        plain("env.page.locator('login')"),
+        plain("creds = {'login': 'a', 'field': 'login'}"),
+        plain("x = 'login'"),
     ],
 )
 def test_an_ordinary_shape_is_not_left_out(index: tool.Index, source: str) -> None:

@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import builtins
 import hashlib
 import http.client
 import json
@@ -1695,9 +1694,10 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
 
 
 def _error_name(exc: Exception) -> str:
-    """The class name of a built-in error. Any other name could be made from task content."""
-    name = type(exc).__name__
-    return name if getattr(builtins, name, None) is type(exc) else "other"
+    """The class name of one of Python's own errors. Any other name could be made from task content."""
+    name, module = type(exc).__name__, type(exc).__module__
+    own = module.partition(".")[0] in sys.stdlib_module_names
+    return name if own and getattr(sys.modules.get(module), name, None) is type(exc) else "other"
 
 
 def pick(numbers: list[str]) -> list[str]:
@@ -1885,7 +1885,7 @@ def main(argv: list[str] | None = None, opener: Any = None, sleep: Callable[[flo
         return 1
     except Exception as exc:  # no message and no traceback: either could hold task content
         where = f"stage {at[0]}" + (f", task {at[1]}" if len(at) > 1 else "")
-        say(f"stopped: {type(exc).__name__} ({where})")
+        say(f"stopped: {_error_name(exc)} ({where})")
         return 1
     finally:
         summary = os.environ.get("GITHUB_STEP_SUMMARY")

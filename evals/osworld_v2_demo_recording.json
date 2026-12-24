@@ -1,0 +1,295 @@
+{
+  "format": 2,
+  "answer_format": "gemini",
+  "model_profile": null,
+  "task": "osworld_v2_demo",
+  "mode": "desktop",
+  "intent": "In the open terminal, create an empty file named operon-demo-done.txt on the Desktop.",
+  "outcome": "success",
+  "status": "succeeded",
+  "stop_reason": "task_completed",
+  "max_steps": 10,
+  "permission_mode": null,
+  "screen": {
+    "width": 1920,
+    "height": 1080
+  },
+  "settings": {
+    "BROWSER_HEADLESS": "false",
+    "BROWSER_HEIGHT": "1080",
+    "BROWSER_WIDTH": "1920",
+    "GEMINI_MODEL": "gemini-3.5-flash",
+    "OPERON_ALLOWED_FILE_ROOTS": "",
+    "OPERON_AUTO_CONFIRM": "false",
+    "OPERON_AZURE_GUEST_PORT": "8765",
+    "OPERON_AZURE_LOCAL_PORT": "0",
+    "OPERON_AZURE_RESOURCE_GROUP": "",
+    "OPERON_AZURE_SSH_USER": "",
+    "OPERON_AZURE_VM_NAME": "",
+    "OPERON_BATCH_HINT": "false",
+    "OPERON_BENCHMARK": "false",
+    "OPERON_BROWSER_BACKEND": "computer_use",
+    "OPERON_BROWSER_MODEL": "gemini-3.5-flash",
+    "OPERON_BROWSER_PROFILE": "false",
+    "OPERON_BROWSER_THINKING": "low",
+    "OPERON_CAPTURE_BACKEND": "mss",
+    "OPERON_CHANGE_NOTE": "false",
+    "OPERON_CHECKPOINTS": "false",
+    "OPERON_CLAUDE_ZOOM": "false",
+    "OPERON_CLICK_TEXT": "false",
+    "OPERON_DESKTOP_BACKEND": "computer_use",
+    "OPERON_DESKTOP_MODEL": "gemini-3.5-flash",
+    "OPERON_DESKTOP_PLATFORM": "linux",
+    "OPERON_DESKTOP_THINKING": "low",
+    "OPERON_DOCKUR_CPUS": "2",
+    "OPERON_DOCKUR_DISK": "64G",
+    "OPERON_DOCKUR_PORT": "0",
+    "OPERON_DOCKUR_PULL": "false",
+    "OPERON_DOCKUR_RAM": "4G",
+    "OPERON_DOCKUR_STORAGE": "",
+    "OPERON_DOCKUR_VERSION": "11",
+    "OPERON_DONE_CHECK": "false",
+    "OPERON_DONE_CHECK_MODEL": "gemini-3.5-flash",
+    "OPERON_DONE_PROOF": "false",
+    "OPERON_DPI_AWARE": "false",
+    "OPERON_EXPECT_CHECK": "false",
+    "OPERON_FOCUS_GUARD": "false",
+    "OPERON_FRESH_LOOK": "false",
+    "OPERON_GEMINI_SAFETY": "default",
+    "OPERON_INTENT_CHECK": "false",
+    "OPERON_INTENT_CHECK_MODEL": "gemini-3.5-flash",
+    "OPERON_KEEP_SCREENSHOTS": "0",
+    "OPERON_KEYRING": "auto",
+    "OPERON_LOOP_FLAG": "false",
+    "OPERON_MODEL_PROFILE": "",
+    "OPERON_MODEL_REGISTRY": "",
+    "OPERON_OSWORLD_POST_ACTION_WAIT_S": "2.0",
+    "OPERON_PARALLEL_RUNS": "1",
+    "OPERON_PERMISSION_MODE": "",
+    "OPERON_PLANNER": "false",
+    "OPERON_PLANNER_MODEL": "gemini-3.5-flash-lite",
+    "OPERON_PROGRESS_REVISIT": "false",
+    "OPERON_RUNNING_PLAN": "false",
+    "OPERON_SANDBOX_MEMORY_MB": "4096",
+    "OPERON_SECRETS": "false",
+    "OPERON_SETTLE_DETECT": "false",
+    "OPERON_SETTLE_MAX_S": "3.0",
+    "OPERON_SHORT_CONTEXT": "false",
+    "OPERON_STRUCTURE": "false",
+    "OPERON_SUBTASK_PLANNER": "false",
+    "OPERON_SUBTASK_PLANNER_MODEL": "claude-opus-5-5",
+    "OPERON_TASK_FILES": "false",
+    "OPERON_TASK_NOTE": "false",
+    "OPERON_TASK_NOTE_MAX_ITEMS": "8",
+    "OPERON_TRUST_ALLOW_DOMAINS": "",
+    "OPERON_TRUST_CATEGORIES": "false",
+    "OPERON_TRUST_CATEGORY_LIST": "",
+    "OPERON_TRUST_CONFIRM": "",
+    "OPERON_TRUST_DENY": "",
+    "OPERON_TRUST_GATE": "true",
+    "OPERON_W365_CLOUD_PC_ID": "",
+    "OPERON_W365_POWER": "false",
+    "OPERON_WAA_POST_ACTION_WAIT_S": "2.0",
+    "OPERON_ZOOM": "dense",
+    "OPERON_ZOOM_FACTOR": "2.0",
+    "OPERON_ZOOM_MIN_SIDE": "2000"
+  },
+  "host": {
+    "os": "posix",
+    "home": "/home/replay",
+    "cwd": "/home/replay"
+  },
+  "gate_urls": [],
+  "turns": [
+    {
+      "perception": {
+        "summary": "screen",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "wait_5_seconds",
+        "args": {}
+      },
+      "function_calls": [
+        {
+          "name": "wait_5_seconds",
+          "args": {}
+        }
+      ],
+      "rationale": "",
+      "confidence": 0.7,
+      "active_subgoal": "wait_5_seconds",
+      "model_content": {
+        "parts": [
+          {
+            "function_call": {
+              "name": "wait_5_seconds",
+              "args": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "screen",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "function_call": {
+        "name": "type_text_at",
+        "args": {
+          "x": 500,
+          "y": 500,
+          "text": "touch ~/Desktop/operon-demo-done.txt",
+          "press_enter": true
+        }
+      },
+      "function_calls": [
+        {
+          "name": "type_text_at",
+          "args": {
+            "x": 500,
+            "y": 500,
+            "text": "touch ~/Desktop/operon-demo-done.txt",
+            "press_enter": true
+          }
+        }
+      ],
+      "rationale": "",
+      "confidence": 0.7,
+      "active_subgoal": "type_text_at",
+      "model_content": {
+        "parts": [
+          {
+            "function_call": {
+              "name": "type_text_at",
+              "args": {
+                "x": 500,
+                "y": 500,
+                "text": "touch ~/Desktop/operon-demo-done.txt",
+                "press_enter": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "perception": {
+        "summary": "screen",
+        "page_hint": "unknown",
+        "visible_elements": [],
+        "confidence": 0.5
+      },
+      "action": {
+        "action_type": "wait",
+        "wait_ms": 1000
+      },
+      "rationale": "The task is complete.",
+      "confidence": 0.5,
+      "active_subgoal": "finish",
+      "model_content": {
+        "parts": [
+          {
+            "text": "The task is complete."
+          }
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "action": {
+        "action_type": "wait",
+        "wait_ms": 5000
+      },
+      "success": true,
+      "detail": "replayed",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 2,
+      "action": {
+        "action_type": "type",
+        "x": 960,
+        "y": 540,
+        "text": "touch ~/Desktop/operon-demo-done.txt",
+        "press_enter": true,
+        "clear_before_typing": true
+      },
+      "success": true,
+      "detail": "replayed",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    },
+    {
+      "step": 3,
+      "action": {
+        "action_type": "stop"
+      },
+      "success": true,
+      "detail": "replayed",
+      "failure_category": null,
+      "batch_failed_index": null,
+      "inner_failed_indexes": null,
+      "inner_stopped_indexes": null,
+      "typed_prefix_chars": null,
+      "stopped_before_typing": null,
+      "monitor_origin": [
+        0,
+        0
+      ]
+    }
+  ],
+  "model_view": {
+    "screen": [
+      1920,
+      1080
+    ],
+    "sent": [
+      1920,
+      1080
+    ],
+    "prompt": {
+      "file": "desktop_computer_use_prompt_linux.txt",
+      "sha256": "9098069fcac9152ceff07534948baf569cac3352230821cd85ed43c9641f5fa3",
+      "extra_sha256": "750dd89d02c28027f9998d18b366668a24128427e1ec2a95986ce41b8271e641"
+    },
+    "tools": {
+      "names": [
+        "launch_app",
+        "read_file",
+        "list_dir",
+        "write_file",
+        "http_get",
+        "give_up"
+      ],
+      "sha256": "3d01c51a4ce09aeb066b4b1bbb475b898e00f0ff45765d8e043260fc735a0b4c"
+    },
+    "keep_screenshots": 0,
+    "computed_at": null
+  },
+  "source": "scripted"
+}

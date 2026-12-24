@@ -1,7 +1,8 @@
 # OSWorld benchmark runner (KAN-169)
 
 `Actions > Run OSWorld test tasks (own VM) > Run workflow` runs Operon on a fixed 25-task subset of
-OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers.
+OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers. The same workflow also runs
+OSWorld 2.0 tasks and Windows Agent Arena (sections below).
 It is manual only: it spends Gemini credits (about $0.12 a task; the last full 25-task run cost $3.11; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
 pick how many tasks and the cost cap each time. Those two tiers cost about 4.4x to 5.3x gemini-3.5-flash per token ($8/$40 against $1.50/$9 per million in/out; claude-opus-5-5 and gemini-4-carbon, $4/$20, about 2.2x to 2.7x), so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can under-count by up to 25% of cache-written input. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`src/operon/core/settings.py:144`, read at `src/operon/agent/loop.py:1900`), gemini-3.5-flash by default, whatever `gemini_model` the run uses.
@@ -16,6 +17,7 @@ start-vm   check keys, prove the token and remove leftover runners (jit-runner.s
 bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
 waa_image  (benchmark=waa-image) one-job runner on operon-osworld  scripts/waa-vm/waa.sh build-image (once)
 waa        (benchmark=waa) one-job runner on operon-osworld        scripts/waa-vm/waa.sh start, then run (evals.waa)
+osworld_v2 (benchmark=osworld-v2) one-job runner on operon-osworld  scripts/osworld-vm/setup-v2.sh, then evals.osworld_v2
 stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); the next run's start-vm tries to remove a leftover runner
 ```
 
@@ -136,7 +138,7 @@ merge, then step 7.
 5. Deployment branches and tags: Selected branches and tags, `main` only.
 6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets (for
    `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value). Add `HF_TOKEN` there too:
-   a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used only by `osworld-v2-tasks.yml`, which costs $0
+   a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by `osworld-v2-tasks.yml` (and by the download step of an `osworld-v2` run, below); `osworld-v2-tasks.yml` costs $0
    but also waits for Approve. It is never a repo secret.
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
 8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call, no machine start, no checkout.
@@ -174,7 +176,8 @@ merge, then step 7.
    - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
      The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` repo secrets are set (true
      or false only) and fails when one is, so it does show those repo secrets are deleted.
-   - That `HF_TOKEN` is in `paid-runs` and works: only a run of `osworld-v2-tasks.yml` shows it.
+   - That `HF_TOKEN` is in `paid-runs` and works: only a run of `osworld-v2-tasks.yml`, or the download step of an
+     `osworld-v2` run, shows it.
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.
@@ -189,6 +192,45 @@ up to 30 days, so Reject the runs you do not want.
 A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml` or `osworld-bench.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
 a batch cell `grounding ref=<branch>` or `/bench grounding` on the PR. A batch needs two Approve clicks per OSWorld cell,
 and its cells run one after another.
+
+## OSWorld 2.0 on the same VM (KAN-497)
+
+Start it by hand only: Actions > **Run OSWorld test tasks (own VM)** > Run workflow > `benchmark=osworld-v2`. It spends
+model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch.
+
+- **Task list.** `evals/osworld_v2_subset.json` names the tasks by number and sha256. It holds the first five of the 17
+  tasks that can run on our setup (Actions run 51591832900, 2026-12-24), picked by the written rule. An empty list
+  (or an `only` that matches nothing) stops the run before the VM starts.
+- **Approve.** Two clicks, as for OSWorld: the VM start, then the task job. The VM bills between them.
+- **Inputs.** `limit`, `only` (a task number), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
+  (default 2) and `max_steps` (empty means 150; OSWorld and WAA keep 50). `hybrid` is refused.
+- **Cost.** Each task's Operon is stopped at `max_task_cost_usd`, and a task starts only while `max_cost_usd` can still
+  cover it, so the default of 2 and 2 covers one task. The OSWorld 2.0 paper is quoted as $2.40 to $75 per task
+  depending on the model (not checked here). A task stopped by its cap has status `cost_capped`, and when it did not
+  pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
+- **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
+  dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
+  before every run). The download step
+  holds `HF_TOKEN` and no model key. The run step holds the model keys and no `HF_TOKEN`. A last step deletes the task
+  files, stops a run process still alive and removes the desktop containers with the volumes attached to them, also after
+  a failure or a cancel. While it runs, the runner also removes the unused, unnamed volumes that a task's desktop left
+  behind (OSWorld drops a container without its volumes after a failed start or a setup retry).
+- **What leaves the VM.** The report `osworld-report-v2`: task numbers, scores, costs, step counts, seconds and fixed
+  words. No task text, screenshot, log, trajectory or video. So a failed task cannot be looked into from the run alone.
+- **Dashboard.** `dashboard-data.yml` imports it as its own "OSWorld 2.0" environment, separate from OSWorld-Verified. Such
+  a report is refused in another benchmark's artifact, and the `osworld-report-v2` artifact gives no other report.
+
+Limits to know:
+
+- Task code and the model keys run as the same user on the VM, so code in a task could read the keys from the run step's
+  processes. The task files are pinned by hash to the released ones and checked, not sandboxed.
+- Google stops the VM 17 hours (1020 minutes) after it starts (`max_run_duration` in `infra/gcp/main.tf`). A task is
+  given 130 minutes, so at most 6 tasks fit in one run: the job's `30 + 130 * tasks + 90` minutes plus 60 for the second
+  Approve. `start-vm` refuses a longer run before the VM starts. A longer list has to be run in parts with `only`.
+- The public report is rewritten while the run goes on (`complete: false` until the end), so a cancelled run keeps the
+  finished scores and the spend, the running task's included as far as its usage files show it.
+- If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
+- The demo on the free runner is the only run of this path so far; no run on the VM has been made.
 
 ## Windows Agent Arena on the same VM (KAN-184)
 
@@ -263,7 +305,7 @@ a file of its own.
 ## When a run fails
 
 - `stop-vm` prints the last 60 lines of the VM's memory log (`free -m` and the five biggest processes, every
-  30 s) on the run's summary page when no job on the VM (`bench`, `waa_image` or `waa`) succeeded: a run that froze or was killed for memory
+  30 s) on the run's summary page when no job on the VM (`bench`, `osworld_v2`, `waa_image` or `waa`) succeeded: a run that froze or was killed for memory
   shows it there. The same log is on the serial console:
   `gcloud compute instances get-serial-port-output operon-osworld --zone us-central1-a | grep operon-memlog`.
 - If a run never reaches `stop-vm`, the VM still stops: it powers itself off after 20 minutes with no runner, and

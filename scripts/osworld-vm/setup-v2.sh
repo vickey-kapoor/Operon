@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Install what an OSWorld 2.0 run (KAN-497) needs: on the OSWorld VM (operon-osworld, run by the
+# "Run OSWorld test tasks (own VM)" workflow) and on the free job's runner. Safe to repeat.
+#
+# Usage: setup-v2.sh REPO_DIR        (the Operon checkout to install)
+#
+# Layout under $HOME:
+#   OSWorld-V2/        OSWorld-V2 at the one commit evals/osworld_v2.py names
+#   osw2-venv/         Python 3.12 with that checkout's locked dependencies (no extras)
+#   operon-venv/       Python 3.14 with Operon
+#   osworld-v2-data/   the public VM image, unpacked (OSW2_DATA_DIR moves it)
+# It reads no key and no token.
+set -euo pipefail
+
+REPO_DIR=$(cd "${1:?usage: setup-v2.sh REPO_DIR}" && pwd)
+DATA_DIR="${OSW2_DATA_DIR:-$HOME/osworld-v2-data}"
+CHECKOUT="$HOME/OSWorld-V2"
+VENV="$HOME/osw2-venv"
+UV_VERSION=0.11.32
+
+fail() {
+  echo "::error::$1" >&2
+  exit 1
+}
+
+command -v docker >/dev/null || fail "Docker is missing on this machine."
+[ -e "${OSW2_KVM:-/dev/kvm}" ] || fail "/dev/kvm is missing: this machine has no nested virtualization."
+
+# The pins live in evals/osworld_v2.py only. They are read as plain KEY=VALUE lines, never evaluated.
+CODE_COMMIT="" IMAGE_URL="" IMAGE_BYTES="" IMAGE_SHA256="" IMAGE_FILE="" MIN_FREE_GB="" MIN_RUN_FREE_GB=""
+pins=$(cd "$REPO_DIR" && python3 -m evals.osworld_v2 --pins) || fail "the pins could not be read."
+while IFS='=' read -r key value; do
+  case "$key" in
+    CODE_COMMIT) CODE_COMMIT=$value ;;
+    IMAGE_URL) IMAGE_URL=$value ;;
+    IMAGE_BYTES) IMAGE_BYTES=$value ;;
+    IMAGE_SHA256) IMAGE_SHA256=$value ;;
+    IMAGE_FILE) IMAGE_FILE=$value ;;
+    MIN_FREE_GB) MIN_FREE_GB=$value ;;
+    MIN_RUN_FREE_GB) MIN_RUN_FREE_GB=$value ;;
+    *) fail "an unknown pin was printed." ;;
+  esac
+done <<<"$pins"
+[[ $CODE_COMMIT =~ ^[0-9a-f]{40}$ ]] || fail "the code commit pin is not a full commit."
+[[ $IMAGE_SHA256 =~ ^[0-9a-f]{64}$ ]] || fail "the image checksum pin is not a sha256."
+# The free job's demo downloads no assets, so it asks for less.
+MIN_RUN_FREE_GB="${OSW2_MIN_RUN_FREE_GB:-$MIN_RUN_FREE_GB}"
+[[ $IMAGE_BYTES =~ ^[0-9]+$ && $MIN_FREE_GB =~ ^[0-9]+$ && $MIN_RUN_FREE_GB =~ ^[0-9]+$ ]] || fail "a size pin is not a number."
+[[ $IMAGE_FILE =~ ^[A-Za-z0-9._-]+\.qcow2$ ]] || fail "the image file pin is not a plain file name."
+[[ $IMAGE_URL == https://huggingface.co/datasets/xlangai/* ]] || fail "the image URL pin is not the OSWorld dataset."
+
+# uv: the one on PATH, the one setup.sh installed for OSWorld, or one of our own.
+UV=$(command -v uv || true)
+if [ -z "$UV" ] && [ -x "$HOME/osw-venv/bin/uv" ]; then UV="$HOME/osw-venv/bin/uv"; fi
+if [ -z "$UV" ]; then
+  [ -x "$HOME/uv-venv/bin/uv" ] || { python3 -m venv "$HOME/uv-venv" && "$HOME/uv-venv/bin/pip" install -q "uv==$UV_VERSION"; }
+  UV="$HOME/uv-venv/bin/uv"
+fi
+
+if [ ! -d "$CHECKOUT/.git" ]; then
+  git init -q "$CHECKOUT"
+fi
+if [ "$(git -C "$CHECKOUT" rev-parse --verify -q HEAD || true)" != "$CODE_COMMIT" ]; then
+  git -C "$CHECKOUT" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld-V2 "$CODE_COMMIT"
+  git -C "$CHECKOUT" checkout -q --force --detach "$CODE_COMMIT"
+fi
+# An earlier run's task code ran as this user: put the checkout back to the commit.
+git -C "$CHECKOUT" reset -q --hard "$CODE_COMMIT"
+git -C "$CHECKOUT" clean -q -ffdx
+[ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$CODE_COMMIT" ] || fail "the OSWorld-V2 checkout is not at the pinned commit."
+
+# The checkout's own lock file, without extras; --locked stops if it no longer matches pyproject.toml.
+UV_PROJECT_ENVIRONMENT="$VENV" "$UV" sync -q --locked --no-dev --no-install-project --python 3.12 --project "$CHECKOUT"
+git -C "$CHECKOUT" clean -q -ffdx
+
+[ -x "$HOME/operon-venv/bin/python" ] || "$UV" venv -q --python 3.14 "$HOME/operon-venv"
+"$UV" pip install -q --python "$HOME/operon-venv/bin/python" -e "$REPO_DIR"
+
+# The image is mounted read-only by OSWorld's provider, so one download serves every run.
+mkdir -p "$DATA_DIR"
+image="$DATA_DIR/$IMAGE_FILE"
+marker="$image.ok"
+if [ -f "$image" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$IMAGE_SHA256 $(stat -c %s "$image")" ]; then
+  echo "The OSWorld 2.0 image is already here."
+else
+  rm -f "$marker" "$image" "$image.part"
+  zip="$DATA_DIR/$IMAGE_FILE.zip"
+  free=$(df --output=avail -B1 "$DATA_DIR" | tail -n 1 | tr -d ' ')
+  have=0
+  [ ! -f "$zip" ] || have=$(stat -c %s "$zip")
+  [ $((free + have)) -ge $((MIN_FREE_GB * 1000000000)) ] || fail "less than $MIN_FREE_GB GB is free for the OSWorld 2.0 image; free some disk space."
+  # curl continues where a dropped download stopped; a resume against a finished file fails, which
+  # the size and checksum checks below then settle.
+  for _ in 1 2 3 4 5; do
+    curl -fL --retry 5 --retry-all-errors --connect-timeout 30 -C - -sS -o "$zip" "$IMAGE_URL" || true
+    [ -f "$zip" ] && [ "$(stat -c %s "$zip")" = "$IMAGE_BYTES" ] && break
+    sleep 10
+  done
+  [ -f "$zip" ] && [ "$(stat -c %s "$zip")" = "$IMAGE_BYTES" ] || fail "the image download did not reach $IMAGE_BYTES bytes."
+  if ! echo "$IMAGE_SHA256  $zip" | sha256sum --check --quiet; then
+    rm -f "$zip"
+    fail "the downloaded image does not match its checksum."
+  fi
+  # Only the one named file leaves the archive (python: the VM may have no unzip).
+  python3 -I - "$zip" "$IMAGE_FILE" "$image.part" <<'PY'
+import shutil, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as source, open(sys.argv[3], "wb") as out:
+    shutil.copyfileobj(source, out, 1 << 20)
+PY
+  mv "$image.part" "$image"
+  rm -f "$zip"
+  echo "$IMAGE_SHA256 $(stat -c %s "$image")" > "$marker"
+fi
+ls -l "$image"
+# Checked with the image already there too: the task files and the task machine still need room.
+free=$(df --output=avail -B1 "$HOME" | tail -n 1 | tr -d ' ')
+[ "$free" -ge $((MIN_RUN_FREE_GB * 1000000000)) ] || fail "less than $MIN_RUN_FREE_GB GB is free for the task files and machines; free some disk space."
+echo "OSWorld 2.0 is ready: code $CODE_COMMIT"

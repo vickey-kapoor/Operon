@@ -539,11 +539,13 @@ def read_model_id(args: argparse.Namespace, env: dict[str, str], run: Callable[.
 def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, str]], *, suite_size: int,
               model_id: str | None, env_factory: Callable[[], Any],
               run_task: Callable[..., dict[str, Any]],
-              after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None) -> int:
+              after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
+              reserve_usd: float = 0.0) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
-    end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C."""
+    end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
+    ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497)."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
     env = env_factory()
@@ -575,7 +577,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     finished = False  # True only when the loop ends by itself or at the cap; a crash or Ctrl+C leaves it False
     try:
         for task in tasks:
-            if args.max_cost_usd and spent >= args.max_cost_usd:
+            if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
                 print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
                 stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(spent, 6), "tasks_run": len(results),
                            "tasks_planned": planned}

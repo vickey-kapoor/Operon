@@ -615,6 +615,19 @@ class OddError(Exception):
     pass
 
 
+@pytest.mark.parametrize(
+    ("error", "name"),
+    [
+        (RecursionError(), "RecursionError"),
+        (urllib.error.URLError(MARKER), "URLError"),
+        (OddError(MARKER), "other"),
+        (type("Marked", (Exception,), {"__module__": "json"})(), "other"),
+    ],
+)
+def test_only_pythons_own_errors_are_named(error: Exception, name: str) -> None:
+    assert tool._error_name(error) == name
+
+
 @pytest.mark.parametrize(("error", "name"), [(KeyError, "KeyError"), (OddError, "other")])
 def test_not_one_task_read_fails_and_names_only_built_in_errors(
     repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, error: type[Exception], name: str

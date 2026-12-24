@@ -79,7 +79,11 @@ from operon.agent.planner import (
 )
 from operon.agent.policy import PolicyService
 from operon.agent.policy.click_text import make_click_reader, read_click_text
-from operon.agent.policy.file_guard import FILE_PATH_ACTIONS, blocked_file_path
+from operon.agent.policy.file_guard import (
+    FILE_PATH_ACTIONS,
+    blocked_file_path,
+    writes_run_record,
+)
 from operon.agent.policy.progress_tracker import (
     ProgressTracker,
     apply_no_progress_detection,
@@ -3787,7 +3791,8 @@ class AgentLoop:
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
-           the run dir and OPERON_ALLOWED_FILE_ROOTS.
+           the run dir and OPERON_ALLOWED_FILE_ROOTS. It also refuses any write over
+           Operon's own record of the run, which naming the path does not lift.
 
         Gates 1-2 (and the coordinate-thrash pause in step) can be approved by
         resuming (see ``resume_run``); the file guard cannot, since its fix is
@@ -3916,12 +3921,19 @@ class AgentLoop:
         for leaf in leaves:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
+            run_dir = safe_run_dir(self.run_store.root_dir, run_id)
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id),
+                leaf, intent=intent, run_dir=run_dir,
                 work_folder=Path(work_folder) if work_folder else None,
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
+                if writes_run_record(leaf, run_dir=run_dir) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is Operon's own record of this run, which a run may not change. "
+                        "Correct it to write to another folder, or stop the run."
+                    )
                 return (
                     f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "

@@ -5,11 +5,13 @@
 ``evals.webarena run`` starts a fresh shop admin container per task, then ``operon run`` on headless Chromium. The model
 is a local fake of the Gemini ``generateContent`` endpoint with a fixed script, so no real model is called. The answer
 and the network log go to the official checker (install it from ``evals/webarena_checker_requirements.txt``).
-Three cases, each judged on its own; the exit code is not zero when one is not as expected:
+Five cases, each judged on its own; the exit code is not zero when one is not as expected. The official checker must
 
-1. task 157, the right page and answer: the official checker passes it;
-2. task 157, the wrong page and a claim of success: the official network check fails it;
-3. a retrieve task with a wrong answer: the official answer check fails it.
+1. pass a navigate task (157) with the right page and answer;
+2. fail the same task on the wrong page with a claim of success (its network check);
+3. pass a retrieve task (344) with the right answer;
+4. fail the same task with a wrong answer (its answer check);
+5. pass a mutate task (471, cancel an order) that is really done in the page (its network check reads what was posted).
 
 Needs Docker, Playwright's Chromium and network for the image. It runs only with ``GEMINI_API_KEY`` unset or
 ``fake-test-key``, and always points the task runs at its own local stub.
@@ -39,8 +41,15 @@ ALL_CUSTOMERS = "li.item-customer-manage a"
 TASK_157 = {"task_id": 157, "task_type": "navigate", "intent_template_id": 255, "start_urls": [w.SITE_PLACEHOLDER],
             "intent": "View the details of all customers"}
 RETRIEVE_TASK_ID = 344  # "How many reviews did our shop receive so far?", one of the frozen 25
+RETRIEVE_ANSWER = 351  # its answer in the official public dataset
+MUTATE_TASK_ID = 471  # "Cancel order 307", one of the frozen 25
+ORDER_URL = w.ADMIN_URL + "/sales/order/view/order_id/307/"
+CANCEL_BUTTON = "#order-view-cancel-button"
+CONFIRM_OK = ".modal-popup.confirm._show button.action-accept"
 
 Points = dict[str, tuple[int, int]]
+Finder = Callable[[Any, Callable[[Any], tuple[int, int]]], Points]  # (page, box to point) -> points
+Measure = Callable[[Finder], Points]
 
 
 class NotAsExpected(Exception):
@@ -106,8 +115,36 @@ class Stub:
 # -- the click points -----------------------------------------------------------------------------
 
 
-def measure_click_points() -> Points:
-    """Where the two menu entries are at Operon's own viewport, as the model's 0 to 1000 coordinates."""
+def customers_points(page: Any, point: Callable[[Any], tuple[int, int]]) -> Points:
+    """The two menu entries that open the customer list."""
+    page.goto(w.ADMIN_URL, timeout=120_000)
+    page.wait_for_load_state("load", timeout=120_000)
+    menu = page.locator(CUSTOMERS_MENU)
+    points = {"menu": point(menu.bounding_box())}
+    menu.click()
+    item = page.locator(ALL_CUSTOMERS).first
+    item.wait_for(state="visible", timeout=30_000)
+    page.wait_for_timeout(2000)  # the flyout slides in
+    points["all"] = point(item.bounding_box())
+    return points
+
+
+def cancel_points(page: Any, point: Callable[[Any], tuple[int, int]]) -> Points:
+    """The order's Cancel button and the OK of the question it opens. OK is not clicked here."""
+    page.goto(ORDER_URL, timeout=120_000)
+    page.wait_for_load_state("load", timeout=120_000)
+    button = page.locator(CANCEL_BUTTON)
+    points = {"cancel": point(button.bounding_box())}
+    button.click()
+    accept = page.locator(CONFIRM_OK)
+    accept.wait_for(state="visible", timeout=30_000)
+    page.wait_for_timeout(2000)  # the question slides in
+    points["ok"] = point(accept.bounding_box())
+    return points
+
+
+def measure_click_points(find: Finder) -> Points:
+    """The points ``find`` reads on a fresh site at Operon's own viewport, as the model's 0 to 1000 coordinates."""
     from playwright.sync_api import sync_playwright
 
     settings = get_settings()
@@ -122,7 +159,7 @@ def measure_click_points() -> Points:
 
     def point(box: Any) -> tuple[int, int]:
         if box is None:
-            raise NotAsExpected("a menu entry is not on screen")
+            raise NotAsExpected("a control to click is not on screen")
         return (round((box["x"] + box["width"] / 2) * 1000 / width),
                 round((box["y"] + box["height"] / 2) * 1000 / height))
 
@@ -131,15 +168,7 @@ def measure_click_points() -> Points:
             browser = p.chromium.launch()
             page = browser.new_page(viewport={"width": width, "height": height},
                                     extra_http_headers=json.loads(w.EXTRA_HEADERS))
-            page.goto(w.ADMIN_URL, timeout=120_000)
-            page.wait_for_load_state("load", timeout=120_000)
-            menu = page.locator(CUSTOMERS_MENU)
-            points = {"menu": point(menu.bounding_box())}
-            menu.click()
-            item = page.locator(ALL_CUSTOMERS).first
-            item.wait_for(state="visible", timeout=30_000)
-            page.wait_for_timeout(2000)  # the flyout slides in
-            points["all"] = point(item.bounding_box())
+            points = find(page, point)
             browser.close()
     finally:
         site.remove()
@@ -155,25 +184,32 @@ class Case:
     name: str
     task_id: int
     task: dict[str, Any] | None  # None: taken from the frozen list
-    script: Callable[[Callable[[], Points]], list[dict[str, Any]]]
+    script: Callable[[Measure], list[dict[str, Any]]]
     passes: bool
     evaluators: dict[str, str]  # the official parts that must have ended this way
 
 
-def right_page_script(measure: Callable[[], Points]) -> list[dict[str, Any]]:
-    points = measure()
+def right_page_script(measure: Measure) -> list[dict[str, Any]]:
+    points = measure(customers_points)
     return [wait(), click(points["menu"]), wait(), click(points["all"]), wait(),
             answer(task_type="NAVIGATE", status="SUCCESS", retrieved_data=None, error_details=None)]
 
 
-def wrong_page_script(measure: Callable[[], Points]) -> list[dict[str, Any]]:
+def wrong_page_script(measure: Measure) -> list[dict[str, Any]]:
     return [wait(), call("navigate", url=w.ADMIN_URL + "/sales/order/"), wait(),
             answer(task_type="NAVIGATE", status="SUCCESS", retrieved_data=None, error_details=None)]
 
 
-def wrong_answer_script(measure: Callable[[], Points]) -> list[dict[str, Any]]:
-    return [call("scroll_document", direction="down"),
-            answer(task_type="RETRIEVE", status="SUCCESS", retrieved_data=[987654321], error_details=None)]
+def retrieve_script(value: int) -> Callable[[Measure], list[dict[str, Any]]]:
+    return lambda measure: [
+        call("scroll_document", direction="down"),
+        answer(task_type="RETRIEVE", status="SUCCESS", retrieved_data=[value], error_details=None)]
+
+
+def cancel_order_script(measure: Measure) -> list[dict[str, Any]]:
+    points = measure(cancel_points)
+    return [call("navigate", url=ORDER_URL), wait(), click(points["cancel"]), wait(), click(points["ok"]), wait(),
+            answer(task_type="MUTATE", status="SUCCESS", retrieved_data=None, error_details=None)]
 
 
 CASES = (
@@ -181,8 +217,12 @@ CASES = (
          {"AgentResponseEvaluator": "success", "NetworkEventEvaluator": "success"}),
     Case("the wrong page fails the network check", 157, TASK_157, wrong_page_script, False,
          {"AgentResponseEvaluator": "success", "NetworkEventEvaluator": "failure"}),
-    Case("a wrong retrieved answer fails the answer check", RETRIEVE_TASK_ID, None, wrong_answer_script, False,
+    Case("the right retrieved answer passes", RETRIEVE_TASK_ID, None, retrieve_script(RETRIEVE_ANSWER), True,
+         {"AgentResponseEvaluator": "success"}),
+    Case("a wrong retrieved answer fails the answer check", RETRIEVE_TASK_ID, None, retrieve_script(987654321), False,
          {"AgentResponseEvaluator": "failure"}),
+    Case("a change really made in the page passes", MUTATE_TASK_ID, None, cancel_order_script, True,
+         {"AgentResponseEvaluator": "success", "NetworkEventEvaluator": "success"}),
 )
 
 
@@ -213,7 +253,7 @@ def check_nothing_left(work: Path, private: Path, report_text: str) -> None:
 
 
 def run_case(case: Case, checker_python: str, work: Path,
-             measure: Callable[[], Points] = measure_click_points) -> None:
+             measure: Measure = measure_click_points) -> None:
     """One case through ``evals.webarena``'s own ``main()`` with the scripted model; raises when it is not as expected."""
     private, out = work / "private-tmp", work / "out"
     private.mkdir(parents=True)

@@ -431,13 +431,16 @@ def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() ->
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
     run = jobs["run"]
     assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest" and run["timeout-minutes"] == 360
-    env = run["env"]
-    assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
-    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
-    assert env["OPENAI_API_KEY"] == (
-        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
-    )
     steps = run["steps"]
+    keyed = [s for s in steps if "secrets." in json.dumps(s)]
+    assert [s["name"] for s in keyed] == ["Check the key before anything is installed", "Run the web tasks"]
+    assert "secrets." not in json.dumps(run["env"]) and "secrets" not in json.dumps(workflow.get("env") or {})
+    for env in (s["env"] for s in keyed):  # never in a step that installs or pulls something (Fable on #642)
+        assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+        assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+        assert env["OPENAI_API_KEY"] == (
+            "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+        )
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     # The checker (hash-pinned) and the site image are in place before the step that calls a model.
@@ -446,7 +449,7 @@ def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() ->
     assert names.index("Make the checker's Python environment") < at_run and names.index("Pull the site image") < at_run
     install = steps[names.index("Make the checker's Python environment")]["run"]
     assert "--require-hashes -r evals/webarena_checker_requirements.txt" in install
-    assert "@sha256:" in env["SITE_IMAGE"]
+    assert "@sha256:" in run["env"]["SITE_IMAGE"]
     uploads = [s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
     assert [u["name"] for u in uploads] == ["webarena-report${{ inputs.artifact_suffix }}",
                                             "run-videos-webarena${{ inputs.artifact_suffix }}"]

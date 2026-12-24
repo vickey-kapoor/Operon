@@ -108,13 +108,14 @@ jobs:
       GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
       # The official shop admin site, pinned by digest; evals/webarena.py names the same one.
       SITE_IMAGE: am1n3e/webarena-verified-shopping_admin@sha256:d0531dd27ed98d0c459ff9e88118bf2ed8b660b0ed99c38837db46c065a5be13
-      # Only the key this run's model needs reaches the job (the same gating as osworld-bench.yml); and no other.
-      GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
-      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
     steps:
-      # The run settings were checked by check-inputs; this checks only the key.
+      # Only the key this run's model needs, and only in the two steps that use it: never while something is installed
+      # or pulled (the same gating as osworld-bench.yml). The run settings were checked by check-inputs.
       - name: Check the key before anything is installed
+        env:
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
           if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
@@ -151,6 +152,9 @@ jobs:
           LIMIT: ${{ inputs.limit }}
           ONLY: ${{ inputs.only }}
           STEPS: ${{ inputs.steps }}
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           set -o pipefail
           args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir webarena-out --videos --checker-python .checker-venv/bin/python)

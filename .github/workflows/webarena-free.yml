@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   check:
-    name: Run three tasks on the shop admin site
+    name: Run five cases on the shop admin site
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

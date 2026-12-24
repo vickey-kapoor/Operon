@@ -2160,7 +2160,8 @@ class NativeBrowserExecutor(Executor):
     def _har_path(self, run_id: str) -> Path | None:
         """Where this run's HAR goes (written when its context closes), or None when off (KAN-496).
 
-        A HAR holds cookies and sign-in headers, so a folder that exports or uploads read is refused."""
+        A HAR holds cookies and sign-in headers, so a folder that exports or uploads read is refused, and so is an
+        existing folder that other users of this machine can open."""
         configured = get_settings().browser_har_dir
         if configured is None:
             return None
@@ -2172,6 +2173,12 @@ class NativeBrowserExecutor(Executor):
                 )
                 return None
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix" and folder.stat().st_mode & 0o077:  # Windows has no such bits
+            logger.warning(
+                "OPERON_BROWSER_HAR_DIR (%s) is open to other users: no HAR is recorded. Make it private: chmod 700",
+                folder,
+            )
+            return None
         return Path(f"{safe_run_dir(folder, run_id)}.har")
 
     async def _stop_live_view(self) -> None:

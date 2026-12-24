@@ -14,7 +14,7 @@ from evals import webarena as w
 from evals import webarena_free as f
 from tests.evals.test_webarena import FakeRun, FakeSite, checker_python
 
-RIGHT, WRONG_PAGE, WRONG_ANSWER = f.CASES
+RIGHT, WRONG_PAGE, RIGHT_ANSWER, WRONG_ANSWER, CANCEL = f.CASES
 
 
 def official(status: str, **parts: str) -> dict:
@@ -29,7 +29,9 @@ GRADED = {"graded": True}
 GOOD = [
     (RIGHT, row(True), official("success", AgentResponseEvaluator="success", NetworkEventEvaluator="success")),
     (WRONG_PAGE, row(False), official("failure", AgentResponseEvaluator="success", NetworkEventEvaluator="failure")),
+    (RIGHT_ANSWER, row(True), official("success", AgentResponseEvaluator="success")),
     (WRONG_ANSWER, row(False), official("failure", AgentResponseEvaluator="failure")),
+    (CANCEL, row(True), official("success", AgentResponseEvaluator="success", NetworkEventEvaluator="success")),
 ]
 
 
@@ -49,18 +51,28 @@ def test_a_case_that_ends_as_it_must_is_accepted(case: f.Case, result_row: dict,
                                               NetworkEventEvaluator="failure")),
     (WRONG_PAGE, GRADED, row(True), GOOD[0][2]),
     (WRONG_ANSWER, GRADED, row(False), official("failure", AgentResponseEvaluator="success")),
+    # passed without the check that reads what was posted
+    (CANCEL, GRADED, row(True), official("success", AgentResponseEvaluator="success")),
 ])
 def test_a_case_that_ends_otherwise_is_refused(case: f.Case, report: dict, result_row: dict, result: dict) -> None:
     with pytest.raises(f.NotAsExpected):
         f.check_case(case, report, result_row, result)
 
 
-def test_the_cases_use_one_task_from_the_frozen_list() -> None:
-    tasks = json.loads(w.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
-    assert WRONG_ANSWER.task is None
-    assert [t["task_type"] for t in tasks if t["task_id"] == WRONG_ANSWER.task_id] == ["retrieve"]
-    script = RIGHT.script(lambda: {"menu": (1, 2), "all": (3, 4)})
+def test_the_cases_pass_one_task_of_every_type_and_use_the_frozen_list() -> None:
+    types = {t["task_id"]: t["task_type"] for t in json.loads(w.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]}
+    passing = {(c.task or {}).get("task_type") or types[c.task_id] for c in f.CASES if c.passes}
+    assert passing == {"navigate", "retrieve", "mutate"}
+    assert all(c.task_id in types for c in f.CASES if c.task is None)
+    script = RIGHT.script(lambda find: {"menu": (1, 2), "all": (3, 4)})
     assert f.click((1, 2)) in script and f.click((3, 4)) in script
+
+
+def test_the_cancel_case_clicks_the_button_and_then_the_question() -> None:
+    finders = []
+    script = CANCEL.script(lambda find: finders.append(find) or {"cancel": (1, 2), "ok": (3, 4)})
+    assert finders == [f.cancel_points] and script[0] == f.call("navigate", url=f.ORDER_URL)
+    assert script.index(f.click((1, 2))) < script.index(f.click((3, 4)))
 
 
 @pytest.mark.parametrize("key", ["a-real-looking-key", ""])
@@ -82,7 +94,7 @@ def test_each_case_is_reported_on_its_own_line(monkeypatch: pytest.MonkeyPatch, 
     assert f.main(["--checker-python", "py"], runner=runner) == 1
     out = capsys.readouterr().out
     assert f"OK: {RIGHT.name}" in out and f"OK: {WRONG_ANSWER.name}" in out
-    assert f"NOT AS EXPECTED: {WRONG_PAGE.name}: NotAsExpected: it passed" in out and "2 of 3" in out
+    assert f"NOT AS EXPECTED: {WRONG_PAGE.name}: NotAsExpected: it passed" in out and "4 of 5" in out
     assert "GEMINI_API_KEY" not in os.environ
     assert f.main(["--checker-python", "py"], runner=lambda *a: None) == 0
 

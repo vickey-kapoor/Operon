@@ -208,6 +208,10 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
     return found
 
 
+# The artifacts of the other benchmarks that the dashboard-data workflow downloads (``mind2web-*`` has its own rule).
+OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report")
+
+
 def from_a_mind2web_run_artifact(path: Path) -> bool:
     """A report the dashboard-data workflow took from a ``mind2web-run*`` artifact (its grade job uploaded none): the
     workflow copies it straight into a folder named after that artifact."""
@@ -1362,6 +1366,12 @@ def import_reports(
                 # imported from it, never one shaped like another benchmark's (KAN-263, the verifier and Fable on #521).
                 print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a Mind2Web artifact",
                       file=sys.stderr)
+                continue
+            if is_webarena_report(data) and path.parent.name.startswith(OTHER_ARTIFACTS):
+                # The same rule the other way round: an artifact of another benchmark, which a PR's code may have
+                # written, never gives a WebArena score (KAN-496, Fable on #642).
+                print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "
+                      "artifact", file=sys.stderr)
                 continue
             if from_a_mind2web_run_artifact(path):
                 # The run job writes this file, not the grader (and a workflow started by hand from another branch runs

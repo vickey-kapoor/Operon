@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -43,6 +44,19 @@ def test_the_context_records_the_har_and_sends_the_headers(executor, tmp_path, m
     assert kwargs["record_har_content"] == "embed"  # "omit" leaves out posted text
     assert kwargs["extra_http_headers"] == {"X-Login": LOGIN}
     assert (tmp_path / "har").is_dir()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no owner, group and other bits")
+def test_an_existing_har_folder_open_to_others_is_refused(executor, tmp_path, monkeypatch, caplog):
+    folder = tmp_path / "har"
+    folder.mkdir()
+    folder.chmod(0o755)
+    monkeypatch.setenv("OPERON_BROWSER_HAR_DIR", str(folder))
+    kwargs, _ = executor._context_kwargs("run-1")
+    assert "record_har_path" not in kwargs and "chmod 700" in caplog.text
+    folder.chmod(0o700)
+    kwargs, _ = executor._context_kwargs("run-1")
+    assert "record_har_path" in kwargs
 
 
 @pytest.mark.parametrize("shared", ["runs", "artifacts", "desktop"])

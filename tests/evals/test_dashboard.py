@@ -1326,6 +1326,22 @@ def test_a_webarena_drop_is_flagged_like_an_osworld_one() -> None:
     assert DROP_POINTS["webarena"] == 8.0
 
 
+@pytest.mark.parametrize("folder,kept", [("grounding-cell1", False), ("osworld-report-cell2", False),
+                                         ("bench-1", False), ("webarena-report-cell3", True)])
+def test_a_webarena_report_is_not_imported_from_another_benchmarks_artifact(tmp_path, monkeypatch, capsys, folder,
+                                                                         kept) -> None:
+    """Fable on #642: a PR's code writes a grounding artifact, so a WebArena score in it is not the checker's."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / folder / "webarena-20261224T101500.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(_webarena_report()), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([tmp_path], _NoConn(), {}) == (["key"] if kept else [])
+    assert ("another benchmark's artifact" in capsys.readouterr().err) is not kept
+
+
 def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:
     """KAN-496: a HAR holds cookies and sign-in headers, so it is not even parsed as a report."""
     import evals.dashboard as dashboard

@@ -136,7 +136,7 @@ _PROGRAM_MODULES = (
     "concurrent.futures.process", "concurrent.futures.ProcessPoolExecutor", "docker",
 )
 _PROGRAM_CALL_RE = re.compile(
-    r"(?:os|posix)\.(?:system|popen\w*|startfile|fork\w*|exec[lv]\w*|(?:posix_)?spawn\w*)"
+    r"(?:[\w.]+\.)?(?:os|posix)\.(?:system|popen\w*|startfile|fork\w*|exec[lv]\w*|(?:posix_)?spawn\w*)"
     r"|asyncio\.create_subprocess_\w+"
 )
 _LOOP_PROGRAM_METHODS = ("subprocess_exec", "subprocess_shell")
@@ -154,6 +154,7 @@ _PORT_ATTRS = ("server_port", "chromium_port", "vnc_port", "vlc_port")  # the de
 _MUTATORS = ("append", "extend", "insert", "update", "pop", "remove", "clear", "setdefault", "reverse", "sort")
 # An address that stands for the machine (the checkout swaps 0.0.0.0 for it), written in one string.
 _ADDRESS_PORT_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):(\d+)")
+_PORT_AT_END_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):\d+\Z")
 _ADDRESS_NO_PORT_RE = re.compile(r"://(?:0\.0\.0\.0|\{vm_ip\})(?![:\d.])")
 _PLACEHOLDER_RE = re.compile(r"\{vm_ip\}(?!:\d)")  # the machine in a template, with no number after it
 # Calls that build one string from parts, or call something later: the next argument is not the port.
@@ -1187,25 +1188,43 @@ def _port(node: ast.expr, values: Values) -> str:
     return "" if value in CONTAINER_PORTS else "ports"
 
 
+def _joins_text(node: ast.expr) -> bool:
+    """A `+` chain with a written-out string in it; any other `+` may be number addition."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _joins_text(node.left) or _joins_text(node.right)
+    return isinstance(node, ast.JoinedStr) or _text_of(node) is not None
+
+
 def _pieces(node: ast.expr, seen: set[int]) -> list[ast.expr]:
-    """The parts of an f-string or a `+` chain, in order; `str(x)` counts as x."""
+    """The parts of an f-string or a `+` chain, in order; `str(x)` counts as x.
+
+    A worked-out value put into a string, or one with a format spec or conversion, stays one part.
+    """
     seen.add(id(node))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         return _pieces(node.left, seen) + _pieces(node.right, seen)
     if isinstance(node, ast.JoinedStr):
         return [piece for value in node.values for piece in _pieces(value, seen)]
     if isinstance(node, ast.FormattedValue):
-        return _pieces(node.value, seen)
-    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "str" and len(node.args) == 1:
-        return _pieces(node.args[0], seen)
-    return [node]
+        if node.format_spec is not None or node.conversion != -1:
+            return [node]
+        inner = node.value
+    elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "str" and len(node.args) == 1:
+        inner = node.args[0]
+    else:
+        return [node]
+    if isinstance(inner, ast.BinOp) and not _joins_text(inner):
+        return [inner]
+    return _pieces(inner, seen)
 
 
 def _address_test(values: Values) -> Callable[[ast.AST], bool]:
-    """Whether a node reads the machine's address (`vm_ip`, or a name that only ever holds it)."""
+    """Whether a node is the machine's address (`vm_ip`, "0.0.0.0", or a name that only ever holds one)."""
     aliases = {"vm_ip"}
 
     def is_address(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant):
+            return node.value == "0.0.0.0"
         if isinstance(node, ast.Name):
             return isinstance(node.ctx, ast.Load) and node.id in aliases
         if isinstance(node, ast.Attribute):
@@ -1261,22 +1280,28 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
             continue
         pieces = _pieces(node, inside)
         texts = [_text_of(piece) for piece in pieces]
+
+        def closed(j: int) -> bool:  # nothing from part j on can add to a port before it
+            return j >= len(pieces) or (texts[j] or "").startswith(("/", "?", "#"))
+
         for i, piece in enumerate(pieces):
             after = texts[i + 1] if i + 1 < len(pieces) else None
             then = pieces[i + 2] if i + 2 < len(pieces) else None
             text = texts[i]
             if text is not None and text.endswith(("0.0.0.0:", "{vm_ip}:")) and i + 1 < len(pieces):
-                out.add(_port(pieces[i + 1], values))
+                out.add(_port(pieces[i + 1], values) if closed(i + 2) else "unknown port")
                 ported.add(id(piece))
+            if text is not None and _PORT_AT_END_RE.search(text) and not closed(i + 1):
+                out.add("unknown port")
             if not is_address(piece):
                 continue
             done.add(id(piece))
             digits = re.match(r":(\d+)", after or "")
             if digits and after is not None:
-                cut_short = digits.end() == len(after) and then is not None and texts[i + 2] is None
+                cut_short = digits.end() == len(after) and not closed(i + 2)
                 out.add("unknown port" if cut_short else _port(ast.Constant(int(digits.group(1))), values))
             elif after == ":" and then is not None:
-                out.add(_port(then, values))
+                out.add(_port(then, values) if closed(i + 3) else "unknown port")
             else:
                 url = "://" in "".join(t or " " for t in texts[:i])
                 ends = i + 1 == len(pieces) or (after or "").startswith(("/", "?", "#"))
@@ -1289,6 +1314,12 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
             done.add(id(node.elts[0]))
             out.add(_port(node.elts[1], values))
         elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "replace" and any(
+                is_address(part) or (_ADDRESS_PORT_RE.search(_text_of(part) or "") is not None)
+                for part in ast.walk(values.follow(node.func.value))
+                if isinstance(part, ast.expr)
+            ):
+                out.add("unknown port")  # the address or its port may be rewritten
             named = [k.value for k in node.keywords if k.arg and (k.arg == "port" or k.arg.endswith("_port"))]
             for i, arg in enumerate(node.args + [k.value for k in node.keywords]):
                 following = node.args[i + 1 : i + 2]

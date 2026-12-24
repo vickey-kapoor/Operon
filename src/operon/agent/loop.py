@@ -125,6 +125,7 @@ from operon.agent.subtask_planner import (
     subtask_note,
 )
 from operon.agent.task_note import build_task_note
+from operon.agent.tools import RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
@@ -320,11 +321,14 @@ def _masked_or_withheld(text: str) -> str:
 
 
 def _masked_fields(action: AgentAction) -> AgentAction:
-    """A copy of ``action`` with its typed text, URL and key masked, for a description only. Masked field by
-    field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
-    updates = {
+    """A copy of ``action`` with its typed text, URL, key and shell command masked, for a description only.
+    Masked field by field and before the description cuts them, so a mask never swallows the next thing
+    named (KAN-407)."""
+    updates: dict[str, Any] = {
         name: _masked_or_withheld(value) for name in ("text", "url", "key") if (value := getattr(action, name))
     }
+    if command := _shell_command(action):
+        updates["tool_args"] = {**(action.tool_args or {}), "command": _masked_or_withheld(command)}
     return action.model_copy(update=updates) if updates else action
 
 
@@ -430,11 +434,29 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
 _APPROVAL_TEXT_LIMIT = 500
 
 
+def _shell_command(action: AgentAction) -> str:
+    """The exact command of a ``run_shell`` call; "" for anything else."""
+    command = (action.tool_args or {}).get("command") if action.tool == RUN_SHELL else None
+    return command if isinstance(command, str) else ""
+
+
+def _content_not_shown(action: AgentAction) -> str:
+    """What a ``write_file`` question says about the text it leaves out; "" for anything else (KAN-486)."""
+    content = (action.tool_args or {}).get("content") if action.tool == WRITE_FILE else None
+    if not isinstance(content, str):
+        return ""
+    if not content:
+        return "(with no content: the file will be empty)"
+    return f"({len(content)} character{'' if len(content) == 1 else 's'} of content not shown)"
+
+
 def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
     """One line a person can approve: the action type, its target and everything it does.
 
     ``full`` is the start of the intent check's line: the whole typed text, and nothing that line adds itself
-    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first."""
+    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first.
+    It shows a shell command itself, not ``action.text``: that summary, which the gates judge, joins the lines,
+    so a second command can read as part of a comment (KAN-486)."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -449,10 +471,17 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         forward, back = ("right", "left") if action.horizontal else ("up", "down")
         parts.append(f"{forward if amount > 0 else back} {abs(amount)}")
     if action.text:
-        text = action.text
-        if not full and len(text) > _APPROVAL_TEXT_LIMIT:
-            text = f"{text[:_APPROVAL_TEXT_LIMIT]}… ({len(text) - _APPROVAL_TEXT_LIMIT} more characters)"
-        parts.append(f"text '{text}'")
+        text, limit, head = action.text, _APPROVAL_TEXT_LIMIT, ""
+        if not full and (command := _shell_command(action)):
+            count = len(command.splitlines())
+            # As much as the intent check may read: a command cut short could hide what a yes runs.
+            text, limit = command, _INTENT_ARG_CAP
+            head = f"{RUN_SHELL}{f' ({count} lines)' if count > 1 else ''}: "
+        if not full and len(text) > limit:
+            text = f"{text[:limit]}… ({len(text) - limit} more characters)"
+        parts.append(f"text '{head}{text}'")
+        if not full and (note := _content_not_shown(action)):
+            parts.append(note)
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:

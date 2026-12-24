@@ -149,7 +149,8 @@ WebJudge grader, not by Operon. The grader is not vendored: `--fetch` downloads 
 (a mismatch aborts before grading). It needs its own Python 3.12 with its packages installed from `evals/mind2web_grader_requirements.txt` (every dependency pinned and hash-checked: `uv pip install --require-hashes -r`; `--grader-python`).
 Default grader model `gpt-6-luna` (`--grader-model`); it costs OpenAI credits, as does the agent model. Both are paid: only with Vickey's OK.
 GPT-6 refuses two settings the official code sends, so for a `gpt-6*` grader the launcher changes them in memory: `max_completion_tokens`
-25,000 (thinking counts against it) in place of `max_tokens` 512, and no `temperature`. An empty, cut-off or filtered answer gives no label (upstream would score it as a failure). Prompts and
+25,000 (thinking counts against it) in place of `max_tokens` 512, and no `temperature`. An empty, cut-off or filtered answer to any of its calls leaves the task without a label (upstream would score such a
+verdict as a failure, and such an answer about one screenshot as 0 for that screenshot). Prompts and
 scoring stay the official ones, and the report's `grader.call_change` names these changes (KAN-508). How long GPT-6 Luna takes is not measured yet,
 and all grading shares 20 minutes (`GRADE_BUDGET_S`). Before starting all 25, read how long the grade job's step that runs the grader took on a 5-task
 run (only Actions shows it) and scale it by screenshots, not tasks: the first five tasks are all easy, and the grader makes one call per screenshot plus two.

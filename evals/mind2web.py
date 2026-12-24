@@ -537,7 +537,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 # -- the official grader -------------------------------------------------------------------------
 
 
-GRADER_COST_NOTE = "not measured: the official grader reports no usage (README estimate about $0.002 a task)"
+GRADER_COST_NOTE = "not measured: the official grader reports no usage (its README lists about $0.002 as GPT-6 Luna's cost, with no unit)"
 
 
 class GraderError(Exception):
@@ -594,7 +594,8 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # (https://developers.openai.com/api/docs/guides/latest-model). The effort stays the model's default, medium, which is
 # what upstream measured GPT-6 Luna with (its README). Thinking counts against the new limit, so 512 could leave no
 # answer: 25,000 is what OpenAI says to reserve (https://developers.openai.com/api/docs/guides/reasoning). Upstream reads
-# an empty, cut-off or filtered answer as a failed task, so such an answer raises instead: the task gets no label and
+# an empty, cut-off or filtered verdict as a failed task (and such an answer about one screenshot as score 0 for that
+# screenshot), so any such answer raises instead: the task gets no label and
 # ``grade`` asks again. A task still without a label is marked ``ungraded``, and the dashboard then imports the run as
 # cost only, with no score for the run. Any other model is called exactly as upstream does.
 GRADER_LAUNCHER = """\

@@ -1171,6 +1171,7 @@ def test_an_empty_or_cut_off_grader_answer_is_never_scored(tmp_path: Path, env: 
     done, _ = launch_upstream_call(tmp_path, m.GRADER_MODEL, **env)
     assert done.returncode != 0 and "ANSWER" not in done.stdout
     assert "no complete answer from the grader model" in done.stderr
+    assert "an empty, cut-off or filtered answer gives no label" in m.GPT_6_CALL_CHANGE  # and the report says so
 
 
 def _workflow(name: str) -> dict:

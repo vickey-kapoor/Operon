@@ -90,6 +90,12 @@ def openai_reply(path: str, body: dict, n: int) -> dict:
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
 
 
+def cut_off_reply(path: str, body: dict, n: int) -> dict:
+    reply = openai_reply(path, body, n)
+    reply["choices"][0]["finish_reason"] = "length"
+    return reply
+
+
 def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, monkeypatch) -> None:
     # CI installs uv; a missing one fails, never skips, so the required check cannot pass without running (KAN-286).
     assert shutil.which("uv") is not None, "uv is needed to build the grader's own environment"
@@ -101,6 +107,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     out = tmp_path / "out"
 
     gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply, bearer="fake-grader-credential", refusal=openai_rules.refusal)
+    cut_off = FakeServer(cut_off_reply, bearer="fake-grader-credential", refusal=openai_rules.refusal)
     try:
         monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
         assert m.main(["run", "--tasks-file", str(tasks), "--only", "e2e0", "--steps", "6", "--out-dir", str(out),
@@ -130,11 +137,15 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         assert m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", str(python),
                        "--grader-base-url", judge.url + "/v1"]) == 0
         judge.requests.clear()
-        assert m.main(["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
-                       "--grader-dir", str(grader), "--grader-python", str(python),
-                       "--tasks-file", str(tasks), "--grader-base-url", judge.url + "/v1",
-                       "--fetch"]) == 0
+        grade = ["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
+                 "--grader-dir", str(grader), "--grader-python", str(python), "--tasks-file", str(tasks), "--fetch"]
+        # Answers cut off by the token limit leave the task without a label, never failed by the grader (KAN-508).
+        assert m.main([*grade, "--grader-base-url", cut_off.url + "/v1"]) == 0
+        row = json.loads(report_path.read_text(encoding="utf-8"))["results"][0]
+        assert row["ungraded"] is True and "no label" in row["grade_note"] and cut_off.requests, row
+        assert m.main([*grade, "--grader-base-url", judge.url + "/v1"]) == 0
     finally:
+        cut_off.stop()
         gemini.stop()
         judge.stop()
 

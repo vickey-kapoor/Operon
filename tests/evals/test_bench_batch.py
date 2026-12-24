@@ -238,6 +238,7 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     listed = dashboard[True]["workflow_run"]["workflows"]
     assert _workflow("osworld-bench.yml")["name"] in listed
     assert "Run OSWorld test tasks (own VM)" in listed
+    assert _workflow("osworld-v2-bench.yml")["name"] in listed and _workflow("waa-bench.yml")["name"] in listed
     assert "Run browser test tasks (engine)" not in listed and "Run desktop test tasks (engine)" not in listed
     downloads = [ln for ln in (WORKFLOWS / "dashboard-data.yml").read_text(encoding="utf-8").splitlines() if "gh run download" in ln and "--pattern" in ln]
     assert len(downloads) == 2
@@ -413,6 +414,34 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     }
     assert set(jobs["batch-grounding"]["secrets"]) == {"GEMINI_API_KEY"}  # grounding never gets the other keys
     assert set(jobs["grounding"]["secrets"]) == {"GEMINI_API_KEY"}
+
+
+@pytest.mark.parametrize("name", ["osworld-v2-bench.yml", "waa-bench.yml"])
+def test_the_split_benchmark_workflows_take_the_catalogs_models(name: str) -> None:
+    """KAN-511: each new workflow has its own choice lists and allow-lists, held to the catalog like osworld-bench.yml's."""
+    wf = _workflow(name)
+    dispatch = wf[True]["workflow_dispatch"]["inputs"]
+    fix = f"models.yaml lists a model this workflow does not: edit .github/workflows/{name} (Vickey must)"
+    profiles = list(bench_runner.MODEL_LABELS)
+    assert dispatch["model"]["type"] == "choice" and dispatch["model"]["options"] == ["", *profiles], fix
+    gem = dispatch["gemini_model"]
+    assert gem["type"] == "choice" and gem["default"] == bench_runner.DEFAULT_GEMINI_MODEL, fix
+    assert gem["options"] == list(bench_runner.GEMINI_MODELS), fix
+    check = next(s["run"] for s in wf["jobs"]["check"]["steps"] if s.get("name") == "Check the inputs")
+    assert " | ".join(profiles) in check, fix
+    allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS]) + ")"
+    assert f'case "$OSWORLD_GEMINI_MODEL" in {allowed}' in check, fix
+    job = wf["jobs"]["osworld_v2" if name == "osworld-v2-bench.yml" else "waa"]
+    run = next(s for s in job["steps"] if s.get("name") == "Run the tasks")
+    env = {**job.get("env", {}), **run.get("env", {})}
+    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert env["OPENAI_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}")
+    assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
+    assert 'args+=(--model "$MODEL")' in run["run"] and 'args+=(--gemini-model "$OSWORLD_GEMINI_MODEL")' in run["run"]
+    envs = [j.get("env", {}) for j in wf["jobs"].values()]
+    envs += [s.get("env", {}) for j in wf["jobs"].values() for s in j.get("steps", [])]
+    assert all("GEMINI_MODEL" not in e for e in envs)
 
 
 def test_mind2web_workflow_models_match_the_registry_and_the_gemini_list() -> None:

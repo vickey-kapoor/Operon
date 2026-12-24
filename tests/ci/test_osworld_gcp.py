@@ -21,8 +21,12 @@ INFRA = ROOT / "infra" / "gcp"
 GCP_AUTH = "google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77"
 
 
-def _osworld() -> dict:
-    return yaml.safe_load((WORKFLOWS / "osworld-bench.yml").read_text(encoding="utf-8"))
+# Every workflow that runs a benchmark on the VM, or starts or stops it (KAN-511).
+VM_FILES = ["osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"]
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
 def _uses(job: dict) -> list[str]:
@@ -33,17 +37,21 @@ def _runs(job: dict) -> str:
     return "\n".join(step.get("run", "") for step in job["steps"])
 
 
-def test_the_osworld_workflow_no_longer_uses_azure() -> None:
-    text = (WORKFLOWS / "osworld-bench.yml").read_text(encoding="utf-8")
+@pytest.mark.parametrize("file", VM_FILES)
+def test_the_osworld_workflow_no_longer_uses_azure(file: str) -> None:
+    text = (WORKFLOWS / file).read_text(encoding="utf-8")
     assert "azure/login" not in text
     assert "AZURE_" not in text
     assert "operon-linux" not in text
-    for job in _osworld()["jobs"].values():
+    for job in _workflow(file)["jobs"].values():
+        if "uses" in job:
+            continue
         assert not re.search(r"(^|\s)az\s", _runs(job)), job.get("name")
 
 
-def test_start_vm_signs_in_to_google_cloud_and_starts_the_vm_before_the_runner() -> None:
-    job = _osworld()["jobs"]["start-vm"]
+@pytest.mark.parametrize("file", ["osworld-bench.yml", "osworld-vm-start.yml"])
+def test_start_vm_signs_in_to_google_cloud_and_starts_the_vm_before_the_runner(file: str) -> None:
+    job = _workflow(file)["jobs"]["start-vm"]
     assert job["permissions"] == {"contents": "read", "id-token": "write"}
     assert GCP_AUTH in _uses(job)
     auth = next(step for step in job["steps"] if step.get("uses", "").startswith("google-github-actions/auth@"))
@@ -66,9 +74,19 @@ def test_start_vm_signs_in_to_google_cloud_and_starts_the_vm_before_the_runner()
     assert all("secrets." not in str(step.get("with", "")) for step in job["steps"])
 
 
-def test_stop_vm_always_stops_the_vm_and_clears_the_runner_script() -> None:
-    job = _osworld()["jobs"]["stop-vm"]
-    assert job["if"] == "${{ always() && needs.start-vm.result != 'skipped' && inputs.dry_run != 'true' }}"
+OSWORLD_MEMLOG_IF = ("${{ needs.bench.result != 'success' && needs.osworld_v2.result != 'success'"
+                     " && needs.waa_image.result != 'success'"
+                     " && needs.waa.result != 'success' }}")
+
+
+@pytest.mark.parametrize(("file", "stop_if", "memlog_if"), [
+    ("osworld-bench.yml", "${{ always() && needs.start-vm.result != 'skipped' && inputs.dry_run != 'true' }}",
+     OSWORLD_MEMLOG_IF),
+    ("osworld-vm-stop.yml", "${{ always() }}", "inputs.dry_run != 'true' && inputs.show_memory_log == 'true'"),
+])
+def test_stop_vm_always_stops_the_vm_and_clears_the_runner_script(file: str, stop_if: str, memlog_if: str) -> None:
+    job = _workflow(file)["jobs"]["stop-vm"]
+    assert job["if"] == stop_if
     assert job["permissions"] == {"contents": "read", "id-token": "write"}
     assert _uses(job)[0] == GCP_AUTH  # sign in first, before anything that could fail
     runs = [step.get("run", "") for step in job["steps"]]
@@ -82,15 +100,14 @@ def test_stop_vm_always_stops_the_vm_and_clears_the_runner_script() -> None:
     # The memory log is shown only when no job on the VM (OSWorld, OSWorld 2.0, the WAA image, WAA) succeeded, never fails the job,
     # and only shows tagged lines.
     memlog = next(step for step in job["steps"] if "get-serial-port-output" in step.get("run", ""))
-    assert memlog["if"] == ("${{ needs.bench.result != 'success' && needs.osworld_v2.result != 'success'"
-                            " && needs.waa_image.result != 'success'"
-                            " && needs.waa.result != 'success' }}")
+    assert memlog["if"] == memlog_if
     assert memlog["continue-on-error"] is True
     assert "grep -o 'operon-memlog: .*'" in memlog["run"]
 
 
-def test_the_workflow_never_echoes_metadata_or_uses_gcloud_debug_flags() -> None:
-    text = (WORKFLOWS / "osworld-bench.yml").read_text(encoding="utf-8")
+@pytest.mark.parametrize("file", VM_FILES)
+def test_the_workflow_never_echoes_metadata_or_uses_gcloud_debug_flags(file: str) -> None:
+    text = (WORKFLOWS / file).read_text(encoding="utf-8")
     assert "--log-http" not in text and "--verbosity" not in text
     assert "operon-jit-script=" not in text  # only jit-runner.sh puts the script on, from a file
     assert "setup-gcloud" not in text  # gcloud is already on ubuntu-latest
@@ -140,8 +157,15 @@ def test_only_the_osworld_workflow_on_main_of_this_repo_can_sign_in() -> None:
     variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
     assert 'assertion.repository_id == \\"${var.github_repository_id}\\" && assertion.ref == \\"refs/heads/main\\"' in iam
     assert '"1177308224"' in variables
-    assert '"vickey-kapoor/Operon/.github/workflows/osworld-bench.yml@refs/heads/main"' in variables
-    assert "attribute.workflow_ref/${var.github_workflow_ref}" in iam
+    for file in ("osworld-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"):
+        assert f'"vickey-kapoor/Operon/.github/workflows/{file}@refs/heads/main"' in variables
+    member = iam.split('resource "google_service_account_iam_member" "osworld_ci_wif" {')[1].split("\n}")[0]
+    assert "for_each           = var.github_workflow_refs" in member
+    assert "attribute.workflow_ref/${each.value}" in member
+    # The move keeps today's binding in place, so the apply only adds and sign-in never has a gap.
+    old = 'osworld_ci_wif["vickey-kapoor/Operon/.github/workflows/osworld-bench.yml@refs/heads/main"]'
+    assert re.search(r"moved \{\s*from = google_service_account_iam_member\.osworld_ci_wif\s*"
+                     r"to   = google_service_account_iam_member\." + re.escape(old), iam)
     # A called run (benchmark.yml) maps job_workflow_ref; a run started directly falls back to workflow_ref.
     assert '"attribute.workflow_ref" = "\\"job_workflow_ref\\" in assertion ? assertion.job_workflow_ref : assertion.workflow_ref"' in iam
     # The CI identity gets the VM operator role on the instance only, never a project-wide compute role.

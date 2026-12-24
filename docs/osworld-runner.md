@@ -101,8 +101,9 @@ pairs from their reports, and note each run's commit from its Actions run.
    `bench` never see the token. A runner whose bench job never started stays registered, offline, and the next run's
    `start-vm` tries to remove it.
 
-3. The sign-in is trusted for this repository's `main` branch and for jobs of `osworld-bench.yml` only (also
-   when `benchmark.yml` calls it), so the workflow can only be run from `main`. Its service account
+3. The sign-in is trusted for this repository's `main` branch and for jobs written in `osworld-bench.yml` (also
+   when `benchmark.yml` calls it), `osworld-vm-start.yml` or `osworld-vm-stop.yml` only, so the workflows can only be
+   run from `main`. Its service account
    `operon-osworld-ci` can only get, start, stop, change the metadata of and read the serial console of
    `operon-osworld`. If the VM has another name or zone, set the repo variables `OSWORLD_VM_NAME` and
    `OSWORLD_GCP_ZONE` (and `GCP_PROJECT_ID` for another project).
@@ -189,21 +190,24 @@ The first real approved run (with Vickey's OK for its cost) should go through th
 and confirm the "Check the secrets" step passes, which shows the keys arrive. A run left waiting holds its queue for
 up to 30 days, so Reject the runs you do not want.
 
-A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml` or `osworld-bench.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
+A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml` or `waa-bench.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
 a batch cell `grounding ref=<branch>` or `/bench grounding` on the PR. A batch needs two Approve clicks per OSWorld cell,
 and its cells run one after another.
 
 ## OSWorld 2.0 on the same VM (KAN-497)
 
-Start it by hand only: Actions > **Run OSWorld test tasks (own VM)** > Run workflow > `benchmark=osworld-v2`. It spends
-model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch.
+Start it by hand only: Actions > **Run OSWorld 2.0 test tasks (own VM)** (`osworld-v2-bench.yml`) > Run workflow. It
+spends model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch.
+
+That workflow needs the `terraform apply` in `infra/gcp/README.md` ("After KAN-511"). Until then, and until a follow-up
+removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is the working path.
 
 - **Task list.** `evals/osworld_v2_subset.json` names the tasks by number and sha256. It holds the first five of the 17
   tasks that can run on our setup (Actions run 51591832900, 2026-12-24), picked by the written rule. An empty list
   (or an `only` that matches nothing) stops the run before the VM starts.
 - **Approve.** Two clicks, as for OSWorld: the VM start, then the task job. The VM bills between them.
 - **Inputs.** `limit`, `only` (a task number), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
-  (default 2) and `max_steps` (empty means 150; OSWorld and WAA keep 50). `hybrid` is refused.
+  (default 2) and `max_steps` (150; OSWorld and WAA keep 50). Vision only: there is no hybrid.
 - **Cost.** Each task's Operon is stopped at `max_task_cost_usd`, and a task starts only while `max_cost_usd` can still
   cover it, so the default of 2 and 2 covers one task. The OSWorld 2.0 paper is quoted as $2.40 to $75 per task
   depending on the model (not checked here). A task stopped by its cap has status `cost_capped`, and when it did not
@@ -234,10 +238,13 @@ Limits to know:
 
 ## Windows Agent Arena on the same VM (KAN-184)
 
-The same workflow runs Windows Agent Arena (WAA) on `operon-osworld`, started by hand only (input `benchmark`). It reuses
-everything above: start-vm, the one-job runner, stop-vm and the `paid-runs` Approve on every job on the VM. The Google
-Cloud sign-in trusts only this workflow file (`infra/gcp`, `github_workflow_ref`), which is why WAA lives here and not in
-a file of its own.
+**Run Windows Agent Arena test tasks (own VM)** (`waa-bench.yml`) runs Windows Agent Arena (WAA) on `operon-osworld`,
+started by hand only. It reuses everything above: the one-job runner, the stop, and the `paid-runs` Approve on every job
+on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
+
+That workflow needs the `terraform apply` in `infra/gcp/README.md` ("After KAN-511"). Until then, and until a follow-up
+removes it, **Run OSWorld test tasks (own VM)** with `benchmark=waa-image` or `benchmark=waa` is the working path. In
+`waa-bench.yml` those are `task=build-image` and `task=run`.
 
 - `benchmark=waa-image`, once: `scripts/waa-vm/waa.sh build-image` downloads Microsoft's Windows 11 Enterprise
   evaluation ISO (URL, size and sha256 pinned in the script; a mismatch deletes it and stops), then runs WAA's own

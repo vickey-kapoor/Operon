@@ -1,0 +1,268 @@
+# Windows Agent Arena (KAN-184; its own workflow since KAN-511): Operon on 25 fixed WAA tasks, scored by WAA's own
+# evaluator, inside WAA's Windows container on the benchmark VM. Started by hand only, and it always runs the default
+# branch. It spends model credits, so nothing starts it for you. docs/osworld-runner.md has the setup.
+#
+# task=build-image, once: builds WAA's Windows golden image on the VM (Microsoft's free 90-day evaluation ISO, pinned in
+# scripts/waa-vm/waa.sh). Machine time only, no model call, and the task inputs are ignored.
+# task=run: runs `python -m evals.waa` on a copy of that image.
+#
+# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then the image or task job,
+# then stop-vm. start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
+# Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
+# on), the second for the run's model calls (for build-image, only more VM time): press it right away, or Reject to
+# stop the VM.
+#
+# Cost: a build is VM time only, about $0.10 for a 30-minute build and at most about $0.70 at its 200-minute limit. A
+# 25-task run on Gemini is planned at $3 to $5 (not measured) plus the VM; its 150 GB disk is about $15 a month.
+# The cap is checked between tasks, so a run can overshoot by one task. Vision only, no videos yet.
+#
+# Until infra/gcp is applied again (infra/gcp/README.md, "After KAN-511"), Google refuses the shared start, and
+# osworld-bench.yml with benchmark=waa or waa-image is the working path.
+name: Run Windows Agent Arena test tasks (own VM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "run (default): WAA tasks, needs the image. build-image: one-time build of WAA's Windows image (VM time only, no model call; the other inputs except dry_run are ignored)"
+        type: choice
+        default: run
+        options: [run, build-image]
+      limit:
+        description: "Run the first N of the 25 tasks (5 = the pilot, 25 = all). 0 = all"
+        default: "5"
+      only:
+        description: "Run only the task whose id starts with this (optional, overrides limit)"
+        default: ""
+      max_cost_usd:
+        description: "Stop starting tasks once this much is spent (full 25 on the default tier: planned $3-5, not measured; top tiers cost about 2 to 5 times the per-token price)"
+        default: "2"
+      max_steps:
+        description: "Step cap per task"
+        default: "50"
+      model:
+        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 4.4 to 5.3 times the per-token price, estimated from prices not measured)"
+        type: choice
+        default: ""
+        options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
+      gemini_model:
+        description: "Gemini model, used only when model is empty. Per million tokens in/out: 3.5 Flash $1.50/$9; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
+        type: choice
+        default: gemini-3.5-flash
+        options: [gemini-3.5-flash, gemini-3.8-flash, gemini-4-carbon]
+      done_check:
+        description: "OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; adds a small Gemini call per done"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
+      dry_run:
+        description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call"
+        type: choice
+        default: "false"
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+# One benchmark on the VM at a time, the same group as osworld-bench.yml: a finished run stops the VM, and the runner
+# cleanup deletes offline leftovers by name, which is safe only while no other run is starting its own runner.
+concurrency:
+  group: gcp-osworld-vm
+  cancel-in-progress: false
+
+jobs:
+  # Every setting is checked here, free and without a secret, before anyone is asked to Approve. Runs in a dry run too.
+  check:
+    name: Check the settings (free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TASK: ${{ inputs.task }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_STEPS: ${{ inputs.max_steps }}
+      MODEL: ${{ inputs.model }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+    outputs:
+      minutes: ${{ steps.minutes.outputs.minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check the inputs
+        run: |
+          case "$TASK" in (run | build-image) ;; (*) echo "::error::task must be run or build-image"; exit 1;; esac
+          # The image build reads none of the task inputs.
+          if [ "$TASK" = build-image ]; then exit 0; fi
+          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
+          case "$MAX_COST" in (*[!0-9.]*|""|.|*.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash | gemini-3.8-flash | gemini-4-carbon) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+      - name: Size the bench job's timeout
+        id: minutes
+        run: |
+          if [ "$TASK" = build-image ]; then
+            # Image download, the Windows install (upstream: about 20 minutes, not measured here) and its 170-minute limit.
+            echo "minutes=200" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          args=(--job-minutes)
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          # evals.waa: 30 min + 35 min a task, plus 30 for the image copy, the Windows boot and Operon's install. Read on
+          # its own line: inside $(( )) a failed command would be lost.
+          base="$(python3 -m evals.waa "${args[@]}")"
+          minutes="$(( base + 30 ))"
+          echo "bench job timeout: $minutes minutes"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+
+  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  start-vm:
+    name: Start the Google Cloud VM
+    needs: check
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-start.yml
+    with:
+      model: ${{ inputs.task == 'run' && inputs.model || '' }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+
+  # Windows Agent Arena (KAN-184): the one-time golden image. Machine time only: no model key reaches this job.
+  waa_image:
+    name: Build the Windows Agent Arena image
+    needs: [check, start-vm]
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.task == 'build-image' }}
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '200') }}
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282), like every job on the VM.
+    environment: paid-runs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Name the screenshot folder
+        run: echo "WAA_SHOTS=$HOME/waa-data/build-shots" >> "$GITHUB_ENV"
+      - name: Build the golden image (download and check the ISO, install Windows and WAA's apps)
+        run: bash scripts/waa-vm/waa.sh build-image
+      # Screenshots of the Windows VM taken during the build, so a build that hangs shows where (cleanup keeps them).
+      # cancelled() too: the job's timeout cancels it, which is exactly the hung-build case. The fallback path keeps the
+      # step from erroring when the naming step never ran (nothing matches it, so only the warning shows).
+      - name: Keep the build screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: waa-build-screens
+          path: ${{ env.WAA_SHOTS || 'waa-build-shots-missing' }}
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Stop WAA's containers and tidy up
+        if: always()
+        run: bash scripts/waa-vm/waa.sh cleanup
+
+  # Windows Agent Arena (KAN-184): Operon on the 25 fixed WAA tasks, scored by WAA's own evaluator.
+  waa:
+    name: Run the Windows Agent Arena tasks
+    needs: [check, start-vm]
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.task == 'run' }}
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    # evals.waa's 30 min + 35 min a task, plus 30 (check sizes it); the fallback is the 25-task worst case.
+    timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '935') }}
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      MODEL: ${{ inputs.model }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+      # Another provider's key reaches a run only when that run uses that provider's model.
+      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_STEPS: ${{ inputs.max_steps || '50' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # WAA always runs the default branch, like OSWorld (KAN-184).
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Name the screenshot folder
+        run: echo "WAA_START_SHOTS=$HOME/waa-data/run-shots" >> "$GITHUB_ENV"
+      - name: Boot WAA's Windows VM from a copy of the golden image
+        run: bash scripts/waa-vm/waa.sh start
+      - name: Run the tasks
+        run: |
+          args=(--max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          set -o pipefail
+          bash scripts/waa-vm/waa.sh run "${args[@]}" 2>&1 | tee waa.log
+      # Screenshots of the Windows VM when its server never answered (waa.sh start keeps one before it gives up).
+      - name: Keep the start screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: waa-start-screens
+          path: ${{ env.WAA_START_SHOTS || 'waa-start-shots-missing' }}
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Stop WAA's containers and tidy up
+        if: always()
+        run: bash scripts/waa-vm/waa.sh cleanup
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Windows Agent Arena subset"
+            echo
+            echo '```'
+            tail -n 25 waa.log 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: waa-report
+          path: |
+            waa.log
+            .var/bench/waa-*.json
+            .var/bench/waa-runs/
+            .var/bench/waa-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
+  # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that
+  # Google trusts it. The memory log is shown only when no job on the VM succeeded.
+  stop-vm:
+    name: Stop the Google Cloud VM
+    needs: [start-vm, waa_image, waa]
+    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-stop.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
+      result: ${{ needs.waa_image.result }} ${{ needs.waa.result }}
+      show_memory_log: ${{ needs.waa_image.result != 'success' && needs.waa.result != 'success' && 'true' || 'false' }}

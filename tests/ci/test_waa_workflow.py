@@ -26,8 +26,13 @@ WORKFLOW = ROOT / ".github" / "workflows" / "osworld-bench.yml"
 SCRIPT = ROOT / "scripts" / "waa-vm" / "waa.sh"
 
 
-def _wf() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+# WAA runs from both files until osworld-bench.yml drops it (KAN-511).
+OWN_WORKFLOW = ROOT / ".github" / "workflows" / "waa-bench.yml"
+WAA_FILES = ["osworld-bench.yml", "waa-bench.yml"]
+
+
+def _wf(file: str = "osworld-bench.yml") -> dict:
+    return yaml.safe_load((WORKFLOW.parent / file).read_text(encoding="utf-8"))
 
 
 def _script() -> str:
@@ -40,10 +45,10 @@ def _const(name: str) -> str:
     return match.group(1)
 
 
-def _step(job: str, name: str, **env: str) -> subprocess.CompletedProcess[str]:
+def _step(job: str, name: str, file: str = "osworld-bench.yml", **env: str) -> subprocess.CompletedProcess[str]:
     if sys.platform == "win32" or not shutil.which("bash"):
         pytest.skip("needs bash")
-    script = next(s["run"] for s in _wf()["jobs"][job]["steps"] if s.get("name") == name)
+    script = next(s["run"] for s in _wf(file)["jobs"][job]["steps"] if s.get("name") == name)
     return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **env}, cwd=ROOT,
                           capture_output=True, text=True, timeout=60, check=False)
 
@@ -61,10 +66,11 @@ def test_benchmark_is_a_dispatch_choice_and_batch_calls_stay_on_osworld() -> Non
     assert "inputs.benchmark == 'waa-image'" in jobs["waa_image"]["if"]
 
 
+@pytest.mark.parametrize("file", WAA_FILES)
 @pytest.mark.parametrize("job", ["waa", "waa_image"])
-def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(job: str) -> None:
-    spec = _wf()["jobs"][job]
-    assert spec["needs"] == "start-vm"
+def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(job: str, file: str) -> None:
+    spec = _wf(file)["jobs"][job]
+    assert spec["needs"] == ("start-vm" if file == "osworld-bench.yml" else ["check", "start-vm"])
     assert spec["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
     assert spec["environment"] == "paid-runs"
     assert spec["permissions"] == {"contents": "read"}
@@ -86,8 +92,21 @@ def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> No
         assert jobs["waa"]["env"][key] == jobs["bench"]["env"][key]
 
 
-def test_the_image_build_gets_no_model_key() -> None:
-    assert "secrets." not in json.dumps(_wf()["jobs"]["waa_image"])
+@pytest.mark.parametrize("file", WAA_FILES)
+def test_the_image_build_gets_no_model_key(file: str) -> None:
+    assert "secrets." not in json.dumps(_wf(file)["jobs"]["waa_image"])
+
+
+@pytest.mark.parametrize("job", ["waa", "waa_image"])
+def test_the_waa_jobs_are_the_same_in_both_files(job: str) -> None:
+    old, new = _wf()["jobs"][job], _wf("waa-bench.yml")["jobs"][job]
+    same = [s for s in old["steps"] if s.get("name") not in ("Check the inputs", "Upload the report")]
+    assert [s for s in new["steps"] if s.get("name") != "Upload the report"] == same
+    assert new.get("env", {}) == {k: v for k, v in old.get("env", {}).items() if k != "HYBRID"}
+    if job == "waa":
+        upload = next(s for s in new["steps"] if s.get("name") == "Upload the report")["with"]
+        before = next(s for s in old["steps"] if s.get("name") == "Upload the report")["with"]
+        assert upload == {**before, "name": "waa-report"}
 
 
 def test_stop_vm_waits_for_every_job_on_the_vm() -> None:
@@ -114,6 +133,14 @@ def test_the_waa_job_timeout_is_sized_from_the_waa_runner(tmp_path: Path) -> Non
     out.unlink()
     done = _step("start-vm", "Size the bench job's timeout", BENCHMARK="waa-image", LIMIT="5", ONLY="", GITHUB_OUTPUT=str(out))
     assert done.returncode == 0 and out.read_text() == "minutes=200\n"
+
+
+def test_the_own_waa_workflow_sizes_its_jobs_from_the_waa_runner(tmp_path: Path) -> None:
+    for task, expected in (("run", job_minutes(5) + 30), ("build-image", 200)):
+        out = tmp_path / task
+        done = _step("check", "Size the bench job's timeout", "waa-bench.yml", TASK=task, LIMIT="5", ONLY="",
+                     GITHUB_OUTPUT=str(out))
+        assert done.returncode == 0 and out.read_text() == f"minutes={expected}\n", done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(("only", "ok"), [("91A30BE9-0E11", True), ("030eeff7", True), ("a;rm", False), ("a b", False)])
@@ -441,7 +468,7 @@ def test_start_vm_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str,
 
 def test_no_shellcheck_warning_is_switched_off() -> None:
     """Fable on #541: a new lint suppression is refused; fix the shell instead."""
-    for path in (SCRIPT, WORKFLOW):
+    for path in (SCRIPT, WORKFLOW, OWN_WORKFLOW):
         assert "shellcheck disable" not in path.read_text(encoding="utf-8"), path
 
 
@@ -567,8 +594,9 @@ def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp
     assert shots() == first
 
 
-def test_a_failed_build_uploads_its_screenshots_before_cleanup() -> None:
-    steps = _wf()["jobs"]["waa_image"]["steps"]
+@pytest.mark.parametrize("file", WAA_FILES)
+def test_a_failed_build_uploads_its_screenshots_before_cleanup(file: str) -> None:
+    steps = _wf(file)["jobs"]["waa_image"]["steps"]
     names = [s.get("name") for s in steps]
     keep = steps[names.index("Keep the build screenshots")]
     assert names.index("Keep the build screenshots") < names.index("Stop WAA's containers and tidy up")
@@ -767,8 +795,9 @@ def test_a_start_whose_container_stopped_takes_no_screenshot(tmp_path: Path) -> 
     assert "exec operon-waa python3" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
 
 
-def test_a_failed_start_uploads_its_screenshots_before_cleanup() -> None:
-    steps = _wf()["jobs"]["waa"]["steps"]
+@pytest.mark.parametrize("file", WAA_FILES)
+def test_a_failed_start_uploads_its_screenshots_before_cleanup(file: str) -> None:
+    steps = _wf(file)["jobs"]["waa"]["steps"]
     names = [s.get("name") for s in steps]
     keep = steps[names.index("Keep the start screenshots")]
     assert names.index("Name the screenshot folder") < names.index("Boot WAA's Windows VM from a copy of the golden image")
@@ -781,8 +810,9 @@ def test_a_failed_start_uploads_its_screenshots_before_cleanup() -> None:
     assert "$HOME/waa-data/run-shots" in next(s for s in steps if s.get("name") == "Name the screenshot folder")["run"]
 
 
-def test_the_build_upload_also_runs_when_the_job_is_cancelled_and_survives_a_missing_folder_name() -> None:
-    keep = next(s for s in _wf()["jobs"]["waa_image"]["steps"] if s.get("name") == "Keep the build screenshots")
+@pytest.mark.parametrize("file", WAA_FILES)
+def test_the_build_upload_also_runs_when_the_job_is_cancelled_and_survives_a_missing_folder_name(file: str) -> None:
+    keep = next(s for s in _wf(file)["jobs"]["waa_image"]["steps"] if s.get("name") == "Keep the build screenshots")
     assert keep["if"] == "failure() || cancelled()"
     assert keep["with"]["path"].startswith("${{ env.WAA_SHOTS ||")
 

@@ -59,6 +59,13 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     for allowed in case_lists:
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
     assert {"gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"} <= accepted
+    for name in ("osworld-v2-bench.yml", "waa-bench.yml"):  # KAN-511
+        split = (workflow.parent / name).read_text(encoding="utf-8")
+        accepted |= set(yaml.safe_load(split)[True]["workflow_dispatch"]["inputs"]["gemini_model"]["options"])
+        split_lists = re.findall(r'case "\$OSWORLD_GEMINI_MODEL" in \(([^)]*)\)', split)
+        assert split_lists, f"{name}'s Gemini allow-list must be found"
+        for allowed in split_lists:
+            accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
     mind2web = (workflow.parent / "mind2web.yml").read_text(encoding="utf-8")
     m2w_lists = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', mind2web)
     assert m2w_lists, "mind2web.yml's Gemini allow-list must be found"

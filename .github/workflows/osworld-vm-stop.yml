@@ -1,0 +1,79 @@
+# The stop of the benchmark VM, operon-osworld on Google Cloud (KAN-224), shared by the benchmarks' own workflows
+# (KAN-511): osworld-v2-bench.yml and waa-bench.yml call it. It is only ever called, never started by itself.
+# osworld-bench.yml still holds its own copy of these steps; tests/ci/test_bench_workflow_split.py keeps them the same.
+#
+# It takes no secret, waits for no Approve and checks out no code, so nothing can hold the stop back.
+# In a dry run it signs in, reads the VM's status and changes nothing: that proves Google trusts this file before a
+# real run, where a refused sign-in here would leave the VM billing.
+#
+# Google's sign-in trusts only this file, osworld-vm-start.yml and osworld-bench.yml on main (infra/gcp/variables.tf).
+name: Stop the benchmark VM (shared part)
+
+on:
+  workflow_call:
+    inputs:
+      # The result or results of the jobs that ran on the VM, for the memory log's heading.
+      result: {type: string, default: ""}
+      # "true": show the VM's memory log before the stop (the caller says "false" when a job on the VM succeeded).
+      show_memory_log: {type: string, default: "true"}
+      # "true": sign in, read the VM's status, and stop nothing. Anything else stops the machine.
+      dry_run: {type: string, default: "false"}
+
+permissions:
+  contents: read
+
+jobs:
+  stop-vm:
+    name: Stop the Google Cloud VM
+    # The caller decides whether to call this file at all. Once called, the job runs whatever happened before it: a
+    # cancelled or failed run must still stop the machine, since it bills.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
+      GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
+      BENCH_RESULT: ${{ inputs.result }}
+    steps:
+      # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
+      # start, stop and hand a runner script to this one VM, and Google gives it only to jobs of the
+      # files listed in infra/gcp/variables.tf on main: this one, osworld-vm-start.yml and osworld-bench.yml.
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      # Reads the VM's status and changes nothing. A sign-in Google refuses fails here.
+      - name: "Dry run: prove Google trusts this file"
+        if: inputs.dry_run == 'true'
+        run: gcloud compute instances describe "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --format='value(status)'
+      # When no job on the VM succeeded, the VM's memory log (infra/gcp/startup.sh writes it to the serial console
+      # every 30 s) shows whether it ran out of memory. Read before the stop, while the console still holds it. Best effort.
+      - name: Show the VM's memory log
+        if: inputs.dry_run != 'true' && inputs.show_memory_log == 'true'
+        continue-on-error: true
+        run: |
+          {
+            echo "### OSWorld VM memory log ($BENCH_RESULT)"
+            echo
+            echo '```'
+            timeout 90 gcloud compute instances get-serial-port-output "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" 2>/dev/null \
+              | grep -o 'operon-memlog: .*' | tr -d '`' | tail -n 60 || echo "no memory log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Stopped, not suspended: a stopped VM bills only for its disk.
+      - name: Stop the VM
+        if: inputs.dry_run != 'true'
+        run: gcloud compute instances stop "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"
+      - name: Clear the runner script from the VM
+        if: inputs.dry_run != 'true'
+        run: |
+          gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script \
+            || echo "::warning::could not clear the runner script from the VM's metadata"
+      # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may
+      # read, and this job must not wait for an Approve of its own (a third click) while the VM bills. A runner whose job never
+      # started is offline (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh cleanup,
+      # KAN-289: a failed delete only warns, but a failed listing fails start-vm before the VM starts, and so does a token that cannot register runners).

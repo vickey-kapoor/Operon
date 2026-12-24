@@ -220,7 +220,7 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 
 # The artifacts of the other benchmarks that the dashboard-data workflow downloads (``mind2web-*`` has its own rule).
 OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report", "mind2web-")
-# The one artifact an OSWorld 2.0 run uploads its report in (osworld-bench.yml); its name starts like OSWorld's own.
+# The one artifact an OSWorld 2.0 run uploads its report in (osworld-v2-bench.yml); its name starts like OSWorld's own.
 OSWORLD_V2_ARTIFACT = "osworld-report-v2"
 
 

@@ -42,6 +42,7 @@ from operon.core.urls import site_of
 from operon.core.vault import SecretError
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.models.verification import VerificationStatus
 from operon.store.approval_audit import read_events
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,8 @@ RAN_LIMIT = 200
 RESULT_LIMIT = 300
 LABEL_LIMIT = 160
 ANSWER_LIMIT = 4000
+# A "done" the done proof or done check sent back (KAN-442): the run went on, so it has no final answer.
+SENT_BACK_LABEL = "Done not accepted"
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _FIELD_ROLES = frozenset({
     "textbox", "text", "entry", "edit", "input", "textarea", "searchbox", "password", "password_text", "combobox",
@@ -477,16 +480,30 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     # A subtask report to the planner model (KAN-396) ended nothing, so it has no final answer.
     reason = getattr(getattr(entry, "verification_result", None), "reason", "") or ""
     reported = executed.action.action_type is ActionType.STOP and reason.startswith(REPORTED_REASON)
+    # Both: a saved SUCCESS can carry stop_condition_met False. A report is UNCERTAIN too, so it goes first.
+    verification = getattr(entry, "verification_result", None)
+    sent_back = (
+        not reported
+        and executed.action.action_type is ActionType.STOP
+        and getattr(verification, "status", None) is VerificationStatus.UNCERTAIN
+        and getattr(verification, "stop_condition_met", None) is False
+    )
     label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
     if reported:
         label = REPORTED_LABEL
+    elif sent_back:
+        label = SENT_BACK_LABEL
+    answer = "" if reported or sent_back else _stop_answer(ctx, entry, thought)
+    said = getattr(executed.action, "text", None)
+    if sent_back and said and said not in thought:
+        thought = f"{thought} {said}".strip()  # no answer line shows it, and the thought is another text
     channel = step_channel(entry)
     image = step_image(entry, ctx.run_dir, ctx.secret_steps)
     return {
         "label": _mask(ctx, label, LABEL_LIMIT),
         "channel": channel,
         "thought": _mask(ctx, thought, 4000),
-        "answer": "" if reported else _stop_answer(ctx, entry, thought),
+        "answer": answer,
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
         "environment_block": _block(ctx, channel),

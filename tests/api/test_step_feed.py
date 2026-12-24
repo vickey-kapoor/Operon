@@ -602,3 +602,20 @@ def test_a_control_the_page_asked_after_is_labelled_as_clicked(run: Path, count:
     ])
 
     assert _steps(run)[1]["label"] == label
+
+
+def _sent_back(run_dir: Path, index: int, action: AgentAction, *, thought: str) -> dict:
+    row = _row(run_dir, index, action, thought=thought)
+    row["verification_result"].update(status="uncertain", expected_outcome_met=False, stop_condition_met=False)
+    return row
+
+
+def test_a_sent_back_stops_own_words_stay_in_its_thought_and_are_masked(run: Path) -> None:
+    # A model adapter keeps the answer on the action and its thought in the rationale (KAN-442).
+    said = f"The balance is 12 and the password is {SECRET}."
+    _write(run, [_sent_back(run, 1, _act(action_type=ActionType.STOP, text=said), thought="I looked at the page.")])
+    (step,) = _steps(run)
+    assert (step["answer"], step["label"]) == ("", "Done not accepted")
+    assert step["thought"].startswith("I looked at the page. The balance is 12 and the password is ")
+    assert SECRET not in step["thought"]
+    assert frontdoor._final_message([step], SimpleNamespace(pause_reason=None, hitl_message=None)) is None

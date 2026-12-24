@@ -425,7 +425,7 @@ def test_the_split_benchmark_workflows_take_the_catalogs_models(name: str) -> No
     dispatch = wf[True]["workflow_dispatch"]["inputs"]
     fix = f"models.yaml lists a model this workflow does not: edit .github/workflows/{name} (Vickey must)"
     profiles = list(bench_runner.MODEL_LABELS)
-    assert dispatch["model"]["type"] == "choice" and dispatch["model"]["options"] == ["", *profiles], fix
+    assert dispatch["model"]["type"] == "choice" and dispatch["model"]["options"] == ["gemini", *profiles], fix
     gem = dispatch["gemini_model"]
     assert gem["type"] == "choice" and gem["default"] == bench_runner.DEFAULT_GEMINI_MODEL, fix
     assert gem["options"] == list(bench_runner.GEMINI_MODELS), fix
@@ -436,9 +436,11 @@ def test_the_split_benchmark_workflows_take_the_catalogs_models(name: str) -> No
     job = wf["jobs"]["osworld_v2" if name == "osworld-v2-bench.yml" else "waa"]
     run = next(s for s in job["steps"] if s.get("name") == "Run the tasks")
     env = {**job.get("env", {}), **run.get("env", {})}
-    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    model = "inputs.model != 'gemini' && inputs.model || ''"  # these workflows say "gemini" for Gemini
+    assert env["MODEL"] == f"${{{{ {model} }}}}"
+    assert env["ANTHROPIC_API_KEY"] == f"${{{{ startsWith({model}, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}}}"
     assert env["OPENAI_API_KEY"] == (
-        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}")
+        f"${{{{ (startsWith({model}, 'openai') || startsWith({model}, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}}}")
     assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
     assert 'args+=(--model "$MODEL")' in run["run"] and 'args+=(--gemini-model "$OSWORLD_GEMINI_MODEL")' in run["run"]
     envs = [j.get("env", {}) for j in wf["jobs"].values()]

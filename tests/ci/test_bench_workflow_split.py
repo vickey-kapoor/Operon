@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 BENCHES = {"osworld-v2-bench.yml": ["osworld_v2"], "waa-bench.yml": ["waa_image", "waa"]}
 START, STOP = "osworld-vm-start.yml", "osworld-vm-stop.yml"
+# These workflows offer "gemini" where osworld-bench.yml offers "", and map it back to "" at every use.
+MODEL = "inputs.model != 'gemini' && inputs.model || ''"
 INPUTS = {
     "osworld-v2-bench.yml": {"limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps", "model",
                              "gemini_model", "done_check", "dry_run"},
@@ -62,7 +64,7 @@ def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks
     assert {k: v2[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps",
                                           "done_check", "dry_run", "model")} == {
         "limit": "5", "only": "", "max_cost_usd": "2", "max_task_cost_usd": "2", "max_steps": "150",
-        "done_check": "off", "dry_run": "false", "model": ""}
+        "done_check": "off", "dry_run": "false", "model": "gemini"}
     waa = _wf("waa-bench.yml")[True]["workflow_dispatch"]["inputs"]
     assert waa["task"] == {**waa["task"], "type": "choice", "default": "run", "options": ["run", "build-image"]}
     assert {k: waa[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_steps", "done_check", "dry_run")} == {
@@ -72,11 +74,18 @@ def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks
 @pytest.mark.parametrize("file", BENCHES)
 def test_the_model_choices_and_checks_are_osworld_benchs(file: str) -> None:
     old, new = _wf("osworld-bench.yml"), _wf(file)
-    for name in ("model", "gemini_model"):
-        assert new[True]["workflow_dispatch"]["inputs"][name] == old[True]["workflow_dispatch"]["inputs"][name], name
+    before, after = (wf[True]["workflow_dispatch"]["inputs"] for wf in (old, new))
+    options = ["gemini" if o == "" else o for o in before["model"]["options"]]
+    assert after["model"] == {**before["model"], "default": "gemini", "options": options,
+                              "description": before["model"]["description"].replace(
+                                  "(empty = Gemini)", "(gemini = Gemini, see gemini_model)")}
+    assert after["gemini_model"] == {**before["gemini_model"],
+                                     "description": before["gemini_model"]["description"].replace(
+                                         "when model is empty", "when model is gemini")}
 
     def lines(wf: dict, mark: str) -> set[str]:
-        return {line.strip() for job in wf["jobs"].values() for step in job.get("steps", [])
+        return {line.strip().replace("leave model empty", "leave model at gemini").replace(
+            "model must be empty,", "model must be gemini,") for job in wf["jobs"].values() for step in job.get("steps", [])
                 for line in step.get("run", "").splitlines() if mark in line}
 
     # The allow-lists, and the comparison that refuses a Gemini model next to another model.
@@ -137,11 +146,11 @@ def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     assert start["with"]["dry_run"] == "${{ inputs.dry_run }}"
     if file == "osworld-v2-bench.yml":
         assert start["with"]["needs_hf_token"] == "${{ 'true' }}"
-        assert start["with"]["model"] == "${{ inputs.model }}"
+        assert start["with"]["model"] == f"${{{{ {MODEL} }}}}"
     else:
         assert "needs_hf_token" not in start["with"]
         # build-image calls no model, so the model input is ignored there.
-        assert start["with"]["model"] == "${{ inputs.task == 'run' && inputs.model || '' }}"
+        assert start["with"]["model"] == f"${{{{ inputs.task == 'run' && {MODEL} }}}}"
     assert _wf(START)[True]["workflow_call"]["outputs"]["runner_label"]["value"] == "${{ jobs.start-vm.outputs.runner_label }}"
 
 
@@ -329,7 +338,24 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     expected = {"LIMIT": "limit", "ONLY": "only", "MAX_COST": "max_cost_usd", "MAX_STEPS": "max_steps",
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
     expected.update({"MAX_TASK_COST": "max_task_cost_usd"} if file == "osworld-v2-bench.yml" else {"TASK": "task"})
-    assert env == {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
+    wanted = {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
+    wanted["MODEL"] = f"${{{{ {MODEL} }}}}"
+    assert env == wanted
+
+
+@pytest.mark.parametrize("file", BENCHES)
+def test_every_use_of_the_model_input_maps_gemini_back_to_empty(file: str) -> None:
+    text = json.dumps(_wf(file)["jobs"])
+    assert text.count("inputs.model") > 0
+    # Each mapping names inputs.model twice, so any raw use makes the counts differ.
+    assert text.count("inputs.model") == 2 * text.count(MODEL)
+
+
+@pytest.mark.parametrize("file", BENCHES)
+def test_the_benchmark_workflows_need_no_actionlint_ignore(file: str) -> None:
+    ignored = yaml.safe_load((ROOT / ".github" / "actionlint.yaml").read_text(encoding="utf-8"))["paths"]
+    assert f".github/workflows/{file}" not in ignored
+    assert "" not in _wf(file)[True]["workflow_dispatch"]["inputs"]["model"]["options"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs a Linux bash")

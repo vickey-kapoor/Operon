@@ -93,6 +93,9 @@ OSWorld 2.0 and Windows Agent Arena got their own workflows, which start and sto
 new workflows are refused at the sign-in, before the VM starts, and `osworld-bench.yml` keeps working as before.
 The apply costs $0: it adds two sign-in permissions and touches nothing that bills.
 
+Run it after the merge, from an up-to-date main (`git pull`), with the same `gcloud auth application-default login`
+as for the one-time setup above. If the plan says "No changes", the checkout is old (or this was already applied).
+
 ```bash
 terraform -chdir=infra/gcp init
 terraform -chdir=infra/gcp plan -out osworld.tfplan
@@ -104,7 +107,8 @@ google_service_account_iam_member.osworld_ci_wif["...osworld-bench.yml@refs/head
 `Plan: 2 to add, 0 to change, 0 to destroy.` If it shows anything else, do not apply it. To check for $0, start
 "Run Windows Agent Arena test tasks (own VM)" with `dry_run=true` and Approve once: both shared files sign in and read
 the VM's status, so the one run proves that Google trusts `osworld-vm-start.yml` and `osworld-vm-stop.yml`. Check that
-both jobs are green before a real run: a refused stop would leave the VM billing.
+both jobs are green before a real run: a refused stop would leave the VM billing. A dry run started right after the
+apply may be refused for a few minutes while Google spreads the permission, so wait and try again.
 
 ## Looking at the VM
 

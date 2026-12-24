@@ -589,8 +589,14 @@ def test_osworld_v2_uploads_the_report_only_and_always_cleans_up(file: str, suff
 def test_the_osworld_v2_job_is_the_same_in_both_files() -> None:
     old, new = _osworld_job(file="osworld-bench.yml"), _osworld_job(file="osworld-v2-bench.yml")
     same = [s for s in old["steps"] if s.get("name") not in ("Check the inputs", "Upload the report")]
-    assert [s for s in new["steps"] if s.get("name") != "Upload the report"] == same
-    assert new["env"] == {k: v for k, v in old["env"].items() if k != "HYBRID"}
+    # osworld-v2-bench.yml's model input says "gemini" for Gemini and maps it back to "".
+    mapped = "inputs.model != 'gemini' && inputs.model || ''"
+
+    def unmapped(value: object) -> object:
+        return json.loads(json.dumps(value).replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model"))
+
+    assert unmapped([s for s in new["steps"] if s.get("name") != "Upload the report"]) == same
+    assert unmapped(new["env"]) == {k: v for k, v in old["env"].items() if k != "HYBRID"}
 
 
 def test_each_benchmark_keeps_its_own_step_cap() -> None:

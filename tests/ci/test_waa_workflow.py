@@ -102,7 +102,10 @@ def test_the_waa_jobs_are_the_same_in_both_files(job: str) -> None:
     old, new = _wf()["jobs"][job], _wf("waa-bench.yml")["jobs"][job]
     same = [s for s in old["steps"] if s.get("name") not in ("Check the inputs", "Upload the report")]
     assert [s for s in new["steps"] if s.get("name") != "Upload the report"] == same
-    assert new.get("env", {}) == {k: v for k, v in old.get("env", {}).items() if k != "HYBRID"}
+    # waa-bench.yml's model input says "gemini" for Gemini and maps it back to "".
+    mapped = "inputs.model != 'gemini' && inputs.model || ''"
+    env = {k: v.replace(mapped, "inputs.model") for k, v in new.get("env", {}).items()}
+    assert env == {k: v for k, v in old.get("env", {}).items() if k != "HYBRID"}
     if job == "waa":
         upload = next(s for s in new["steps"] if s.get("name") == "Upload the report")["with"]
         before = next(s for s in old["steps"] if s.get("name") == "Upload the report")["with"]

@@ -40,12 +40,12 @@ on:
         description: "Step cap per task"
         default: "150"
       model:
-        description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, estimated from prices not measured)"
+        description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, estimated from prices not measured)"
         type: choice
-        default: ""
-        options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
+        default: gemini
+        options: [gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
       gemini_model:
-        description: "Gemini model, used only when model is empty. Per million tokens in/out: 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
+        description: "Gemini model, used only when model is gemini. Per million tokens in/out: 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
         type: choice
         default: gemini-3.6-flash
         options: [gemini-3.6-flash, gemini-3.8-flash, gemini-4-carbon]
@@ -83,7 +83,7 @@ jobs:
       MAX_COST: ${{ inputs.max_cost_usd }}
       MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
       MAX_STEPS: ${{ inputs.max_steps }}
-      MODEL: ${{ inputs.model }}
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
     outputs:
@@ -104,9 +104,9 @@ jobs:
           fi
           case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
       # An empty task list (or an --only that matches nothing) stops here, before the VM starts and bills.
       - name: Check there is an OSWorld 2.0 task to run
         run: |
@@ -147,7 +147,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/osworld-vm-start.yml
     with:
-      model: ${{ inputs.model }}
+      model: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       # A quoted "true" reads as a bool to actionlint; the input is a string.
       needs_hf_token: ${{ 'true' }}
       dry_run: ${{ inputs.dry_run }}
@@ -173,7 +173,7 @@ jobs:
     # Waits for Vickey's Approve (KAN-282). The keys and HF_TOKEN are secrets of this environment, not of the repo.
     environment: paid-runs
     env:
-      MODEL: ${{ inputs.model }}
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
       LIMIT: ${{ inputs.limit }}
@@ -200,9 +200,9 @@ jobs:
       # The only step with model keys. It refuses to start if HF_TOKEN is in its environment.
       - name: Run the tasks
         env:
-          GEMINI_API_KEY: ${{ (inputs.model == '' || inputs.done_check == 'on') && secrets.GEMINI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ ((inputs.model != 'gemini' && inputs.model || '') == '' || inputs.done_check == 'on') && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model != 'gemini' && inputs.model || '', 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model != 'gemini' && inputs.model || '', 'openai') || startsWith(inputs.model != 'gemini' && inputs.model || '', 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           image="$HOME/osworld-v2-data/$(python3 -m evals.osworld_v2 --pins | sed -n 's/^IMAGE_FILE=//p')"
           args=(--osworld-repo "$HOME/OSWorld-V2" --vm-image "$image" --operon-python "$HOME/operon-venv/bin/python"

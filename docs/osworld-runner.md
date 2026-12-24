@@ -213,7 +213,8 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   (or an `only` that matches nothing) stops the run before the VM starts.
 - **Approve.** Two clicks, as for OSWorld: the VM start, then the task job. The VM bills between them.
 - **Inputs.** `limit`, `only` (a task number), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
-  (default 2) and `max_steps` (150; OSWorld and WAA keep 50). Vision only: there is no hybrid.
+  (default 2) and `max_steps` (150; OSWorld and WAA keep 50). Vision only: there is no hybrid. In this workflow and in
+  `waa-bench.yml`, `model` is `gemini` for Gemini (the default); in `osworld-bench.yml` it is empty.
 - **Cost.** Each task's Operon is stopped at `max_task_cost_usd`, and a task starts only while `max_cost_usd` can still
   cover it, so the default of 2 and 2 covers one task. The OSWorld 2.0 paper is quoted as $2.40 to $75 per task
   depending on the model (not checked here). A task stopped by its cap has status `cost_capped`, and when it did not

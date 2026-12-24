@@ -3529,8 +3529,6 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
             ".github/workflows/benchmark.yml": {"ignore": [dry_run]},
             ".github/workflows/gate-dryrun.yml": {"ignore": [dry_run]},
             ".github/workflows/osworld-bench.yml": {"ignore": ["string should not be empty"]},
-            ".github/workflows/osworld-v2-bench.yml": {"ignore": ["string should not be empty"]},
-            ".github/workflows/waa-bench.yml": {"ignore": ["string should not be empty"]},
         }
     }
 

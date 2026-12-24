@@ -278,11 +278,47 @@ def test_cleanup_fails_with_one_clear_line_when_a_runner_cannot_be_read(stubs: d
     assert not _probed(stubs)
 
 
+VM_LOCK = {"group": "gcp-osworld-vm", "cancel-in-progress": False}
+SHARED_START = "osworld-vm-start.yml"
+
+
+def _vm_starters(folder: Path) -> dict[str, dict]:
+    """Every workflow that calls the shared start or starts the VM itself. The shared start is left out: a group on a
+    called workflow would wait on its own caller."""
+    found = {}
+    for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = wf["jobs"].values()
+        calls = any(str(job.get("uses", "")).split("@")[0].endswith(f"/{SHARED_START}") for job in jobs)
+        starts = any("gcloud compute instances start " in str(step.get("run", ""))
+                     for job in jobs for step in job.get("steps", []))
+        if path.name != SHARED_START and (calls or starts):
+            found[path.name] = wf
+    return found
+
+
+def _unlocked(folder: Path) -> list[str]:
+    return [name for name, wf in _vm_starters(folder).items() if wf.get("concurrency") != VM_LOCK]
+
+
 def test_one_osworld_run_is_on_the_vm_at_a_time() -> None:
     # The cleanup deletes offline leftovers by name; that is safe only while no second run is starting its own runner.
-    for name in ("osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"):
-        assert _load(name)["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}, name
+    starters = set(_vm_starters(WORKFLOWS))
+    assert {"osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"} <= starters  # the scan finds them
+    assert _unlocked(WORKFLOWS) == []
     assert _load("benchmark.yml")["jobs"]["batch-osworld"]["strategy"]["max-parallel"] == 1
+
+
+@pytest.mark.parametrize("job", [
+    {"uses": "./.github/workflows/osworld-vm-start.yml"},
+    {"runs-on": "ubuntu-latest", "steps": [{"run": 'gcloud compute instances start "$VM_NAME" --zone z'}]},
+])
+def test_a_new_vm_starter_with_no_lock_is_caught(tmp_path: Path, job: dict) -> None:
+    made_up = tmp_path / "made-up.yml"
+    made_up.write_text(yaml.safe_dump({"jobs": {"start-vm": job}}), encoding="utf-8")
+    assert _unlocked(tmp_path) == ["made-up.yml"]
+    made_up.write_text(yaml.safe_dump({"concurrency": VM_LOCK, "jobs": {"start-vm": job}}), encoding="utf-8")
+    assert _unlocked(tmp_path) == []
 
 
 @needs_bash

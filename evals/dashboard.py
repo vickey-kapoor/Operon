@@ -214,7 +214,8 @@ OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report", "mind2web-")
 
 def from_another_benchmarks_artifact(path: Path, roots: list[Path]) -> bool:
     """Whether ``path`` lies in an artifact that no WebArena run uploads. The artifact is any folder below the imported
-    one, not only the last: an artifact keeps the folders it was uploaded with, such as ``.var/bench/``."""
+    one, not only the last: an artifact keeps the folders it was uploaded with, such as ``.var/bench/``. A file or an
+    artifact folder that a person names by hand is not judged: the import workflow always names the folder above."""
     below = [path.relative_to(root).parts[:-1] for root in roots if root.is_dir() and path.is_relative_to(root)]
     return any(part.startswith(OTHER_ARTIFACTS) for parts in below for part in parts)
 
@@ -1374,12 +1375,6 @@ def import_reports(
                 print(f"::warning::Skipping {path.name}: only a Mind2Web report is imported from a Mind2Web artifact",
                       file=sys.stderr)
                 continue
-            if is_webarena_report(data) and from_another_benchmarks_artifact(path, paths):
-                # The same rule the other way round: an artifact of another benchmark, which a PR's code may have
-                # written, never gives a WebArena score (KAN-496, Fable on #642).
-                print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "
-                      "artifact", file=sys.stderr)
-                continue
             if from_a_mind2web_run_artifact(path):
                 # The run job writes this file, not the grader (and a workflow started by hand from another branch runs
                 # that branch's copy), so a score in it is not the official grader's: import it for its spend only.
@@ -1388,6 +1383,13 @@ def import_reports(
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-").removeprefix("webarena-"))
             except UnusableReport as exc:  # an OSWorld, Mind2Web or WebArena report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
+                continue
+            if "webarena" in (report["suite"], report["mode"]) and from_another_benchmarks_artifact(path, paths):
+                # The same rule the other way round: an artifact of another benchmark, which a PR's code may have
+                # written, never gives a WebArena score (KAN-496, Fable on #642). Read after
+                # prepare(), so a plain report that only calls itself WebArena is refused too.
+                print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "
+                      "artifact", file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():

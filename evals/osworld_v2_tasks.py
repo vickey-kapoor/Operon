@@ -7,10 +7,15 @@ The files are read into memory, checked against the released hashes and read wit
 a task or from the OSWorld checkout is imported or run.
 
 A task is left out for now when it needs something we do not have yet (REASONS), or when a static read
-cannot be sure (`unclear`, also counted by why: UNCLEAR). Which OSWorld functions reach a model, a website, GitLab or Moodle is worked
-out from the checkout's own code, not listed by hand, and so is which of its helpers pick what to run from a
-name they are given (`Index.open`). A call to one of those, a setup step, or a port of the machine must be
+cannot be sure (`unclear`, also counted by why: UNCLEAR). Which OSWorld functions reach a model, a website, GitLab,
+Moodle or Google is worked out from the checkout's own code, not listed by hand, and so is which of its
+helpers pick what to run from a name they are given (`Index.open`). A call to one of those, a setup step, or a port of the machine must be
 readable from the task file itself, or the task is `unclear`.
+
+A few general rules close what a static read cannot see: the task class must rest on OSWorld's own BaseTask,
+every place that sets a machine field must be one that was judged, a network call the task makes itself must go
+to its own machine, the machine's address is only read where its port can be seen, and dynamic code is never
+followed.
 
 The written pick rule, fixed before anyone read a task so nobody chooses easy ones: of the tasks that can
 run, sort the numbers by sha256("osworld-v2.1:<number>") in hex (number as in the offline list, e.g. "007")
@@ -56,11 +61,12 @@ TRIES = 4
 MAX_TREE_PAGES = 100
 MAX_PAGE_BYTES = 20_000_000
 
-REASONS = ("website", "gitlab", "moodle", "ai_model", "windows", "phases", "machine", "ports", "unclear")
+REASONS = ("website", "gitlab", "moodle", "google", "ai_model", "windows", "phases", "machine", "ports", "unclear")
 # Why a task is `unclear`, one word group per kind of thing a static read cannot follow.
 UNCLEAR = (
     "syntax", "empty", "dynamic code", "dynamic getattr", "environment read", "unknown import", "unknown name",
     "passes a module", "unusual setting", "unknown metric", "unknown setup step", "unknown port",
+    "unusual task class", "network call",
 )
 
 _CONTROLLERS = "desktop_env.controllers."
@@ -76,10 +82,19 @@ _SEED_MODULES = {
     _EVALUATORS + "backends": "ai_model",
     "desktop_env.user_simulator": "ai_model",
     **{
+        name: "google"
+        for name in (
+            "pydrive", "pydrive2", "googleapiclient", "google_auth_oauthlib", "google.oauth2", "google.auth",
+            "gspread", "oauth2client",
+        )
+    },
+    **{
         name: "ai_model"
         for name in (
             "openai", "anthropic", "google.genai", "google.generativeai", "litellm", "dashscope", "zhipuai",
-            "groq", "together", "cohere", "mistralai", "mm_agents",
+            "groq", "together", "cohere", "mistralai", "mm_agents", "boto3", "botocore", "bedrock", "vertexai",
+            "google.cloud.aiplatform", "ollama", "huggingface_hub", "transformers", "replicate", "fireworks",
+            "cerebras", "llama_index", "xai_sdk",
         )
     },
 }
@@ -89,7 +104,16 @@ _SEED_STRINGS = (
     ("api.openai.com", "ai_model"),
     ("api.anthropic.com", "ai_model"),
     ("generativelanguage.googleapis", "ai_model"),
+    *(
+        (host, "ai_model")
+        for host in (
+            "openrouter.ai", "openai.azure.com", "bedrock-runtime", "api.groq.com", "api.mistral.ai",
+            "api.deepseek.com", "api.together.xyz", "dashscope",
+        )
+    ),
 )
+# OSWorld functions that need a Google account, whatever they import.
+_GOOGLE_SYMBOLS = ("SetupController._googledrive_setup", "SetupController._login_setup", "get_googledrive_file")
 _OURS = ("desktop_env", "evaluation_examples")
 _METHOD_CLASSES = ("SetupController", "DesktopEnv")  # one method reaching a website must not taint the class
 _ENV_ALLOWED = {"OSWORLD_FILE_BASE_URL", "HOME", "TMPDIR"}
@@ -106,6 +130,33 @@ _MUTATORS = ("append", "extend", "insert", "update", "pop", "remove", "clear", "
 _ADDRESS_PORT_RE = re.compile(r"(?:(?<![\d.])0\.0\.0\.0|\{vm_ip\}):(\d+)")
 _ADDRESS_NO_PORT_RE = re.compile(r"://(?:0\.0\.0\.0|\{vm_ip\})(?![:\d.])")
 
+# What a task class must rest on.
+_TASK_BASE = "desktop_env.task_base.BaseTask"
+_PHASE_BASE = "desktop_env.task_base.MultiPhaseTask"
+_KNOWN_BASES = (_TASK_BASE, _PHASE_BASE)
+_TASK_PACKAGE = "evaluation_examples.task_class"
+
+# Libraries a task file can reach the network with, and the calls whose address can be read.
+_NETWORK_LIBS = (
+    "requests", "httpx", "aiohttp", "urllib.request", "urllib3", "socket", "http.client", "websockets", "websocket",
+    "ftplib", "smtplib", "paramiko", "pycurl", "imaplib", "poplib", "telnetlib", "xmlrpc", "wget",
+    "asyncio.open_connection",
+)
+_NETWORK_CALLS = (
+    "get", "post", "put", "delete", "head", "patch", "options", "request", "stream", "urlopen", "urlretrieve",
+    "Request", "connect", "create_connection", "HTTPConnection", "HTTPSConnection",
+)
+# The desktop's own server address as the environment keeps it (its port is forwarded).
+_SERVER_ATTRS = ("http_server", "http_server_setup_root")
+# Parts of the environment that hand out the machine's address in a shape that cannot be read.
+_HIDDEN_ADDRESS_ATTRS = ("get_ip_address", "provider", "manager")
+# \0 stands for the machine, \1 for anything unknown, \2 for the desktop server's own address.
+_OWN_URL_RE = re.compile(
+    r"(?:(?:https?|wss?)://)?(?:\x00|0\.0\.0\.0|\{vm_ip\})(?::(?:\d+|\x01))?(?:[/?#].*)?"
+    r"|\x02(?:[/?#].*)?",
+    re.DOTALL,
+)
+
 Key = tuple[str, str]  # (module, "name" or "Class.method")
 
 
@@ -118,7 +169,10 @@ class Stopped(Exception):
 
 def _seed(module: str) -> set[str]:
     parts = module.split(".")
-    return {_SEED_MODULES[p] for i in range(len(parts)) if (p := ".".join(parts[: i + 1])) in _SEED_MODULES}
+    found = {_SEED_MODULES[p] for i in range(len(parts)) if (p := ".".join(parts[: i + 1])) in _SEED_MODULES}
+    if parts[0] == "langchain" or parts[0].startswith("langchain_"):
+        found.add("ai_model")
+    return found
 
 
 def _type_checking(node: ast.AST) -> bool:
@@ -367,6 +421,8 @@ class Index:
                 cls = symbol.split(".")[0]
                 scan = self.scan(nodes, module.name, module.package, module.imports, cls)
                 scan.reasons |= _seed(module.name)
+                if symbol in _GOOGLE_SYMBOLS:
+                    scan.reasons.add("google")
                 if "." not in symbol and symbol not in _METHOD_CLASSES:
                     scan.edges |= {(module.name, s) for s in module.defs if s.startswith(symbol + ".")}
                 scans[module.name, symbol] = scan
@@ -416,44 +472,265 @@ def _literal(node: ast.expr | None) -> tuple[bool, Any]:
     return False, None
 
 
-def _task_classes(tree: ast.Module) -> Iterator[ast.ClassDef]:
-    """Classes built on a `...Task` base, directly or through another class in the file."""
-    names: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            bases = [getattr(b, "attr", getattr(b, "id", "")) for b in node.bases]
-            if any(b.endswith("Task") or b in names for b in bases):
-                names.add(node.name)
-                yield node
+def _module_level(tree: ast.Module) -> Iterator[ast.stmt]:
+    """The statements that run when the file is loaded, including inside if/try/with and loops."""
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop(0)
+        if isinstance(node, ast.stmt):
+            yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stack[:0] = list(_children(node))
 
 
-def _machine_settings(tree: ast.Module) -> Iterator[tuple[str, ast.expr]]:
-    """Every place a task sets one of the machine or simulator fields."""
-    for cls in _task_classes(tree):
+class TaskFile:
+    """A task file's import bindings and task classes, followed through aliases and the checkout's re-exports."""
+
+    def __init__(self, tree: ast.Module, index: Index) -> None:
+        self.tree = tree
+        self.index = index
+        self.bindings: dict[str, set[str]] = {}  # alias -> every dotted name it may stand for
+        for node in _walk(tree):
+            for alias, target, _full in _import_bindings(node, _TASK_PACKAGE):
+                if len(target) == 2 and target[0] in index.modules:
+                    target = index.resolve(target[0], target[1]) or target
+                self.bindings.setdefault(alias, set()).add(".".join(target))
+        self.stored = {
+            node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+        }
+        top = list(_module_level(tree))
+        self.classes = [node for node in top if isinstance(node, ast.ClassDef)]
+        self.functions = [node for node in top if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        self.task_classes: list[ast.ClassDef] = []
+        names: set[str] = set()
+        for cls in self.classes:
+            if any(self.is_base(base) or getattr(base, "id", "") in names for base in cls.bases):
+                names.add(cls.name)
+                self.task_classes.append(cls)
+        self.task_names = names
+
+    def dotted(self, node: ast.AST) -> set[str]:
+        """What `a.b.c` may be when `a` was imported; empty for anything else."""
+        names: list[str] = []
+        while isinstance(node, ast.Attribute):
+            names.insert(0, node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return set()
+        out: set[str] = set()
+        for found in self.bindings.get(node.id, ()):
+            for name in names:
+                target = self.index.resolve(found, name) if found in self.index.modules else None
+                found = ".".join(target) if target else f"{found}.{name}"
+            out.add(found)
+        return out
+
+    def is_base(self, node: ast.AST) -> bool:
+        """Surely OSWorld's BaseTask or MultiPhaseTask."""
+        root = node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name) and (root.id in self.stored or any(c.name == root.id for c in self.classes)):
+            return False  # the file gives that name a value of its own
+        found = self.dotted(node)
+        return bool(found) and found <= set(_KNOWN_BASES)
+
+    def makes_task(self, node: ast.AST) -> bool:
+        return self.is_base(node) or (isinstance(node, ast.Name) and node.id in self.task_names)
+
+
+def _class_unusual(task: TaskFile) -> bool:
+    """The file's task is not plainly built on OSWorld's BaseTask."""
+    plain: set[str] = set()  # classes of this file whose every base can be seen
+    for cls in task.classes:
+        if not cls.keywords and all(
+            task.makes_task(base) or getattr(base, "id", "") in plain | {"object"} for base in cls.bases
+        ):
+            plain.add(cls.name)
+    for cls in task.task_classes:
+        if cls.decorator_list or cls.name not in plain:
+            return True
+    for node in _walk(task.tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "type" and len(node.args) == 3:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in ("__bases__", "__class__"):
+            if not isinstance(node.ctx, ast.Load):
+                return True
+
+    def builds(value: ast.expr | None) -> bool:
+        """A thing the task loader can call, or call the result of, to get a BaseTask."""
+        if value is None:
+            return False
+        if isinstance(value, ast.Lambda):
+            return builds(value.body)
+        if isinstance(value, ast.Call):
+            if _last_name(value.func) == "partial" and value.args:
+                return builds(value.args[0])
+            return builds(value.func)
+        return task.makes_task(value) or getattr(value, "id", "") == "TASK_CLASS"
+
+    # The names the loader looks for (OSWorld's task_loader.py).
+    loader = ("TASK_CLASS", "Task", "get_task")
+    for node in _walk(task.tree):
+        for alias, _target, _full in _import_bindings(node, _TASK_PACKAGE):
+            if alias in loader and not (task.dotted(ast.Name(alias, ast.Load())) <= set(_KNOWN_BASES)):
+                return True
+    assigned: dict[str, list[ast.expr]] = {}
+    for node in _walk(task.tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    assigned.setdefault(target.id, []).append(node.value)
+    plain_targets = {
+        id(target)
+        for node in _walk(task.tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+    }
+    for node in _walk(task.tree):  # `TASK_CLASS, x = ...` and the like
+        if isinstance(node, ast.Name) and node.id in loader and not isinstance(node.ctx, ast.Load):
+            if id(node) not in plain_targets:
+                return True
+    for name in loader:
+        for value in assigned.get(name, []):
+            if not builds(value):
+                return True
+    if any(cls.name in loader and cls.name not in task.task_names for cls in task.classes):
+        return True
+    for function in task.functions:
+        if function.name != "get_task":
+            continue
+        for node in _walk(function):
+            if not isinstance(node, ast.Return):
+                continue
+            returned = node.value
+            if isinstance(returned, ast.Name) and len(assigned.get(returned.id, [])) == 1:
+                returned = assigned[returned.id][0]
+            if not (isinstance(returned, ast.Call) and builds(returned)):
+                return True
+
+    if task.task_classes or any(
+        isinstance(node, ast.Call) and task.is_base(node.func) for node in _walk(task.tree)
+    ):
+        return False
+    # Task data written as a dict, with no class that could be something else.
+    data = any(
+        isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict)
+        and "instruction" in {_text_of(key) for key in node.value.keys}
+        for node in _module_level(task.tree)
+    )
+    return not data or any(cls.bases for cls in task.classes)
+
+
+def _machine_settings(task: TaskFile) -> Iterator[tuple[str, ast.expr, ast.AST]]:
+    """Every place a task sets one of the machine or simulator fields that can be judged: (name, value, where)."""
+    for cls in task.task_classes:
         for item in cls.body:
             if isinstance(item, (ast.Assign, ast.AnnAssign)) and item.value is not None:
                 for target in item.targets if isinstance(item, ast.Assign) else [item.target]:
                     if isinstance(target, ast.Name):
-                        yield target.id, item.value
-    task_names = {cls.name for cls in _task_classes(tree)} | {"BaseTask", "MultiPhaseTask", "TASK_CLASS", "__init__"}
-    for node in _walk(tree):
+                        yield target.id, item.value, target
+    task_names = task.task_names | {"BaseTask", "MultiPhaseTask", "TASK_CLASS", "__init__"}
+    for node in _walk(task.tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
                 if isinstance(target, ast.Attribute) and getattr(target.value, "id", "") == "self":
-                    yield target.attr, node.value
+                    yield target.attr, node.value, target
                 elif isinstance(target, ast.Subscript) and getattr(target.value, "id", "") == "self":
                     if isinstance(target.slice, ast.Constant):
-                        yield str(target.slice.value), node.value
-        elif isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in task_names:
+                        yield str(target.slice.value), node.value, target
+        elif isinstance(node, ast.Call) and (_last_name(node.func) in task_names or task.is_base(node.func)):
             for keyword in node.keywords:
                 if keyword.arg:
-                    yield keyword.arg, keyword.value
+                    yield keyword.arg, keyword.value, keyword
         elif isinstance(node, ast.Dict):
-            keys = [k.value if isinstance(k, ast.Constant) else None for k in node.keys]
+            keys = [_text_of(k) for k in node.keys]
             if "instruction" in keys:  # task data written as a dict
-                for key, value in zip(keys, node.values):
-                    if isinstance(key, str):
-                        yield key, value
+                for key, value, written in zip(keys, node.values, node.keys):
+                    if key is not None and written is not None:
+                        yield key, value, written
+
+
+def _scoped(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
+    """Every node that runs, with the kind of scope it is in: module, class or function."""
+    stack: list[tuple[ast.AST, str]] = [(tree, "module")]
+    while stack:
+        node, scope = stack.pop()
+        yield node, scope
+        inner = scope
+        if isinstance(node, ast.ClassDef):
+            inner = "class"
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ListComp, ast.SetComp,
+                               ast.DictComp, ast.GeneratorExp)):
+            inner = "function"
+        stack.extend((child, inner) for child in _children(node))
+
+
+def _setting_sites(task: TaskFile) -> Iterator[tuple[str, ast.expr | None, ast.AST]]:
+    """Every place that writes a name of a machine field somewhere it could become a setting."""
+    local_kwargs = {
+        node.name for node in _walk(task.tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.args.kwarg is not None
+    }
+    values: dict[int, ast.expr] = {}
+    for node in _walk(task.tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                values[id(target)] = node.value
+    bare: set[int] = set()  # `image: str` without a value sets nothing
+    for node, scope in _scoped(task.tree):
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            bare.add(id(node.target))
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            if scope == "class" and id(node) not in bare:  # a local of a function is not a setting
+                yield node.id, values.get(id(node)), node
+        elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            yield node.attr, values.get(id(node)), node
+        elif isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
+            if (key := _text_of(node.slice)) is not None:
+                yield key, values.get(id(node)), node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if scope == "class":
+                yield node.name, None, node
+        elif isinstance(node, ast.alias):
+            if scope == "class":
+                yield node.asname or node.name, None, node
+        elif isinstance(node, ast.Dict):
+            for written, value in zip(node.keys, node.values):
+                if written is not None and (key := _text_of(written)) is not None:
+                    yield key, value, written
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = _last_name(func)
+            # Calls whose keywords can end up as the task's fields.
+            sets = (
+                name in ("dict", "update", "type", "__init__", "__class__", "setdefault", "replace", "partial", "cls")
+                or task.makes_task(func) or name in local_kwargs
+                or (isinstance(func, ast.Name) and func.id in task.stored)
+                or not isinstance(func, (ast.Name, ast.Attribute))
+            )
+            if sets:
+                for keyword in node.keywords:
+                    if keyword.arg:
+                        yield keyword.arg, keyword.value, keyword
+            if name in ("setattr", "__setattr__", "__setitem__", "setdefault"):
+                for i, arg in enumerate(node.args):
+                    if (key := _text_of(arg)) is not None:
+                        yield key, node.args[i + 1] if i + 1 < len(node.args) else None, arg
+            if name in ("dict", "update"):
+                for pair in (n for arg in node.args for n in ast.walk(arg)):
+                    if isinstance(pair, (ast.Tuple, ast.List)) and len(pair.elts) == 2:
+                        if (key := _text_of(pair.elts[0])) is not None:
+                            yield key, pair.elts[1], pair
+
+
+def _unjudged_setting(task: TaskFile) -> bool:
+    """A machine field is set somewhere that was not judged, to something that may matter."""
+    judged = {id(where) for _name, _value, where in _machine_settings(task)}
+    return any(
+        name in _MACHINE_ATTRS and id(where) not in judged
+        and (value is None or not isinstance(value, ast.Constant) or _setting_reasons(name, value) is not None)
+        for name, value, where in _setting_sites(task)
+    )
 
 
 def _setting_reasons(name: str, node: ast.expr) -> str | None:
@@ -477,21 +754,30 @@ def _setting_reasons(name: str, node: ast.expr) -> str | None:
     return "machine" if value > 64 else None
 
 
-def _env_unclear(tree: ast.Module) -> bool:
-    """An environment variable read that is not on the small allowlist."""
+def _env_unclear(task: TaskFile) -> bool:
+    """An environment variable read that is not on the small allowlist, under any import alias."""
+    def is_environ(node: ast.AST) -> bool:
+        names = {_last_name(node)} | {found.rpartition(".")[2] for found in task.dotted(node)}
+        return bool(names & {"environ", "environb"})
+
+    def is_getenv(node: ast.AST) -> bool:
+        names = {_last_name(node)} | {found.rpartition(".")[2] for found in task.dotted(node)}
+        return bool(names & {"getenv", "getenvb"})
+
     allowed: set[int] = set()
-    for node in _walk(tree):
+    for node in _walk(task.tree):
         key: ast.expr | None = None
         base: ast.expr | None = None
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if isinstance(node, ast.Call):
             func = node.func
-            if func.attr == "get" and getattr(func.value, "attr", getattr(func.value, "id", "")) == "environ":
+            if isinstance(func, ast.Attribute) and func.attr == "get" and is_environ(func.value):
                 base, key = func.value, node.args[0] if node.args else None
-            elif func.attr == "getenv":
+            elif is_getenv(func):
                 base, key = func, node.args[0] if node.args else None
-        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getenv":
-            base, key = node.func, node.args[0] if node.args else None
-        elif isinstance(node, ast.Subscript) and getattr(node.value, "attr", getattr(node.value, "id", "")) == "environ":
+            elif _last_name(func) == "getattr" and len(node.args) >= 2:
+                if _text_of(node.args[1]) in ("environ", "environb", "getenv", "getenvb"):
+                    return True
+        elif isinstance(node, ast.Subscript) and is_environ(node.value):
             if isinstance(node.ctx, ast.Load):
                 base, key = node.value, node.slice
             else:
@@ -499,9 +785,9 @@ def _env_unclear(tree: ast.Module) -> bool:
         if base is not None and isinstance(key, ast.Constant) and key.value in _ENV_ALLOWED:
             allowed.add(id(base))
     return any(
-        getattr(node, "attr", getattr(node, "id", "")) in ("environ", "getenv") and id(node) not in allowed
-        for node in _walk(tree)
-        if isinstance(node, (ast.Name, ast.Attribute))
+        (is_environ(node) or is_getenv(node)) and id(node) not in allowed
+        for node in _walk(task.tree)
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
     )
 
 
@@ -519,12 +805,13 @@ def _text_of(node: ast.AST | None) -> str | None:
 class Values:
     """What a name in a task file holds, only where the file says it once and never changes it."""
 
-    def __init__(self, tree: ast.Module) -> None:
+    def __init__(self, task: TaskFile) -> None:
+        tree = task.tree
         self.names: dict[str, list[ast.expr | None]] = {}
         self.attrs: dict[str, list[ast.expr]] = {}
         self.changed: set[str] = set()
-        self.owners = {"self", "cls"} | {cls.name for cls in _task_classes(tree)}
-        for name, value in _machine_settings(tree):
+        self.owners = {"self", "cls"} | task.task_names
+        for name, value, _where in _machine_settings(task):
             self.attrs.setdefault(name, []).append(value)
         assigned: dict[int, ast.expr] = {}
         for node in ast.walk(tree):
@@ -640,9 +927,9 @@ def _bind(function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> d
     return bound
 
 
-def _helper_unclear(tree: ast.Module, index: Index, values: Values) -> set[str]:
+def _helper_unclear(task: TaskFile, index: Index, values: Values) -> set[str]:
     """Calls into the checkout whose choice of metric, getter or setup step cannot be read."""
-    nodes = list(_walk(tree))
+    nodes = list(_walk(task.tree))
     bindings: dict[str, tuple[str, ...]] = {}
     for node in nodes:
         for alias, target, _full in _import_bindings(node, "evaluation_examples.task_class"):
@@ -710,7 +997,7 @@ def _helper_unclear(tree: ast.Module, index: Index, values: Values) -> set[str]:
         ):
             out.add("unknown metric")
 
-    for name, value in _machine_settings(tree):
+    for name, value, _where in _machine_settings(task):
         if name == "config" and not values.steps(value):
             out.add("unknown setup step")
         elif name == "evaluator":
@@ -757,9 +1044,8 @@ def _pieces(node: ast.expr, seen: set[int]) -> list[ast.expr]:
     return [node]
 
 
-def _port_problems(tree: ast.Module, values: Values) -> set[str]:
-    """Which ports of the machine the task reaches: any of "ports" and "unknown port"."""
-    nodes = list(_walk(tree))
+def _address_test(values: Values) -> Callable[[ast.AST], bool]:
+    """Whether a node reads the machine's address (`vm_ip`, or a name that only ever holds it)."""
     aliases = {"vm_ip"}
 
     def is_address(node: ast.AST) -> bool:
@@ -775,6 +1061,13 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
     while found := {name for name, bound in values.names.items()
                     if name not in aliases and len(bound) == 1 and bound[0] is not None and is_address(bound[0])}:
         aliases |= found
+    return is_address
+
+
+def _port_problems(tree: ast.Module, values: Values) -> set[str]:
+    """Which ports of the machine the task reaches: any of "ports" and "unknown port"."""
+    nodes = list(_walk(tree))
+    is_address = _address_test(values)
 
     out: set[str] = set()
     done: set[int] = set()  # address uses already judged
@@ -822,11 +1115,193 @@ def _port_problems(tree: ast.Module, values: Values) -> set[str]:
                     out |= {_port(port, values) for port in ports}
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and is_address(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if all(isinstance(t, ast.Name) and t.id in aliases for t in targets):
+            if all(isinstance(t, ast.Name) and is_address(ast.Name(t.id, ast.Load())) for t in targets):
                 done.add(id(node.value))
     if any(is_address(node) and id(node) not in done for node in nodes):
         out.add("unknown port")
     return out - {""}
+
+
+def _url_text(node: ast.expr, values: Values, is_address: Callable[[ast.AST], bool], depth: int = 0) -> str:
+    """The text of a URL as far as the file says it (see _OWN_URL_RE for the placeholders)."""
+    if depth > 8:
+        return "\x01"
+    if is_address(node):
+        return "\x00"
+    node = values.follow(node)
+    if is_address(node):
+        return "\x00"
+
+    def more(part: ast.expr) -> str:
+        return _url_text(part, values, is_address, depth + 1)
+
+    if (text := _text_of(node)) is not None:
+        return re.sub("[\x00-\x02]", "?", text)
+    if isinstance(node, ast.Attribute) and node.attr in _SERVER_ATTRS:
+        return "\x02"
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return more(node.left) + more(node.right)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(more(value) for value in node.values)
+    if isinstance(node, ast.FormattedValue):
+        return more(node.value)
+    if isinstance(node, ast.Call):
+        if getattr(node.func, "id", "") == "str" and len(node.args) == 1:
+            return more(node.args[0])
+    return "\x01"
+
+
+def _network_lib(name: str) -> bool:
+    return any(name == lib or name.startswith(lib + ".") for lib in _NETWORK_LIBS)
+
+
+def _network_problems(task: TaskFile, values: Values) -> set[str]:
+    """Network calls the task makes itself, and server addresses it takes apart: "network call", "unknown port"."""
+    nodes = list(_walk(task.tree))
+    is_address = _address_test(values)
+    calls = {id(node.func): node for node in nodes if isinstance(node, ast.Call)}
+    inner = {id(node.value) for node in nodes if isinstance(node, ast.Attribute)}
+    out: set[str] = set()
+    url_start: set[int] = set()  # server addresses used as the start of a URL, as they are
+
+    def own(node: ast.expr) -> bool:
+        node = values.follow(node)
+        if isinstance(node, (ast.Tuple, ast.List)) and node.elts:  # (host, port)
+            node = node.elts[0]
+        elif isinstance(node, ast.Call) and task.dotted(node.func) == {"urllib.request.Request"}:
+            address = next((k.value for k in node.keywords if k.arg == "url"), node.args[0] if node.args else None)
+            return address is not None and own(address)
+        return _OWN_URL_RE.fullmatch(_url_text(node, values, is_address)) is not None
+
+    def readable(call: ast.Call, name: str) -> bool:
+        function = name.rpartition(".")[2]
+        if function not in _NETWORK_CALLS or any(isinstance(a, ast.Starred) for a in call.args):
+            return False
+        if any(k.arg is None or k.arg in ("proxy", "proxies") for k in call.keywords):
+            return False
+        at = 1 if function in ("request", "stream") else 0
+        addresses = [k.value for k in call.keywords if k.arg in ("url", "uri", "host", "address")]
+        addresses += call.args[at : at + 1]
+        if not addresses or not all(own(address) for address in addresses):
+            return False
+        url_start.update(id(address) for address in addresses)
+        return True
+
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            if _network_lib(node.module or ""):
+                out.add("network call")
+        if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in inner:
+            continue
+        if not isinstance(node.ctx, ast.Load):
+            continue
+        for name in task.dotted(node):
+            if name in ("urllib", "http"):  # the package itself handed on: what is used of it cannot be seen
+                out.add("network call")
+            if not _network_lib(name):
+                continue
+            last = name.rpartition(".")[2]
+            # An exception to catch or a constant such as socket.AF_INET reaches nothing.
+            if (last.isupper() or last.endswith(("Error", "Exception", "Timeout", "Warning"))
+                    or ".codes." in name):
+                continue
+            call = calls.get(id(node))
+            if call is None or not readable(call, name):
+                out.add("network call")
+
+    seen: set[int] = set()
+    for node in nodes:  # outer nodes come first
+        if isinstance(node, (ast.BinOp, ast.JoinedStr)) and id(node) not in seen:
+            pieces = _pieces(node, seen)
+            if len(pieces) > 1 and (_text_of(pieces[1]) or "").startswith(("/", "?")):
+                url_start.add(id(pieces[0]))
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            if node.attr in _HIDDEN_ADDRESS_ATTRS:
+                out.add("unknown port")
+        if isinstance(node, ast.Call) and _last_name(node.func) == "getattr" and len(node.args) >= 2:
+            if _text_of(node.args[1]) in (*_HIDDEN_ADDRESS_ATTRS, *_SERVER_ATTRS):
+                out.add("unknown port")
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and node.attr in _SERVER_ATTRS and isinstance(node.ctx, ast.Load):
+            if id(node) not in url_start:
+                out.add("unknown port")
+
+    # A `vm_ip` that the file fills with something else is not the machine.
+    params = {
+        node.name: [a.arg for a in node.args.posonlyargs + node.args.args]
+        for node in nodes if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    for node in nodes:
+        given: list[ast.expr] = []
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(getattr(t, "id", getattr(t, "attr", "")) == "vm_ip" for t in targets):
+                given.append(node.value)
+        elif isinstance(node, ast.Call):
+            given += [k.value for k in node.keywords if k.arg == "vm_ip"]
+            names = params.get(_last_name(node.func), [])
+            if names[:1] in (["self"], ["cls"]) and isinstance(node.func, ast.Attribute):
+                names = names[1:]
+            given += [arg for name, arg in zip(names, node.args) if name == "vm_ip"]
+        if not all(is_address(value) for value in given):
+            out.add("unknown port")
+    return out
+
+
+def _dynamic(task: TaskFile) -> set[str]:
+    """Code that picks what to run or set while it runs: any of "dynamic code" and "dynamic getattr"."""
+    nodes = list(_walk(task.tree))
+    called = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+    out: set[str] = set()
+    for node in nodes:
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = _last_name(node)
+            full = task.dotted(node) | {name}
+            if name in ("__import__", "__builtins__", "builtins", "__dict__", "__globals__", "__subclasses__"):
+                out.add("dynamic code")
+            if full & {"sys.modules", "operator.attrgetter", "operator.methodcaller", "attrgetter", "methodcaller"}:
+                out.add("dynamic code")
+            if isinstance(node, ast.Name) and name in ("exec", "eval", "compile", "vars", "globals", "locals"):
+                if isinstance(node.ctx, ast.Load) and name not in task.stored:
+                    out.add("dynamic code")
+            if name in ("__getattribute__", "__getattr__"):
+                out.add("dynamic getattr")
+            if isinstance(node, ast.Name) and name in ("getattr", "setattr", "delattr"):
+                if isinstance(node.ctx, ast.Load) and id(node) not in called:
+                    out.add("dynamic getattr")  # handed on, so the name it gets cannot be seen
+        if isinstance(node, ast.Call) and _last_name(node.func) in ("getattr", "setattr", "delattr", "__setattr__"):
+            names = node.args[1:2]
+            if _last_name(node.func) == "__setattr__":
+                names = node.args[-2:-1]
+            if not names or _text_of(names[0]) is None:
+                out.add("dynamic getattr")
+            elif _text_of(names[0]) == "__dict__":
+                out.add("dynamic code")
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for _alias, _target, full_name in _import_bindings(node, _TASK_PACKAGE):
+                if full_name.split(".")[0] in ("importlib", "builtins", "runpy", "pkgutil"):
+                    out.add("dynamic code")
+    return out
+
+
+def _unread_fields(task: TaskFile, values: Values) -> bool:
+    """Fields handed to the task from something the file does not write out, so any machine field may be in it."""
+    varargs = {
+        node.args.kwarg.arg for node in _walk(task.tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.args.kwarg is not None
+    }  # a `**kwargs` passed through: what callers put in it is read where they call
+    for node in _walk(task.tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        given: list[ast.expr] = []
+        if _last_name(func) in task.task_names | {"__init__", "TASK_CLASS"} or task.is_base(func):
+            given += [k.value for k in node.keywords if k.arg is None]
+        if isinstance(func, ast.Attribute) and func.attr == "update" and getattr(func.value, "id", "") == "self":
+            given += node.args + [k.value for k in node.keywords if k.arg is None]
+        if any(getattr(value, "id", "") not in varargs and values.fields(value) is None for value in given):
+            return True
+    return False
 
 
 def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
@@ -835,14 +1310,18 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return {"unclear"}, {"syntax"}
-    scan = index.scan([tree], "<task>", "evaluation_examples.task_class", {})
+    scan = index.scan([tree], "<task>", _TASK_PACKAGE, {})
     reasons = set(scan.reasons)
     unclear = set(scan.unclear)
-    if _env_unclear(tree):
+    task = TaskFile(tree, index)
+    if tree.body and _class_unusual(task):
+        unclear.add("unusual task class")
+    if _env_unclear(task):
         unclear.add("environment read")
-    values = Values(tree)
-    unclear |= _helper_unclear(tree, index, values)
-    ports = _port_problems(tree, values)
+    unclear |= _dynamic(task)
+    values = Values(task)
+    unclear |= _helper_unclear(task, index, values)
+    ports = _port_problems(tree, values) | _network_problems(task, values)
     if "ports" in ports:
         reasons.add("ports")
     unclear |= ports - {"ports"}
@@ -853,20 +1332,13 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
     for node in _walk(tree):
         name = getattr(node, "attr", getattr(node, "id", None))
         if isinstance(node, (ast.Attribute, ast.Name)):
-            if name == "MultiPhaseTask":
+            if name == "MultiPhaseTask" or _PHASE_BASE in task.dotted(node):
                 reasons.add("phases")
-            if name in ("__import__", "__builtins__", "builtins"):
-                unclear.add("dynamic code")
+            if name == "get_phases" and not isinstance(node.ctx, ast.Load):
+                reasons.add("phases")
         if isinstance(node, ast.Attribute):
             reasons |= index.string_names.get(node.attr, set()) if node.attr.endswith("_setup") else set()
             reasons |= index.tainted.get(("desktop_env.controllers.setup", f"SetupController.{node.attr}"), set())
-        if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in ("exec", "eval"):
-                unclear.add("dynamic code")
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for _alias, _target, full in _import_bindings(node, "evaluation_examples.task_class"):
-                if full.split(".")[0] in ("importlib", "builtins"):
-                    unclear.add("dynamic code")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name == "get_phases":
                 reasons.add("phases")
@@ -879,7 +1351,9 @@ def classify(source: bytes, index: Index) -> tuple[set[str], set[str]]:
             elif type(node.value) is int:
                 guest_port |= node.value in (3000, 8000)
         vm_ip |= name == "vm_ip"
-    for name_, value in _machine_settings(tree):
+    if _unjudged_setting(task) or _unread_fields(task, values):
+        unclear.add("unusual setting")
+    for name_, value, _where in _machine_settings(task):
         reason = _setting_reasons(name_, value)
         if reason == "unclear":
             unclear.add("unusual setting")
@@ -954,7 +1428,8 @@ def _check_access(hub: Hub, say: Callable[[str], None]) -> bool:
         readable = False
         why = {
             401: "the token was refused (401)",
-            403: "the terms are not accepted yet, or access is not approved yet (403)",
+            403: "the terms are not accepted yet, access is not approved yet, or the fine-grained token lacks "
+                 "the permission to read public gated repositories (403)",
         }.get(status, f"status {status}")
         say(f"{page} is not readable: {why}.")
     return readable
@@ -1032,7 +1507,8 @@ def _run(repo: Path, hub: Hub, say: Callable[[str], None], at: list[str]) -> int
     say(f"Can run first: {len(eligible)} tasks: {' '.join(eligible) or 'none'}")
     picked = pick(eligible)
     if len(picked) < FIRST_TASKS:
-        say(f"Only {len(picked)} tasks can run, fewer than {FIRST_TASKS}.")
+        noun = "task" if len(picked) == 1 else "tasks"
+        say(f"Only {len(picked)} {noun} can run, fewer than {FIRST_TASKS}.")
     say(f"Picked by the written rule: {' '.join(picked) or 'none'}")
     if picked:
         at[:] = ["sizes"]
@@ -1058,7 +1534,7 @@ def main(argv: list[str] | None = None, opener: Any = None, sleep: Callable[[flo
             say("HF_TOKEN is missing from the paid-runs environment, so the gated task files cannot be read.")
             return 1
         hub = Hub(token, opener or urllib.request.build_opener(Redirects()), sleep)
-        # A parser warning quotes the source line it is about, which here is task content.
+        # A parser warning is about task content (it repeats characters of it), so none is shown.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return _run(args.osworld_repo, hub, say, at)

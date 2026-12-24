@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,15 +27,22 @@ MARKER = "ZZMARKER"
 
 CHECKOUT = {
     "desktop_env/__init__.py": "",
+    "desktop_env/desktop_env.py": "from desktop_env.task_base import BaseTask\n",
+    "desktop_env/evaluators/getters/drive.py": (
+        "from pydrive.auth import GoogleAuth\ndef get_googledrive_file(env, spec):\n    return GoogleAuth()\n"
+    ),
     "desktop_env/task_base.py": "class BaseTask(dict):\n    pass\nclass MultiPhaseTask(BaseTask):\n    pass\n",
     "desktop_env/file_source.py": "def asset(path):\n    return path\n",
     "desktop_env/controllers/website.py": "def prepare_urls():\n    pass\n",
     "desktop_env/controllers/gitlab.py": "def make_user():\n    pass\n",
     "desktop_env/controllers/moodle.py": "def call():\n    pass\n",
     "desktop_env/controllers/setup.py": (
+        "import requests\n"
         "class SetupController:\n"
         "    def download(self, files):\n        pass\n"
         "    def open_site(self):\n        self._open_site_setup()\n"
+        "    def _login_setup(self, **config):\n        pass\n"
+        "    def _googledrive_setup(self, **config):\n        pass\n"
         "    def _open_site_setup(self):\n"
         "        from desktop_env.controllers.website import prepare_urls\n        prepare_urls()\n"
     ),
@@ -55,7 +65,7 @@ CHECKOUT = {
         "def is_playing(a):\n    return 1\n"
         "def check_watermark(a):\n    return OpenAI()\n"
     ),
-    "desktop_env/evaluators/getters/__init__.py": "from .file import get_vm_file, get_judged_file\n",
+    "desktop_env/evaluators/getters/__init__.py": "from .file import get_vm_file, get_judged_file\nfrom .drive import get_googledrive_file\n",
     "desktop_env/evaluators/getters/file.py": (
         "from desktop_env.evaluators.metrics.judge import judge_answer\n"
         "def get_vm_file(env, spec):\n    pass\n"
@@ -287,7 +297,6 @@ UNCLEAR_TASKS = [
     (task(attrs="    config = build()\n"), "unknown setup step"),
     (task("self.config.append(env.step)", attrs="    config = []\n"), "unknown setup step"),
     (task("run = env.setup_controller.setup"), "unknown setup step"),
-    (task("getattr(env.setup_controller, env.name)()"), "unknown setup step"),
     (util("u.run_postconfig(env, env.after)"), "unknown setup step"),
     (util("u.evaluate_metric(env, metric_name='compare_files', postconfig=env.after)"), "unknown setup step"),
     (task("u = f'http://{env.vm_ip}:{env.port}'"), "unknown port"),
@@ -324,8 +333,13 @@ def test_what_cannot_be_read_surely_is_unclear_and_says_why(index: tool.Index, s
     assert tool.classify(source.encode(), index) == ({"unclear"}, {word})
 
 
+def test_a_setup_step_picked_by_a_computed_name(index: tool.Index) -> None:
+    found = tool.classify(task("getattr(env.setup_controller, env.name)()").encode(), index)
+    assert found == ({"unclear"}, {"unknown setup step", "dynamic getattr"})
+
+
 def test_every_unclear_word_has_a_task() -> None:
-    assert {word for _source, word in UNCLEAR_TASKS} == set(tool.UNCLEAR)
+    assert {word for _source, word in UNCLEAR_TASKS + UNSURE} == set(tool.UNCLEAR)
 
 
 def test_a_task_can_be_unclear_for_several_reasons(index: tool.Index) -> None:
@@ -338,6 +352,235 @@ def test_the_pick_rule(index: tool.Index) -> None:
     expected = sorted(numbers, key=lambda n: hashlib.sha256(f"osworld-v2.1:{n}".encode()).hexdigest())[:5]
     assert tool.pick(numbers) == expected == tool.pick(list(reversed(numbers)))
     assert tool.pick(["002", "001"]) == tool.pick(["001", "002"])
+
+
+
+# --- the general rules that keep a task out when a static read cannot be sure ---------------------------
+
+
+def plain(body: str = "pass", head: str = HEAD, bases: str = "BaseTask", top: str = "", attrs: str = "",
+          end: str = "TASK_CLASS = Task001\n") -> str:
+    return (
+        f"{head}{top}\nclass Task001({bases}):\n    instruction = '{MARKER}'\n{attrs}"
+        f"    def evaluate(self, env):\n        {body}\n        return 1.0\n{end}"
+    )
+
+
+REQUESTS = "import requests\n"
+UNSURE = [
+    # the task class does not plainly rest on OSWorld's BaseTask
+    (plain(head="from elsewhere import Mystery\n", bases="Mystery"), "unusual task class"),
+    (plain(head="from elsewhere import BaseTask\n"), "unusual task class"),
+    (plain(top="from elsewhere import Extra\n", bases="Extra, BaseTask"), "unusual task class"),
+    (plain(top="from desktop_env.controllers.setup import SetupController\n", bases="SetupController, BaseTask"),
+     "unusual task class"),
+    (plain(top="BaseTask = object\n"), "unusual task class"),
+    (plain(top="import elsewhere\n@elsewhere.change\n"), "unusual task class"),
+    (plain(end="TASK_CLASS = build()\n"), "unusual task class"),
+    (plain(top="from elsewhere import Other\n", end="TASK_CLASS = Other\n"), "unusual task class"),
+    (plain(end="from elsewhere import get_task\n"), "unusual task class"),
+    (plain(end="class Plain:\n    pass\ndef get_task():\n    return Plain()\n"), "unusual task class"),
+    (f"x = '{MARKER}'\n", "unusual task class"),
+    (plain(head="from desktop_env.task_base import BaseTask as B\nB = pick()\n", bases="B"), "unusual task class"),
+    (plain(end="TASK_CLASS, other = Task001, 1\n"), "unusual task class"),
+    # a machine field is set in a way that was not judged
+    (plain(top="class M:\n    image = 'ami-1'\n", bases="M, BaseTask"), "unusual setting"),
+    (plain(attrs="    class Config:\n        image = 'ami-1'\n"), "unusual setting"),
+    (plain(attrs="    if True:\n        instance_type = 'g5.xlarge'\n"), "unusual setting"),
+    (plain(attrs="    volume_size, other = 500, 1\n"), "unusual setting"),
+    (plain(attrs="    @property\n    def image(self):\n        return 'ami-1'\n"), "unusual setting"),
+    (plain(end="Task001.image = 'ami-1'\nTASK_CLASS = Task001\n"), "unusual setting"),
+    (plain("env.platform = 'windows'"), "unusual setting"),
+    (plain("setattr(self, 'image', 'ami-1')"), "unusual setting"),
+    (plain("self.__setattr__('image', 'ami-1')"), "unusual setting"),
+    (plain("self.update(image='ami-1')"), "unusual setting"),
+    (plain("self.update({'image': 'ami-1'})"), "unusual setting"),
+    (plain("self.update([('image', 'ami-1')])"), "unusual setting"),
+    (plain("self.setdefault('image', 'ami-1')"), "unusual setting"),
+    (plain("extra = dict(user_simulator=env.sim)"), "unusual setting"),
+    (plain("self.__class__(platform='windows')"), "unusual setting"),
+    (plain(end="TASK_CLASS = lambda: Task001(**load())\n"), "unusual setting"),
+    (plain("self.update(env.more)"), "unusual setting"),
+    # environment reads under another name
+    (plain("len(e)", top="from os import environ as e\n"), "environment read"),
+    (plain("g('SOME_KEY')", top="from os import getenv as g\n"), "environment read"),
+    (plain("x.environ['SOME_KEY']", top="import os as x\n"), "environment read"),
+    # a network call whose address is not the task's own machine
+    (plain("requests.get('https://example.com/a')", top=REQUESTS), "network call"),
+    (plain("requests.post(env.url, json={})", top=REQUESTS), "network call"),
+    (plain("requests.request('GET', env.url)", top=REQUESTS), "network call"),
+    (plain("requests.get(**env.kw)", top=REQUESTS), "network call"),
+    (plain("requests.Session()", top=REQUESTS), "network call"),
+    (plain("f = requests.get", top=REQUESTS), "network call"),
+    (plain("r.get('http://example.com')", top="import requests as r\n"), "network call"),
+    (plain("fetch('http://example.com')", top="from requests import get as fetch\n"), "network call"),
+    (plain("get('http://example.com')", top="from requests import *\n"), "network call"),
+    (plain("s.requests.get('http://example.com')", top="from desktop_env.controllers import setup as s\n"),
+     "network call"),
+    (plain("httpx.Client()", top="import httpx\n"), "network call"),
+    (plain("aiohttp.ClientSession()", top="import aiohttp\n"), "network call"),
+    (plain("urllib.request.urlopen('http://example.com')", top="import urllib.request\n"), "network call"),
+    (plain("urllib3.PoolManager()", top="import urllib3\n"), "network call"),
+    (plain("socket.create_connection(('example.com', 80))", top="import socket\n"), "network call"),
+    (plain("http.client.HTTPConnection('example.com')", top="import http.client\n"), "network call"),
+    (plain("websockets.connect('ws://example.com')", top="import websockets\n"), "network call"),
+    (plain("requests.get('http://0.0.0.0:5000@example.com/')", top=REQUESTS), "network call"),
+    (plain("u = urllib", top="import urllib.request\n"), "network call"),
+    (plain("requests.get('http://example.com', host='http://{vm_ip}:5000')", top=REQUESTS), "network call"),
+    (plain("asyncio.open_connection('example.com', 80)", top="import asyncio\n"), "network call"),
+    # the machine's address, reached without vm_ip or filled with something else
+    (plain("env.provider.name"), "unknown port"),
+    (plain("env.thing.get_ip_address('x')"), "unknown port"),
+    (plain("env.manager.list()"), "unknown port"),
+    (plain("u = env.controller.http_server.replace('5000', '8765')"), "unknown port"),
+    (plain("u = env.setup_controller.http_server"), "unknown port"),
+    (plain("getattr(env, 'provider')"), "unknown port"),
+    (plain("vm_ip = env.other\n        u = f'http://{vm_ip}:5000/'"), "unknown port"),
+    (plain("check(vm_ip='example.com')"), "unknown port"),
+    # code that picks what to run while it runs
+    (plain("self.__dict__.clear()"), "dynamic code"),
+    (plain("vars(env)"), "dynamic code"),
+    (plain("globals()"), "dynamic code"),
+    (plain("locals()"), "dynamic code"),
+    (plain("sys.modules.clear()", top="import sys\n"), "dynamic code"),
+    (plain("m.clear()", top="from sys import modules as m\n"), "dynamic code"),
+    (plain(top="import runpy\n"), "dynamic code"),
+    (plain(top="import pkgutil\n"), "dynamic code"),
+    (plain("operator.attrgetter('a')(env)", top="import operator\n"), "dynamic code"),
+    (plain("m('a')(env)", top="from operator import methodcaller as m\n"), "dynamic code"),
+    (plain("getattr(env, env.name)"), "dynamic getattr"),
+    (plain("setattr(env, env.name, 1)"), "dynamic getattr"),
+    (plain("g = getattr"), "dynamic getattr"),
+]
+
+
+@pytest.mark.parametrize(("source", "word"), UNSURE)
+def test_a_task_we_cannot_be_sure_of_is_left_out(index: tool.Index, source: str, word: str) -> None:
+    assert tool.classify(source.encode(), index) == ({"unclear"}, {word})
+
+
+@pytest.mark.parametrize(
+    "top",
+    [
+        "from desktop_env.task_base import MultiPhaseTask as Base\n",
+        "from desktop_env import task_base as tb\nBase = None\nfrom desktop_env.task_base import MultiPhaseTask as P\n",
+    ],
+)
+def test_phases_under_any_name(index: tool.Index, top: str) -> None:
+    base = "P" if " as P" in top else "Base"
+    assert reasons(index, plain(top=top, bases=base)) >= {"phases"}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        *(plain(top=f"import {name}\n") for name in (
+            "boto3", "botocore.client", "bedrock", "langchain", "langchain_openai", "vertexai", "ollama",
+            "huggingface_hub", "transformers",
+        )),
+        *(plain(f"u = 'https://{host}/v1'") for host in (
+            "openrouter.ai", "x.openai.azure.com", "bedrock-runtime.us.amazonaws.com", "api.groq.com",
+            "api.mistral.ai", "api.deepseek.com", "api.together.xyz", "dashscope.aliyuncs.com",
+        )),
+    ],
+)
+def test_more_ai_services(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == {"ai_model"}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        plain("getters.get_googledrive_file(env, {})"),
+        plain("env.setup_controller._googledrive_setup()"),
+        plain("env.setup_controller._login_setup()"),
+        plain("env.setup_controller.setup([{'type': 'login', 'parameters': {}}])"),
+        plain("env.setup_controller.setup([{'type': 'googledrive', 'parameters': {}}])"),
+        plain(top="from pydrive.auth import GoogleAuth\n", body="GoogleAuth()"),
+        plain(top="from googleapiclient.discovery import build\n"),
+        plain(top="import gspread\n"),
+    ],
+)
+def test_a_google_account_is_needed(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == {"google"}
+
+
+URL = "f'http://{env.vm_ip}:5000/x'"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # ordinary shapes of a task
+        plain(bases="B", head="from desktop_env.task_base import BaseTask as B\n"),
+        plain(head="from desktop_env.desktop_env import BaseTask\n"),
+        plain(head="from desktop_env import task_base as tb\n", bases="tb.BaseTask"),
+        plain(top="class Words:\n    def word(self):\n        return 'a'\n", bases="Words, BaseTask"),
+        plain(top="from enum import Enum\nclass Kind(Enum):\n    A = 1\n"),
+        plain(end="def get_task():\n    return Task001()\n"),
+        plain(end="def get_task():\n    task = Task001()\n    return task\n"),
+        plain(end="TASK_CLASS = lambda: Task001()\n"),
+        plain(end="TASK_CLASS = Task001\nif __name__ == '__main__':\n    print(TASK_CLASS().id)\n"),
+        f"TASK_DATA = {{'id': '001', 'instruction': '{MARKER}', 'config': [], 'platform': 'linux'}}\n",
+        HEAD + f"TASK_DATA = {{'instruction': '{MARKER}'}}\ndef get_task():\n    return BaseTask(**TASK_DATA)\n",
+        # words that are also machine fields, used for something else
+        plain(attrs="    def __init__(self, **kwargs):\n        super().__init__(**kwargs)\n"),
+        plain("image = env.shot\n        platform = 'windows'"),
+        plain("helper(image=env.shot)"),
+        plain("self.check(platform=env.p)"),
+        plain("sys.platform.startswith('win')", top="import sys\n"),
+        plain("u = {'image': None, 'platform': 'linux'}"),
+        plain("g('HOME')", top="from os import getenv as g\n"),
+        plain("getattr(env, 'action_history', [])"),
+        # calls to the task's own machine
+        plain(f"requests.get({URL}, timeout=5)", top=REQUESTS),
+        plain(f"u = {URL}\n        requests.post(url=u, json={{}})", top=REQUESTS),
+        plain("base = f'http://{env.vm_ip}:5000'\n        requests.get(base + '/x')", top=REQUESTS),
+        plain("requests.request('GET', 'http://' + env.vm_ip + ':' + str(env.server_port))", top=REQUESTS),
+        plain("requests.get(env.controller.http_server + '/screenshot')", top=REQUESTS),
+        plain("requests.get(f'{env.setup_controller.http_server}/terminal')", top=REQUESTS),
+        plain(f"try:\n            requests.get({URL})\n        except requests.exceptions.RequestException:\n"
+              "            pass", top=REQUESTS),
+        plain(f"urllib.request.urlopen(urllib.request.Request({URL}))", top="import urllib.request\n"),
+        plain("socket.create_connection((env.vm_ip, 5000))", top="import socket\n"),
+        plain("u = 'https://example.com/only-mentioned'", top=REQUESTS),
+    ],
+)
+def test_an_ordinary_shape_is_not_left_out(index: tool.Index, source: str) -> None:
+    assert reasons(index, source) == set()
+
+
+def test_the_address_put_in_by_format_cannot_be_read(index: tool.Index) -> None:
+    source = plain("requests.get('http://{vm_ip}:5000'.format(vm_ip=env.host))", top=REQUESTS)
+    assert tool.classify(source.encode(), index) == ({"unclear"}, {"network call", "unknown port"})
+
+
+def test_no_parser_warning_about_a_task_is_shown(tmp_path: Path) -> None:
+    """In a child process: under pytest a warning is captured, so the guard could be removed unseen."""
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "from evals import osworld_v2_tasks as tool\n"
+        "from tests.evals import test_osworld_v2_tasks as t\n"
+        "repo = Path(sys.argv[1])\n"
+        "for name, text in t.CHECKOUT.items():\n"
+        "    (repo / name).parent.mkdir(parents=True, exist_ok=True)\n"
+        "    (repo / name).write_text(text, encoding='utf-8')\n"
+        "with pytest.MonkeyPatch.context() as patch:\n"
+        "    patch.setenv('HF_TOKEN', t.TOKEN)\n"
+        "    patch.delenv('GITHUB_STEP_SUMMARY', raising=False)\n"
+        "    routes = t.release(repo, patch, {'001': t.task(\"x = '\\\\d'\")})\n"
+        "    sys.exit(tool.main(['--osworld-repo', str(repo)], opener=t.Opener(routes)))\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(ROOT)]), "PYTHONWARNINGS": "default"}
+    done = subprocess.run(
+        [sys.executable, str(child), str(tmp_path / "repo")], capture_output=True, text=True, env=env, cwd=ROOT
+    )
+    assert done.returncode == 0 and "Can run first: 1 tasks: 001" in done.stdout
+    assert "Warning" not in done.stderr and "escape" not in done.stderr
 
 
 # --- the run -----------------------------------------------------------------------------------------
@@ -440,7 +683,7 @@ def test_fewer_than_five_and_an_unknown_size(repo: Path, monkeypatch: pytest.Mon
     routes["/tree/"] = 404
     code, out = run(Opener(routes))
     assert code == 0
-    assert "Only 1 tasks can run, fewer than 5.\n" in out and "size not known" in out
+    assert "Only 1 task can run, fewer than 5.\n" in out and "size not known" in out
 
 
 def test_tree_pages_are_followed_on_the_same_host_only(repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
@@ -462,7 +705,7 @@ def test_no_token_touches_no_network(monkeypatch: pytest.MonkeyPatch, run: Any) 
 
 
 @pytest.mark.parametrize("repo_name", [tool.TASKS_REPO, tool.ASSETS_REPO])
-@pytest.mark.parametrize(("status", "words"), [(401, "token was refused"), (403, "not accepted"), (404, "status 404")])
+@pytest.mark.parametrize(("status", "words"), [(401, "token was refused"), (403, "read public gated repositories"), (404, "status 404")])
 def test_a_refused_dataset_is_named(
     repo: Path, monkeypatch: pytest.MonkeyPatch, run: Any, repo_name: str, status: int, words: str
 ) -> None:

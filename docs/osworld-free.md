@@ -38,7 +38,8 @@ OSWorld docker desktop answers its screenshot endpoint 32 seconds after start, a
 A second job, `probe-v2`, runs on the same pull requests and on a manual run with `probe_only` on. It downloads the
 OSWorld 2.1 desktop image (pinned to a dataset commit, size and sha256), boots it in the same pinned container and
 uploads `osworld-free-probe-v2`; `--probe --qcow2 PATH` is the switch that boots an image already on disk. Its makers
-have not booted this image under Docker, so whether it works is what the job finds out.
+had not booted this image under Docker; it does boot on GitHub's free machine: the desktop was ready in 28.5 seconds
+and the whole job took about 6 minutes (Actions run 51515005982).
 
 ## What is pinned, and what is not
 

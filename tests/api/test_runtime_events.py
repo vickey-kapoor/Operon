@@ -7,7 +7,7 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -440,13 +440,14 @@ def _route_loop(monkeypatch: pytest.MonkeyPatch, root: Path, action: AgentAction
 
 def _completes(loop) -> None:
     """The next step ends the run."""
-    loop.verifier_service.verify.return_value = VerificationResult(
+    done = VerificationResult(
         status=VerificationStatus.SUCCESS,
         expected_outcome_met=True,
         stop_condition_met=True,
         stop_reason=StopReason.TASK_COMPLETED,
         reason="done",
     )
+    loop.verifier_service.verify = AsyncMock(return_value=done)
 
 
 _STOP = AgentAction(action_type=ActionType.STOP)

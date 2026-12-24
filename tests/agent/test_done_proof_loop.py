@@ -345,3 +345,36 @@ def test_a_typed_proof_steps_naming_a_bad_step_is_not_proven(monkeypatch, tmp_pa
     assert first["proven"] is False and first["cited_by"] == "field"
     assert first["findings"][0]["kind"] == "step_not_in_run"
     assert [h for h, source in hints if source == "done_proof"]
+
+
+# ── KAN-442: a done that was sent back is not the run's final answer ─────
+
+
+def _views(tmp_path: Path) -> tuple[list[dict], str | None]:
+    """The steps the Run room shows and the run's last word, read from the saved run."""
+    from operon.api import frontdoor
+
+    run_dir = next((tmp_path / "runs").iterdir())
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs"))
+    steps = frontdoor._steps(loop, run_dir.name)
+    return steps, frontdoor._final_message(steps, SimpleNamespace(pause_reason=None, hitl_message=None))
+
+
+def test_a_sent_back_done_is_not_shown_as_the_final_answer(monkeypatch, tmp_path: Path) -> None:
+    result, _, _ = _run(monkeypatch, tmp_path, _scenario([UNCITED, CITED]))
+    assert (result.status, result.steps) == ("succeeded", 3)
+    steps, final = _views(tmp_path)
+    assert (steps[1]["answer"], steps[1]["label"]) == ("", "Done not accepted")
+    assert steps[1]["thought"] == UNCITED
+    assert (steps[2]["answer"], steps[2]["label"]) == (CITED, "Stopped")
+    assert final == CITED
+
+
+def test_a_run_whose_only_done_was_sent_back_has_no_done_words(monkeypatch, tmp_path: Path) -> None:
+    scenario = _scenario([UNCITED], max_steps=3)
+    scenario.model["form"].append(cu_call("click_at", x=SUBMIT.center[0], y=SUBMIT.center[1]))
+    result, _, _ = _run(monkeypatch, tmp_path, scenario)
+    assert result.status != "succeeded" and result.steps == 3
+    steps, final = _views(tmp_path)
+    assert [s["action_type"] for s in steps] == ["click", "stop", "click"]
+    assert UNCITED not in (final or "")

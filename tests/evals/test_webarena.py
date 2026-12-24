@@ -361,6 +361,9 @@ def test_the_official_checker_can_fail_a_task(tmp_path: Path, private_tmp: Path)
     (FakeRun(timeout=True, har=False, state={"status": "running"}), "timed_out", "timed out"),
     (FakeRun(answer=None, state={"status": "failed", "failure_cause": "max_steps"}, exit_code=1), "ran",
      "no final answer"),
+    (FakeRun(answer=None, state={"status": "failed", "failure_cause": "perception_failed",
+                                 "failure_detail": "BackendCompatibilityError: Unsupported call: fly"}, exit_code=1),
+     "ran", "no final answer"),
 ])
 def test_a_task_without_answer_or_in_time_fails_without_grading(tmp_path: Path, private_tmp: Path, fake: FakeRun,
                                                            status: str, note: str) -> None:
@@ -385,6 +388,15 @@ def test_an_answered_task_with_no_network_log_is_left_ungraded(tmp_path: Path, p
 API_ERROR = {"status": "failed", "failure_cause": "api_error", "failure_detail": "401 bad key admin:admin1234"}
 
 
+def perception_failed(detail: str) -> dict:
+    """What the loop saves for any error while it reads the screen."""
+    return {"status": "failed", "stop_reason": "pre_step_perception_failed", "failure_cause": "perception_failed",
+            "failure_detail": detail}
+
+
+NO_BROWSER = perception_failed("Error: BrowserType.launch: Executable doesn't exist at /x/chrome")
+
+
 @pytest.mark.parametrize("options,cause,note", [
     ({"start_error": "crash"}, "bench_error", "operon run exited 1: ImportError"),
     ({"start_error": "os"}, "bench_error", "OSError: cannot start python"),
@@ -395,6 +407,9 @@ API_ERROR = {"status": "failed", "failure_cause": "api_error", "failure_detail":
     ({"state": {"status": "failed", "failure_cause": "environment_error"}}, "environment_error", "environment_error"),
     ({"state": {"status": "failed", "failure_cause": "run_crashed"}}, "run_crashed", "run_crashed"),
     ({"state": {"status": "cancelled"}, "answer": None}, "cancelled", "cancelled"),
+    ({"state": NO_BROWSER, "exit_code": 1, "answer": None}, "run_crashed", "BrowserType.launch"),
+    ({"state": perception_failed("TargetClosedError: Page.screenshot: Target closed"), "answer": None}, "run_crashed",
+     "TargetClosedError"),
 ])
 def test_a_failure_that_is_not_the_models_leaves_the_task_ungraded(tmp_path: Path, private_tmp: Path,
                                                                 options: dict, cause: str, note: str) -> None:
@@ -403,7 +418,7 @@ def test_a_failure_that_is_not_the_models_leaves_the_task_ungraded(tmp_path: Pat
     row = report["results"][0]
     assert row["passed"] is None and row["score"] is None and row["ungraded"] is True
     assert row["failure_cause"] == cause and note in row["grade_note"] and w.DEMO_PASSWORD not in row["grade_note"]
-    assert report["summary"]["by_cause"] == {cause: 1} and not fake.graded_answers
+    assert report["summary"]["success_rate"] is None and report["summary"]["by_cause"] == {cause: 1} and not fake.graded_answers
     run = dashboard.prepare(report, {})
     assert run["config"]["flagged"].startswith("ungraded") and run["summary"]["success_rate"] is None
     assert_nothing_left(tmp_path, private_tmp)
@@ -421,7 +436,8 @@ def test_a_run_that_ended_and_then_hung_is_graded_when_it_has_its_network_log(tm
     assert_nothing_left(tmp_path, private_tmp)
 
 
-@pytest.mark.parametrize("options", [{"start_error": "os"}, {"state": API_ERROR, "exit_code": 1}])
+@pytest.mark.parametrize("options", [{"start_error": "os"}, {"state": API_ERROR, "exit_code": 1},
+                                     {"state": NO_BROWSER, "exit_code": 1, "answer": None}])
 def test_two_failures_of_ours_in_a_row_stop_the_run(tmp_path: Path, private_tmp: Path, capsys, options: dict) -> None:
     fake = FakeRun(**options)
     code, report, site = run_main(tmp_path, fake, None, "--limit", "4")

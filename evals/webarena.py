@@ -11,7 +11,7 @@ model's last JSON answer and the browser's network log (HAR) go to the OFFICIAL 
 ``evals/webarena_checker_requirements.txt``; it needs no model. Operon's own done is not the score. The HAR holds the
 login header and cookies: it lives in a private temp folder and is deleted after grading.
 One site only, so the result compares only roughly with published scores over all 812 tasks.
-A task that fails for a reason that is not the model's (site, start, crash, API key or machine, missing recording, checker)
+A task that fails for a reason that is not the model's (site, start, crash, browser, API key or machine, missing recording, checker)
 is left ungraded; two such failures in a row (not a missing recording or a checker crash)
 stop the run.
 Running costs real credits (the agent model): it is started by hand and needs Vickey's OK.
@@ -95,6 +95,9 @@ INFRA_FAILURES_TO_STOP = 2
 # Saved run causes that are not the model's doing: such a task is left ungraded. Every other cause (max steps, gave up,
 # only talked, blocked, unusable reply, waiting for a person) is the model's failure.
 NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
+# The loop saves any error while it reads the screen as perception_failed: an unusable model reply, but also a browser
+# that did not start or died. The saved detail starts with the error's type, and only these types are the model's.
+MODEL_REPLY_ERRORS = ("BackendCompatibilityError", "PerceptionError", "PerceptionLowQualityError")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -437,6 +440,13 @@ def final_words(run_dir: Path | None) -> str | None:
     return answer
 
 
+def not_the_models_cause(cause: str | None, detail: str | None) -> str | None:
+    """The run's cause when the failure is not the model's doing, else None."""
+    if cause == "perception_failed" and detail and detail.split(":", 1)[0] not in MODEL_REPLY_ERRORS:
+        return "run_crashed"
+    return cause if cause in NOT_THE_MODELS else None
+
+
 def _result_base(task: dict[str, Any]) -> dict[str, Any]:
     return {"task_id": str(task["task_id"]), "task_type": task["task_type"], "intent": task["intent"],
             "website": start_urls(task)[0]}
@@ -499,8 +509,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         har = find_har(har_dir, run_id)
         # A run that had already ended and then hung while shutting down did not run out of time.
         timed_out = timed_out and run_status not in ("succeeded", "failed")
-        saved_cause = state_cause_value(run_status, stop_reason, state_cause)
-        ours = saved_cause if saved_cause in NOT_THE_MODELS else None
+        ours = not_the_models_cause(state_cause_value(run_status, stop_reason, state_cause), state_detail)
         missing = "the task timed out" if timed_out else "the model gave no final answer" if answer is None else None
         if error or ours:
             detail = " ".join(scrub(state_detail or "").split())[:200]
@@ -540,12 +549,14 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     n = len(results)
     passed = sum(r.get("passed") is True for r in results)
-    return {**m.summarize(results), "passed": passed, "success_rate": round(passed / n, 3) if n else 0.0,
+    ungraded = [r["task_id"] for r in results if r.get("ungraded")]
+    rate = None if ungraded else round(passed / n, 3) if n else 0.0  # no score while a task is ungraded
+    return {**m.summarize(results), "passed": passed, "success_rate": rate,
             "by_type": {k: {"tasks": sum(r["task_type"] == k for r in results),
                             "passed": sum(r["task_type"] == k and r.get("passed") is True for r in results)}
                         for k in TYPE_QUOTA},
             "by_cause": by_cause(r.get("failure_cause") for r in results if r.get("passed") is not True),
-            "ungraded": [r["task_id"] for r in results if r.get("ungraded")]}
+            "ungraded": ungraded}
 
 
 def infrastructure_failure(result: dict[str, Any]) -> bool:

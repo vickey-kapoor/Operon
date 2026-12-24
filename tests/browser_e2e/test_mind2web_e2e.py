@@ -3,7 +3,8 @@
 ``evals.mind2web run`` starts ``python -m operon.cli run`` as the benchmark does. The model is a local fake of the Gemini
 ``generateContent`` endpoint (``GEMINI_API_BASE_URL``): a click, then "done". The page is the local fixture site. Then
 ``grade --fetch`` downloads the pinned official grader (sha256 checked) and runs it in its own venv with its pinned
-requirements; its OpenAI client talks to a local fake chat-completions server (``--grader-base-url``). No real model is called.
+requirements; its OpenAI client talks to a local fake chat-completions server (``--grader-base-url``) that refuses the
+settings the real grader model refuses (KAN-508). No real model is called.
 Needs network for the grader download and its pip install (CI has it), ``uv``, and Playwright's Chromium.
 """
 
@@ -17,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from evals import mind2web as m
+from tests.fixtures import openai_rules
 
 # One reply that satisfies all three grader calls: key points, an image score, and the final verdict.
 JUDGE_REPLY = ('**Key Points**:\n1. Open the page\n**Reasoning**: The page is shown.\n**Score**: 5\n'
@@ -24,33 +26,37 @@ JUDGE_REPLY = ('**Key Points**:\n1. Open the page\n**Reasoning**: The page is sh
 
 
 class FakeServer:
-    """A local HTTP server answering every POST with ``reply(path, body)``; keeps what it was asked."""
+    """A local HTTP server answering every POST with ``reply(path, body)``; keeps what it was asked. ``refusal(body)``
+    gives the ``error`` of a 400 for a request the real API would refuse, or None."""
 
-    def __init__(self, reply, bearer: str | None = None) -> None:
+    def __init__(self, reply, bearer: str | None = None, refusal=lambda body: None) -> None:
         self.requests: list[tuple[str, dict]] = []
         self.refused = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            def send(self, status: int, payload: dict) -> None:
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 if bearer is not None and self.headers.get("Authorization") != f"Bearer {bearer}":
                     # Fable on #521: like OpenAI, refuse a request that does not carry the real key.
                     outer.refused += 1
-                    data = json.dumps({"error": {"message": "Incorrect API key provided", "code": "invalid_api_key"}}).encode()
-                    self.send_response(401)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
+                    self.send(401, {"error": {"message": "Incorrect API key provided", "code": "invalid_api_key"}})
+                    return
+                error = refusal(body)
+                if error:
+                    outer.refused += 1
+                    self.send(400, {"error": error})
                     return
                 outer.requests.append((self.path, body))
-                data = json.dumps(reply(self.path, body, len(outer.requests))).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                self.send(200, reply(self.path, body, len(outer.requests)))
 
             def log_message(self, *args) -> None:
                 pass
@@ -78,8 +84,9 @@ def gemini_reply(path: str, body: dict, n: int) -> dict:
 
 
 def openai_reply(path: str, body: dict, n: int) -> dict:
+    content, finish_reason = openai_rules.answer(body, JUDGE_REPLY)
     return {"id": "chatcmpl-fake", "object": "chat.completion", "created": 0, "model": body.get("model", "x"),
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": JUDGE_REPLY}, "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": finish_reason}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
 
 
@@ -93,7 +100,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     tasks.write_text(json.dumps({"tasks": [task]}), encoding="utf-8")
     out = tmp_path / "out"
 
-    gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply, bearer="fake-grader-credential")
+    gemini, judge = FakeServer(gemini_reply), FakeServer(openai_reply, bearer="fake-grader-credential", refusal=openai_rules.refusal)
     try:
         monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
         assert m.main(["run", "--tasks-file", str(tasks), "--only", "e2e0", "--steps", "6", "--out-dir", str(out),
@@ -119,8 +126,12 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
         subprocess.run(["uv", "pip", "install", "--python", str(python), "--require-hashes", "-r", str(requirements)],
                        check=True, capture_output=True)
         monkeypatch.setenv("OPENAI_API_KEY", "fake-grader-credential")
+        # The workflow's first job, then the grading, both with the default grader model as the workflow runs them.
+        assert m.main(["check-grader", "--grader-dir", str(grader), "--grader-python", str(python),
+                       "--grader-base-url", judge.url + "/v1"]) == 0
+        judge.requests.clear()
         assert m.main(["grade", "--report", str(report_path), "--trajectories", str(report_path.parent / "trajectories"),
-                       "--grader-dir", str(grader), "--grader-python", str(python), "--grader-model", "gpt-fake",
+                       "--grader-dir", str(grader), "--grader-python", str(python),
                        "--tasks-file", str(tasks), "--grader-base-url", judge.url + "/v1",
                        "--fetch"]) == 0
     finally:
@@ -130,7 +141,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     graded = json.loads(report_path.read_text(encoding="utf-8"))
     assert graded["graded"] is True and graded["grader"]["commit"] == m.GRADER_COMMIT
     assert graded["summary"]["tasks"] == 1 and graded["summary"]["passed"] == 1 and graded["summary"]["success_rate"] == 1.0
-    assert graded["results"][0]["passed"] is True
-    assert judge.refused == 0  # every grader call carried the real key
+    assert graded["results"][0]["passed"] is True and graded["grader"]["model"] == "gpt-6-luna"
+    assert judge.refused == 0  # every grader call carried the real key and only settings the model accepts
     assert len(judge.requests) >= 3  # key points, at least one image, the verdict
     assert any(p.endswith("/chat/completions") for p, _ in judge.requests)

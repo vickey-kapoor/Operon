@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from evals import mind2web as m
+from tests.fixtures import openai_rules
 
 
 def row(i: int, level: str, site: str, task: str = "Find the opening hours.") -> dict:
@@ -325,10 +326,43 @@ FAKE_GRADER = textwrap.dedent('''
 ''')
 
 
+# A stand-in for the pinned ``openai`` package, which only the grader's own environment has. It refuses what the real
+# model refuses (tests/fixtures/openai_rules.py) and writes down every request that reaches it.
+FAKE_OPENAI = textwrap.dedent('''
+    import json, os
+    from types import SimpleNamespace as N
+    import openai_rules
+
+    class Completions:
+        def create(self, **body):
+            if os.environ.get("REQUESTS_LOG"):
+                with open(os.environ["REQUESTS_LOG"], "a") as f:
+                    f.write(json.dumps(body) + "\\n")
+            error = openai_rules.refusal(body)
+            if error:
+                raise RuntimeError("Error code: 400 - " + error["message"])
+            text, why = openai_rules.answer(body, "Status: success")
+            text = os.environ.get("FAKE_ANSWER", text)
+            why = os.environ.get("FAKE_FINISH", why)
+            return N(choices=[N(finish_reason=why, message=N(content=text))])
+''')
+
+
+def write_fake_openai(src: Path) -> None:
+    """Put the stand-in in a fake grader's own src/, which is first on the path of the process the launcher starts."""
+    folder = src / "openai" / "resources" / "chat"
+    folder.mkdir(parents=True)
+    for package in (folder, folder.parent, folder.parent.parent):
+        (package / "__init__.py").write_text("", encoding="utf-8")
+    (folder / "completions.py").write_text(FAKE_OPENAI, encoding="utf-8")
+    (src / "openai_rules.py").write_text(Path(openai_rules.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def fake_grader_dir(tmp_path: Path, monkeypatch) -> Path:
     """A grader folder that passes the hash check (the table is patched to the fake files) with a fake run.py."""
     d = tmp_path / "grader"
     (d / "src").mkdir(parents=True)
+    write_fake_openai(d / "src")
     (d / "src" / "run.py").write_text(FAKE_GRADER, encoding="utf-8")
     monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": m.sha256_file(d / "src" / "run.py")})
     monkeypatch.setattr(m, "frozen_tasks", lambda path=m.TASKS_FILE: {i: f"Frozen task {i}." for i in ("pass1", "fail1", "nolabel1", "noshot1", "flaky1", "crash1", "zdie1")})
@@ -1071,8 +1105,10 @@ def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: P
     src = tmp_path / "grader" / "src"
     src.mkdir(parents=True)
     (src / "run.py").write_text("import sys, os\nprint(repr(sys.path[:2]))\nimport shadowme\n", encoding="utf-8")
+    write_fake_openai(src)
     work = tmp_path / "work"
     work.mkdir()
+    (work / "openai.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
     (work / "shadowme.py").write_text("raise SystemExit('imported from the working folder')\n", encoding="utf-8")
     env = {**os.environ, "OPENAI_API_KEY": "k"}
     env.pop("PYTHONPATH", None)
@@ -1080,6 +1116,52 @@ def test_the_grader_launcher_does_not_import_from_the_working_folder(tmp_path: P
                           cwd=work, env=env, capture_output=True, text=True, timeout=60)
     assert "imported from the working folder" not in done.stdout + done.stderr
     assert "ModuleNotFoundError" in done.stderr and "shadowme" in done.stderr
+
+
+# The call shape of the pinned official grader (src/utils.py, OpenaiEngine.generate): 512 tokens and temperature 0.
+UPSTREAM_CALL = textwrap.dedent('''
+    import sys
+    from openai.resources.chat.completions import Completions
+    model = sys.argv[sys.argv.index("--model") + 1]
+    reply = Completions().create(model=model, messages=[{"role": "user", "content": "hi"}], max_tokens=512, temperature=0)
+    print("ANSWER", reply.choices[0].message.content)
+''')
+
+
+def launch_upstream_call(tmp_path: Path, model: str, **env: str) -> tuple[subprocess.CompletedProcess, list[dict]]:
+    src = tmp_path / "grader" / "src"
+    src.mkdir(parents=True)
+    write_fake_openai(src)
+    (src / "run.py").write_text(UPSTREAM_CALL, encoding="utf-8")
+    log = tmp_path / "requests.jsonl"
+    done = subprocess.run([sys.executable, "-c", m.GRADER_LAUNCHER, str(src / "run.py"), "--api_key", m.KEY_PLACEHOLDER,
+                           "--model", model], env={**os.environ, "OPENAI_API_KEY": "k", "REQUESTS_LOG": str(log), **env},
+                          capture_output=True, text=True, timeout=60)
+    return done, [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_launcher_sends_gpt_6_only_settings_it_accepts(tmp_path: Path) -> None:
+    """KAN-508: the official grader's max_tokens=512 and temperature=0 made GPT-6 Luna refuse every call (Actions run
+    51585437490), and 512 tokens would leave no room for an answer after its thinking."""
+    done, (sent,) = launch_upstream_call(tmp_path, m.GRADER_MODEL)
+    assert done.returncode == 0 and "ANSWER Status: success" in done.stdout, done.stderr
+    assert sent == {"model": "gpt-6-luna", "messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 25000}
+
+
+def test_the_launcher_leaves_an_older_grader_model_as_upstream_calls_it(tmp_path: Path) -> None:
+    done, (sent,) = launch_upstream_call(tmp_path, "gpt-4o")
+    assert done.returncode == 0, done.stderr
+    assert sent == {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 512, "temperature": 0}
+
+
+@pytest.mark.parametrize("env", [{"FAKE_ANSWER": ""}, {"FAKE_FINISH": "length"}])
+def test_an_empty_or_cut_off_grader_answer_is_never_scored(tmp_path: Path, env: dict[str, str]) -> None:
+    """KAN-508: upstream reads an answer with no "Status:" as a failed task, so an answer the token limit emptied or cut
+    would count against the agent. The call fails instead, which leaves the task without a label (asked again, then
+    marked ungraded)."""
+    done, _ = launch_upstream_call(tmp_path, m.GRADER_MODEL, **env)
+    assert done.returncode != 0 and "ANSWER" not in done.stdout
+    assert "no complete answer from the grader model" in done.stderr
 
 
 def _workflow(name: str) -> dict:

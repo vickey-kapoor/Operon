@@ -399,9 +399,9 @@ class PolicyDecision(StrictModel):
     confidence: float = Field(ge=0.0, le=1.0)
     active_subgoal: str = Field(min_length=1)
     # What visual change the planner expects after this action executes.
-    # Defaults to "none" so rule-generated decisions and old disk records deserialize
-    # without error. When live Gemini output omits it, parse_policy_output logs a warning
-    # and leaves it unset (NONE, absent from model_fields_set).
+    # Defaults to "none" so old disk records deserialize without error.
+    # build_policy_decision sets NONE when the model gave none; a model-adapter
+    # stop leaves it unset.
     expected_change: ExpectedChange = ExpectedChange.NONE
     # Leftover from the full harness. Nothing sets it, and the loop does not label a
     # decision from it. Kept so a decision saved before KAN-194 still loads.

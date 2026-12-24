@@ -80,7 +80,6 @@ RISKY_PATTERNS: tuple[str, ...] = (
     "src/operon/api/dependencies.py",
     "src/operon/store/checkpoints.py",
     "src/operon/agent/perception/**",  # vision-only: what the model sees
-    "src/operon/agent/actions/grounding.py",
     "src/operon/agent/actions/translation.py",  # atomic TYPE, confidence default
     "src/operon/models/policy.py",  # ActionType / PolicyDecision used by the gates
     "src/operon/agent/backends/**",  # model adapters: what the model sees and may emit

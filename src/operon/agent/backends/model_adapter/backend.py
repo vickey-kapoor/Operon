@@ -229,7 +229,7 @@ class ModelAdapterBackend(AgentBackend):
     def refuse_last_call(self, run_id: str, reason: str) -> None:
         run = self._runs.get(run_id)
         if run is not None and run.turns:
-            run.refused_reason = reason.strip()[:300]
+            run.refused_reason = cut_without_fragment(reason.strip(), 300)
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
         """(invalid replies, all replies) so far in a run."""

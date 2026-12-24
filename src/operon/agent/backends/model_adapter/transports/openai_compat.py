@@ -10,6 +10,7 @@ import httpx
 
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.clients.retry import RetrySchedule, pause
+from operon.core.secret_text import mask_then_cut
 from operon.models.usage import ModelUsage
 
 logger = logging.getLogger(__name__)
@@ -86,14 +87,14 @@ class OpenAICompatClient:
                     continue
             if response.status_code >= 400:
                 raise ModelTransportError(
-                    f"{self.profile.name}: HTTP {response.status_code}: {response.text[:300]}"
+                    f"{self.profile.name}: HTTP {response.status_code}: {mask_then_cut(response.text, 300)}"
                 )
             break
         try:
             body = response.json()
             message = body["choices"][0]["message"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ModelTransportError(f"{self.profile.name}: reply has no message: {response.text[:300]}") from exc
+            raise ModelTransportError(f"{self.profile.name}: reply has no message: {mask_then_cut(response.text, 300)}") from exc
         if not isinstance(message, dict):
             raise ModelTransportError(f"{self.profile.name}: reply message is not an object")
         self._last_usage = self._usage(body.get("usage") or {})

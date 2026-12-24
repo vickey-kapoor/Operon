@@ -53,22 +53,24 @@ def base_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
     _git(r, "add", "-A")
     _git(r, "commit", "-m", "base")
+    # Copy both refs with the template instead of starting two Git processes for each PR.
+    _git(r, "checkout", "-b", "pr")
     return r
 
 
 @pytest.fixture
-def repo(tmp_path: Path, base_repo: Path) -> Path:
+def repo(tmp_path: Path, base_repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # The toy projects use only built-in pytest features. Avoid loading Operon's plugins in every child.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     # Give every test its own working tree, index and refs.
     return shutil.copytree(base_repo, tmp_path / "repo")
 
 
 def _pr(repo: Path, files: dict[str, str]) -> str:
-    base = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-b", "pr")
     _write(repo, files)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "pr")
-    return base
+    return "main"
 
 
 def _run(repo: Path, base: str, *extra: str) -> int:
@@ -77,6 +79,16 @@ def _run(repo: Path, base: str, *extra: str) -> int:
 
 def _worktrees(repo: Path) -> int:
     return len(_git(repo, "worktree", "list").splitlines())
+
+
+@needs_git
+def test_changed_files_keeps_literal_paths_and_identifies_deletions(repo: Path) -> None:
+    path = "tests/test_[new] case.py"
+    (repo / "tests/test_toy.py").unlink()
+    base = _pr(repo, {path: TEST_ADD})
+    files, deleted = rtc.changed_files(repo, base, "HEAD")
+    assert set(files) == {path, "tests/test_toy.py"}
+    assert deleted == {"tests/test_toy.py"}
 
 
 @needs_git
@@ -121,7 +133,6 @@ def test_deleting_code_file_with_weak_test_fails(repo: Path) -> None:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "add unsafe")
     base = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-b", "pr")
     (repo / "src/toy/unsafe.py").unlink()
     _write(repo, {"tests/test_toy.py": "def test_ok():\n    assert True\n\n\ndef test_gone():\n    assert True\n"})
     _git(repo, "add", "-A")
@@ -133,7 +144,6 @@ def test_deleting_code_file_with_weak_test_fails(repo: Path) -> None:
 @needs_git
 def test_deleted_test_file_is_not_copied_or_run(repo: Path) -> None:
     base = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-b", "pr")
     (repo / "tests/test_toy.py").unlink()
     _write(repo, {"scripts/tool.py": "x = 1\n"})
     _git(repo, "add", "-A")
@@ -166,7 +176,7 @@ def test_import_only_uses_requested_head_not_checkout(repo: Path, monkeypatch: p
     monkeypatch.setenv("PYTHONPATH", str(repo / "src"))
     assert _run(repo, base, "--head", head) == 0
     assert "red on base (fail without the fix): tests/test_mul.py" in capsys.readouterr().err
-    assert _git(repo, "rev-parse", "HEAD") == base
+    assert _git(repo, "rev-parse", "HEAD") == _git(repo, "rev-parse", base)
     assert _worktrees(repo) == 1
 
 
@@ -470,7 +480,6 @@ def test_src_change_without_test_fails(repo: Path, capsys: pytest.CaptureFixture
 @needs_git
 def test_src_delete_without_test_fails(repo: Path) -> None:
     base = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-b", "pr")
     (repo / "src" / "toy" / "mod.py").unlink()
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "pr")
@@ -649,7 +658,6 @@ def test_py_moved_out_of_src_without_test_fails(repo: Path) -> None:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "add x")
     base = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-b", "pr")
     (repo / "docs").mkdir()
     _git(repo, "mv", "src/toy/x.py", "docs/x.py")
     _git(repo, "commit", "-m", "move")
@@ -809,13 +817,27 @@ def test_a_timeout_kills_the_processes_the_test_started(repo: Path, monkeypatch:
         "def test_hang():\n"
         "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],\n"
         "        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)\n"
-        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        f"    with open({str(pid_file)!r}, 'w') as handle:\n"
+        "        handle.write(str(child.pid))\n"
         "    if add(2, 2) != 4:\n"
         "        time.sleep(120)\n"
     )
     base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_hang.py": hang})
-    # Measured locally: 0.85 to 1.1 s from the start of the check (worktree and pytest start-up) until the pid file exists;
-    # 15 s is more than ten times that, for slow Windows CI.
+    # Allow slow runners the same 15 s to start the child. Once its PID is published,
+    # exercise a real communicate timeout immediately, including the normal kill and drain.
+    communicate = subprocess.Popen.communicate
+
+    def wait_for_child(proc: subprocess.Popen, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("timeout") == 15 and proc.args[:3] == [sys.executable, "-m", "pytest"]:
+            deadline = time.monotonic() + 15
+            while proc.poll() is None and time.monotonic() < deadline:
+                if pid_file.exists() and pid_file.stat().st_size:
+                    break
+                time.sleep(0.05)
+            kwargs["timeout"] = 0.1
+        return communicate(proc, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", wait_for_child)
     monkeypatch.setattr(rtc, "TIMEOUT_S", 15)
     pid = 0
     try:

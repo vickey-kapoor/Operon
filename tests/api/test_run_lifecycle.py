@@ -45,7 +45,8 @@ class _FakeLoop:
         self.resumed: list[str] = []
         self.approvals: list[bool] = []
 
-    async def step_run(self, request) -> RunResponse:
+    async def step_run(self, request, *, on_begin) -> RunResponse:
+        on_begin(self.run_store.state)
         outcome = self._outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -169,7 +170,7 @@ async def test_empty_override_clears_a_pending_hint(monkeypatch: pytest.MonkeyPa
 async def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> None:
     import json
 
-    from operon.api.runtime.events import publish_step_outcome
+    from operon.api.runtime.events import StepStart, publish_step_outcome
 
     (tmp_path / "run-1").mkdir()
     row = {"step_index": 1, "policy_decision": {"action": {"action_type": "click", "x": 100, "y": 50}, "confidence": 0.9}}
@@ -180,7 +181,7 @@ async def test_action_intent_reports_the_executor_viewport(tmp_path, events) -> 
     )
 
     response = RunResponse(run_id="run-1", status=RunStatus.RUNNING, intent="x", step_count=1)
-    await publish_step_outcome(loop, response, steps_before=0)
+    await publish_step_outcome(loop, response, StepStart(live=True))
 
     intent = next(e for e in events if e["type"] == "action_intent")
     assert (intent["viewport_w"], intent["viewport_h"]) == (1280, 720)

@@ -2,7 +2,7 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all four on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+all four on Gemini (gemini-3.5-flash) by default; **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-bench.yml` with `benchmark=osworld-v2`, by hand only; see below) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -91,7 +91,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # Gemini runs only (Claude/GPT refused); hybrid replays via the desktop path. Scripted desktop/hybrid recordings ($0, KAN-178): python -m evals.scripted_recordings [--check]
 # Model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the runner token `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only; it removes leftover runners and mints the one-job runner, KAN-289) are secrets of the `paid-runs` GitHub Environment (every job
 # using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
-# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used only by osworld-v2-tasks.yml, which costs $0 but also waits for Approve. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
+# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by osworld-v2-tasks.yml, which costs $0 but also waits for Approve, and by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287). Keep Vercel Authentication (All Deployments) on for the dashboard.
 
@@ -134,9 +134,9 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld, Mind2Web, WebArena and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, OSWorld 2.0, Mind2Web, WebArena and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, Mind2Web and WebArena, 5 grounding; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web and WebArena, 5 grounding; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
@@ -180,6 +180,19 @@ file itself starts a program or browser on the host) or "could not be read" (a f
 or one the check failed on; the run goes on to the next task). It never runs task code. The five tasks to
 start with are picked by a rule written before anyone read a task (see `evals/osworld_v2_tasks.py`). Keep it that way: never
 print task text, file names or error messages from the datasets.
+
+**Running the tasks** (`evals/osworld_v2.py`, costs credits, needs Vickey's OK for the run and cost): Actions > Run
+OSWorld test tasks (own VM) > `benchmark=osworld-v2`, started by hand only, two Approve clicks. It runs the tasks in
+`evals/osworld_v2_subset.json` (the first five of the 17 runnable tasks, picked by the rule above; with no task to run it
+stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
+keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at
+`max_task_cost_usd` (default $2) and a task starts only while `max_cost_usd` can still cover it (the default $2 covers
+one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only; a pass
+is a score of 1.0 and partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" environment.
+
+`--demo` is free: one made-up task of ours through the same loader, desktop, evaluator and Operon loop with scripted
+answers. The free job `probe-v2` in `osworld-free.yml` runs it; it exits non-zero and prints its private log when it
+does not pass.
 
 What it cannot see: the rules narrow the gap but do not close it. They are written for hash-pinned benchmark files,
 not hostile code. A library that is not on the check's lists, or a value handed from place to place, is not seen, and

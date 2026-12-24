@@ -1,0 +1,10 @@
+{
+  "release": "osworld-v2.1",
+  "tasks": [
+    {"number": "049", "sha256": "15b0af3e4394bf2179923ee86e4603ca8bf7696c0a3a71b215d9b22f1ebfb1cf"},
+    {"number": "088", "sha256": "b2bb6df144e452c0b193922c786317ad96eaf52a61fc3f164d98d3e684ac62b0"},
+    {"number": "042", "sha256": "f7e2f1cc9b8c63f7fec19b2895416979ed9f9c29794414b5d3f7e0a841cbb6de"},
+    {"number": "040", "sha256": "4546776eb8c8150369e1c85b630eb7c7341cdb7544098039b4c3bf30c562c344"},
+    {"number": "004", "sha256": "530323288472d107f08d81d7542e8e3919be2ca2c0706f40fd8bc1832426986a"}
+  ]
+}

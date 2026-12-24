@@ -39,7 +39,13 @@ A second job, `probe-v2`, runs on the same pull requests and on a manual run wit
 OSWorld 2.1 desktop image (pinned to a dataset commit, size and sha256), boots it in the same pinned container and
 uploads `osworld-free-probe-v2`; `--probe --qcow2 PATH` is the switch that boots an image already on disk. Its makers
 had not booted this image under Docker; it does boot on GitHub's free machine: the desktop was ready in 28.5 seconds
-(Actions run 51510640612), and the whole job took about 6 to 11 minutes over the runs so far.
+(Actions run 51510640612), and the probe alone took about 6 to 11 minutes over the runs so far.
+
+After the probe the job runs `python -m evals.osworld_v2 --demo`: the setup script the paid VM uses
+(`scripts/osworld-vm/setup-v2.sh`, with the pins in `evals/osworld_v2.py`), then one made-up task of ours through
+OSWorld-V2's `DesktopEnv` and evaluator and the Operon loop, with scripted answers. No key, no token, no gated file. The
+demo's report is uploaded as `osworld-free-v2-demo`. A demo that does not pass fails the job and prints its log, which
+holds only our own task. The demo shows the pieces fit; it says nothing about how a model does on real tasks.
 
 ## What is pinned, and what is not
 

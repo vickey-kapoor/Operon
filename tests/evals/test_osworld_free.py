@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import osworld_free
+from evals import osworld_free, osworld_v2
 
 
 def _clock():
@@ -369,12 +369,19 @@ def test_the_v2_probe_has_no_secrets_and_no_environment() -> None:
 
 
 def test_the_v2_image_is_pinned_and_checked_before_it_boots() -> None:
-    job = _v2_job()
-    env = job["env"]
-    assert "/resolve/6e16459a2feb5a8f1ed65babcfe7a2a6205d049d/" in env["IMAGE_URL"]
-    assert env["IMAGE_SHA256"] == "14b08aa7ba6c023ecb91d46de8df5de32af4d1d6bd75ea925519caf9677fc8b3"
-    assert env["IMAGE_BYTES"] == "14891811084"
-    script = "\n".join(step.get("run", "") for step in job["steps"])
+    # The pins live in evals/osworld_v2.py and setup-v2.sh (which the paid VM runs too) checks them.
+    assert "/resolve/6e16459a2feb5a8f1ed65babcfe7a2a6205d049d/" in osworld_v2.IMAGE_URL
+    assert osworld_v2.IMAGE_SHA256 == "14b08aa7ba6c023ecb91d46de8df5de32af4d1d6bd75ea925519caf9677fc8b3"
+    assert osworld_v2.IMAGE_BYTES == 14_891_811_084
+    setup = (WORKFLOW.parents[2] / "scripts/osworld-vm/setup-v2.sh").read_text(encoding="utf-8")
+    assert setup.index("sha256sum --check") < setup.index("zipfile.ZipFile(")
+    script = "\n".join(step.get("run", "") for step in _v2_job()["steps"])
     boot = script.index("--probe")
-    assert script.index("sha256sum --check") < script.index("unzip -q") < boot
     assert script.index("sudo modprobe ip_tables") < script.index("sudo modprobe iptable_nat") < boot
+    assert script.index("scripts/osworld-vm/setup-v2.sh") < boot < script.index("--demo")
+
+
+def test_a_change_to_what_the_v2_probe_runs_starts_it() -> None:
+    triggers = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]["pull_request"]["paths"]
+    for path in ("evals/bench_runner.py", "evals/osworld_v2_tasks.py", "evals/osworld_v2.py"):
+        assert path in triggers

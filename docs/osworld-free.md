@@ -33,6 +33,13 @@ On GitHub's free `ubuntu-latest` runner: KVM is available, the NAT kernel module
 OSWorld docker desktop answers its screenshot endpoint 32 seconds after start, and the 11.4 GB VM image downloads in about
 2.7 minutes.
 
+## The OSWorld 2.1 probe (KAN-497)
+
+A second job, `probe-v2`, runs on the same pull requests and on a manual run with `probe_only` on. It downloads the
+OSWorld 2.1 desktop image (pinned to a dataset commit, size and sha256), boots it in the same pinned container and
+uploads `osworld-free-probe-v2`; `--probe --qcow2 PATH` is the switch that boots an image already on disk. Its makers
+have not booted this image under Docker, so whether it works is what the job finds out.
+
 ## What is pinned, and what is not
 
 - OSWorld's code is pinned to one commit (`OSWORLD_COMMIT` in the workflow).

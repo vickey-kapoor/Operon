@@ -318,3 +318,63 @@ def test_the_workflow_has_no_nightly_schedule() -> None:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     assert set(doc[True]) == {"workflow_dispatch", "pull_request"}
     assert "OPERON_OSWORLD_FREE_REPLAY" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+# --- the OSWorld 2.1 probe (KAN-497) -----------------------------------------------------------------------
+
+
+def test_qcow2_boots_the_given_file_without_a_checkout_or_a_download(tmp_path: Path, monkeypatch) -> None:
+    image = tmp_path / "desk.qcow2"
+    image.write_bytes(b"qcow")
+    docker = _Docker()
+    monkeypatch.delenv("OSWORLD_REPO", raising=False)
+
+    def fake_probe(repo: Path, out: Path, boot_timeout_s: float, **kw):
+        kw.setdefault("ensure_image", lambda r: pytest.fail("the download helper must not run"))
+        return osworld_free.probe(repo, out, run=docker, fetch=lambda url: (200, 999_999), kvm=lambda: {},
+                                  disk=lambda: 1.0, load=lambda: "", clock=_clock(), sleep=lambda s: None,
+                                  boot_timeout_s=boot_timeout_s, **kw)
+
+    code = osworld_free.main(["--probe", "--qcow2", str(image), "--out", str(tmp_path / "p.json")],
+                             probe_fn=fake_probe)
+    assert code == 0
+    run_call = next(c for c in docker.calls if c[1] == "run")
+    assert f"{os.path.abspath(image)}:/System.qcow2:ro" in run_call
+
+
+def test_a_missing_qcow2_is_refused_before_anything_boots(tmp_path: Path, capsys) -> None:
+    missing = tmp_path / "none.qcow2"
+    code = osworld_free.main(["--probe", "--qcow2", str(missing)],
+                             probe_fn=lambda *a, **kw: pytest.fail("must not probe"))
+    assert code == 2 and f"no image file at {missing}" in capsys.readouterr().err
+
+
+def test_qcow2_is_only_for_the_probe(tmp_path: Path, capsys) -> None:
+    image = tmp_path / "desk.qcow2"
+    image.write_bytes(b"qcow")
+    code = osworld_free.main(["--qcow2", str(image), "--osworld-repo", str(tmp_path)],
+                             replay_fn=lambda *a, **kw: pytest.fail("must not replay"))
+    assert code == 2 and "only goes with --probe" in capsys.readouterr().err
+
+
+def _v2_job() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["probe-v2"]
+
+
+def test_the_v2_probe_has_no_secrets_and_no_environment() -> None:
+    job = _v2_job()
+    assert "environment" not in job and "secrets" not in job
+    assert job["permissions"] == {"contents": "read"}
+    assert "secrets." not in yaml.safe_dump(job)
+
+
+def test_the_v2_image_is_pinned_and_checked_before_it_boots() -> None:
+    job = _v2_job()
+    env = job["env"]
+    assert "/resolve/6e16459a2feb5a8f1ed65babcfe7a2a6205d049d/" in env["IMAGE_URL"]
+    assert env["IMAGE_SHA256"] == "14b08aa7ba6c023ecb91d46de8df5de32af4d1d6bd75ea925519caf9677fc8b3"
+    assert env["IMAGE_BYTES"] == "14891811084"
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    boot = script.index("--probe")
+    assert script.index("sha256sum --check") < script.index("unzip -q") < boot
+    assert script.index("sudo modprobe ip_tables") < script.index("sudo modprobe iptable_nat") < boot

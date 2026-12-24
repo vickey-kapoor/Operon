@@ -576,3 +576,13 @@ async def test_a_second_step_at_once_repeats_nothing(
         _completes(loop)
 
     assert await _two_steps_at_once(loop, request, published) == ([1], [ending])
+
+
+@pytest.mark.parametrize("round_number", [1, 2])
+def test_no_test_starts_with_another_tests_run_on_screen(round_number: int) -> None:
+    """The first round leaves a run on screen without cleaning up; the second must not see it."""
+    from operon.core.runtime import current_runtime
+
+    stream = current_runtime().stream
+    assert (stream.active_run_id, stream.active_loop) == (None, None)
+    stream.active_run_id, stream.active_loop = f"left-behind-{round_number}", object()

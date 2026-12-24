@@ -128,6 +128,8 @@ def _reset_runtime_loops():
     runtime = current_runtime()
     runtime.browser_loop = None
     runtime.desktop_loop = None
+    runtime.stream.active_run_id = None  # a run left on screen would take the next test's control messages
+    runtime.stream.active_loop = None
     runtime.desktop_provider = None
     runtime.capture_disabled = False
     runtime.capture_outputs = None

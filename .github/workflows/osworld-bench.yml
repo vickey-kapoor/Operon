@@ -48,10 +48,10 @@ on:
         default: osworld
         options: [osworld, osworld-v2, waa, waa-image]
       limit:
-        description: "Run the first N of the 25 tasks (5 = the pilot, 25 = all). 0 = all"
+        description: "Run the first N of the 25 tasks (5 = the pilot, 25 = all). 0 = all. osworld-v2: a task starts only while its whole cap still fits in max_cost_usd, so for five tasks at the default $2 each set max_cost_usd to 10"
         default: "5"
       only:
-        description: "Run only the task whose id starts with this (optional, overrides limit; osworld-v2: a task number)"
+        description: "Run only the task whose id starts with this (optional, overrides limit; osworld-v2: give all three digits, such as 040, because 04 picks every task that starts with 04)"
         default: ""
       max_cost_usd:
         description: "Stop starting tasks once this much is spent (full 25 on the default tier: about $3-6, use 8; top tiers cost about 2 to 5 times the per-token price, estimated from prices not measured: scale the cap)"

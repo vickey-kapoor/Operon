@@ -201,7 +201,7 @@ jobs:
     if: github.event_name == 'pull_request' || inputs.probe_only
     runs-on: ubuntu-latest
     # The image download and unpack, the probe (20 minutes at most), the installs and one demo task.
-    timeout-minutes: 120
+    timeout-minutes: 90
     permissions:
       contents: read
     env:

@@ -1958,12 +1958,12 @@ class AgentLoop:
                 intent=intent_for_api(record.intent),
                 step_count=record.step_count,
             )
-        # Only now: a refused step must not take the executor off the run a person drives (KAN-479).
-        if hasattr(self.executor, "set_current_run_id"):
-            self.executor.set_current_run_id(record.run_id)
         # A run loaded from disk may have started in another environment provider: refuse
         # before this step changes anything (a no-op for browser runs and runs created here).
         self.check_resume_environment(record)
+        # Only now: a refused step must not take the executor off the run a person drives (KAN-479).
+        if hasattr(self.executor, "set_current_run_id"):
+            self.executor.set_current_run_id(record.run_id)
         if record.step_count >= record.max_steps:
             updated = await self.fail_for_max_steps(record)
             try:

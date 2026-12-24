@@ -501,6 +501,18 @@ async def test_a_refused_step_leaves_the_desktop_on_the_taken_over_run(monkeypat
     assert await desktop.user_input("taken-over", input_type="click", x_ratio=0.5, y_ratio=0.5) is True
 
 
+async def test_a_run_of_another_environment_does_not_take_the_desktop(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+    loop.executor = desktop = _Desktop()
+    loop.check_resume_environment = Mock(side_effect=ValueError("started in another environment"))
+    desktop.set_current_run_id("running")
+
+    with pytest.raises(ValueError, match="another environment"):
+        await loop.step_run(request)
+
+    assert desktop._current_run_id == "running"
+
+
 async def test_a_run_that_may_step_is_selected_before_the_capture(monkeypatch, tmp_path: Path, published) -> None:
     loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
     loop.executor = desktop = _Desktop()

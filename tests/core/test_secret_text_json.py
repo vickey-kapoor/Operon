@@ -390,11 +390,12 @@ def test_har_pairs_are_matched_in_any_key_case() -> None:
 def test_a_very_long_stored_value_skips_the_per_value_pattern(tmp_path, monkeypatch) -> None:
     import time
 
-    from operon.core.secret_text import clean_text
+    from operon.core.secret_text import clean_text, encoded_pattern
 
     value = "q7" * 10_000
     needles = _vault_needles(tmp_path, monkeypatch, value)
-    assert all(len(p.pattern) < 5000 for p in needles.patterns)  # none for the 20 KB value
+    # none for the whole 20 KB value, only for pieces of at most 1,024 characters of it (KAN-464)
+    assert all(len(p.pattern) <= len(encoded_pattern(value[:1024]).pattern) for p in needles.patterns)
     start = time.perf_counter()
     out = clean_text(("zz" + value[:1500]) * 100 + value, needles)
     assert time.perf_counter() - start < 1.0 and value not in out

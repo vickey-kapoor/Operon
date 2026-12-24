@@ -30,6 +30,7 @@ from operon.agent.structure.backend import (
 from operon.core.secret_text import (
     collapse_padded_entities,
     cut_without_fragment,
+    deferred_cut,
     longest_secret,
     masked_for_model,
 )
@@ -86,15 +87,21 @@ class ControlAction(AgentAction):
 ControlGate = Callable[[ControlRef], Awaitable[str | None]]
 
 
-def _clean(text: str, limit: int) -> str:
-    """``text`` on one line, cut for display. Never for the gates, which judge the full name."""
+def _clean(text: str, limit: int, total: int | None = None) -> str:
+    """``text`` on one line, cut for display. Never for the gates, which judge the full name. ``total`` is the true
+    length when ``text`` is only the start of a longer one (KAN-464)."""
     raw = str(text)
     length = len(raw)
-    if length > _MASK_WINDOW:
+    total = length if total is None else total
+    marker = deferred_cut("line", raw, limit, total, _MASK_WINDOW)  # on a guest, Operon cuts
+    if marker is not None:
+        return marker
+    partial = length < total
+    if partial or length > _MASK_WINDOW:
         raw = collapse_padded_entities(raw)  # so the margin below can bound an encoded secret
         margin = max(_MASK_WINDOW // 2, longest_secret())
         window = _MASK_WINDOW // 2 + margin
-        if len(raw) > window:
+        if partial or len(raw) > window:
             masked = masked_for_model(raw[:window])
             # A secret across the window's end is left half, unmasked, in its last characters: never show those.
             head = masked[: max(0, len(masked) - margin)]

@@ -143,6 +143,19 @@ def test_loop_reads_the_click_text_from_the_step_frame(tmp_path: Path) -> None:
     assert asyncio.run(loop._click_text_for_gate(_CLICK, frame)) == "place order"
 
 
+def test_click_text_never_reaches_the_debug_trace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-464: the text is lowercased and cut, so the log masker could not recognise a secret in it."""
+    from operon.agent import loop as loop_module
+
+    word = "sk-" + "Fake" + "Secret" + "Value" + "0123"
+    frame = CaptureFrame(artifact_path=_screen(tmp_path / "s.png"), width=1280, height=720)
+    traced: list[tuple[object, ...]] = []
+    monkeypatch.setattr(loop_module, "_trace", lambda *args: traced.append(args))
+    text = asyncio.run(_loop_with(_Recorder([word]))._click_text_for_gate(_CLICK, frame))
+    assert text == word.lower()
+    assert traced and word.lower() not in repr(traced).lower()
+
+
 def test_loop_skips_ocr_when_it_cannot_matter(tmp_path: Path) -> None:
     frame = CaptureFrame(artifact_path=_screen(tmp_path / "s.png"), width=1280, height=720)
     reader = _Recorder(["Place order"])

@@ -19,6 +19,7 @@ from operon.agent.structure.backend import (
     RawControl,
     StructureSnapshot,
 )
+from operon.core.secret_text import masked_head
 
 if TYPE_CHECKING:
     from operon.executor.browser_native import NativeBrowserExecutor
@@ -29,6 +30,8 @@ MAX_CONTROLS = 150
 # A control's name is kept whole for the policy gates (a deny or confirm phrase may sit late in a long
 # label); only a runaway label is cut, far past anything a person reads. Display shortening is the runner's.
 NAME_LIMIT = 2000
+# The page knows no stored secrets, so it hands over this much more of a runaway name and Python masks, then cuts.
+_NAME_MARGIN = 20_000
 _ACT_TIMEOUT_MS = 5000
 _LOAD_TIMEOUT_MS = 5000  # with the scroll and the click before it, still inside the runner's ACT_TIMEOUT_S
 
@@ -36,6 +39,7 @@ _LOAD_TIMEOUT_MS = 5000  # with the scroll and the click before it, still inside
 _ENUMERATE_JS = """
 (() => {
   const NAME_LIMIT = %(name_limit)d;
+  const NAME_SENT = %(name_sent)d;
   const ARIA_ROLES = new Set(['button','link','checkbox','radio','switch','tab','menuitem','menuitemcheckbox',
     'menuitemradio','option','combobox','textbox','searchbox','slider','spinbutton','treeitem']);
   const TEXT_TYPES = new Set(['text','search','email','url','tel','number','password','date','time',
@@ -137,10 +141,11 @@ _ENUMERATE_JS = """
   for (const el of found) {
     const role = roleOf(el);
     if (!role || !visible(el)) continue;
-    const name = nameOf(el).slice(0, NAME_LIMIT);
+    const full = nameOf(el);
+    const name = full.slice(0, NAME_SENT);
     let n = sids.ids.get(el);
     if (!n) { n = sids.next++; sids.ids.set(el, n); }
-    const key = role + '|' + name;
+    const key = role + '|' + full.slice(0, NAME_LIMIT);
     const handle = key + '|' + sids.doc + '.' + n;
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
@@ -166,18 +171,18 @@ _ENUMERATE_JS = """
     }
     const r = el.getBoundingClientRect();
     const inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
-    out.push({el, handle, doc: sids.doc, role, name, value, states, options, inView,
+    out.push({el, handle, doc: sids.doc, role, name, nameCut: full.length > NAME_SENT, value, states, options, inView,
       bounds: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]});
   }
   return out;
 })()
 """
-_ENUMERATE = _ENUMERATE_JS % {"name_limit": NAME_LIMIT}
+_ENUMERATE = _ENUMERATE_JS % {"name_limit": NAME_LIMIT, "name_sent": NAME_LIMIT + _NAME_MARGIN}
 
 _READ_JS = (
     "() => { const all = " + _ENUMERATE + ";"
     " const doc = all.length ? all[0].doc : (window[Symbol.for('operon.structure.ids')] || {}).doc || '';"
-    " const rows = all.map((c, i) => ({handle: c.handle, role: c.role, name: c.name, value: c.value,"
+    " const rows = all.map((c, i) => ({handle: c.handle, role: c.role, name: c.name, nameCut: c.nameCut, value: c.value,"
     " states: c.states, options: c.options, bounds: c.bounds, inView: c.inView, i}));"
     " rows.sort((a, b) => (b.inView - a.inView) || (a.i - b.i));"
     " return {doc, total: rows.length, controls: rows.slice(0, %(cap)d)}; }"
@@ -203,6 +208,14 @@ _OPTION_INDEX_JS = (
 
 # Playwright's call log lines start with spaces, "- " and sometimes a repeat count.
 _LOG_PREFIX = re.compile(r"^\s*(?:- )?(?:\d+ \u00d7 )?")
+
+
+def _name(name: str, cut_in_page: bool) -> str:
+    """A control's name, at most ``NAME_LIMIT`` characters, a stored secret masked before the cut (KAN-464)."""
+    if len(name) <= NAME_LIMIT and not cut_in_page:
+        return name
+    # A flag, not the page's length: JavaScript counts an emoji as two characters, Python as one.
+    return masked_head(name, NAME_LIMIT, _NAME_MARGIN, total=len(name) + cut_in_page)
 
 
 class MayHaveActed(Exception):
@@ -258,7 +271,7 @@ class BrowserStructureBackend:
             RawControl(
                 handle=row["handle"],
                 role=row["role"],
-                name=row["name"],
+                name=_name(row["name"], row["nameCut"]),
                 value=row["value"],
                 states=tuple(row["states"]),
                 bounds=tuple(row["bounds"]),

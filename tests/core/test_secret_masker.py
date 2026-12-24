@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import threading
+import time
 import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
@@ -428,3 +429,42 @@ def test_a_secret_written_where_a_placeholder_name_goes_is_masked(vault_dir: Pat
     saved = json.loads(secret_text.saved_json(action))
     assert saved["text"] == "{{secret:[secret]}} {{ secret:BANK }} {{secret:}}"
     assert vault.action_uses_secret(saved)
+
+
+# -- a value too long for one encoded pattern (KAN-464) ------------------------------------
+
+
+def _mixed(text: str) -> str:
+    """``text`` as no single encoder writes it: entities and percent forms in turn."""
+    forms = (lambda c: f"&#{ord(c)};", lambda c: f"%{ord(c):02X}", lambda c: c)
+    return "".join(forms[i % 3](c) for i, c in enumerate(text))
+
+
+@pytest.mark.parametrize("length", [1025, 2048, 5003])
+def test_a_mixed_encoded_copy_of_a_long_value_is_masked(length: int) -> None:
+    value = "".join(f"{i:05d}" for i in range(length // 5 + 1))[:length]
+    needles = secret_text.build_needles([value])
+
+    masked = needles.mask("see " + _mixed(value) + " end")
+
+    assert masked.startswith("see [secret]") and masked.endswith("[secret] end")
+    assert masked.replace("[secret]", "") == "see  end"
+
+
+def test_the_pieces_of_a_long_value_leave_short_ordinary_text_alone() -> None:
+    value = "".join(f"{i:05d}" for i in range(206))  # 1,030 characters: the rest after one piece is 6
+    needles = secret_text.build_needles([value])
+    ordinary = "order " + value[-6:] + " and " + value[:40]
+
+    assert needles.mask(ordinary) == ordinary
+
+
+def test_masking_with_a_long_value_stays_fast() -> None:
+    value = "".join(f"{i:05d}" for i in range(4000))  # 20,000 characters
+    needles = secret_text.build_needles([value])
+    text = "0001 plain words &#48; %30 " * 8_000
+
+    start = time.process_time()
+    needles.mask(text)
+
+    assert time.process_time() - start < 10

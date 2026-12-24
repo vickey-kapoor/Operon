@@ -430,6 +430,8 @@ NO_BROWSER = perception_failed("Error: BrowserType.launch: Executable doesn't ex
     ({"state": perception_failed("TargetClosedError: Page.screenshot: Target closed"), "answer": None}, "run_crashed",
      "TargetClosedError"),
     ({"state": perception_failed("FileNotFoundError: /x/before.png"), "answer": None}, "run_crashed", "FileNotFound"),
+    ({"state": perception_failed("UnidentifiedImageError: cannot identify image file"), "answer": None}, "run_crashed",
+     "UnidentifiedImageError"),
     ({"state": perception_failed("RuntimeError: playwright is not installed for native browser execution."),
       "answer": None}, "run_crashed", "playwright is not installed"),
 ])
@@ -514,6 +516,14 @@ def test_a_long_answer_in_words_is_read_whole_not_from_the_cut_copy(tmp_path: Pa
     row = {"step_index": 1, "executed_action": {"success": True, "action": {"action_type": "wait"}},
            "policy_decision": {"words_only": words[:2000], "rationale": words}}
     (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert w.final_words(tmp_path) == words
+
+
+@pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\u0085"])
+def test_an_answer_with_an_odd_line_mark_is_not_lost(tmp_path: Path, mark: str) -> None:
+    words = json.dumps({**ANSWER, "retrieved_data": [f"a{mark}b"]}, ensure_ascii=False)
+    row = {"step_index": 1, "executed_action": {"success": True, "action": {"action_type": "stop", "text": words}}}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
     assert w.final_words(tmp_path) == words
 
 

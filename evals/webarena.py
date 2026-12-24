@@ -98,15 +98,17 @@ INFRA_FAILURES_TO_STOP = 2
 NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
 # The loop saves any error while it reads the screen as perception_failed: an unusable or badly formed model reply, but
 # also a browser that did not start or died. The saved detail starts with the error's type. Only these types are the
-# browser's or the machine's (Playwright's own, the browser executor's RuntimeError, and OSError with its subclasses);
-# every other type counts against the model, so a new kind of bad reply is never excused.
-BROWSER_ERRORS = frozenset({"Error", "TargetClosedError", "TimeoutError", "ProfileError", "RuntimeError"}) | {
+# browser's or the machine's: Playwright's own, the browser executor's RuntimeError, Python's own OSError types, and
+# Pillow's error for a screenshot it cannot read. Every other type counts against the model, so a new kind of bad reply
+# is never excused.
+BROWSER_ERRORS = frozenset({"Error", "TargetClosedError", "TimeoutError", "ProfileError", "RuntimeError",
+                            "UnidentifiedImageError"}) | {
     item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError)
 }
 # The one RuntimeError of the browser executor that the run's own actions cause.
 NO_PAGE_LEFT = "no open page left"
 # The Gemini client's words for a reply that arrived with nothing in it. The cause is saved as api_error, but the
-# service answered: the model's reply is what was empty.
+# service answered: the model's reply is what was empty. An answer with no candidates at all stays the service's.
 EMPTY_REPLIES = ("candidate content was missing", "candidate parts were missing")
 
 Runner = Callable[..., subprocess.CompletedProcess]

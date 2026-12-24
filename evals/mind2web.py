@@ -298,7 +298,8 @@ def final_answer(row: dict[str, Any]) -> str | None:
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:
     """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
     try:
-        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
+        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         return []
     rows = []

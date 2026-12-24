@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from email.message import Message
 from pathlib import Path
@@ -450,7 +451,7 @@ def test_tree_pages_are_followed_on_the_same_host_only(repo: Path, monkeypatch: 
     assert "2.00 GB" in run(Opener(routes))[1]
     elsewhere = Opener({**routes, "/tree/": Reply(page, '<https://example.org/next>; rel="next"')})
     assert "size not known" in run(elsewhere)[1]
-    assert not any("example.org" in r.full_url for r in elsewhere.requests)
+    assert {urllib.parse.urlsplit(r.full_url).hostname for r in elsewhere.requests} == {"huggingface.co"}
 
 
 def test_no_token_touches_no_network(monkeypatch: pytest.MonkeyPatch, run: Any) -> None:

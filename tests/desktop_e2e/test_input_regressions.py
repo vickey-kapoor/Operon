@@ -220,8 +220,9 @@ root = tk.Tk()
 root.overrideredirect(True)
 root.geometry("300x200+0+0")
 root.attributes("-topmost", True)
-for button, name in ((5, "down"), (6, "left")):
-    root.bind(f"<Button-{button}>", lambda e, name=name: open("/tmp/inp-events.log", "a").write(name + "\\n"))
+# Tk 8.6 has no button 6 (wheel left): it reports one as button 4 (wheel up) with Shift held.
+root.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("down\\n"))
+root.bind("<Shift-Button-4>", lambda e: open("/tmp/inp-events.log", "a").write("left\\n"))
 root.mainloop()
 '''
 CORNER_SCROLLS = '''\
@@ -229,9 +230,12 @@ import pyautogui
 
 from operon.executor.desktop import _hscroll, _vscroll
 
-for scroll in (_vscroll, _hscroll):
+try:
+    for scroll in (_vscroll, _hscroll):
+        pyautogui.platformModule._moveTo(600, 400)
+        scroll(-300, 0, 0)
+finally:  # a pointer left in the corner would stop the input of every later test
     pyautogui.platformModule._moveTo(600, 400)
-    scroll(-300, 0, 0)
 '''
 
 

@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent import channels
-from operon.agent.done_proof import ran_leaves, sent_chars, typed_part_uncounted
+from operon.agent.done_proof import (
+    ran_leaves,
+    sent_back,
+    sent_chars,
+    typed_part_uncounted,
+)
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
 from operon.agent.structure.runner import (
@@ -42,7 +47,6 @@ from operon.core.urls import site_of
 from operon.core.vault import SecretError
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
-from operon.models.verification import VerificationStatus
 from operon.store.approval_audit import read_events
 
 logger = logging.getLogger(__name__)
@@ -480,23 +484,23 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     # A subtask report to the planner model (KAN-396) ended nothing, so it has no final answer.
     reason = getattr(getattr(entry, "verification_result", None), "reason", "") or ""
     reported = executed.action.action_type is ActionType.STOP and reason.startswith(REPORTED_REASON)
-    # Both: a saved SUCCESS can carry stop_condition_met False. A report is UNCERTAIN too, so it goes first.
-    verification = getattr(entry, "verification_result", None)
-    sent_back = (
+    # A report is UNCERTAIN too, so it goes first.
+    rejected = (
         not reported
         and executed.action.action_type is ActionType.STOP
-        and getattr(verification, "status", None) is VerificationStatus.UNCERTAIN
-        and getattr(verification, "stop_condition_met", None) is False
+        and sent_back(getattr(entry, "verification_result", None))
     )
     label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
     if reported:
         label = REPORTED_LABEL
-    elif sent_back:
+    elif rejected:
         label = SENT_BACK_LABEL
-    answer = "" if reported or sent_back else _stop_answer(ctx, entry, thought)
-    said = getattr(executed.action, "text", None)
-    if sent_back and said and said not in thought:
-        thought = f"{thought} {said}".strip()  # no answer line shows it, and the thought is another text
+    answer = "" if reported or rejected else _stop_answer(ctx, entry, thought)
+    if rejected:  # no answer line shows the stop's own words or the plan's ANSWER, and the thought is another text
+        said = getattr(executed.action, "text", None)
+        if said and said not in thought:
+            thought = f"{thought} {said}".strip()
+        thought = with_plan_answer(thought, getattr(entry, "plan_answer", None)) or thought
     channel = step_channel(entry)
     image = step_image(entry, ctx.run_dir, ctx.secret_steps)
     return {

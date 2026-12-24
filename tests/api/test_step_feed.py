@@ -619,3 +619,13 @@ def test_a_sent_back_stops_own_words_stay_in_its_thought_and_are_masked(run: Pat
     assert step["thought"].startswith("I looked at the page. The balance is 12 and the password is ")
     assert SECRET not in step["thought"]
     assert frontdoor._final_message([step], SimpleNamespace(pause_reason=None, hitl_message=None)) is None
+
+
+def test_a_sent_back_stops_plan_answer_stays_in_its_thought_once_and_masked(run: Path) -> None:
+    row = _sent_back(run, 1, _act(action_type=ActionType.STOP, text="Finished."), thought="I looked.")
+    row["plan_answer"] = f"R-1042 {SECRET}"
+    _write(run, [row])
+    (step,) = _steps(run)
+    assert step["answer"] == ""
+    assert step["thought"].startswith("I looked. Finished. R-1042 ")
+    assert step["thought"].count("R-1042") == 1 and SECRET not in step["thought"]

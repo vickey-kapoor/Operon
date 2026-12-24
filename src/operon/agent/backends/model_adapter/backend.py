@@ -37,6 +37,7 @@ from operon.agent.short_context import (
     EarlierTurn,
     condensed_turns,
     describe_call,
+    dialog_stop_text,
     kept_advice,
     ran_first,
     render_summary,
@@ -68,6 +69,7 @@ class _Run:
     acknowledged_actions: int = 0
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
+    not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
     refused_reason: str | None = None  # KAN-396: the loop did not accept the last call
     invalid_replies: int = 0
     replies: int = 0
@@ -217,11 +219,12 @@ class ModelAdapterBackend(AgentBackend):
     def _reset_advisory_hints_for_test(self, hints: list[str]) -> None:
         self._hints = {"": [(h, "") for h in hints if h]}
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         run = self._runs.get(run_id)
         if run is not None and run.turns:
             run.not_executed_reason = cut_without_fragment(reason.strip(), 300) or "blocked by a gate"
             run.not_executed_ran = ran
+            run.not_executed_part_ran = part_ran
 
     def refuse_last_call(self, run_id: str, reason: str) -> None:
         run = self._runs.get(run_id)
@@ -264,7 +267,10 @@ class ModelAdapterBackend(AgentBackend):
             last.outcome = f"Not executed: {run.refused_reason}"
             run.refused_reason = None
         elif run.not_executed_reason:
-            if ran := calls_run(last.parsed.action_ends, run.not_executed_ran):
+            ran = calls_run(last.parsed.action_ends, run.not_executed_ran)
+            if run.not_executed_part_ran:
+                last.outcome = dialog_stop_text(ran, run.not_executed_reason)
+            elif ran:
                 last.outcome = (
                     f"Partly executed: the first {ran} action(s) of your reply DID run, so do not "
                     f"repeat them; the run then paused for a human ({run.not_executed_reason}) and the rest did "
@@ -277,6 +283,7 @@ class ModelAdapterBackend(AgentBackend):
                 )
             run.not_executed_reason = None
             run.not_executed_ran = 0
+            run.not_executed_part_ran = False
         elif len(state.action_history) > run.acknowledged_actions:
             executed = state.action_history[-1]
             ran = calls_run(last.parsed.action_ends, executed.batch_failed_index or 0)

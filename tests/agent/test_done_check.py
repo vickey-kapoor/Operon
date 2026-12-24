@@ -236,6 +236,20 @@ def test_rejected_done_goes_back_to_the_model_as_a_hint(monkeypatch, tmp_path: P
     assert saved["verdict"] == "rejected" and saved["done"] is False
 
 
+def test_a_done_the_checker_sent_back_is_not_shown_as_the_final_answer(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from operon.api import frontdoor
+
+    _run(monkeypatch, tmp_path, _scenario(), FakeChecker(REJECT, ACCEPT))
+    run_dir = next((tmp_path / "runs").iterdir())
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=tmp_path / "runs"))
+    steps = frontdoor._steps(loop, run_dir.name)
+    assert (steps[1]["answer"], steps[1]["label"]) == ("", "Done not accepted")
+    assert "I submitted the form (1)" in steps[1]["thought"]
+    assert "I submitted the form (2)" in steps[2]["answer"] and steps[2]["label"] == "Stopped"
+
+
 def test_the_second_rejection_still_leaves_the_third_done_standing(monkeypatch, tmp_path: Path) -> None:
     checker = FakeChecker(REJECT)  # rejects every time it is asked
     result, state, hints = _run(monkeypatch, tmp_path, _scenario(), checker)

@@ -24,6 +24,7 @@ from operon.core.secret_text import REDACTED, WITHHELD, mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.execution import POINT_CLICKED, UPLOAD_CLICKED
 from operon.models.policy import ActionType
+from operon.models.verification import VerificationStatus
 
 # Same literal as ``GAVE_UP_PREFIX`` in the model adapter. A gave-up stop is not a done.
 GAVE_UP_PREFIX = "Model gave up: "
@@ -604,7 +605,7 @@ def read_run(run_dir: Path) -> DoneProof | None:
             done_message = None
             done_step = None
             continue
-        if kind != "done":
+        if kind != "done" or sent_back(row.get("verification_result")):
             continue
         done_message = message
         step_index = row.get("step_index")
@@ -893,6 +894,14 @@ def _subtask_report(row: dict[str, Any]) -> bool:
     verification = row.get("verification_result")
     reason = verification.get("reason") if isinstance(verification, dict) else None
     return isinstance(reason, str) and reason.startswith(REPORTED_REASON)
+
+
+def sent_back(verification: Any) -> bool:
+    """True when a stop's verification sent the done back (KAN-442), so the run went on. Takes the saved row's
+    dict or the loaded result. Ask only about a stop: a failed click is UNCERTAIN too, and so is a subtask report."""
+    get = verification.get if isinstance(verification, Mapping) else lambda name: getattr(verification, name, None)
+    # Both: a saved SUCCESS can carry stop_condition_met False.
+    return get("status") == VerificationStatus.UNCERTAIN and get("stop_condition_met") is False
 
 
 def _affirms_not_only(clause: str, verb_start: int) -> bool:

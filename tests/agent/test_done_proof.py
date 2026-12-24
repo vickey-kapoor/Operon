@@ -497,6 +497,24 @@ def test_a_subtask_report_is_not_the_runs_done_or_give_up(tmp_path: Path) -> Non
     assert proof is not None and proof.step_index == 2
 
 
+def _sent_back_done(step_index: int, rationale: str) -> dict[str, Any]:
+    row = _done(step_index, rationale)
+    row["verification_result"] = {"status": "uncertain", "stop_condition_met": False, "reason": "Sent back."}
+    return row
+
+
+@pytest.mark.parametrize("ending", [[], [{"record_type": "run_end", "in_step": True, "status": "failed"}]])
+def test_a_sent_back_done_is_not_the_runs_done(tmp_path: Path, ending: list[dict[str, Any]]) -> None:
+    rows = [_sent_back_done(1, "I didn't check the list."), *ending]
+    assert read_run(_write(tmp_path / "sent-back", rows)) is None
+
+
+def test_a_later_accepted_done_wins_over_a_sent_back_one(tmp_path: Path) -> None:
+    rows = [_sent_back_done(1, "I didn't check the list."), _done(2, "The screen shows the file saved.")]
+    proof = read_run(_write(tmp_path / "later", rows))
+    assert proof is not None and proof.step_index == 2 and proof.proven is True
+
+
 def test_a_done_answer_beside_the_rationale_is_checked(tmp_path: Path) -> None:
     proof = read_run(
         _write(

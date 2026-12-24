@@ -6,7 +6,7 @@ from operon.agent.short_context import PersonNote, SummaryCache
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import ScreenPerception
-from operon.models.policy import PolicyDecision
+from operon.models.policy import AgentAction, PolicyDecision
 from operon.models.state import AgentState
 
 
@@ -115,10 +115,11 @@ class AgentBackend(ABC):
         """Drop any queued advisory hints. Optional hook."""
         return None
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         """The last decision was stopped by a gate before it ran. Optional hook for
         backends that answer the model's calls with their outcome. ``ran``: the first
-        actions of a stopped batch that did run (a page dialog stopped it)."""
+        actions of a stopped batch that did run (a page dialog stopped it). ``part_ran``:
+        the action after those ran at least in part, so it must not be reported as not run."""
         return None
 
     def refuse_last_call(self, run_id: str, reason: str) -> None:
@@ -148,10 +149,20 @@ class AgentBackend(ABC):
         False when the held calls cannot be cut cleanly (the caller then drops them all)."""
         return False
 
+    def held_action(self, run_id: str, index: int = 0, action_count: int | None = None) -> AgentAction | None:
+        """What a yes would run from the calls held now, without changing anything; None when nothing
+        is held. With ``action_count``, only from ``index`` on, and None when
+        ``drop_held_calls_before`` would refuse the cut."""
+        return None
+
     def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         """How many calls of the open turn ran before the held or replayed ones, plus those
         the first ``actions_ran`` of the held actions stand for."""
         return actions_ran
+
+    def held_call_part_ran(self, run_id: str) -> bool:
+        """Whether the first held call already ran at least in part (a page dialog stopped it)."""
+        return False
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         """The user resumed a confirmation pause with a correction instead of an

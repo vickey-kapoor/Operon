@@ -125,6 +125,26 @@ def ran_first(ran: int, rest: str) -> str:
     return f"Partly executed: the first {ran} action(s) of the turn DID run and must not be repeated. {rest}"
 
 
+def dialog_stop_text(ran: int, reason: str) -> str:
+    """What the model hears when a page dialog stopped its turn: the action that raised it ran at least in part, so
+    "not executed" would have it type again (KAN-472). ``ran``: the turn's actions that ran whole before that one.
+    What ran is said first, as in ``ran_first``."""
+    merged = "(a click and the typing after it count as one)"
+    typed = "so text it typed may already be there"
+    # "ran at least in part" stays ahead of the parenthesis: a condensed result is cut at 200 characters.
+    said = (
+        f"the first {ran} action(s) of your reply DID run, so do not repeat them; the next one, which opened the "
+        f"page's dialog, ran at least in part {merged}, {typed}; the rest did not run"
+        if ran > 0
+        else f"the action that opened the page's dialog {merged} ran at least in part, {typed}; "
+        "any action after it did not run"
+    )
+    return (
+        f"Partly executed: {said}. The run paused for a human ({reason}). "
+        "Check the screen and propose only what is still needed."
+    )
+
+
 def _masked_line(text: str, limit: int, needles: Needles) -> str:
     """``_one_line`` with secrets masked BEFORE the cut, so a cut never leaves part of one. Masked as written
     (a secret may hold a line break or two spaces) and again once on one line."""

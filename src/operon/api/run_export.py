@@ -16,6 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from operon.agent.task_files import FILES_DIR
 from operon.core import vault
 from operon.core.secret_text import (
+    WITHHELD,
     clean_json_text,
     clean_jsonl_text,
     clean_text,
@@ -27,6 +28,9 @@ MANIFEST_NAME = "export_manifest.json"
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 _MEDIA_SUFFIXES = frozenset({".webm", ".mp4", ".mkv", ".mov", ".avi", ".wav", ".mp3", ".m4a"})
 _STEP_DIR = re.compile(r"step_(\d+)")
+# Where a step's decided action is saved before it runs: the Gemini and Claude backends, then the model adapter and
+# OpenAI backends. No backend writes the last name today; runs saved by older versions hold it.
+_DECISION_FILES = ("computer_use_parsed.json", "model_parsed.json", "policy_decision.json")
 
 
 def _log_rows(run_dir: Path) -> list[dict]:
@@ -55,6 +59,32 @@ def secret_step_indexes(run_dir: Path) -> set[int]:
     return found
 
 
+def _saved_decision_typed_secret(step_dir: Path) -> bool:
+    """True when the step's saved decision types a ``{{secret:NAME}}`` placeholder, or when that cannot be ruled
+    out: the file was withheld, or it holds a placeholder and its action cannot be read. A placeholder that is only
+    in the model's words (its reason, its goal) does not count, since logged steps are read here too."""
+    for name in _DECISION_FILES:
+        try:
+            text = (step_dir / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not (vault.has_placeholder(text) or WITHHELD in text):
+            continue
+        try:
+            saved = json.loads(text)
+        except ValueError:
+            saved = None
+        if saved == {"withheld": WITHHELD}:
+            return True
+        if not vault.has_placeholder(text):
+            continue
+        decision = saved.get("decision", saved) if isinstance(saved, dict) else None
+        action = decision.get("action") if isinstance(decision, dict) else None
+        if not isinstance(action, dict) or vault.action_uses_secret(action):
+            return True
+    return False
+
+
 def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, stored: list[str] | None = None) -> set[int]:
     """The steps whose images must not leave the machine: the logged secret steps, plus, when the run holds any
     secret (a secret step or a stored vault value), every step folder with no ``run.jsonl`` row (a crash mid-step,
@@ -64,15 +94,9 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, store
     secret = secret_step_indexes(run_dir)
     if folders is None:
         folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
-    # A crashed step has no row, but its saved policy decision may still show the placeholder it typed (this holds
-    # even when the vault entry was deleted since).
-    for number in folders:
-        try:
-            saved = (run_dir / f"step_{number}" / "policy_decision.json").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if vault.has_placeholder(saved):
-            secret = secret | {number}
+    # A crashed step has no row, but the decision its backend saved may still show the placeholder it typed (this
+    # holds even when the vault entry was deleted since).
+    secret = secret | {number for number in folders if _saved_decision_typed_secret(run_dir / f"step_{number}")}
     if not (secret or (vault.stored_secret_values(strict=True) if stored is None else stored)):
         return secret
     # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a

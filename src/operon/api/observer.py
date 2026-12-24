@@ -431,8 +431,8 @@ def _step_payload(entry: StepLog) -> dict[str, Any]:
 
 def _pre_step_payload(entry: PreStepFailureLog) -> dict[str, Any]:
     diagnostics = _load_json(_perception_debug(entry).diagnostics_artifact_path) or {}
-    parsed_perception = _load_json(_perception_debug(entry).parsed_artifact_path) or {}
-    visible_elements = parsed_perception.get("visible_elements", []) if isinstance(parsed_perception, dict) else []
+    parsed_perception = _saved_perception(_load_json(_perception_debug(entry).parsed_artifact_path)) or {}
+    visible_elements = parsed_perception.get("visible_elements", [])
     return {
         "step_id": entry.step_id,
         "step_index": entry.step_index,
@@ -500,7 +500,7 @@ def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
             "failure_reason": None,
             "trace": selector_trace,
         },
-        "execution": _partial_execution_payload(execution_trace),
+        "execution": _partial_execution_payload(execution_trace, _saved_action(step_dir)),
         "verification": None,
         "recovery": None,
         "plan": None,
@@ -513,15 +513,41 @@ def _partial_step_payload(step_dir: Path) -> dict[str, Any] | None:
     }
 
 
+# What a step's model call saves, by backend (KAN-478): the Gemini and Claude backends, then the model adapter and
+# OpenAI backends. No backend writes the last name of each today; runs saved by older versions hold it.
+_PROMPT_FILES = ("computer_use_prompt.txt", "model_prompt.json", "perception_prompt.txt")
+_PARSED_FILES = ("computer_use_parsed.json", "model_parsed.json", "perception_parsed.json")
+_USAGE_FILES = ("computer_use_usage.json", "model_usage.json", "perception_usage.json")
+
+
+def _first_existing(step_dir: Path, names: tuple[str, ...]) -> str | None:
+    return next((path for name in names if (path := _existing_path(step_dir / name)) is not None), None)
+
+
+def _saved_perception(parsed: Any) -> dict[str, Any] | None:
+    """What the model saw, from any backend's parsed file; None when the file says nothing about it (a withheld one).
+
+    Gemini and Claude save it under ``perception``. The model adapter and OpenAI save only the decision, so its words
+    (or else the calls it made) are the summary. Older runs saved the perception as the whole file."""
+    if not isinstance(parsed, dict):
+        return None
+    if isinstance(perception := parsed.get("perception"), dict):
+        return perception
+    if isinstance(decision := parsed.get("decision"), dict):
+        words = decision.get("words_only") or shown_rationale(decision.get("rationale") or "")
+        return {"summary": words or decision.get("active_subgoal")}
+    return parsed if "summary" in parsed or "visible_elements" in parsed else None
+
+
 def _partial_perception_payload(step_dir: Path, before_artifact_path: str) -> dict[str, Any] | None:
-    parsed_perception = _load_json(_existing_path(step_dir / "perception_parsed.json"))
+    parsed_perception = _saved_perception(_load_json(_first_existing(step_dir, _PARSED_FILES)))
     diagnostics = _load_json(_existing_path(step_dir / "perception_diagnostics.json"))
     retry_log = _read_text(_existing_path(step_dir / "perception_retry_log.txt"))
-    usage = _load_json(_existing_path(step_dir / "perception_usage.json"))
+    usage = _load_json(_first_existing(step_dir, _USAGE_FILES))
     if parsed_perception is None and diagnostics is None and retry_log is None:
         return None
 
-    if isinstance(parsed_perception, dict):
+    if parsed_perception is not None:
         elements = parsed_perception.get("visible_elements", [])
         summary = said_summary(parsed_perception.get("summary"))
         focused_element_id = parsed_perception.get("focused_element_id")
@@ -550,15 +576,21 @@ def _partial_perception_payload(step_dir: Path, before_artifact_path: str) -> di
     }
 
 
-def _partial_execution_payload(execution_trace: Any) -> dict[str, Any]:
-    if execution_trace is None:
-        return {"action": None, "detail": None, "failure_category": None, "trace": None}
-    action = execution_trace.get("action") if isinstance(execution_trace, dict) else None
-    failure_category = execution_trace.get("failure_category") if isinstance(execution_trace, dict) else None
+def _saved_action(step_dir: Path) -> dict[str, Any] | None:
+    """The action a backend saved before it ran; None for an older run's file, which holds no decision."""
+    parsed = _load_json(_first_existing(step_dir, _PARSED_FILES))
+    decision = parsed.get("decision") if isinstance(parsed, dict) else None
+    return decision.get("action") if isinstance(decision, dict) else None
+
+
+def _partial_execution_payload(execution_trace: Any, saved_action: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(execution_trace, dict):
+        return {"action": None, "detail": None, "failure_category": None, "trace": execution_trace}
     return {
-        "action": action,
-        "detail": execution_trace.get("final_outcome") if isinstance(execution_trace, dict) else None,
-        "failure_category": failure_category,
+        # The trace names no action and calls its failure ``final_failure_category`` (KAN-478); older ones did not.
+        "action": execution_trace.get("action") or saved_action,
+        "detail": execution_trace.get("final_outcome"),
+        "failure_category": execution_trace.get("final_failure_category") or execution_trace.get("failure_category"),
         "trace": execution_trace,
     }
 
@@ -798,13 +830,13 @@ def _partial_step_phase(step_dir: Path) -> str:
         return "recover"
     if (step_dir / "execution_trace.json").exists():
         return "verify"
-    if (step_dir / "selector_trace.json").exists():
-        return "execute"
+    if any((step_dir / name).exists() for name in ("computer_use_parsed.json", "model_parsed.json", "selector_trace.json")):
+        return "execute"  # one model call sees and decides, so its saved answer means the action is next (KAN-478)
     if (step_dir / "policy_decision.json").exists():
         return "choose"
     if (step_dir / "perception_parsed.json").exists() or (step_dir / "perception_diagnostics.json").exists():
         return "choose"
-    if (step_dir / "perception_raw.txt").exists() or (step_dir / "perception_prompt.txt").exists():
+    if (step_dir / "perception_raw.txt").exists() or _first_existing(step_dir, _PROMPT_FILES) is not None:
         return "perceive"
     if (step_dir / "before.png").exists():
         return "capture"

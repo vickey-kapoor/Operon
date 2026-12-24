@@ -17,6 +17,7 @@ from operon.agent.actions.translation import (
     build_policy_decision,
     calls_run,
     normalize_computer_use_actions,
+    translate_computer_use_action,
 )
 from operon.agent.backends.base import (
     AgentBackend,
@@ -34,7 +35,11 @@ from operon.agent.running_plan import (
     strip_plan_block,
     visible_words,
 )
-from operon.agent.short_context import gemini_contents_for_model, ran_first
+from operon.agent.short_context import (
+    dialog_stop_text,
+    gemini_contents_for_model,
+    ran_first,
+)
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.task_files import task_files_note
 from operon.agent.task_suffix import task_suffix
@@ -51,7 +56,7 @@ from operon.models.capture import CaptureFrame
 from operon.models.execution import ToolOutput
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
-from operon.models.policy import ActionType, PolicyDecision
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 from operon.models.usage import NO_MODEL_CALL, ModelUsage
 from operon.store.background_writer import bg_writer
@@ -96,6 +101,8 @@ class _ConversationState:
     held_calls: list[dict] = field(default_factory=list)
     # Calls of the open turn that ran before the held or replayed ones (KAN-452).
     turn_ran: int = 0
+    # A page dialog stopped the first held or replayed call, which ran at least in part (KAN-472).
+    turn_part_ran: bool = False
     # Per translated call, the turn's action count after it (``calls_run``).
     action_ends: list[int] = field(default_factory=list)
     # The person confirmed a call of the open turn: its answer says so, also when a later question
@@ -182,6 +189,11 @@ def _hold_after(calls: list[dict], hold: KeyHold) -> KeyHold:
         [_without_safety_decision(call) for call in calls], screen_width=1000, screen_height=1000, key_hold=after
     )
     return KeyHold(keys=after.keys)
+
+
+def _cuts_cleanly(held_calls: list[dict], index: int, action_count: int) -> bool:
+    """Whether held calls and actions are one to one, so ``index`` means the same in both."""
+    return len(held_calls) == action_count and 0 <= index < action_count
 
 
 class BrowserComputerUseBackend(AgentBackend):
@@ -418,17 +430,36 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation = self._conversations.get(run_id)
         if conversation is None or not conversation.held_calls:
             return False
-        if len(conversation.held_calls) != action_count or not 0 <= index < action_count:
+        if not _cuts_cleanly(conversation.held_calls, index, action_count):
             return False
         conversation.held_calls = conversation.held_calls[index:]
         conversation.turn_ran += index
         return True
+
+    def held_action(self, run_id: str, index: int = 0, action_count: int | None = None) -> AgentAction | None:
+        conversation = self._conversations.get(run_id)
+        frame = self._last_frames.get(run_id)
+        if conversation is None or frame is None or not conversation.held_calls:
+            return None
+        if action_count is not None and not _cuts_cleanly(conversation.held_calls, index, action_count):
+            return None
+        payload = normalize_computer_use_actions(
+            [_without_safety_decision(call) for call in conversation.held_calls[index:]],
+            screen_width=frame.width,
+            screen_height=frame.height,
+            key_hold=conversation.key_hold.copy(),
+        )
+        return translate_computer_use_action(payload)
 
     def ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
         conversation = self._conversations.get(run_id)
         if conversation is None:
             return actions_ran
         return conversation.turn_ran + calls_run(conversation.action_ends, actions_ran)
+
+    def held_call_part_ran(self, run_id: str) -> bool:
+        conversation = self._conversations.get(run_id)
+        return bool(conversation is not None and conversation.held_calls and conversation.turn_part_ran)
 
     def discard_held_actions(self, run_id: str, reason: str) -> None:
         conversation = self._conversations.get(run_id)
@@ -439,7 +470,7 @@ class BrowserComputerUseBackend(AgentBackend):
         conversation.last_calls = []
         conversation.declined_reason = reason
 
-    def note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         """An Operon gate paused the run before the model's calls ran. Hold them:
         the person's approval runs exactly these calls, and a correction declines
         them (``discard_held_actions``), so the model never hears them reported as
@@ -456,9 +487,12 @@ class BrowserComputerUseBackend(AgentBackend):
                 conversation.key_hold = _hold_after(conversation.last_calls[:calls_ran], conversation.key_hold)
             conversation.held_calls = list(conversation.last_calls)
             conversation.held_rationale = conversation.last_rationale
+            conversation.turn_part_ran |= part_ran  # a later gate pause on the replay leaves it set
             return
         ran = conversation.turn_ran + calls_run(conversation.action_ends, ran)
-        conversation.not_run_reason = ran_first(ran, f"Not executed: {reason}")
+        conversation.not_run_reason = (
+            dialog_stop_text(ran, reason) if part_ran else ran_first(ran, f"Not executed: {reason}")
+        )
 
     def _reset_advisory_hints_for_test(self, hints: list[str]) -> None:
         """Reset hints to a known state. Test use only."""
@@ -619,7 +653,19 @@ class BrowserComputerUseBackend(AgentBackend):
                 # their keys stay as they left them (KAN-459).
                 calls_ran = calls_run(conversation.action_ends, recorded[-1].batch_failed_index or 0)
                 conversation.key_hold = _hold_after(conversation.last_calls[:calls_ran], conversation.key_hold)
-                error = ran_first(conversation.turn_ran + calls_ran, recorded[-1].detail)
+                failed = recorded[-1].detail
+                if not calls_ran and conversation.turn_part_ran:
+                    # The replay of the dialog's action failed at once: what it did the first time still stands.
+                    already = (
+                        "before its dialog was cancelled, so text may already be there. "
+                        f"Running it again failed: {failed}"
+                    )
+                    failed = (
+                        f"The next one already ran at least in part {already}"
+                        if conversation.turn_ran
+                        else f"Partly executed: this action already ran at least in part {already}"
+                    )
+                error = ran_first(conversation.turn_ran + calls_ran, failed)
             ran = not declined and not_run is None and bool(recorded) and recorded[-1].success
             hold, conversation.pending_hold = conversation.pending_hold, None
             if ran and hold is not None:
@@ -667,6 +713,7 @@ class BrowserComputerUseBackend(AgentBackend):
             conversation.pending_function_names = []
             conversation.last_calls = []
             conversation.turn_ran = 0
+            conversation.turn_part_ran = False
         elif not conversation.contents or (
             not conversation.pending_function_names and conversation.contents[-1].get("role") == "model"
         ):

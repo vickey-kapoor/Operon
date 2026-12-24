@@ -259,7 +259,7 @@ async def test_a_dialog_pause_is_answered_after_a_restart(
 
     if approve:
         assert loop._peek(run_id).dialog_approved == ("confirm", "Delete?")
-        assert any("approved the page's confirm dialog" in h and "Repeat the action" in h for h in hints)
+        assert any("approved the page's confirm dialog" in h and "repeat only the part that opened it" in h for h in hints)
     else:
         assert loop._peek(run_id).dialog_approved is None
         assert any("declined the page's confirm dialog" in h for h in hints)
@@ -283,7 +283,7 @@ async def test_a_tool_calls_dialog_is_never_repeated_blindly_after_a_restart(
     await restarted.resume_run(run_id)
 
     said = [h for h in hints if "approved the page's confirm dialog" in h]
-    assert len(said) == 1 and "may already have run" in said[0] and "Repeat the action" not in said[0]
+    assert len(said) == 1 and "may already have run" in said[0] and "repeat only the part that opened it" not in said[0]
 
 
 @pytest.mark.parametrize("approve", [True, False])

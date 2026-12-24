@@ -903,8 +903,9 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
 
 def _final_message(steps: list[dict[str, Any]], record) -> str | None:
     """The model's own last word: its STOP text or rationale, else the last pause reason."""
-    # A subtask report to the planner model (KAN-396) is not the run's final answer.
-    steps = [s for s in steps if s.get("label") != REPORTED_LABEL]
+    # A subtask report to the planner model (KAN-396) and a done that was sent back (KAN-442) are not
+    # the run's final answer.
+    steps = [s for s in steps if s.get("label") not in (REPORTED_LABEL, step_feed.SENT_BACK_LABEL)]
     for step in reversed(steps):
         if step["action_type"] == "stop":
             # The answer of an information task is the STOP text, not the rationale.

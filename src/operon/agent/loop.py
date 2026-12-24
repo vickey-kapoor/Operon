@@ -267,16 +267,9 @@ def _leaf_actions(action: AgentAction) -> list[AgentAction]:
     return [leaf for child in action.actions or [] for leaf in _leaf_actions(child)]
 
 
-def _held_in_batch(action: AgentAction) -> str:
-    """For a batch, name the keys its children hold ("batch" alone hides a shift-click); empty otherwise."""
-    if action.action_type is not ActionType.BATCH:
-        return ""
-    held = [
-        _describe_for_approval(leaf)
-        for leaf in _leaf_actions(action)
-        if leaf.modifiers
-    ]
-    return f" ({'; '.join(held)})" if held else ""
+def _yes_runs(named: list[str]) -> str:
+    """What a yes will run, for the end of a question."""
+    return f"A yes runs{', in order' if len(named) > 1 else ''}: {'; '.join(named)}"
 
 
 def _shorten(text: str, limit: int = 80) -> str:
@@ -430,10 +423,14 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
     return False
 
 
-def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
-    """One line a person can approve: the action type, its target and what it types.
+_APPROVAL_TEXT_LIMIT = 500
 
-    ``full`` keeps the whole typed text (the intent check's line)."""
+
+def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
+    """One line a person can approve: the action type, its target and everything it does.
+
+    ``full`` is the start of the intent check's line: the whole typed text, and nothing that line adds itself
+    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -443,16 +440,29 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         parts.append(f"'{name}'")
     if action.url:
         parts.append(action.url)
+    if action.action_type is ActionType.SCROLL and not full:
+        amount = action.scroll_amount or 0
+        forward, back = ("right", "left") if action.horizontal else ("up", "down")
+        parts.append(f"{forward if amount > 0 else back} {abs(amount)}")
     if action.text:
-        parts.append(f"text '{action.text if full else action.text[:80]}'")
+        text = action.text
+        if not full and len(text) > _APPROVAL_TEXT_LIMIT:
+            text = f"{text[:_APPROVAL_TEXT_LIMIT]}… ({len(text) - _APPROVAL_TEXT_LIMIT} more characters)"
+        parts.append(f"text '{text}'")
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
         parts.append(f"at ({action.x}, {action.y})")
+    if not full:
+        if action.x_end is not None and action.y_end is not None:
+            parts.append(f"to ({action.x_end}, {action.y_end})")
+        if action.action_type is ActionType.TYPE and action.press_enter:
+            parts.append("and press Enter")
     if action.modifiers:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
-    return " ".join(parts)
+    line = " ".join(parts)
+    return line if full else _one_line(line)
 
 
 def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
@@ -1459,7 +1469,11 @@ class AgentLoop:
             if waiting.dialog_pause is None and waiting.pending_start_url is None:
                 if waiting.pending_gate is not None or self._has_held_actions(run_id):
                     run_control.queue_decision(
-                        run_id, "The person declined the action you proposed just before this step; it did not run."
+                        run_id,
+                        "The person declined repeating the action you proposed just before this step; "
+                        "it had already run in part."
+                        if self._held_call_part_ran(run_id)
+                        else "The person declined the action you proposed just before this step; it did not run.",
                     )
                 elif not confirmation_lost and not run_control.person_words(hint):
                     # A question answered in words has its words; a bare no has none.
@@ -1485,7 +1499,10 @@ class AgentLoop:
             # on (Gemini's require_confirmation) must not run them on the next step.
             ran = self._ran_before_held_calls(run_id)
             self._discard_held_actions(
-                run_id, ran_first(ran, "Not executed: the user declined this action and sent a correction.")
+                run_id,
+                self._ran_before_text(ran, "Not executed: the user declined repeating it and sent a correction")
+                if self._held_call_part_ran(run_id)
+                else ran_first(ran, "Not executed: the user declined this action and sent a correction."),
             )
         if (
             approve_gated_action
@@ -1637,14 +1654,17 @@ class AgentLoop:
                     self._discard_held_actions(
                         run_id,
                         self._ran_before_text(
-                            ran, "Not executed again: part of the turn already ran, so the model repeats the action"
+                            ran,
+                            "Not executed again: part of the turn already ran, "
+                            "so the model repeats only what is still needed",
                         ),
                     )
             if not held and callable(add_hints):
                 again = (
                     "The tool call may already have run: check, and repeat only what is still needed; "
                     if partial and not controls
-                    else "Repeat the action that opened it (only that action, not the ones before it); "
+                    else "Check the screen, then repeat only the part that opened it, since text it typed may "
+                    "already be there, not the actions before it; "
                 )
                 add_hints(
                     [f"The person approved the page's {kind} dialog: {message!r}. {again}the dialog will be accepted."],
@@ -1675,15 +1695,22 @@ class AgentLoop:
 
     @staticmethod
     def _ran_before_text(ran: int, why: str) -> str:
-        """``why`` with what ran before the dialog-raising action of a stopped batch, so the model does not redo it."""
+        """``why`` with what ran of a turn a page dialog stopped, so the model does not redo it: the actions before
+        the dialog-raising one, and that one at least in part (KAN-472)."""
+        cause = why.removeprefix("Not executed: ").removeprefix("Not executed again: ")
         if not ran:
-            return f"{why}."
+            return (
+                "Partly executed: the action that opened the page's dialog (a click and the typing after it count "
+                "as one) ran at least in part but its dialog was cancelled, and any action after it did not run "
+                f"({cause})."
+            )
         # The dialog-raising action may hold two of the model's calls (a merged click and type), and it may have
         # stopped at the focus click or after the text went in, so the text is true for both (KAN-460).
+        # The partly run action is said before the reason: a condensed result is cut at 200 characters.
         return ran_first(
             ran,
-            f"{why}; the next one (a click and the typing after it count as one) ran at least in part "
-            "but its dialog was cancelled, and the rest did not run.",
+            "The next one (a click and the typing after it count as one) ran at least in part "
+            f"but its dialog was cancelled, and the rest did not run ({cause}).",
         )
 
     def _ran_before_held_calls(self, run_id: str, actions_ran: int = 0) -> int:
@@ -1697,6 +1724,16 @@ class AgentLoop:
                 self._recovered(run_id, "ran_before_held_calls", exc)
         return actions_ran
 
+    def _held_call_part_ran(self, run_id: str) -> bool:
+        for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
+            read = getattr(service, "held_call_part_ran", None)
+            try:
+                if callable(read) and read(run_id) is True:
+                    return True
+            except Exception as exc:  # the message then says only that the action did not run
+                self._recovered(run_id, "held_call_part_ran", exc)
+        return False
+
     def _drop_ran_held_calls(self, run_id: str, index: int, action_count: int) -> bool:
         for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
             drop = getattr(service, "drop_held_calls_before", None)
@@ -1706,6 +1743,17 @@ class AgentLoop:
             except Exception as exc:  # falls back to the model repeating the action
                 self._recovered(run_id, "drop_held_calls", exc)
         return False
+
+    def _held_action(self, run_id: str, index: int = 0, action_count: int | None = None) -> AgentAction | None:
+        for service in {id(s): s for s in (self.policy_service, self.perception_service)}.values():
+            read = getattr(service, "held_action", None)
+            try:
+                held = read(run_id, index, action_count) if callable(read) else None
+                if isinstance(held, AgentAction):
+                    return held
+            except Exception as exc:  # the question then names no held action
+                self._recovered(run_id, "held_action", exc)
+        return None
 
     @staticmethod
     def _should_clear_desktop(request: RunTaskRequest) -> bool:
@@ -1814,23 +1862,26 @@ class AgentLoop:
             record.plan_review = "wanted"  # nobody answered it: continuing is not an OK (KAN-393)
         return await self.resume_run(run_id)
 
-    async def step_run(self, request: StepRequest) -> RunResponse:
+    async def step_run(
+        self, request: StepRequest, *, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
+        """Run one step. ``on_begin`` sees the run's record as this call found it, once its turn came."""
         with run_log_scope(request.run_id, self._run_dir(request.run_id)):
-            return await self._step_run_serialised(request)
+            return await self._step_run_serialised(request, on_begin)
 
-    async def _step_run_serialised(self, request: StepRequest) -> RunResponse:
+    async def _step_run_serialised(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
         lock = self._run_locks.get(request.run_id)
         if lock is None:
             lock = self._run_locks[request.run_id] = asyncio.Lock()
         async with lock:
             # The executor has one "current run" that capture and execute read, so
-            # steps of different runs must not interleave on it: each step selects
-            # its run first and holds the executor until it ends.
+            # steps of different runs must not interleave on it: each step holds the
+            # executor until it ends, and selects its run once it knows it may step.
             async with self._executor_lock:
-                if hasattr(self.executor, "set_current_run_id"):
-                    self.executor.set_current_run_id(request.run_id)
                 try:
-                    return await self._step_run_locked(request)
+                    return await self._step_run_locked(request, on_begin)
                 finally:
                     await self._flush_recovered_errors(request.run_id)
 
@@ -1873,7 +1924,9 @@ class AgentLoop:
         record.recovered_errors = merged
         await self.run_store.save_state(record)
 
-    async def _step_run_locked(self, request: StepRequest) -> RunResponse:
+    async def _step_run_locked(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> RunResponse:
         """Run one step as a sequence of stages over a typed ``StepContext`` (KAN-155).
 
         capture -> perceive -> decide -> gate -> execute/verify (once, no retry)
@@ -1881,7 +1934,7 @@ class AgentLoop:
         (run not steppable, perception failed, run cancelled, action gated for a
         human) returns the step's ``RunResponse``; otherwise it returns ``None``.
         """
-        begun = await self._begin_step(request)
+        begun = await self._begin_step(request, on_begin)
         if isinstance(begun, RunResponse):
             return begun
         ctx = begun
@@ -1914,11 +1967,15 @@ class AgentLoop:
         response = await self._finish_step_stage(ctx)
         return await self._pause_for_cancelled_dialog(ctx, response)
 
-    async def _begin_step(self, request: StepRequest) -> StepContext | RunResponse:
+    async def _begin_step(
+        self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
+    ) -> StepContext | RunResponse:
         """Load the run; refuse a run that may not step; build the step's context."""
         record = await self.run_store.get_run(request.run_id)
         if record is None:
             raise ValueError(f"Run {request.run_id!r} not found")
+        if on_begin is not None:
+            on_begin(record)  # before anything changes it
         if record.status not in {RunStatus.PENDING, RunStatus.RUNNING}:
             # Paused (by hand or by a gate), cancelled or finished: a step must not run.
             # A gate pause is approved only through resume_run, never by stepping.
@@ -1931,6 +1988,9 @@ class AgentLoop:
         # A run loaded from disk may have started in another environment provider: refuse
         # before this step changes anything (a no-op for browser runs and runs created here).
         self.check_resume_environment(record)
+        # Only now: a refused step must not take the executor off the run a person drives (KAN-479).
+        if hasattr(self.executor, "set_current_run_id"):
+            self.executor.set_current_run_id(record.run_id)
         if record.step_count >= record.max_steps:
             updated = await self.fail_for_max_steps(record)
             try:
@@ -2452,6 +2512,8 @@ class AgentLoop:
         pause_decision = await self._gate_pause_decision(
             ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
         )
+        if pause_decision is ctx.decision:  # the model's own question
+            pause_decision = self._naming_held_actions(ctx, pause_decision)
         if pause_decision is None:
             # Reading the click text (KAN-163) waits on OCR: a stop that came in
             # meanwhile must still keep this action from running.
@@ -2483,6 +2545,16 @@ class AgentLoop:
             before_artifact_path=ctx.before_artifact_path,
             step_ctx=ctx,
         )
+
+    def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:
+        """The model's question plus the calls a backend holds for a yes (Gemini's require_confirmation);
+        unchanged when it holds none."""
+        held = self._held_action(ctx.run_id)
+        if held is None:
+            return decision
+        held = self._apply_monitor_origin(held, ctx.perception)
+        text = f"{_masked_or_withheld(decision.action.text or '')} {_yes_runs(self._named_actions(ctx.run_id, held))}"
+        return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
 
     @staticmethod
     def _plan_needs_review(ctx: StepContext) -> bool:
@@ -2590,8 +2662,8 @@ class AgentLoop:
         # An executor that took no after screenshot (a stop, a failed action) leaves artifact_path
         # empty, and it stays empty; only a step that really captured one may name step_N/after.png
         # in its log (KAN-218, KAN-219).
-        ctx.after_captured = executed_action.artifact_path is not None
-        ctx.executed_action = self._relocate_after_artifact(executed_action, ctx.after_artifact_path)
+        ctx.executed_action = self._relocate_after_artifact(ctx.run_id, executed_action, ctx.after_artifact_path)
+        ctx.after_captured = ctx.executed_action.artifact_path is not None
 
     async def _fresh_look_stale(self, ctx: StepContext) -> ExecutedAction | None:
         """OPERON_FRESH_LOOK (KAN-207): a failed result when the target spot changed since the model saw it.
@@ -3192,14 +3264,26 @@ class AgentLoop:
         then = "accept it; the tool call is not run again" if from_tool else "accept it and run the action again"
         gate_text = f"{question} Resume to {then}, or correct/stop."
         self._note_not_executed(
-            ctx.run_id, f"the page's {kind} dialog was cancelled and the person was asked", ran=child_index or 0
+            ctx.run_id,
+            f"the page's {kind} dialog was cancelled and the person was asked",
+            ran=child_index or 0,
+            part_ran=True,
         )
+        count = len(children) if children else 1
+        # Named only when the held calls really are replayed (not a tool call, not an unclean cut).
+        replayed = None
+        if not from_tool:
+            replayed = self._held_action(ctx.run_id, child_index or 0, None if child_index is None else count)
+        if replayed is not None:
+            rest = children[child_index or 0 :] if children else [ctx.decision.action]
+            named = [text for action in rest for text in self._named_actions(ctx.run_id, action)]
+            gate_text = f"{gate_text} {_yes_runs(named)}"
         self._scratch(ctx.run_id).dialog_pause = _DialogPause(
             kind,
             message,
             self._has_held_actions(ctx.run_id),
             child_index,
-            len(children) if children else 1,
+            count,
             from_tool,
             _acts_on_controls(raised),
         )
@@ -3232,7 +3316,7 @@ class AgentLoop:
         raised = children[child_index] if child_index is not None and child_index < len(children) else ctx.decision.action
         ran = self._ran_before_held_calls(ctx.run_id, child_index or 0)
         why = f"the page's {kind} dialog was cancelled while the person paused the run"
-        self._note_not_executed(ctx.run_id, why, ran=child_index or 0)
+        self._note_not_executed(ctx.run_id, why, ran=child_index or 0, part_ran=True)
         if _holds_tool(raised):
             why += " (the tool call may already have run: check, and repeat only what is still needed)"
         self._discard_held_actions(ctx.run_id, self._ran_before_text(ran, f"Not executed: {why}"))
@@ -3656,7 +3740,8 @@ class AgentLoop:
             self._scratch(run_id).pending_gate = (fingerprint, "confidence", "", "")
             return (
                 f"Confidence {decision.confidence:.0%} is below your threshold {threshold:.0%}. "
-                f"Planned action: {_describe_for_approval(_masked_fields(action))}{_held_in_batch(action)}. "
+                f"Planned action: {'batch: ' if action.action_type is ActionType.BATCH else ''}"
+                f"{'; '.join(self._named_actions(run_id, action))}. "
                 "Click Proceed to approve or enter a correction hint."
             )
 
@@ -3750,9 +3835,10 @@ class AgentLoop:
             self._trust_approved[run_id] = False
             self._scratch(run_id).secret_site_approved = site_of(current_url)
             self._scratch(run_id).pending_gate = (fingerprint, "trust", "account", TrustVerdict.CONFIRM.value)
+            first, *rest = self._named_actions(run_id, action)
             return (
-                f"Account: approve {_describe_for_approval(_masked_fields(leaves[0]))}"
-                f"{self._secret_site_suffix(leaves[0], current_url)}? "
+                f"Account: approve {first}{self._secret_site_suffix(leaves[0], current_url)}"
+                f"{''.join(f'; then {text}' for text in rest)}? "
                 "(the page changed since you approved). Resume to approve, or correct/stop."
             )
 
@@ -3863,7 +3949,8 @@ class AgentLoop:
                         f"Coordinate thrashing detected: the target at ({thrash_x}, {thrash_y}) "
                         f"has failed {times} times this run. The element may have shifted, be obscured, "
                         "or be unreachable at these coordinates. Please manually verify the target "
-                        "location and click Resume when ready."
+                        "location and click Resume when ready. "
+                        f"{_yes_runs(self._named_actions(record.run_id, decision.action))}"
                     ),
                 )
             })
@@ -4132,6 +4219,13 @@ class AgentLoop:
             return []
         return [self._with_typed_marker(c) for c in self.executor.structure_control_actions(call, run_id)]
 
+    def _named_actions(self, run_id: str, action: AgentAction) -> list[str]:
+        """One text per action a yes runs, in order: secrets masked, controls named, no typed control value."""
+        return [
+            _approval_text(leaf, [leaf, *self._structure_call_controls(run_id, leaf)], hide=True)
+            for leaf in _leaf_actions(action)
+        ]
+
     def _with_typed_marker(self, control: AgentAction) -> AgentAction:
         """``control`` with the operator's deny or confirm phrase its typed text contains (if any) added
         to its text, so the gates judge typed text like a plain TYPE. Only the matched phrase is added,
@@ -4241,15 +4335,19 @@ class AgentLoop:
 
         self.executor.batch_child_check = check
 
-    def _note_not_executed(self, run_id: str, reason: str, ran: int = 0) -> None:
+    def _note_not_executed(self, run_id: str, reason: str, ran: int = 0, *, part_ran: bool = False) -> None:
         """Tell the policy a gate stopped its decision before it ran, so a backend
-        that answers the model's tool calls does not report it as done."""
+        that answers the model's tool calls does not report it as done. ``part_ran``:
+        a page dialog stopped the action after the first ``ran``, which ran at least in part."""
         note = getattr(self.policy_service, "note_not_executed", None)
         if note is None:
             return
         try:
             # ``ran``: the first actions of a stopped batch really ran; the backend says so per call.
-            note(run_id, reason, ran=ran) if ran else note(run_id, reason)
+            said: dict[str, Any] = {"ran": ran} if ran else {}
+            if part_ran:
+                said["part_ran"] = True
+            note(run_id, reason, **said)
         except Exception as exc:  # a courtesy to the backend, never a blocker
             self._recovered(run_id, "note_not_executed", exc)
 
@@ -4565,8 +4663,20 @@ class AgentLoop:
         Looked up without creating it, so stepping an unknown run still fails as before."""
         return run_dir_in(getattr(self.run_store, "root_dir", None), run_id)
 
-    def _relocate_after_artifact(self, executed_action, planned_path: str):
-        return self._artifacts.relocate_after_artifact(executed_action, planned_path)
+    def _relocate_after_artifact(self, run_id: str, executed_action: ExecutedAction, planned_path: str) -> ExecutedAction:
+        """The result with its after screenshot moved into the step folder. When it cannot be moved
+        (a full disk, a locked file) the path is None and the action's result stands (KAN-434)."""
+        try:
+            return self._artifacts.relocate_after_artifact(executed_action, planned_path)
+        except OSError as exc:
+            self._recovered(run_id, "save_after_screenshot", exc)
+            if executed_action.artifact_path != planned_path:
+                try:
+                    Path(planned_path).unlink(missing_ok=True)  # a copy that broke off part-way
+                except OSError as cleanup_exc:
+                    self._recovered(run_id, "remove_partial_after_screenshot", cleanup_exc)
+            note = f"; its after screenshot could not be saved: {type(exc).__name__}"
+            return executed_action.model_copy(update={"artifact_path": None, "detail": executed_action.detail + note})
 
     async def _apply_recovery_actions(self, state, recovery: RecoveryDecision, step_index: int | None = None) -> None:
         """Execute concrete side effects for CONTEXT_RESET and SESSION_RESET tiers.

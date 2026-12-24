@@ -253,7 +253,9 @@ async def test_a_secret_across_the_500_cut_of_a_safety_check_leaves_no_fragment(
     perception = await backend.perceive(_frame(tmp_path), state)
     decision = await backend.choose_action(state, perception)
 
-    assert decision.action.text.startswith(prefix) and len(decision.action.text) <= 500
+    reason, yes_runs, named = decision.action.text.partition(" A yes runs: ")
+    assert reason.startswith(prefix) and len(reason) <= 500
+    assert yes_runs and named.startswith("type ")
     assert stored[:5] not in decision.action.text
 
 

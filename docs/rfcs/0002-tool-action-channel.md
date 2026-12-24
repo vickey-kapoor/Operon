@@ -84,7 +84,7 @@ Relative paths and the shell's working folder are the user's home folder.
    batch, as today, and may mix tools with clicks.
 3. **Gate.** The loop's gates already judge every leaf of a batch. Additions:
    - the file guard checks a file tool's `path` (run folder, `OPERON_ALLOWED_FILE_ROOTS`, or
-     a path named in the task);
+     a path named in the task); a write over Operon's own record in the run folder is always refused;
    - with the trust gate on, `run_shell` always needs approval (`auto` mode skips it,
      deny rules still block);
    - `ask` mode approves every tool call, as it does every GUI action.

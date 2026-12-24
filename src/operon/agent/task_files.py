@@ -165,7 +165,7 @@ def _existing_folder(raw: str) -> Path:
     return resolved
 
 
-def _same(first: Path, second: Path) -> bool:
+def same_path(first: Path, second: Path) -> bool:
     if first == second:
         return True
     try:
@@ -175,7 +175,7 @@ def _same(first: Path, second: Path) -> bool:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    return any(_same(part, root) for part in (path, *path.parents))
+    return any(same_path(part, root) for part in (path, *path.parents))
 
 
 def _operon_folders() -> list[Path]:

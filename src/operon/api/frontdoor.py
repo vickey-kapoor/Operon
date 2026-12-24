@@ -514,7 +514,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     environment = feed.environment  # resolved in the thread already
     return {
         "run_id": record.run_id,
-        "intent": record.intent,
+        "intent": mask_for_api(record.intent),
         "environment": environment,
         # A desktop the API streams and drives during a takeover (the Linux desktop
         # executor); a local Windows desktop shows step screenshots instead.
@@ -673,7 +673,7 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     return [
         {
             "run_id": s.run_id,
-            "intent": s.intent,
+            "intent": mask_for_api(s.intent),
             "environment": s.environment or "browser",
             "step_count": s.step_count,
             "interrupted_from": s.interrupted_from.value if s.interrupted_from else None,
@@ -887,7 +887,7 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             continue  # a state copied or hand-edited under another folder name
         runs.append({
             "run_id": state.run_id,
-            "intent": state.intent,
+            "intent": mask_for_api(state.intent),
             "status": state.status.value,
             "outcome": outcome_label(state),
             "done_checked": done_checked(state),
@@ -1013,7 +1013,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         )
     return {
         "run_id": run_id,
-        "intent": record.intent,
+        "intent": mask_for_api(record.intent),
         "environment": feed.environment,
         "status": status.value,
         "outcome": outcome,
@@ -1031,7 +1031,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "approvals": approvals,
         "takeovers": takeovers,
         "permission_mode": resolve_permission_mode(getattr(record, "permission_mode", None)).value,
-        "start_url": record.start_url,
+        "start_url": mask_for_api(record.start_url),
         "max_steps": record.max_steps,
         "duration_s": duration,
         "cost_usd": cost,

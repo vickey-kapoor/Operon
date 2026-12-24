@@ -493,7 +493,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         Path(runs_root).mkdir(parents=True, exist_ok=True)
         private = Path(tempfile.mkdtemp(prefix="webarena-"))  # the HAR holds the login header: never under ``out``
         har_dir = private / "har"
-        har_dir.mkdir()
+        har_dir.mkdir(mode=0o700)  # the browser records nothing in a folder others can open
         run_id, error, timed_out, out_text, err_text = None, None, False, "", ""
         exit_code: int | None = None
         try:

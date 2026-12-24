@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -272,6 +273,8 @@ class FakeRun:
         (run_dir / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
         (run_dir / "state.json").write_text(json.dumps(self.state), encoding="utf-8")
         if self.har:
+            # Operon's browser records no log in a folder others can open (Windows has no such bits).
+            assert os.name != "posix" or not Path(env["OPERON_BROWSER_HAR_DIR"]).stat().st_mode & 0o077
             (Path(env["OPERON_BROWSER_HAR_DIR"]) / f"{RUN_ID}.har").write_text(NETWORK_LOG, encoding="utf-8")
         if self.interrupt:
             raise KeyboardInterrupt

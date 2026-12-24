@@ -6,8 +6,12 @@
 # osworld-free-report. No secrets, no model call, no `environment:`, so it never waits for Vickey's Approve.
 # The second job, probe-v2 (KAN-497), asks the same question for the OSWorld 2.1 desktop image, whose makers have not
 # booted it under Docker: on a pull request and a manual probe_only run it downloads the pinned image from Hugging Face,
-# checks its size and sha256, boots it and uploads osworld-free-probe-v2.json with the container's log. It replays
-# nothing. A freshly booted desktop with no task holds nothing secret.
+# checks its size and sha256 (scripts/osworld-vm/setup-v2.sh, the script the paid VM runs, with the pins in
+# evals/osworld_v2.py), boots it and uploads osworld-free-probe-v2.json with the container's log. Then it runs
+# `python -m evals.osworld_v2 --demo`: one made-up task of ours through OSWorld-V2's DesktopEnv and evaluator and the
+# Operon loop with scripted answers, and uploads its report as osworld-free-v2-demo. No key and no token: the demo
+# needs no gated file. It replays no recording. A desktop with only our task holds nothing secret, so the demo prints
+# its private log when it fails.
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -21,6 +25,12 @@ on:
     paths:
       - '.github/workflows/osworld-free.yml'
       - 'evals/osworld_free.py'
+      - 'evals/osworld_v2.py'
+      - 'evals/osworld_v2_tasks.py'
+      - 'evals/bench_runner.py'
+      - 'evals/osworld_v2_demo_task.py'
+      - 'evals/osworld_v2_demo_recording.json'
+      - 'scripts/osworld-vm/setup-v2.sh'
 
 permissions: {}
 
@@ -187,18 +197,14 @@ jobs:
           docker ps -a
 
   probe-v2:
-    name: Probe whether the OSWorld 2.1 desktop boots here
+    name: Probe whether the OSWorld 2.1 desktop boots here, and run the demo task
     if: github.event_name == 'pull_request' || inputs.probe_only
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # The image download and unpack, the probe (20 minutes at most), the installs and one demo task.
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
-      # OSWorld 2.1's desktop image (benchmark_releases/osworld-v2.1.json), pinned to the dataset commit, size and sha256.
-      IMAGE_URL: https://huggingface.co/datasets/xlangai/v2-image/resolve/6e16459a2feb5a8f1ed65babcfe7a2a6205d049d/osworld-v2-ubuntu-x86.qcow2.zip
-      IMAGE_BYTES: "14891811084"
-      IMAGE_SHA256: 14b08aa7ba6c023ecb91d46de8df5de32af4d1d6bd75ea925519caf9677fc8b3
-      IMAGE_FILE: osworld-v2-ubuntu-x86.qcow2
       PYTHONUNBUFFERED: "1"
       CONTAINER_NAME: osworld-free-probe
     steps:
@@ -247,7 +253,7 @@ jobs:
           if [ -f /mnt/swapfile ]; then sudo swapoff /mnt/swapfile && sudo rm -f /mnt/swapfile; fi
           df -h
 
-      - name: Download and unpack the OSWorld 2.1 image
+      - name: Install OSWorld 2.0, Operon and the desktop image (the paid VM's script)
         run: |
           start=$(date +%s)
           avail() { df --output=avail -B1 "$1" | tail -n 1 | tr -d ' '; }
@@ -257,29 +263,9 @@ jobs:
           fi
           sudo mkdir -p "$dir"
           sudo chown "$(id -u):$(id -g)" "$dir"
-          echo "IMAGE_DIR=$dir" >> "$GITHUB_ENV"
-          zip="$dir/$IMAGE_FILE.zip"
-          # A loop, not only --retry: each new curl resumes from what is already on disk.
-          for attempt in 1 2 3 4 5; do
-            if curl --fail --location --retry 5 --retry-delay 10 --continue-at - --silent --show-error \
-              --output "$zip" "$IMAGE_URL"; then
-              break
-            fi
-            echo "download attempt $attempt failed"
-            sleep 30
-          done
-          size=$(stat -c %s "$zip")
-          if [ "$size" != "$IMAGE_BYTES" ]; then
-            echo "::error::the image zip is $size bytes, expected $IMAGE_BYTES"
-            exit 1
-          fi
-          echo "$IMAGE_SHA256  $zip" | sha256sum --check --strict
-          echo "download seconds: $(( $(date +%s) - start ))"
+          OSW2_DATA_DIR="$dir" OSW2_MIN_RUN_FREE_GB=5 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
+          echo "IMAGE=$dir/$(python3 -m evals.osworld_v2 --pins | sed -n 's/^IMAGE_FILE=//p')" >> "$GITHUB_ENV"
           df -h
-          unzip -q "$zip" "$IMAGE_FILE" -d "$dir"
-          rm -f "$zip"
-          df -h
-          ls -ls "$dir"
           echo "step seconds: $(( $(date +%s) - start ))"
 
       - name: Boot the OSWorld 2.1 docker desktop (the probe)
@@ -289,7 +275,7 @@ jobs:
           start=$(date +%s)
           # The runner's own Python: this mode needs only the standard library.
           /usr/bin/python3 -m evals.osworld_free --probe \
-            --qcow2 "$IMAGE_DIR/$IMAGE_FILE" --boot-timeout 1200 --out "$PROBE_OUT"
+            --qcow2 "$IMAGE" --boot-timeout 1200 --out "$PROBE_OUT"
           echo "step seconds: $(( $(date +%s) - start ))"
 
       - name: Keep the desktop container's log
@@ -311,8 +297,29 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # The probe's desktop goes first: the demo boots its own, and the runner has room for one.
       - name: Remove the desktop container
         if: always()
         run: |
           docker rm -f -v "$CONTAINER_NAME" || true
           docker ps -a
+
+      - name: Run the made-up demo task (scripted answers, no key)
+        run: |
+          start=$(date +%s)
+          "$HOME/osw2-venv/bin/python" -m evals.osworld_v2 --demo --osworld-repo "$HOME/OSWorld-V2" --vm-image "$IMAGE" \
+            --operon-python "$HOME/operon-venv/bin/python" --out "$RUNNER_TEMP/osworld-v2-demo"
+          echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Upload the demo report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-free-v2-demo
+          path: ${{ runner.temp }}/osworld-v2-demo/osworld_v2-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Delete the private folder and any desktop container left
+        if: always()
+        run: python3 -m evals.osworld_v2 --cleanup

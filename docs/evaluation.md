@@ -149,7 +149,7 @@ with code 3. Prices, where the money goes and the levers to cut it are in [cost.
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, Online-Mind2Web and WebArena-Verified. Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web and WebArena-Verified. Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
@@ -169,6 +169,8 @@ commit (PRs from forks are refused):
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
 `/bench osworld` is an error too: OSWorld runs the default branch on its own VM, so start it as a batch cell or with the workflow below.
+OSWorld 2.0 (KAN-497) is a choice of that workflow (`benchmark=osworld-v2`), started by hand only, with no batch cell: see
+[osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
 
 The **Run click-accuracy test (engine)** and **Run OSWorld test tasks (own VM)** workflows can also be started by hand,
 with inputs for cost cap (`max_cost_usd`).
@@ -381,7 +383,7 @@ The three model keys, `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` are not repo secrets: 
 |---|---|---|
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | secrets of the `paid-runs` environment | Every model call. Every paid job waits for Vickey's Approve on that environment (KAN-282) |
 | `RUNNER_ADMIN_TOKEN` | secret of the `paid-runs` environment | OSWorld start-vm only: removes leftover runners and mints the one-job runner (KAN-195, KAN-289) |
-| `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Only `osworld-v2-tasks.yml` uses it: it costs $0 but also waits for Approve (KAN-497) |
+| `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Used by `osworld-v2-tasks.yml` ($0, still waits for Approve) and by the download step of a paid `osworld-v2` run (KAN-497) |
 | `DATABASE_URL` | secret | Save run results to dashboard import (also set in the Vercel project) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |

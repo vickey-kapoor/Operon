@@ -40,7 +40,7 @@ file cannot be brought back, so only a list a person approved is ever deleted. `
 --blob-cleanup`` runs the same check at the end of an import.
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap, or an OSWorld, Mind2Web, WebArena or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld, OSWorld 2.0, Mind2Web, WebArena or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -60,6 +60,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from evals import osworld_v2
 from evals import scorecard as free_scorecard
 from evals.leaderboard.changes import (
     DROP_POINTS,
@@ -164,6 +165,14 @@ def is_osworld_report(data: object) -> bool:
     )
 
 
+def is_osworld_v2_report(data: object) -> bool:
+    """A report from ``evals.osworld_v2`` (KAN-497): OSWorld 2.0 tasks, numbers and fixed words only."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == osworld_v2.SPEC.benchmark
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_mind2web_report(data: object) -> bool:
     """A report from ``evals.mind2web`` (KAN-263): tasks graded by Online-Mind2Web's WebJudge."""
     return (
@@ -181,7 +190,8 @@ def is_webarena_report(data: object) -> bool:
 
 
 def is_report(data: object) -> bool:
-    if is_grounding_report(data) or is_osworld_report(data) or is_mind2web_report(data) or is_webarena_report(data):
+    if (is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
+            or is_mind2web_report(data) or is_webarena_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -210,14 +220,30 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 
 # The artifacts of the other benchmarks that the dashboard-data workflow downloads (``mind2web-*`` has its own rule).
 OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report", "mind2web-")
+# The one artifact an OSWorld 2.0 run uploads its report in (osworld-bench.yml); its name starts like OSWorld's own.
+OSWORLD_V2_ARTIFACT = "osworld-report-v2"
+
+
+def artifact_folders(path: Path, roots: list[Path]) -> list[str]:
+    """The folders of ``path`` below the imported one. The artifact is any of them, not only the last: an artifact keeps
+    the folders it was uploaded with, such as ``.var/bench/``. A file or an artifact folder that a person names by hand
+    is not judged: the import workflow always names the folder above."""
+    return [part for root in roots if root.is_dir() and path.is_relative_to(root)
+            for part in path.relative_to(root).parts[:-1]]
 
 
 def from_another_benchmarks_artifact(path: Path, roots: list[Path]) -> bool:
-    """Whether ``path`` lies in an artifact that no WebArena run uploads. The artifact is any folder below the imported
-    one, not only the last: an artifact keeps the folders it was uploaded with, such as ``.var/bench/``. A file or an
-    artifact folder that a person names by hand is not judged: the import workflow always names the folder above."""
-    below = [path.relative_to(root).parts[:-1] for root in roots if root.is_dir() and path.is_relative_to(root)]
-    return any(part.startswith(OTHER_ARTIFACTS) for parts in below for part in parts)
+    """Whether ``path`` lies in an artifact that no WebArena run uploads."""
+    return any(part.startswith(OTHER_ARTIFACTS) for part in artifact_folders(path, roots))
+
+
+def crosses_the_osworld_v2_artifact(path: Path, roots: list[Path], is_v2: bool) -> bool:
+    """Whether an OSWorld 2.0 report lies in another benchmark's artifact, or another report in OSWorld 2.0's."""
+    folders = artifact_folders(path, roots)
+    if not is_v2:
+        return any(part.startswith(OSWORLD_V2_ARTIFACT) for part in folders)
+    others = (*OTHER_ARTIFACTS, "webarena-report")
+    return any(part.startswith(others) and not part.startswith(OSWORLD_V2_ARTIFACT) for part in folders)
 
 
 def from_a_mind2web_run_artifact(path: Path) -> bool:
@@ -358,6 +384,32 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
 
 
+OSWORLD_V2_LIMITS = (150, 2.0)  # evals.osworld_v2's own --max-steps and --max-task-cost-usd
+
+
+def osworld_v2_as_run(report: dict, stamp: str | None = None) -> dict:
+    """An OSWorld 2.0 report as a run of its own (mode and suite ``osworld2``), never mixed with OSWorld-Verified.
+
+    Each task row is rebuilt from the runner's allow-list, so nothing but numbers and fixed words is stored."""
+    rows = []
+    for result in report["results"]:
+        number = result.get("id") if isinstance(result, dict) else None
+        if isinstance(number, str) and re.fullmatch(r"[0-9]{3}", number):
+            rows.append(osworld_v2.public_row(result, [number]))
+    run = osworld_as_run({**report, "results": rows}, stamp)
+    config = run["config"]
+    steps, cap = report.get("max_steps"), report.get("max_task_cost_usd")
+    if isinstance(steps, int) and isinstance(cap, (int, float)):
+        config["max_steps"], config["max_task_cost_usd"] = steps, cap
+        # Other limits are another cell, like a done check: scores under them cannot be compared.
+        if (steps, cap) != OSWORLD_V2_LIMITS:
+            config["harness_profile"] += f"-{steps}steps-{cap:g}usd"
+    # Which tasks this run was about: add_change compares runs over the same list only.
+    numbers = ",".join(sorted(row["id"] for row in rows))
+    config["task_list"] = hashlib.sha256(numbers.encode()).hexdigest()[:12]
+    return {**run, "suite": "osworld2", "mode": "osworld2"}
+
+
 def mind2web_outcome(result: dict) -> str:
     """The dashboard outcome of a Mind2Web result: success, timeout, error or failure."""
     if result.get("passed"):
@@ -492,10 +544,14 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
         raise UnusableReport("no dashboard import for Windows Agent Arena yet")
+    if isinstance(report, dict) and report.get("benchmark") == "osworld-v2.1-demo":
+        raise UnusableReport("the OSWorld 2.0 demo is a made-up task, not a benchmark result")
     if is_grounding_report(report):
         report = grounding_as_run(report)
     elif is_osworld_report(report):
         report = osworld_as_run(report, stamp)
+    elif is_osworld_v2_report(report):
+        report = osworld_v2_as_run(report, stamp)
     elif is_mind2web_report(report):
         report = mind2web_as_run(report, stamp)
     elif is_webarena_report(report):
@@ -524,7 +580,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     for field, value in overrides.items():
         if value is not None:
             config[field] = value
-    if report["mode"] in ("osworld", "mind2web", "webarena"):
+    if report["mode"] in ("osworld", "osworld2", "mind2web", "webarena"):
         # The import's commit is the ref the workflow was started from, which is not always the code that ran
         # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
         config["git_sha"] = report.get("git_sha")
@@ -1216,6 +1272,7 @@ _CELL_SQL = """SELECT key, summary, github_run_url, started_at FROM bench_runs
     WHERE mode = %s AND suite = %s AND backend IS NOT DISTINCT FROM %s
       AND harness_profile IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
       AND model_profile IS NOT DISTINCT FROM %s AND (config->>'season') IS NOT DISTINCT FROM %s
+      AND (config->>'task_list') IS NOT DISTINCT FROM %s
       AND flagged IS NULL AND NOT (summary ? 'drop') AND started_at < %s AND key <> %s
     ORDER BY started_at DESC LIMIT 1"""
 
@@ -1225,7 +1282,8 @@ def previous_cell_run(conn, run: dict, season: object) -> dict | None:
     row = conn.execute(
         _CELL_SQL,
         (run["mode"], run["suite"], run["backend"], run["harness_profile"], run["model"], run["model_profile"],
-         None if season is None else str(season), run["started_at"], run["key"]),
+         None if season is None else str(season), (run.get("config") or {}).get("task_list"), run["started_at"],
+         run["key"]),
     ).fetchone()
     if not row:
         return None
@@ -1314,6 +1372,8 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     if str(mode) not in DROP_POINTS:  # only OSWorld, Mind2Web, WebArena and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
+    if mode == "osworld2" and threshold:  # the list may be short: one task's luck is never a drop
+        threshold = max(threshold, round(200 / len(report["results"]), 1))
     if threshold is not None and (points := drop_points(summary["change"], threshold)) is not None:
         summary["drop"] = {"points": points, "threshold": threshold}
 
@@ -1390,6 +1450,14 @@ def import_reports(
                 # prepare(), so a plain report that only calls itself WebArena is refused too.
                 print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "
                       "artifact", file=sys.stderr)
+                continue
+            is_v2 = "osworld2" in (report["suite"], report["mode"])
+            if crosses_the_osworld_v2_artifact(path, paths, is_v2):
+                # Both ways, as for WebArena and Mind2Web: an OSWorld 2.0 score comes only from its own job's artifact,
+                # and that artifact gives nothing else (KAN-497).
+                print(f"::warning::Skipping {path.name}: " + (
+                    "an OSWorld 2.0 report is not imported from another benchmark's artifact" if is_v2 else
+                    "only an OSWorld 2.0 report is imported from an OSWorld 2.0 artifact"), file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():

@@ -1,0 +1,962 @@
+"""KAN-497: the OSWorld 2.0 runner. A made-up V2 checkout, made-up tasks, a fake Hugging Face and a stand-in
+``operon``, through the real parent, child process, ``run_suite`` and ``run_one``. No Docker, network or key."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from email.message import Message
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from evals import osworld_free, replay
+from evals import osworld_v2 as runner
+from evals import osworld_v2_tasks as tool
+from operon.models.common import RunFailureCause, RunStatus, StopReason
+
+posix = pytest.mark.skipif(sys.platform == "win32", reason="the runner needs Linux; process groups are POSIX")
+
+MARKER = "ZZMARKER"
+TOKEN = "hf_made_up_value_for_tests"
+MODEL_VALUE = "made-up-model-value"
+
+TASK_BASE = """
+class BaseTask(dict):
+    def __init__(self):
+        super().__init__(id=self.id, instruction=self.instruction, volume_size=None)
+"""
+
+# The fake desktop: serves a "drawn" screenshot, records its environment and does what ``probe/behaviour``
+# says for the task. It lives in the checkout, so it runs in the runner's child like the real one.
+DESKTOP_ENV = """
+import json, os, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PROBE = Path(__file__).resolve().parents[1] / "probe"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"x" * 200000)
+
+    def log_message(self, *args):
+        pass
+
+
+class Controller:
+    def __init__(self):
+        self.made = set()
+
+    def execute(self, command, *args, **kwargs):
+        self.made.add("/home/user/Desktop/operon-demo-setup.txt")
+
+    def launch(self, command):
+        (PROBE / "launched").write_text(json.dumps(command))
+
+    def get_file(self, path):
+        done = path.endswith("operon-demo-done.txt") and (PROBE / "done").exists()
+        return b"" if done or path in self.made else None
+
+
+class DesktopEnv:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.vm_ip, self.server_port = "127.0.0.1", self.server.server_address[1]
+        self.controller = self.setup_controller = Controller()
+
+    def behaviour(self):
+        path = PROBE / "behaviour"
+        return json.loads(path.read_text()).get(self.task["id"], {}) if path.exists() else {}
+
+    def reset(self, task_config=None):
+        self.task = task_config
+        (PROBE / ("task_env_" + task_config["id"])).write_text(json.dumps(dict(os.environ)))
+        print(task_config["instruction"])
+        if self.behaviour().get("setup") == "error":
+            raise RuntimeError(task_config["instruction"])
+        if self.behaviour().get("setup") == "crash":
+            print(task_config["instruction"], flush=True)
+            os._exit(7)
+        if self.behaviour().get("setup") == "hang":
+            try:
+                time.sleep(60)
+            except Exception:
+                pass
+        if hasattr(task_config, "setup"):
+            task_config.setup(self.setup_controller)
+        return {}
+
+    def evaluate(self):
+        pids = PROBE.parents[1] / "fake_operon" / "pids"
+        if pids.exists():  # which of operon's processes still run while the end state is scored
+            running = []
+            for pid in pids.read_text().split():
+                try:
+                    state = Path("/proc/" + pid + "/stat").read_text().rsplit(")", 1)[1].split()[0]
+                except OSError:
+                    continue
+                if state != "Z":
+                    running.append(pid)
+            (PROBE / "running_at_evaluate").write_text(json.dumps(running))
+        behaviour = self.behaviour()
+        if behaviour.get("evaluate") == "error":
+            raise ValueError(self.task["instruction"])
+        if "score" in behaviour:
+            return eval(behaviour["score"])
+        return self.task.evaluate(self) if hasattr(self.task, "evaluate") else 1.0
+
+    def close(self):
+        self.server.shutdown()
+"""
+
+TASK_LOADER = """
+import importlib.util
+
+
+def load_task_from_file(path):
+    spec = importlib.util.spec_from_file_location("made_up_task", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.TASK_CLASS()
+"""
+
+FAKE_OPERON = f"""
+import json, os, subprocess, sys, time, uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+(HERE / "operon_env").write_text(json.dumps(dict(os.environ)))
+mode = json.loads((HERE / "mode").read_text())
+run_id = str(uuid.uuid4())
+run = Path(os.environ["OPERON_RUNS_ROOT"]) / run_id
+(run / "step_1").mkdir(parents=True)
+(run / "step_1" / "decide_usage.json").write_text(json.dumps({{"estimated_cost_usd": mode["cost"]}}))
+(run / "state.json").write_text(json.dumps({{"status": "succeeded", "failure_detail": "{MARKER}"}}))
+print("Run", run_id, "started", flush=True)
+print(sys.argv[-1], flush=True)
+if mode.get("hang") and os.environ["OPERON_RUNS_ROOT"].endswith(mode.get("hang_task", "")):
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    (HERE / "pids").write_text(f"{{os.getpid()}} {{sleeper.pid}}")
+    time.sleep(60)
+"""
+
+
+def made_up_task(number: str) -> str:
+    return (
+        "from desktop_env.task_base import BaseTask\n"
+        "from desktop_env.file_source import asset\n"
+        "class Made(BaseTask):\n"
+        f"    id = '{number}'\n"
+        f"    instruction = '{MARKER}-instruction'\n"
+        "    def setup(self, setup_controller, use_proxy=False):\n"
+        f"        print(asset('task_{number}/{MARKER}-file.txt'))\n"
+        "TASK_CLASS = Made\n"
+    )
+
+
+class Response(io.BytesIO):
+    status = 200
+
+    def __init__(self, body: bytes) -> None:
+        super().__init__(body)
+        self.headers = Message()
+
+
+class Hub:
+    """A fake Hugging Face: task files, one asset per task and the asset tree."""
+
+    def __init__(self, tasks: dict[str, str]) -> None:
+        self.tasks, self.calls = tasks, []
+        self.asset = f"{MARKER} asset".encode()
+
+    def open(self, request: Any, timeout: float = 0) -> Response:
+        url = request.full_url
+        self.calls.append(url)
+        assert request.get_header("Authorization") == f"Bearer {TOKEN}"
+        number = url.split("task_")[1][:3]
+        if "/api/datasets/" in url:
+            entry = {"type": "file", "path": f"task_{number}/{MARKER}-file.txt", "size": len(self.asset),
+                     "lfs": {"oid": hashlib.sha256(self.asset).hexdigest(), "size": len(self.asset)}}
+            return Response(json.dumps([entry]).encode())
+        if url.endswith(".py"):
+            return Response(self.tasks[number].encode())
+        return Response(self.asset)
+
+
+class World:
+    def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch, numbers: list[str]) -> None:
+        self.tmp, self.monkeypatch = tmp, monkeypatch
+        self.repo, self.fake = tmp / "checkout", tmp / "fake_operon"
+        tasks = {n: made_up_task(n) for n in numbers}
+        files = {
+            "desktop_env/__init__.py": "",
+            "desktop_env/task_base.py": TASK_BASE,
+            "desktop_env/desktop_env.py": DESKTOP_ENV,
+            "desktop_env/file_source.py": "def asset(path):\n    return path\n",
+            "task_loader.py": TASK_LOADER,
+        }
+        hashes = json.dumps({"files": {f"task_{n}.py": {"sha256": hashlib.sha256(t.encode()).hexdigest(),
+                                                       "size": len(t.encode())} for n, t in tasks.items()}})
+        files[f"benchmark_releases/{tool.RELEASE}.task_hashes.json"] = hashes
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        (self.repo / "probe").mkdir()
+        (self.fake / "operon").mkdir(parents=True)
+        (self.fake / "operon" / "__init__.py").write_text("", encoding="utf-8")
+        (self.fake / "operon" / "cli.py").write_text(FAKE_OPERON, encoding="utf-8")
+        self.mode(cost=0.5)
+        monkeypatch.setattr(tool, "HASHES_SHA256", hashlib.sha256((self.repo / "benchmark_releases" /
+                            f"{tool.RELEASE}.task_hashes.json").read_bytes()).hexdigest())
+        monkeypatch.setenv("PYTHONPATH", str(self.fake))
+        monkeypatch.setenv("GEMINI_API_KEY", MODEL_VALUE)
+        monkeypatch.setenv("HF_TOKEN", TOKEN)
+        monkeypatch.setenv("OPENAI_API_KEY", MODEL_VALUE)
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        self.subset = tmp / "subset.json"
+        self.subset.write_text(json.dumps({"release": tool.RELEASE, "tasks": [
+            {"number": n, "sha256": hashlib.sha256(t.encode()).hexdigest()} for n, t in tasks.items()]}), "utf-8")
+        self.hub = Hub(tasks)
+        (tmp / "vm.qcow2").write_bytes(b"image")
+        self.private = tmp / "work" / runner.PRIVATE_NAME
+
+    def mode(self, **mode: Any) -> None:
+        (self.fake / "mode").write_text(json.dumps(mode), encoding="utf-8")
+
+    def behave(self, **behaviour: dict[str, str]) -> None:
+        by_number = {name.removeprefix("t"): value for name, value in behaviour.items()}
+        (self.repo / "probe" / "behaviour").write_text(json.dumps(by_number), encoding="utf-8")
+
+    def argv(self, *extra: str) -> list[str]:
+        return ["--osworld-repo", str(self.repo), "--vm-image", str(self.tmp / "vm.qcow2"), "--subset",
+                str(self.subset), "--out", str(self.tmp / "out"), "--work-dir", str(self.tmp / "work"),
+                "--settle-s", "0", "--cost-poll-s", "0.1", *extra]
+
+    def fetch(self, *extra: str) -> int:
+        return runner.main(self.argv("--fetch", *extra), opener=self.hub, sleep=lambda _: None)
+
+    def run_fetched(self, *extra: str) -> int:
+        """The run step: no HF_TOKEN in its environment."""
+        with self.monkeypatch.context() as patch:
+            patch.delenv("HF_TOKEN", raising=False)
+            return runner.main(self.argv(*extra), opener=self.hub, sleep=lambda _: None)
+
+    def run(self, *extra: str) -> int:
+        """The two steps of the workflow."""
+        return self.fetch(*extra) or self.run_fetched(*extra)
+
+    def report(self) -> tuple[dict[str, Any], str]:
+        (path,) = (self.tmp / "out").glob("osworld_v2-*.json")
+        text = path.read_text(encoding="utf-8")
+        return json.loads(text), text
+
+    def said(self, capfd: pytest.CaptureFixture[str]) -> str:
+        """Everything public: stdout, stderr and the report; nothing private may be in it."""
+        captured = capfd.readouterr()
+        public = captured.out + captured.err + (self.report()[1] if (self.tmp / "out").exists() else "")
+        for secret in (MARKER, TOKEN, MODEL_VALUE):
+            assert secret not in public
+        assert not self.private.exists()
+        return captured.out
+
+
+@pytest.fixture()
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(tmp_path, monkeypatch, ["001", "002"])
+
+
+def alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def all_gone(world: World) -> None:
+    at_evaluate = world.repo / "probe" / "running_at_evaluate"
+    if at_evaluate.exists():
+        assert json.loads(at_evaluate.read_text()) == []  # stopped before the scoring, not at the end of the run
+    pids = [int(p) for p in (world.fake / "pids").read_text().split()]
+    deadline = time.monotonic() + 10
+    while any(alive(p) for p in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not any(alive(p) for p in pids)
+
+
+@posix
+def test_a_run_reports_scores_and_keeps_everything_private(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.private.mkdir(parents=True)  # left over from a run that was killed
+    (world.private / "old-task.py").write_text(MARKER, encoding="utf-8")
+    world.behave(t002={"score": "{'score': 0.5, 'why': '" + MARKER + "'}"})
+    assert world.run() == 0
+    out = world.said(capfd)
+    report, _ = world.report()
+    assert "task 001: passed, score 1.00, $0.500, 1 steps" in out
+    assert "task 002: failed, score 0.50" in out
+    assert [(r["id"], r["score"], r["passed"], r["steps"]) for r in report["results"]] == [
+        ("001", 1.0, True, 1), ("002", 0.5, False, 1)]
+    assert report["benchmark"] == "osworld-v2.1-subset" and report["complete"] is True
+    assert report["summary"]["mean_score"] == 0.75 and report["summary"]["cost_usd"] == 1.0
+
+    task_env = json.loads((world.repo / "probe" / "task_env_001").read_text())  # what task code can see
+    assert not [k for k in task_env if k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))]
+    assert TOKEN not in json.dumps(task_env) and MODEL_VALUE not in json.dumps(task_env)
+    assert Path(task_env["OSWORLD_FILE_BASE_URL"]) == world.private / "assets"
+    operon_env = json.loads((world.fake / "operon_env").read_text())
+    assert operon_env["GEMINI_API_KEY"] == MODEL_VALUE and "HF_TOKEN" not in operon_env
+    assert TOKEN not in json.dumps(operon_env)
+
+
+@posix
+@pytest.mark.parametrize(("behaviour", "word"), [
+    ({"setup": "error"}, "setup error"),
+    ({"evaluate": "error"}, "evaluate error"),
+])
+def test_a_failing_task_is_a_fixed_word(world: World, capfd: pytest.CaptureFixture[str], behaviour: dict[str, str],
+                                        word: str) -> None:
+    world.behave(t001=behaviour)
+    assert world.run() == 0
+    world.said(capfd)
+    first, second = world.report()[0]["results"]
+    assert (first["status"], first["error"], first["score"], first["passed"]) == ("error", word, 0.0, False)
+    assert second["passed"] is True
+
+
+@posix
+def test_a_child_that_dies_leaves_only_a_fixed_message(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.behave(t002={"setup": "crash"})
+    assert world.run() == 1
+    out = world.said(capfd)
+    assert "The run ended early: exit code 7, stage running." in out
+    report = world.report()[0]
+    assert report["complete"] is False
+    assert [(r["id"], r["status"], r["error"]) for r in report["results"]] == [
+        ("001", "passed", None), ("002", "error", "run ended early")]
+
+
+@posix
+@pytest.mark.parametrize("broken", ["served task", "pinned hash", "released hash", "hash list"])
+def test_a_hash_mismatch_stops_before_anything_runs(world: World, capfd: pytest.CaptureFixture[str], broken: str,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    if broken == "served task":
+        world.hub.tasks["002"] += f"# {MARKER}\n"
+    elif broken == "pinned hash":
+        data = json.loads(world.subset.read_text())
+        data["tasks"][1]["sha256"] = "0" * 64
+        world.subset.write_text(json.dumps(data), encoding="utf-8")
+    elif broken == "released hash":  # the file matches our pin, the release's own list says something else
+        path = world.repo / "benchmark_releases" / f"{tool.RELEASE}.task_hashes.json"
+        data = json.loads(path.read_text())
+        data["files"]["task_002.py"]["sha256"] = "0" * 64
+        path.write_text(json.dumps(data), encoding="utf-8")
+        monkeypatch.setattr(tool, "HASHES_SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+    else:
+        monkeypatch.setattr(tool, "HASHES_SHA256", "0" * 64)
+    assert world.run() == 1
+    assert "stopped: " in world.said(capfd)
+    assert not (world.repo / "probe" / "task_env_001").exists()
+    assert not (world.tmp / "out").exists()
+
+
+@posix
+def test_an_unexpected_error_in_the_parent_prints_no_message(world: World, capfd: pytest.CaptureFixture[str],
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: Any) -> None:
+        raise KeyError(MARKER)
+
+    monkeypatch.setattr(runner, "fetch_tasks", fail)
+    assert world.run() == 1
+    assert "stopped: KeyError (stage download)" in world.said(capfd)
+
+
+@posix
+def test_an_odd_score_is_an_error_never_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                               capfd: pytest.CaptureFixture[str]) -> None:
+    odd = ["float('nan')", "-0.5", "1.5", "float('inf')", "'1'", "True", "{'score': None}", "{'other': 1}"]
+    numbers = [f"{i:03d}" for i in range(1, len(odd) + 1)]
+    world = World(tmp_path, monkeypatch, numbers)
+    world.behave(**{f"t{n}": {"score": score} for n, score in zip(numbers, odd, strict=True)})
+    assert world.run("--max-cost-usd", "50") == 0
+    world.said(capfd)
+    rows = world.report()[0]["results"]
+    assert [(r["status"], r["error"], r["score"], r["passed"]) for r in rows] == [
+        ("error", "bad score", 0.0, False)] * len(odd)
+
+
+@posix
+def test_the_task_cap_stops_operon_and_still_scores(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=2.5, hang=True)
+    started = time.monotonic()
+    assert world.run("--limit", "1") == 0
+    assert time.monotonic() - started < 40  # not operon's own 60 s
+    world.said(capfd)
+    (row,) = world.report()[0]["results"]
+    assert (row["status"], row["score"], row["cost_usd"]) == ("cost_capped", 1.0, 2.5)
+    all_gone(world)
+
+
+@posix
+def test_a_task_does_not_start_when_the_run_cap_cannot_cover_it(world: World,
+                                                                capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=1.5)
+    assert world.run("--max-cost-usd", "3") == 0
+    assert "no more tasks were started" in world.said(capfd)
+    report = world.report()[0]
+    assert [r["id"] for r in report["results"]] == ["001"]
+    assert report["budget_stop"] == {"limit_usd": 3, "spent_usd": 1.5, "tasks_run": 1, "tasks_planned": 2}
+    assert not (world.repo / "probe" / "task_env_002").exists()
+
+
+@posix
+def test_a_task_timeout_leaves_no_process(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.1, hang=True)
+    world.behave(t001={"score": "0"})  # a passing end state would be reported as passed
+    assert world.run("--limit", "1", "--task-timeout", "3") == 0
+    world.said(capfd)
+    assert world.report()[0]["results"][0]["status"] == "timed_out"
+    all_gone(world)
+
+
+@posix
+def test_a_slow_setup_is_cut_off_even_inside_except_exception(world: World,
+                                                              capfd: pytest.CaptureFixture[str]) -> None:
+    world.behave(t001={"setup": "hang"})
+    assert world.run("--limit", "1", "--setup-timeout", "1") == 0
+    world.said(capfd)
+    assert world.report()[0]["results"][0]["error"] == "setup timed out"
+
+
+@posix
+def test_ctrl_c_removes_the_private_folder_and_every_process(world: World,
+                                                             capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.2, hang=True)
+    finished = threading.Event()
+
+    def interrupt() -> None:
+        while not (world.fake / "pids").exists():
+            if finished.wait(0.05):
+                return
+        if not finished.is_set():
+            os.kill(os.getpid(), signal.SIGINT)
+
+    before = signal.getsignal(signal.SIGINT)
+    sender = threading.Thread(target=interrupt)
+    sender.start()
+    try:
+        assert world.run() == 130
+    finally:
+        finished.set()
+        sender.join()
+    assert signal.getsignal(signal.SIGINT) is before
+    world.said(capfd)
+    (row,) = world.report()[0]["results"]
+    assert row["cost_usd"] == 0.2  # money already spent is still counted
+    all_gone(world)
+
+
+PARENT = """
+import sys
+from evals import osworld_v2, osworld_v2_tasks
+osworld_v2_tasks.HASHES_SHA256 = sys.argv[1]
+sys.exit(osworld_v2.main(sys.argv[2:]))
+"""
+
+
+@posix
+def test_a_killed_parent_leaves_a_report_and_cleanup_stops_what_survived(world: World,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    world.mode(cost=0.3, hang=True, hang_task="002")
+    assert world.fetch() == 0
+    env = {k: v for k, v in os.environ.items() if k != "HF_TOKEN"}
+    env["PYTHONPATH"] = os.pathsep.join([str(world.fake), str(runner.REPO_ROOT)])
+    parent = subprocess.Popen([sys.executable, "-c", PARENT, tool.HASHES_SHA256, *world.argv()], env=env,
+                              cwd=runner.REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    session = 0
+    try:
+        deadline = time.monotonic() + 30
+        rows: list[dict[str, Any]] = []
+        while time.monotonic() < deadline:
+            if list((world.tmp / "out").glob("osworld_v2-*.json")):
+                rows = world.report()[0]["results"]
+                if len(rows) == 2 and rows[1]["cost_usd"] and (world.fake / "pids").exists():
+                    break
+            time.sleep(0.05)
+        parent.kill()  # a cancelled job: no signal the parent can act on
+        parent.wait()
+        report = world.report()[0]
+        assert report["complete"] is False and report["summary"]["cost_usd"] == 0.6
+        assert [(r["id"], r["status"], r["score"], r["cost_usd"]) for r in report["results"]] == [
+            ("001", "passed", 1.0, 0.3), ("002", "error", 0.0, 0.3)]
+        assert [p.name for p in (world.tmp / "out").iterdir() if p.name.endswith(".tmp")] == []
+        session = json.loads((world.private / runner.WORKER_FILE).read_text())["session"]
+        pids = [int(p) for p in (world.fake / "pids").read_text().split()]
+        assert alive(session) and all(alive(p) for p in pids)  # the child and operon outlived their parent
+
+        monkeypatch.setenv("PATH", str(world.tmp))  # no docker here
+        assert runner.main(["--cleanup", "--work-dir", str(world.tmp / "work")]) == 0
+        deadline = time.monotonic() + 10
+        while any(alive(p) for p in (session, *pids)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not any(alive(p) for p in (session, *pids))
+        assert not world.private.exists()
+    finally:
+        parent.kill()
+        for pid in [session] if session else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(pid, signal.SIGKILL)
+
+
+@posix
+@pytest.mark.parametrize("stale", ["start", "boot"])
+def test_cleanup_never_kills_a_process_that_reused_the_id(tmp_path: Path, stale: str) -> None:
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        private = tmp_path / runner.PRIVATE_NAME
+        private.mkdir()
+        runner.record_worker(private, other.pid)
+        record = json.loads((private / runner.WORKER_FILE).read_text())
+        record[stale] = "1"
+        (private / runner.WORKER_FILE).write_text(json.dumps(record), encoding="utf-8")
+        runner.kill_recorded_worker(private)
+        time.sleep(0.2)
+        assert other.poll() is None
+        runner.record_worker(private, other.pid)
+        runner.kill_recorded_worker(private)
+        assert other.wait(10) == -signal.SIGKILL
+    finally:
+        other.kill()
+        other.wait()
+
+
+def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A docker that has one container of the image with two volumes; returns the file its calls go to."""
+    calls = tmp_path / "docker_calls"
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    docker.write_text(
+        f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as log:\n"
+        "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'ps':\n    print('abc123')\n"
+        "if sys.argv[1] == 'inspect':\n    print('vol-one\\nvol-two')\n"
+        "if sys.argv[1:3] == ['image', 'inspect']:\n    print('1')\n", encoding="utf-8")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
+    return calls
+
+
+@posix
+def test_closing_a_desktop_removes_the_volumes_its_container_had(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_docker(tmp_path, monkeypatch)
+    closed: list[int] = []
+
+    class Desktop:
+        def reset(self, task_config: Any = None) -> dict[str, str]:
+            return {}
+
+        def close(self) -> None:
+            closed.append(len(calls.read_text().splitlines()))  # the container was asked about before it went
+
+    env = runner.TaskEnv(lambda _: Desktop(), 60, 60)
+    env.reset({})
+    env.close()
+    said = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert said[0] == ["ps", "-aq", "--filter", f"ancestor={osworld_free.IMAGE}"]
+    assert said[1][0] == "inspect" and said[1][-1] == "abc123"
+    assert said[2:] == [["volume", "rm", "vol-one", "vol-two"]] and closed == [2]
+
+
+def test_leftovers_of_a_killed_run_are_deleted_at_start(tmp_path: Path) -> None:
+    old = tmp_path / runner.PRIVATE_NAME / "tasks" / "task_001.py"
+    old.parent.mkdir(parents=True)
+    old.write_text(MARKER, encoding="utf-8")
+    private = runner.make_private(tmp_path)
+    assert private == old.parents[1] and not old.exists()
+    if sys.platform != "win32":
+        assert private.stat().st_mode & 0o777 == 0o700
+
+
+def test_the_committed_task_list_is_empty_and_stops_before_any_download(tmp_path: Path,
+                                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    class NoNetwork:
+        def open(self, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("nothing may be downloaded")
+
+    assert runner.load_subset() == []
+    assert runner.main(["--work-dir", str(tmp_path)], opener=NoNetwork()) == 1
+    assert "Nothing was downloaded" in capsys.readouterr().out
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("name", ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "HF_TOKEN"])
+def test_the_demo_refuses_a_key_or_token(name: str, monkeypatch: pytest.MonkeyPatch,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    for other in (*runner.MODEL_KEYS, "HF_TOKEN"):
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setenv(name, TOKEN)
+    with pytest.raises(SystemExit):
+        runner.main(["--demo"])
+    said = capsys.readouterr().err
+    assert name in said and TOKEN not in said
+
+
+@pytest.mark.parametrize("extra", [["--subset", "x.json"], ["--only", "0"], ["--model", "claude-sonnet-5-5"]])
+def test_the_demo_takes_no_real_task_or_model(extra: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (*runner.MODEL_KEYS, "HF_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit):
+        runner.main(["--demo", *extra])
+
+
+@posix
+def test_the_demo_goes_through_the_same_path(world: World, capfd: pytest.CaptureFixture[str],
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_docker(world.tmp, monkeypatch)
+    for name in (*runner.MODEL_KEYS, "HF_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    stub = world.tmp / "replay_python"
+    stub.write_text(
+        f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+        f"assert sys.argv[1:4] == ['-m', 'evals.replay', 'play'] and Path(sys.argv[4]).is_file()\n"
+        f"Path({str(world.repo / 'probe' / 'done')!r}).write_text('')\n"
+        "print(json.dumps({'ok': True, 'matched_steps': 4}))\n", encoding="utf-8")
+    stub.chmod(0o755)
+    argv = ["--demo", "--osworld-repo", str(world.repo), "--vm-image", str(world.tmp / "vm.qcow2"), "--out",
+            str(world.tmp / "out"), "--work-dir", str(world.tmp / "work"), "--settle-s", "0",
+            "--operon-python", str(stub)]
+    assert runner.main(argv) == 0
+    captured = capfd.readouterr()
+    assert "task 000: passed, score 1.00, $0.000, 4 steps" in captured.out
+    assert "The desktop image declares 1 volumes." in captured.out
+    assert "demo log|" not in captured.out
+    assert json.loads((world.repo / "probe" / "launched").read_text()) == ["gnome-terminal", "--maximize"]
+    report = world.report()[0]
+    assert report["benchmark"] == "osworld-v2.1-demo" and report["label"] == "Demo · OSWorld 2.0"
+    assert not world.private.exists() and not world.hub.calls
+    assert report["max_steps"] == 150 and report["max_task_cost_usd"] == 2.0
+    assert report["summary"]["mean_steps"] == 4.0
+
+
+def test_the_demo_recording_still_replays_through_the_real_loop() -> None:
+    result = asyncio.run(replay.replay(json.loads(runner.DEMO_RECORDING.read_text(encoding="utf-8"))))
+    assert result.ok, result.message
+
+
+def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:
+    row = {"id": "001", "score": 0.5, "status": MARKER, "cost_usd": MARKER, "seconds": float("nan"), "steps": -3,
+           "run_id": MARKER, "run_status": MARKER, "stop_reason": MARKER, "failure_cause": MARKER,
+           "error": MARKER, "note": MARKER, "log": MARKER, "done_checks": MARKER, "loop_flag": MARKER,
+           "domain": MARKER, MARKER: MARKER}
+    public = runner.public_row(row, ["001"])
+    assert public is not None and MARKER not in json.dumps(public)
+    assert (public["status"], public["cost_usd"], public["seconds"], public["steps"]) == ("error", 0, 0, 0)
+    assert runner.public_row({**row, "id": MARKER}, ["001"]) is None
+    raw = {"model_id": MARKER, "label": MARKER, "git_sha": MARKER,
+           "budget_stop": {"limit_usd": MARKER, "spent_usd": 1, "tasks_run": 1, MARKER: 1}}
+    args = runner.build_parser().parse_args([])
+    report = runner.public_report(raw, [], args, planned=1, suite_size=1, complete=False, started_at="now")
+    assert MARKER not in json.dumps(report)
+
+
+def test_the_fixed_words_match_operons_own() -> None:
+    assert set(runner.CAUSES) == {c.value for c in RunFailureCause}
+    assert set(runner.RUN_STATUSES) == {s.value for s in RunStatus}
+    assert {s.value for s in StopReason} >= set(runner.STOP_REASONS)
+
+
+def test_list_and_job_minutes_need_no_checkout_and_print_numbers_only(tmp_path: Path,
+                                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    subset = tmp_path / "subset.json"
+    tasks = [{"number": n, "sha256": "a" * 64} for n in ("004", "017")]
+    subset.write_text(json.dumps({"release": tool.RELEASE, "tasks": tasks}), encoding="utf-8")
+    assert runner.main(["--subset", str(subset), "--list"]) == 0
+    assert capsys.readouterr().out == "004\n017\n"
+    assert runner.main(["--subset", str(subset), "--job-minutes"]) == 0
+    assert capsys.readouterr().out == "290\n"
+
+
+@pytest.mark.parametrize("extra", [
+    ["--max-cost-usd", "nan"], ["--max-task-cost-usd", "0"], ["--max-task-cost-usd", "11"],
+    ["--task-timeout", "inf"],
+])
+def test_a_cap_that_would_not_cap_is_refused(extra: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        runner.main(extra)
+
+
+def test_keep_private_is_refused_in_github_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    with pytest.raises(SystemExit):
+        runner.main(["--keep-private"])
+
+
+@posix
+def test_a_demo_that_does_not_pass_exits_non_zero_and_prints_its_defused_log(
+        world: World, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (*runner.MODEL_KEYS, "HF_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    stub = world.tmp / "replay_python"  # never makes the file the task asks for
+    stub.write_text(
+        f"#!{sys.executable}\nimport json\nprint(json.dumps({{'ok': True, 'matched_steps': 1}}))\n", encoding="utf-8")
+    stub.chmod(0o755)
+    world.behave(t000={"score": "0.5"})
+    (world.repo / "desktop_env" / "task_base.py").write_text(
+        TASK_BASE + "\nprint('::error::boo\\r##[group]x')\n", encoding="utf-8")
+    assert runner.main(["--demo", "--osworld-repo", str(world.repo), "--vm-image", str(world.tmp / "vm.qcow2"),
+                        "--out", str(world.tmp / "out"), "--work-dir", str(world.tmp / "work"), "--settle-s", "0",
+                        "--operon-python", str(stub)]) == 1
+    out = capfd.readouterr().out
+    assert "The demo did not pass." in out and "demo log| --- child.log ---" in out
+    logged = [line for line in out.splitlines() if "boo" in line]
+    assert logged and all(line.startswith("demo log| ") for line in logged)
+    assert "##[" not in out and "\r" not in out
+    assert not world.private.exists()
+
+
+@posix
+def test_a_real_run_never_prints_the_private_log(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.behave(t001={"score": "0"}, t002={"setup": "error"})
+    assert world.run() == 0
+    assert "demo log|" not in world.said(capfd)
+
+
+def test_fetch_downloads_checks_and_prints_counts_only(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    assert world.fetch() == 0
+    captured = capfd.readouterr()
+    assert captured.out == "2 tasks downloaded and checked.\n" and captured.err == ""
+    assert world.hub.calls and (world.private / "tasks" / "task_002.py").is_file()
+    manifest = json.loads((world.private / runner.MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["numbers"] == ["001", "002"] and len(manifest["assets"]) == 2
+    assert not (world.repo / "probe" / "task_env_001").exists()  # no task code ran
+    if sys.platform != "win32":
+        assert world.private.stat().st_mode & 0o777 == 0o700
+
+
+def test_fetch_needs_the_token(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HF_TOKEN")
+    with pytest.raises(SystemExit):
+        world.fetch()
+    assert not world.hub.calls and not world.private.exists()
+
+
+@posix
+@pytest.mark.parametrize("value", [TOKEN, ""])
+def test_the_run_refuses_to_start_with_hf_token_in_its_environment(
+        world: World, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    assert world.fetch() == 0
+    monkeypatch.setenv("HF_TOKEN", value)
+    with pytest.raises(SystemExit):
+        runner.main(world.argv(), opener=world.hub)
+    assert "HF_TOKEN is set" in capfd.readouterr().err
+    assert not (world.repo / "probe" / "task_env_001").exists()
+
+
+@posix
+def test_the_run_needs_no_hugging_face(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    assert world.fetch() == 0
+    calls = len(world.hub.calls)
+    assert world.run_fetched() == 0
+    assert len(world.hub.calls) == calls
+    assert "2/2 passed" in world.said(capfd)
+
+
+@posix
+def test_a_run_without_a_fetch_stops(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    assert world.run_fetched() == 1
+    assert "run --fetch first" in capfd.readouterr().out
+    assert not (world.tmp / "out").exists()
+
+
+@posix
+@pytest.mark.parametrize("broken", ["task", "asset", "extra asset", "linked asset", "no manifest", "open folder",
+                                    "linked folder", "not fetched"])
+def test_the_run_checks_the_fetched_files_again(world: World, capfd: pytest.CaptureFixture[str], broken: str) -> None:
+    assert world.fetch("--limit", "1") == 0
+    private = world.private
+    asset = private / "assets" / "task_001" / f"{MARKER}-file.txt"
+    if broken == "task":
+        with (private / "tasks" / "task_001.py").open("a", encoding="utf-8") as handle:
+            handle.write("# changed\n")
+    elif broken == "asset":
+        asset.write_text("changed", encoding="utf-8")
+    elif broken == "extra asset":
+        (asset.parent / "added.txt").write_text("added", encoding="utf-8")
+    elif broken == "linked asset":
+        asset.unlink()
+        asset.symlink_to(world.subset)
+    elif broken == "no manifest":
+        (private / runner.MANIFEST).unlink()
+    elif broken == "open folder":
+        private.chmod(0o755)
+    elif broken == "linked folder":
+        moved = world.tmp / "moved"
+        private.rename(moved)
+        private.symlink_to(moved, target_is_directory=True)
+    extra = () if broken == "not fetched" else ("--limit", "1")
+    assert world.run_fetched(*extra) == 1
+    assert "stopped: " in capfd.readouterr().out
+    assert not (world.repo / "probe" / "task_env_001").exists()
+    assert not private.exists() and not (world.tmp / "out").exists()
+
+
+@posix
+def test_cleanup_removes_the_private_folder_and_only_containers_of_the_image(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    calls = tmp_path / "calls"
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    docker.write_text(
+        f"#!{sys.executable}\nimport json, sys\nwith open({str(calls)!r}, 'a') as log:\n"
+        "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1] == 'ps':\n    print('abc123\\ndef456')\n", encoding="utf-8")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(docker.parent))
+    (tmp_path / runner.PRIVATE_NAME / "tasks").mkdir(parents=True)
+    assert runner.main(["--cleanup", "--work-dir", str(tmp_path)]) == 0
+    assert not (tmp_path / runner.PRIVATE_NAME).exists()
+    assert [json.loads(line) for line in calls.read_text().splitlines()] == [
+        ["ps", "-aq", "--filter", f"ancestor={osworld_free.IMAGE}"], ["rm", "-f", "-v", "abc123", "def456"]]
+    assert "Removed 2 containers" in capsys.readouterr().out
+
+
+def test_cleanup_without_docker_or_folder_is_fine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert runner.main(["--cleanup", "--work-dir", str(tmp_path)]) == 0
+
+
+def test_the_pins_are_plain_lines_setup_can_read(capsys: pytest.CaptureFixture[str]) -> None:
+    assert runner.main(["--pins"]) == 0
+    pins = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert pins["CODE_COMMIT"] == tool.CODE_COMMIT and len(pins["CODE_COMMIT"]) == 40
+    assert pins["IMAGE_URL"] == runner.IMAGE_URL and len(pins["IMAGE_SHA256"]) == 64
+    assert int(pins["IMAGE_BYTES"]) == runner.IMAGE_BYTES and int(pins["MIN_FREE_GB"]) >= 60
+
+
+# --- scripts/osworld-vm/setup-v2.sh, run for real with fake docker, git, uv and curl ------------------
+
+SETUP_SCRIPT = Path(__file__).resolve().parents[2] / "scripts/osworld-vm/setup-v2.sh"
+SHA = "a" * 40
+
+
+class Setup:
+    def __init__(self, tmp: Path) -> None:
+        if sys.platform != "linux" or not shutil.which("bash"):
+            pytest.skip("needs Linux: bash, GNU stat and df")
+        self.tmp, self.home, self.data = tmp, tmp / "home", tmp / "data"
+        self.home.mkdir()
+        self.log = tmp / "calls"
+        self.zip = tmp / "served.zip"
+        with zipfile.ZipFile(self.zip, "w") as archive:
+            archive.writestr("image.qcow2", "the image")
+            archive.writestr("other.txt", "not wanted")
+        (tmp / "kvm").write_text("", encoding="utf-8")
+        self.pins = {"CODE_COMMIT": SHA, "IMAGE_URL": "https://huggingface.co/datasets/xlangai/x/image.zip",
+                     "IMAGE_BYTES": str(self.zip.stat().st_size),
+                     "IMAGE_SHA256": hashlib.sha256(self.zip.read_bytes()).hexdigest(), "IMAGE_FILE": "image.qcow2",
+                     "MIN_FREE_GB": "0", "MIN_RUN_FREE_GB": "0"}
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        log = f'echo "$(basename "$0") $*" >> "{self.log}"\n'
+        tools = {
+            "docker": "exit 0\n",
+            "sleep": "exit 0\n",
+            "uv": log + "exit 0\n",
+            "curl": log + f'while [ "$1" != "-o" ]; do shift; done; cp "{self.zip}" "$2"\n',
+            "git": log + f'''if [ "$1" = init ]; then mkdir -p "$3/.git"; exit 0; fi
+dir=$2; shift 2
+case "$1" in
+  rev-parse) cat "$dir/.git/sha" 2>/dev/null || exit 1 ;;
+  checkout) echo {SHA} > "$dir/.git/sha" ;;
+esac
+''',
+        }
+        for name, body in tools.items():
+            (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
+        self.path = f"{bin_dir}:/usr/bin:/bin"
+
+    def run(self) -> subprocess.CompletedProcess[str]:
+        repo = self.tmp / "repo"
+        (repo / "evals").mkdir(parents=True, exist_ok=True)
+        (repo / "evals/__init__.py").write_text("", encoding="utf-8")
+        lines = "".join(f"print({f'{k}={v}'!r})\n" for k, v in self.pins.items())
+        (repo / "evals/osworld_v2.py").write_text(lines, encoding="utf-8")
+        env = {"PATH": self.path, "HOME": str(self.home), "OSW2_DATA_DIR": str(self.data),
+               "OSW2_KVM": str(self.tmp / "kvm"), "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(["bash", str(SETUP_SCRIPT), str(repo)], env=env, capture_output=True, text=True,
+                              timeout=60, check=False)
+
+    def calls(self, tool_name: str) -> list[str]:
+        lines = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return [line for line in lines if line.startswith(tool_name + " ")]
+
+
+def test_setup_installs_the_pinned_things_and_is_safe_to_repeat(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (setup.data / "image.qcow2").read_text(encoding="utf-8") == "the image"
+    assert sorted(p.name for p in setup.data.iterdir()) == ["image.qcow2", "image.qcow2.ok"]  # no zip, no other member
+    (sync,) = [c for c in setup.calls("uv") if " sync " in c]
+    assert "--locked" in sync and "--no-dev" in sync and "--extra" not in sync and "--all-extras" not in sync
+    assert f"--project {setup.home}/OSWorld-V2" in sync and "--python 3.12" in sync
+    assert any(c.endswith(f"xlang-ai/OSWorld-V2 {SHA}") for c in setup.calls("git"))
+
+    setup.log.unlink()
+    assert setup.run().returncode == 0
+    assert not setup.calls("curl")  # the image is kept
+    git = " / ".join(setup.calls("git"))
+    assert " fetch " not in git and f"reset -q --hard {SHA}" in git and "clean -q -ffdx" in git
+
+
+@pytest.mark.parametrize(("pin", "value", "message"), [
+    ("IMAGE_SHA256", "0" * 64, "does not match its checksum"),
+    ("IMAGE_BYTES", "7", "did not reach 7 bytes"),
+    ("MIN_FREE_GB", "999999999", "GB is free"),
+    ("CODE_COMMIT", "main", "not a full commit"),
+    ("IMAGE_FILE", "../x.qcow2", "not a plain file name"),
+    ("IMAGE_URL", "https://example.com/x.zip", "not the OSWorld dataset"),
+])
+def test_setup_stops_with_a_plain_message(tmp_path: Path, pin: str, value: str, message: str) -> None:
+    setup = Setup(tmp_path)
+    setup.pins[pin] = value
+    done = setup.run()
+    assert done.returncode != 0 and message in done.stderr, done.stdout + done.stderr
+    assert not (setup.data / "image.qcow2").exists() and not (setup.data / "image.qcow2.ok").exists()
+    if pin == "MIN_FREE_GB":
+        assert not setup.calls("curl")  # before the download
+
+
+def test_setup_checks_the_free_space_when_the_image_is_already_there(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    assert setup.run().returncode == 0
+    setup.pins["MIN_RUN_FREE_GB"] = "999999999"
+    setup.log.unlink()
+    done = setup.run()
+    assert done.returncode != 0 and "GB is free for the task files" in done.stderr, done.stdout + done.stderr
+    assert "already here" in done.stdout and not setup.calls("curl")
+
+
+def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
+    assert runner.MIN_RUN_FREE_GB * 1_000_000_000 > runner.ASSET_LIMIT_BYTES
+    assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()

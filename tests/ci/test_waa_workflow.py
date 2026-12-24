@@ -52,7 +52,7 @@ def test_benchmark_is_a_dispatch_choice_and_batch_calls_stay_on_osworld() -> Non
     on = _wf()[True]
     choice = on["workflow_dispatch"]["inputs"]["benchmark"]
     assert choice["type"] == "choice" and choice["default"] == "osworld"
-    assert choice["options"] == ["osworld", "waa", "waa-image"]
+    assert choice["options"] == ["osworld", "osworld-v2", "waa", "waa-image"]
     assert on["workflow_call"]["inputs"]["benchmark"] == {"type": "string", "default": "osworld"}
     jobs = _wf()["jobs"]
     # An empty benchmark (a caller that passes "") runs OSWorld too, so start-vm never starts the VM for nothing.
@@ -92,7 +92,7 @@ def test_the_image_build_gets_no_model_key() -> None:
 
 def test_stop_vm_waits_for_every_job_on_the_vm() -> None:
     stop = _wf()["jobs"]["stop-vm"]
-    assert stop["needs"] == ["start-vm", "bench", "waa_image", "waa"]
+    assert stop["needs"] == ["start-vm", "bench", "osworld_v2", "waa_image", "waa"]
     assert stop["if"].startswith("${{ always()")
 
 

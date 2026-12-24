@@ -91,6 +91,9 @@ def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None
       pickFilter("mind2web", "mind2web", "f-mode", "desktop"),
       pickFilter("browser", "full", "f-suite", "mind2web"),
       pickFilter("mind2web", "mind2web", "f-suite", "smoke"),
+      pickFilter("osworld", "osworld", "f-mode", "osworld2"),
+      pickFilter("browser", "full", "f-suite", "osworld2"),
+      pickFilter("osworld2", "osworld2", "f-mode", "browser"),
       pickFilter("browser", "full", "f-mode", "webarena"),
       pickFilter("webarena", "webarena", "f-suite", "smoke"),
     ]));"""
@@ -100,11 +103,14 @@ def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None
         {"mode": "osworld", "suite": "osworld"}, {"mode": "browser", "suite": "smoke"},
         {"mode": "mind2web", "suite": "mind2web"}, {"mode": "desktop", "suite": "full"},
         {"mode": "mind2web", "suite": "mind2web"}, {"mode": "browser", "suite": "smoke"},
+        {"mode": "osworld2", "suite": "osworld2"}, {"mode": "osworld2", "suite": "osworld2"},
+        {"mode": "browser", "suite": "full"},
         {"mode": "webarena", "suite": "webarena"}, {"mode": "browser", "suite": "smoke"},
     ]
     html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
     assert 'data-v="osworld"' in html and html.count('data-v="mind2web"') == 2
     assert html.count('data-v="webarena"') == 2
+    assert html.count('data-v="osworld2"') == 2
 
 
 def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> None:
@@ -126,6 +132,6 @@ def test_every_suite_colour_slot_is_defined() -> None:
     slots = re.search(r"const SUITE_SLOTS = \[(.*?)\];", source, re.S)
     assert slots
     names = re.findall(r'"([^"]+)"', slots.group(1))
-    assert "webarena|webarena" in names
+    assert "webarena|webarena" in names and "osworld2|osworld2" in names
     style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
     assert style.count(f"--series-{len(names)}:") == 3  # light, system dark and forced dark

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from evals import osworld_v2
 from evals.dashboard import (
     BLOB_SCRIPT,
     UnusableReport,
@@ -24,7 +25,7 @@ from evals.dashboard import (
     to_rows,
     trace_files,
 )
-from evals.leaderboard.changes import change_line
+from evals.leaderboard.changes import DROP_POINTS, cell_name, change_line
 
 
 def _report(**top) -> dict:
@@ -1256,6 +1257,101 @@ def test_a_graded_mind2web_report_with_unlabelled_tasks_is_flagged_not_scored() 
     assert not prepare(_mind2web_report(), {})["config"].get("flagged")
 
 
+def _osworld_v2_report(tasks: int = 2, suite_size: int = 2, **top) -> dict:
+    """The report the runner itself writes (evals.osworld_v2.public_report), not a hand-made shape."""
+    numbers = [f"{i:03d}" for i in range(1, tasks + 1)]
+    rows = [osworld_v2.public_row({"id": n, "status": "passed" if n == "001" else "failed", "score": 1.0 if n == "001" else 0.6,
+                                   "cost_usd": 2.5, "seconds": 600, "steps": 40}, numbers) for n in numbers]
+    args = osworld_v2.build_parser().parse_args([])
+    report = osworld_v2.public_report({"model_id": "gemini-3.5-flash"}, rows, args, planned=tasks,
+                                      suite_size=suite_size, complete=True, started_at="20261224T101500Z")
+    return {**report, **top}
+
+
+def test_an_osworld_2_report_is_a_run_of_its_own_with_partial_scores(tmp_path) -> None:
+    folder = tmp_path / "osworld-report-v2"
+    folder.mkdir()
+    (folder / "osworld_v2-20261224T101500.json").write_text(json.dumps(_osworld_v2_report()))
+    assert [p.name for p in find_reports([tmp_path])] == ["osworld_v2-20261224T101500.json"]
+    run, tasks = to_rows(prepare(_osworld_v2_report(), {}))
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("osworld2", "osworld2", "computer_use", "gemini-3.5-flash")
+    assert run["key"] == "osworld2-osworld2-computer_use-thin-20261224T101500Z"
+    assert run["flagged"] is None and run["summary"]["success"] == 1 and run["summary"]["mean_score"] == 0.8
+    assert [(t["task"], t["outcome"], t["result"]["score"]) for t in tasks] == [
+        ("osworld_v2/001", "success", 1.0), ("osworld_v2/002", "failure", 0.6)]
+    # It never shares a cell with OSWorld-Verified.
+    assert run["key"] != to_rows(prepare(_full_osworld_report(), {}))[0]["key"]
+    assert cell_name(prepare(_osworld_v2_report(), {})) == "gemini-3.5-flash · OSWorld 2.0 · Thin (osworld2)"
+    assert DROP_POINTS["osworld2"] == DROP_POINTS["osworld"]
+
+
+def _previous_osworld2(rows: list[tuple[str, str]]):
+    previous = ("old-key", {"success": 0, "tasks": len(rows)}, "https://gh/run/1",
+                datetime(2026, 12, 1, tzinfo=timezone.utc))
+    return _CellConn(previous, {"old-key": rows})
+
+
+def test_an_osworld_2_drop_needs_two_tasks_of_a_short_list() -> None:
+    old = [(f"osworld_v2/{i:03d}", "success") for i in range(1, 7)]
+    for broke, flagged in ((1, False), (2, True)):
+        report = _osworld_v2_report(tasks=6, suite_size=6)
+        for i, row in enumerate(report["results"]):
+            row.update(passed=i >= broke, status="passed" if i >= broke else "failed", score=1.0 if i >= broke else 0.0)
+        prepared = prepare(report, {})
+        add_change(_previous_osworld2(old), prepared)
+        assert ("drop" in prepared["summary"]) is flagged, (broke, prepared["summary"])
+    assert prepared["summary"]["drop"] == {"points": 33.3, "threshold": 33.3}
+
+
+def test_osworld_2_runs_over_another_task_list_are_not_compared() -> None:
+    first, second = prepare(_osworld_v2_report(tasks=2), {}), prepare(_osworld_v2_report(tasks=3, suite_size=3), {})
+    assert first["config"]["task_list"] != second["config"]["task_list"]
+    conn = _CellConn(None, {})
+    add_change(conn, second)
+    sql, params = next(q for q in conn.queries if "bench_runs" in q[0])
+    assert "config->>'task_list'" in sql and second["config"]["task_list"] in params
+
+
+def test_osworld_2_runs_with_other_limits_are_other_cells() -> None:
+    default = prepare(_osworld_v2_report(), {})["config"]
+    assert (default["harness_profile"], default["max_steps"], default["max_task_cost_usd"]) == ("thin", 150, 2.0)
+    for change, harness in (({"max_steps": 100}, "thin-100steps-2usd"), ({"max_task_cost_usd": 5.0}, "thin-150steps-5usd")):
+        run, _ = to_rows(prepare(_osworld_v2_report(**change), {}))
+        assert run["harness_profile"] == harness and harness in run["key"]
+
+
+def test_the_page_names_the_limits_of_an_osworld_2_configuration() -> None:
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node")
+    source = (Path(__file__).resolve().parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
+    start = source.index("function harnessSuffix(")
+    fn = source[start:source.index("\n}\n", start) + 3]
+    script = fn + 'console.log(JSON.stringify([harnessSuffix("G","thin-donecheck-100steps-5usd"),harnessSuffix("G","thin")]));'
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
+                         stdin=subprocess.DEVNULL).stdout
+    assert json.loads(out) == ["G \u00b7 thin, done check \u00b7 100 steps, $5 a task", "G \u00b7 thin"]
+
+
+def test_an_osworld_2_import_keeps_only_numbers_and_fixed_words() -> None:
+    report = _osworld_v2_report()
+    report["results"][0] |= {"instruction": "ZZMARKER", "log": "ZZMARKER", "final_screenshot": "ZZMARKER"}
+    report["results"][1] |= {"error": "ZZMARKER", "failure_cause": "ZZMARKER", "status": "ZZMARKER"}
+    report["results"].append({"id": "ZZMARKER"})
+    run, tasks = to_rows(prepare(report, {}))
+    assert len(tasks) == 2 and "ZZMARKER" not in json.dumps([run["config"], tasks], default=str)
+
+
+def test_an_osworld_2_pilot_is_flagged_and_its_demo_is_not_imported() -> None:
+    assert to_rows(prepare(_osworld_v2_report(tasks=2, suite_size=9), {}))[0]["flagged"] == "partial: 2 of 9 tasks"
+    with pytest.raises(UnusableReport):
+        prepare(_osworld_v2_report(benchmark="osworld-v2.1-demo"), {})
+
+
 # ---------- KAN-496: WebArena-Verified reports ----------
 
 
@@ -1348,6 +1444,50 @@ def test_a_webarena_report_is_not_imported_from_another_benchmarks_artifact(tmp_
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
     assert import_reports([root], _NoConn(), {}) == (["key"] if kept else [])
     assert ("another benchmark's artifact" in capsys.readouterr().err) is not kept
+
+
+@pytest.mark.parametrize("folder,kept", [
+    ("grounding-cell1", False), ("grounding-cell1/.var/bench", False), ("osworld-report-cell2/.var/bench", False),
+    ("mind2web-report/a/b", False), ("bench-1", False), ("webarena-report-cell3", False),
+    ("grounding-cell1/osworld-report-v2", False),
+    ("osworld-report-v2", True), ("osworld-report-v2-cell3/.var/bench", True)])
+@pytest.mark.parametrize("plain", [False, True])  # a plain report that only calls itself OSWorld 2.0
+def test_an_osworld_2_report_is_imported_only_from_its_own_artifact(tmp_path, monkeypatch, capsys, folder, kept,
+                                                                    plain) -> None:
+    import evals.dashboard as dashboard
+
+    root = tmp_path / "bench-reports"  # the imported folder's own name says nothing
+    path = root / folder / "osworld_v2-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    report = _osworld_v2_report()
+    if plain:
+        report = {"suite": "osworld2", "mode": "osworld2", "started_at": report["started_at"],
+                  "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+    path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([root], _NoConn(), {}) == (["key"] if kept else [])
+    assert ("another benchmark's artifact" in capsys.readouterr().err) is not kept
+
+
+@pytest.mark.parametrize("other", ["osworld", "grounding", "mind2web", "webarena", "plain"])
+def test_an_osworld_2_artifact_gives_no_other_report(tmp_path, monkeypatch, capsys, other) -> None:
+    import evals.dashboard as dashboard
+
+    reports = {
+        "osworld": _full_osworld_report(), "grounding": _grounding_report(), "mind2web": _mind2web_report(),
+        "webarena": _webarena_report(),
+        "plain": {"suite": "full", "started_at": "20261224T101500Z", "summary": {"tasks": 1, "success_rate": 1.0},
+                  "results": [{"task": "t", "outcome": "success"}]},
+    }
+    path = tmp_path / "artifacts" / "osworld-report-v2-cell1" / f"{other}-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(reports[other]), encoding="utf-8")
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path / "artifacts"], _NoConn(), {}) == [] and not written
+    assert "::warning::Skipping" in capsys.readouterr().err
 
 
 def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:

@@ -376,6 +376,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "RUNNER_ADMIN_TOKEN",
+        "HF_TOKEN",  # OSWorld 2.0, started by hand: declared, but no batch cell passes it (see below)
     }
     bench = wf["jobs"]["bench"]
     env = bench["env"]
@@ -398,7 +399,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     assert gem["options"] == list(bench_runner.GEMINI_MODELS), fix
     text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "osworld-bench.yml").read_text(encoding="utf-8")
     allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS]) + ")"
-    assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 3, fix  # start-vm, the bench job and the WAA job
+    assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 4, fix  # start-vm and the OSWorld, OSWorld 2.0 and WAA jobs
     assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": bench_runner.DEFAULT_GEMINI_MODEL}
     jobs = _workflow("benchmark.yml")["jobs"]
     assert jobs["batch-osworld"]["with"]["model"] == "${{ matrix.model }}"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -74,6 +75,12 @@ def step_missing_usage(step: Path) -> bool:
 _ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
 
 
+def price_date() -> date:
+    """The day a call is priced on: the UTC date, so a dated price change applies a few hours early in the US and the
+    cost cap never counts too little. Tests patch this."""
+    return datetime.now(timezone.utc).date()
+
+
 def estimate_usage_cost(
     *,
     provider: ModelProvider,
@@ -83,8 +90,9 @@ def estimate_usage_cost(
     cache_creation_input_tokens: int | None = None,
     cache_read_input_tokens: int | None = None,
     thoughts_tokens: int | None = None,
+    on: date | None = None,
 ) -> tuple[float | None, float | None, float | None]:
-    """Estimate (input, output, total) cost in USD from list prices.
+    """Estimate (input, output, total) cost in USD from the list prices of the day ``on`` (default: today).
 
     Token fields are as each provider reports them. Anthropic's ``input_tokens``
     excludes cache reads and writes, which bill at their own rates. Gemini's
@@ -95,8 +103,8 @@ def estimate_usage_cost(
     # only needed once a price is looked up.
     from operon.models.catalog import catalog
 
-    cat = catalog()
-    prices = (cat.anthropic_prices if provider == "anthropic" else cat.gemini_prices).get(model.strip().lower())
+    prices = catalog().price("anthropic" if provider == "anthropic" else "gemini", model.strip().lower(),
+                             on or price_date())
     if prices is None:
         return None, None, None
     input_rate, output_rate, cache_read_rate = prices

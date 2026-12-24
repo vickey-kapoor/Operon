@@ -55,4 +55,4 @@ def test_a_report_with_no_backend_setting_records_the_gemini_default() -> None:
     args = live_bench.build_parser().parse_args([])
     report = live_bench.build_report(args, "20261111T000000Z", [], repeat=1, planned=10, stopped=None, complete=True)
     assert report["backend"] == "computer_use"
-    assert report["browser_model"] == "gemini-3.5-flash"
+    assert report["browser_model"] == "gemini-3.6-flash"

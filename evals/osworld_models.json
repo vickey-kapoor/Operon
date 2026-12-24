@@ -9,9 +9,12 @@
     "gpt-6.3-astra": "GPT-6.3 Astra"
   },
   "gemini": {
-    "gemini-3.5-flash": "Gemini 3.5 Flash",
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
     "gemini-4-carbon": "Gemini 4 Carbon"
   },
-  "default_gemini": "gemini-3.5-flash"
+  "default_gemini": "gemini-3.6-flash",
+  "gemini_aliases": {
+    "gemini-3.5-flash": "gemini-3.6-flash"
+  }
 }

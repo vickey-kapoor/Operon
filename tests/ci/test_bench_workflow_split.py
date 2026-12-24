@@ -69,6 +69,21 @@ def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks
         "limit": "5", "only": "", "max_cost_usd": "2", "max_steps": "50", "done_check": "off", "dry_run": "false"}
 
 
+@pytest.mark.parametrize("file", BENCHES)
+def test_the_model_choices_and_checks_are_osworld_benchs(file: str) -> None:
+    old, new = _wf("osworld-bench.yml"), _wf(file)
+    for name in ("model", "gemini_model"):
+        assert new[True]["workflow_dispatch"]["inputs"][name] == old[True]["workflow_dispatch"]["inputs"][name], name
+
+    def lines(wf: dict, mark: str) -> set[str]:
+        return {line.strip() for job in wf["jobs"].values() for step in job.get("steps", [])
+                for line in step.get("run", "").splitlines() if mark in line}
+
+    # The allow-lists, and the comparison that refuses a Gemini model next to another model.
+    for mark in ('case "$MODEL" in (""', 'case "$OSWORLD_GEMINI_MODEL" in', '"$OSWORLD_GEMINI_MODEL" != gemini-'):
+        assert lines(old, mark) and lines(new, mark) == lines(old, mark), mark
+
+
 def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
     for file in ("osworld-bench.yml", *BENCHES):
         assert _wf(file)["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}, file
@@ -272,7 +287,7 @@ def test_the_shared_start_asks_for_the_hugging_face_token_only_when_told(needs: 
 
 
 WAA_GOOD = {"TASK": "run", "LIMIT": "5", "ONLY": "", "MAX_COST": "2", "MAX_STEPS": "50", "MODEL": "",
-            "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash", "DONE_CHECK": "off"}
+            "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
 
 
 def _waa_check(**env: str) -> subprocess.CompletedProcess[str]:

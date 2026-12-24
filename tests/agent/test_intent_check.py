@@ -295,7 +295,7 @@ async def test_the_check_writes_its_artifacts_and_its_cost(monkeypatch, tmp_path
     step_dir = verdict_path.parent
     verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
     assert verdict["verdict"] == "does_not_fit" and verdict["fits"] is False
-    assert verdict["model"] == "gemini-3.5-flash" and "never asked" in verdict["reason"]
+    assert verdict["model"] == "gemini-3.6-flash" and "never asked" in verdict["reason"]
     assert "purchase now" in (step_dir / "intent_check_prompt.txt").read_text(encoding="utf-8")
     assert (step_dir / "intent_check_raw.txt").read_text(encoding="utf-8") == NO_FIT
     assert json.loads((step_dir / "intent_check_usage.json").read_text(encoding="utf-8"))["total_tokens"] == 110

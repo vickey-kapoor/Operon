@@ -730,7 +730,7 @@ def test_the_osworld_v2_steps_pass_the_inputs_to_the_runner(name: str, extra: di
     stub.parent.mkdir(parents=True)
     stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{calls}"\n', encoding="utf-8")
     stub.chmod(0o755)
-    env = {**V2_GOOD, "HOME": str(tmp_path), "MAX_STEPS": "150", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash",
+    env = {**V2_GOOD, "HOME": str(tmp_path), "MAX_STEPS": "150", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash",
            "LIMIT": "3", **extra}
     done = _bash(_step("osworld_v2", name)["run"], env)
     assert done.returncode == 0, done.stdout + done.stderr

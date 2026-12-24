@@ -61,7 +61,7 @@ submit forms that a model may ask to confirm one by one (``--approve-pauses N``
 sets the number, ``--no-approve`` turns approval off). A run that pauses again
 after that ends as ``failure``. Every run's results are saved under
 ``.var/bench/`` and the report compares them with the previous saved run.
-The judge model is ``OPERON_BENCH_JUDGE_MODEL`` (default ``gemini-3.5-flash``).
+The judge model is ``OPERON_BENCH_JUDGE_MODEL`` (default ``gemini-3.6-flash``).
 
 ``--model PROFILE`` names the model registry profile (``src/operon/agent/backends/model_adapter/models.yaml``: Claude, GPT)
 the server runs (``OPERON_*_BACKEND=model``, ``OPERON_MODEL_PROFILE``; KAN-168). The
@@ -99,6 +99,7 @@ from evals import (
     hybrid_tasks,
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
+from evals.bench_runner import current_gemini_model
 from evals.categories import (
     CATEGORY_NAMES,
     category_of,
@@ -291,7 +292,7 @@ def _backends_used(run_id: str) -> tuple[int, int]:
 
 
 # Operon's model (operon.api.runtime_config), which also judges the browser suites.
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.6-flash"
 
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd")
 
@@ -1117,7 +1118,8 @@ def build_report(
         "cell": cell_name(args.mode, harness_label(args.mode, profile)),
         "started_at": started_at,
         # The effective model and backend: Gemini defaults when the env var is unset.
-        model_key: profile.model if profile is not None else (os.getenv(f"OPERON_{env_mode}_MODEL") or DEFAULT_MODEL),
+        model_key: profile.model if profile is not None
+        else current_gemini_model(os.getenv(f"OPERON_{env_mode}_MODEL") or DEFAULT_MODEL),
         "judge_model": args.judge_model,
         "backend": os.getenv(f"OPERON_{env_mode}_BACKEND") or "computer_use",
         "harness_profile": harness_label(args.mode, profile),
@@ -1330,7 +1332,9 @@ def build_parser(default_suite: str = "core", default_mode: str = "browser") -> 
     parser.add_argument("--no-approve", action="store_true", help="do not approve pauses for confirmation")
     parser.add_argument("--approve-pauses", type=int, default=None,
                         help=f"pauses to approve per task (default {DEFAULT_PAUSES}; {LONG_PAUSES} for the long suite)")
-    parser.add_argument("--judge-model", default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_MODEL))
+    # KAN-510: argparse applies the type to the default too, so an old id in the environment is renamed as well.
+    parser.add_argument("--judge-model", type=current_gemini_model,
+                        default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_MODEL))
     parser.add_argument("--out-dir", default=str(BENCH_DIR))
     parser.add_argument("--keep-screens", action="store_true", help="copy each graded screenshot next to the report")
     parser.add_argument("--videos", action="store_true", help="write one MP4 per shown task under <report>/videos")

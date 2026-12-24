@@ -44,6 +44,7 @@ from evals.bench_runner import (
     checkout_commit,
     checkout_version,
     cost_cap,
+    current_gemini_model,
     find_run_since,
     new_run_folder,
     parse_run_id,
@@ -1013,7 +1014,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--steps", type=int, default=30)
     runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
-    runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
+    runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")
     runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
     runp.add_argument("--operon-python", default=sys.executable)

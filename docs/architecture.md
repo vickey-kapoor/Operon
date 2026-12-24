@@ -135,7 +135,7 @@ fails the click with `EXECUTION_TARGET_NOT_FOUND`. Input is `pyautogui`.
 ### Browser
 
 Default backend: `BrowserComputerUseBackend` using `GeminiComputerUseHttpClient`
-(`computer_use`, `gemini-3.5-flash`). Gemini is the default model; other models (Claude, OpenAI, open-weight) are selectable
+(`computer_use`, `gemini-3.6-flash`). Gemini is the default model; other models (Claude, OpenAI, open-weight) are selectable
 with `OPERON_BROWSER_BACKEND=model` and a profile from the model registry.
 
 Executor: `NativeBrowserExecutor`.
@@ -143,7 +143,7 @@ Executor: `NativeBrowserExecutor`.
 ### Desktop
 
 Default backend: the Gemini computer-use desktop backend (`desktop_computer_use.py`,
-`OPERON_DESKTOP_BACKEND=computer_use`, `gemini-3.5-flash`), which adds a `launch_app` function.
+`OPERON_DESKTOP_BACKEND=computer_use`, `gemini-3.6-flash`), which adds a `launch_app` function.
 
 Executor: `DesktopExecutor` on Windows, `LinuxDesktopExecutor` on an X11 Linux desktop.
 The machine comes from an environment provider (`OPERON_ENVIRONMENT`, default `live`;
@@ -461,8 +461,8 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-opus-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
-| `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
-| `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
+| `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.6-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
+| `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.6-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |
 | `OPERON_PROGRESS_REVISIT` | off | A repeated action counts as progress only if its after-screen is new; the thin harness only records the loop in `progress_trace.json` |

@@ -48,7 +48,11 @@ from typing import Any, Protocol
 
 import httpx
 
-from evals.bench_runner import GEMINI_API_BASE_URL, checkout_version
+from evals.bench_runner import (
+    GEMINI_API_BASE_URL,
+    checkout_version,
+    current_gemini_model,
+)
 from operon.agent.actions.zoom import zoom_settings
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -486,7 +490,7 @@ def format_report(summary: dict) -> str:
 
 
 def _default_model() -> str:
-    return os.getenv("OPERON_BROWSER_MODEL") or "gemini-3.5-flash"
+    return os.getenv("OPERON_BROWSER_MODEL") or "gemini-3.6-flash"
 
 
 def _max_cost_default() -> float:
@@ -501,7 +505,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--set", action="append", choices=SETS, help="sets to run (default: all)")
     parser.add_argument("--per-set", type=int, default=DEFAULT_PER_SET, help="samples per set")
-    parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.5-flash)")
+    parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.6-flash)")
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
@@ -556,7 +560,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         for s in samples:
             print(f"{s.id:24} {s.set:10} {s.data_type:5} {s.source:28} {s.instruction}")
         return 0
-    model = args.model or _default_model()
+    model = current_gemini_model(args.model or _default_model())
     effort = args.effort or os.getenv("OPERON_BROWSER_THINKING", "low") or None
     if args.zoom:
         os.environ["OPERON_ZOOM"] = args.zoom

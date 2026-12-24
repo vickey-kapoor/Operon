@@ -1263,7 +1263,7 @@ def _osworld_v2_report(tasks: int = 2, suite_size: int = 2, **top) -> dict:
     rows = [osworld_v2.public_row({"id": n, "status": "passed" if n == "001" else "failed", "score": 1.0 if n == "001" else 0.6,
                                    "cost_usd": 2.5, "seconds": 600, "steps": 40}, numbers) for n in numbers]
     args = osworld_v2.build_parser().parse_args([])
-    report = osworld_v2.public_report({"model_id": "gemini-3.5-flash"}, rows, args, planned=tasks,
+    report = osworld_v2.public_report({"model_id": "gemini-3.6-flash"}, rows, args, planned=tasks,
                                       suite_size=suite_size, complete=True, started_at="20261224T101500Z")
     return {**report, **top}
 
@@ -1274,14 +1274,14 @@ def test_an_osworld_2_report_is_a_run_of_its_own_with_partial_scores(tmp_path) -
     (folder / "osworld_v2-20261224T101500.json").write_text(json.dumps(_osworld_v2_report()))
     assert [p.name for p in find_reports([tmp_path])] == ["osworld_v2-20261224T101500.json"]
     run, tasks = to_rows(prepare(_osworld_v2_report(), {}))
-    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("osworld2", "osworld2", "computer_use", "gemini-3.5-flash")
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("osworld2", "osworld2", "computer_use", "gemini-3.6-flash")
     assert run["key"] == "osworld2-osworld2-computer_use-thin-20261224T101500Z"
     assert run["flagged"] is None and run["summary"]["success"] == 1 and run["summary"]["mean_score"] == 0.8
     assert [(t["task"], t["outcome"], t["result"]["score"]) for t in tasks] == [
         ("osworld_v2/001", "success", 1.0), ("osworld_v2/002", "failure", 0.6)]
     # It never shares a cell with OSWorld-Verified.
     assert run["key"] != to_rows(prepare(_full_osworld_report(), {}))[0]["key"]
-    assert cell_name(prepare(_osworld_v2_report(), {})) == "gemini-3.5-flash · OSWorld 2.0 · Thin (osworld2)"
+    assert cell_name(prepare(_osworld_v2_report(), {})) == "gemini-3.6-flash · OSWorld 2.0 · Thin (osworld2)"
     assert DROP_POINTS["osworld2"] == DROP_POINTS["osworld"]
 
 

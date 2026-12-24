@@ -146,7 +146,7 @@ def test_the_own_waa_workflow_sizes_its_jobs_from_the_waa_runner(tmp_path: Path)
 @pytest.mark.parametrize(("only", "ok"), [("91A30BE9-0E11", True), ("030eeff7", True), ("a;rm", False), ("a b", False)])
 def test_the_waa_job_accepts_waa_task_ids_and_nothing_else(only: str, ok: bool) -> None:
     done = _step("waa", "Check the inputs", LIMIT="5", ONLY=only, MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
-                 HYBRID="off", MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.5-flash")
+                 HYBRID="off", MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.6-flash")
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
@@ -154,7 +154,7 @@ def test_the_waa_job_accepts_waa_task_ids_and_nothing_else(only: str, ok: bool) 
                                                  ("", "hybrid must be on or off")])
 def test_the_waa_job_refuses_hybrid(hybrid: str, message: str) -> None:
     done = _step("waa", "Check the inputs", LIMIT="5", ONLY="", MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
-                 HYBRID=hybrid, MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.5-flash")
+                 HYBRID=hybrid, MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.6-flash")
     assert done.returncode != 0 and message in done.stdout
 
 

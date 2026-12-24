@@ -1,8 +1,8 @@
 # OSWorld benchmark runner (KAN-169)
 
 `Actions > Run OSWorld test tasks (own VM) > Run workflow` runs Operon on a fixed 25-task subset of
-OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers. The same workflow also runs
-OSWorld 2.0 tasks and Windows Agent Arena (sections below).
+OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers. OSWorld 2.0 and Windows Agent
+Arena run on the same VM from their own workflows, `osworld-v2-bench.yml` and `waa-bench.yml` (sections below).
 It is manual only: it spends Gemini credits (about $0.12 a task; the last full 25-task run cost $3.11; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
 pick how many tasks and the cost cap each time. Those two tiers cost about 4.4x to 5.3x gemini-3.5-flash per token ($8/$40 against $1.50/$9 per million in/out; claude-opus-5-5 and gemini-4-carbon, $4/$20, about 2.2x to 2.7x), so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can under-count by up to 25% of cache-written input. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`src/operon/core/settings.py:144`, read at `src/operon/agent/loop.py:1900`), gemini-3.5-flash by default, whatever `gemini_model` the run uses.
@@ -20,6 +20,10 @@ waa        (benchmark=waa) one-job runner on operon-osworld        scripts/waa-v
 osworld_v2 (benchmark=osworld-v2) one-job runner on operon-osworld  scripts/osworld-vm/setup-v2.sh, then evals.osworld_v2
 stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); the next run's start-vm tries to remove a leftover runner
 ```
+
+`osworld-v2-bench.yml` and `waa-bench.yml` run `check` (free, no secret, checks the settings), then `start-vm`, their
+own task or image job, and `stop-vm`; their start and stop are the shared `osworld-vm-start.yml` and
+`osworld-vm-stop.yml`.
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
 under a label unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts
@@ -93,12 +97,12 @@ pairs from their reports, and note each run's commit from its Actions run.
 2. The `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (Settings > Environments > paid-runs, not a repo
    secret): a fine-grained personal access token for this repository only, permission Administration: read
    and write, nothing else. Make a NEW token for the environment and revoke the old one; do not copy the old value
-   (as a repo secret it was readable by every workflow). Only the `start-vm` job reads it (after Approve). Its step
+   (as a repo secret it was readable by every workflow). Only the `start-vm` job reads it (after Approve; in the two new workflows that job is in `osworld-vm-start.yml`). Its step
    "Check the runner token and remove leftover runners" runs before the VM starts: it lists the runners and asks for a
    registration token (dropped unread), so an expired token, or one without Administration write, fails there and
    the VM is never started. It deletes the old lasting runner and this VM's offline leftovers; then the runner step
-   mints the one-job runner. This cleanup is safe only because one OSWorld run is on the VM at a time. `stop-vm` and
-   `bench` never see the token. A runner whose bench job never started stays registered, offline, and the next run's
+   mints the one-job runner. This cleanup is safe only because one benchmark run is on the VM at a time. `stop-vm` and
+   the task or image jobs (`bench`, `osworld_v2`, `waa`, `waa_image`) never see the token. A runner whose job never started stays registered, offline, and the next run's
    `start-vm` tries to remove it.
 
 3. The sign-in is trusted for this repository's `main` branch and for jobs written in `osworld-bench.yml` (also
@@ -110,8 +114,9 @@ pairs from their reports, and note each run's commit from its Actions run.
 
 4. The model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are secrets of the `paid-runs`
    GitHub environment (KAN-282), not repo secrets. `benchmark.yml` passes each key to the called workflow by name (a
-   reusable workflow gets an empty value otherwise); the value comes from the environment of the called job. The jobs `start-vm` and `bench` both wait for Vickey's Approve
-   on that environment, so a run needs two Approve clicks: machine start, then tasks. After the first click the
+   reusable workflow gets an empty value otherwise); the value comes from the environment of the called job. The job `start-vm` and the job on the VM
+   (`bench`, `osworld_v2`, `waa` or `waa_image`) each wait for Vickey's Approve
+   on that environment, so a run needs two Approve clicks: machine start, then the run. After the first click the
    VM is up and its runner is registered, so the 20-minute idle power-off in `infra/gcp/startup.sh` does not fire:
    it bills about $0.20 an hour until the second click (worst case the VM's 17 h `max_run_duration`, about $3.40).
    Press the second Approve right away, or Reject to stop the VM. A key reaches the run

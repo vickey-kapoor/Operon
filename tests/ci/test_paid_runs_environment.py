@@ -657,34 +657,52 @@ def test_osworld_v2_needs_the_hugging_face_token_to_be_set_before_the_vm_starts(
     assert _start_vm_keys(BENCHMARK="osworld", HF_TOKEN_SET="false").returncode == 0
 
 
-def test_an_osworld_v2_run_with_no_task_stops_before_the_vm_starts() -> None:
-    step = _step("start-vm", "Check there is an OSWorld 2.0 task to run")
-    assert step["if"] == "inputs.dry_run != 'true' && inputs.benchmark == 'osworld-v2'"
-    steps = _osworld_job("start-vm")["steps"]
-    assert steps.index(step) < next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
+# Where each OSWorld 2.0 pre-start step lives: osworld-bench.yml's own start-vm job, and the free check job of
+# osworld-v2-bench.yml, which its start-vm needs.
+V2_PRE_START = [("start-vm", "osworld-bench.yml"), ("check", "osworld-v2-bench.yml")]
+
+
+def _assert_runs_before_the_vm(step: dict, job: str, file: str) -> None:
+    if job == "start-vm":
+        steps = _osworld_job(job, file)["steps"]
+        assert steps.index(step) < next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
+    else:
+        assert job in _osworld_job("start-vm", file)["needs"]
+
+
+@pytest.mark.parametrize(("job", "file"), V2_PRE_START)
+def test_an_osworld_v2_run_with_no_task_stops_before_the_vm_starts(job: str, file: str) -> None:
+    step = _step(job, "Check there is an OSWorld 2.0 task to run", file)
+    if job == "start-vm":
+        assert step["if"] == "inputs.dry_run != 'true' && inputs.benchmark == 'osworld-v2'"
+    else:
+        assert "if" not in step
+    _assert_runs_before_the_vm(step, job, file)
     done = _bash(step["run"], {"LIMIT": "5", "ONLY": ""})
     assert done.returncode == 0, done.stdout + done.stderr
     done = _bash(step["run"], {"LIMIT": "5", "ONLY": "999"})
     assert done.returncode == 1 and "no OSWorld 2.0 task to run" in done.stdout, done.stdout + done.stderr
 
 
-def test_the_osworld_v2_job_timeout_is_sized_by_the_runner(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("job", "file"), V2_PRE_START)
+def test_the_osworld_v2_job_timeout_is_sized_by_the_runner(tmp_path: Path, job: str, file: str) -> None:
     out = tmp_path / "output"
-    done = _bash(_step("start-vm", "Size the bench job's timeout")["run"],
+    done = _bash(_step(job, "Size the bench job's timeout", file)["run"],
                  {"BENCHMARK": "osworld-v2", "LIMIT": "5", "ONLY": "", "GITHUB_OUTPUT": str(out)})
     assert done.returncode == 0, done.stdout + done.stderr
     tasks = len(json.loads((REPO / "evals/osworld_v2_subset.json").read_text(encoding="utf-8"))["tasks"][:5])
     assert out.read_text(encoding="utf-8") == f"minutes={30 + 130 * tasks + 90}\n"
 
 
+@pytest.mark.parametrize(("job", "file"), V2_PRE_START)
 @pytest.mark.parametrize(("tasks", "fits"), [(1, True), (6, True), (7, False), (25, False)])
 def test_an_osworld_v2_run_that_outlasts_the_vm_is_refused_before_it_starts(tmp_path: Path, tasks: int,
-                                                                            fits: bool) -> None:
+                                                                            fits: bool, job: str, file: str) -> None:
     seconds = re.search(r"max_run_duration\s*{\s*seconds\s*=\s*(\d+)",
                         (REPO / "infra/gcp/main.tf").read_text(encoding="utf-8"))
     assert seconds
     limit = int(seconds.group(1)) // 60
-    step = _step("start-vm", "Size the bench job's timeout")
+    step = _step(job, "Size the bench job's timeout", file)
     assert f"-gt {limit} ]" in step["run"] and f"({limit} - 60 - 90 - 30) / 130" in step["run"]
     # The stand-in prints what evals.osworld_v2 would for this many tasks, at its own defaults.
     args = osworld_v2.build_parser().parse_args([])
@@ -701,8 +719,7 @@ def test_an_osworld_v2_run_that_outlasts_the_vm_is_refused_before_it_starts(tmp_
     else:
         assert done.returncode == 1 and "at most 6 OSWorld 2.0 tasks fit" in done.stdout, done.stdout + done.stderr
         assert not out.exists()
-    steps = _osworld_job("start-vm")["steps"]
-    assert steps.index(step) < next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
+    _assert_runs_before_the_vm(step, job, file)
 
 
 @pytest.mark.parametrize(("name", "extra"), [(FETCH_STEP, {}), (RUN_STEP, {"MODEL": "claude-sonnet-5-5"})])

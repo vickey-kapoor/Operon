@@ -84,6 +84,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webarena cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
+#   OSWorld 2.0 and Windows Agent Arena have their own: osworld-v2-bench.yml and waa-bench.yml (KAN-511).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR
 # replays it through the real loop for $0 (tests/evals/test_replay.py); a changed action fails with the step.
@@ -188,7 +189,9 @@ start with are picked by a rule written before anyone read a task (see `evals/os
 print task text, file names or error messages from the datasets.
 
 **Running the tasks** (`evals/osworld_v2.py`, costs credits, needs Vickey's OK for the run and cost): Actions > Run
-OSWorld test tasks (own VM) > `benchmark=osworld-v2`, started by hand only, two Approve clicks. It runs the tasks in
+OSWorld 2.0 test tasks (own VM) (`osworld-v2-bench.yml`), started by hand only, two Approve clicks. Until `infra/gcp`
+is applied again (`infra/gcp/README.md`, "After KAN-511"), use Run OSWorld test tasks (own VM) with
+`benchmark=osworld-v2` instead. It runs the tasks in
 `evals/osworld_v2_subset.json` (the first five of the 17 runnable tasks, picked by the rule above; with no task to run it
 stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at

@@ -440,7 +440,8 @@ def test_start_refuses_a_golden_image_near_the_end_of_its_90_day_evaluation(tmp_
     built = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     (data / "golden" / ".operon-golden").write_text(f"waa_commit=x\nbuilt={built}\n", encoding="utf-8")
     done = _waa_sh(tmp_path, "start")
-    refused = "rebuild it with benchmark=waa-image" in done.stdout + done.stderr
+    refused = ("build the WAA image again (waa-bench.yml task=build-image, or osworld-bench.yml benchmark=waa-image)"
+               in done.stdout + done.stderr)
     assert refused is not ok, done.stdout + done.stderr
     booted = any(line.startswith("run -d") for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()) \
         if (tmp_path / "docker.log").exists() else False

@@ -488,11 +488,13 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)
-        missing = ("the task timed out" if timed_out else "no network log was written" if har is None
-                   else "the model gave no final answer" if answer is None else None)
-        if missing:
+        missing = "the task timed out" if timed_out else "the model gave no final answer" if answer is None else None
+        if missing:  # the model's failure: it wins over a missing network log
             verdict = {"passed": False, "score": 0.0, "ungraded": False,
                        "grade_note": f"failed without grading: {missing}"}
+        elif har is None:  # our recording failed, not the model
+            verdict = {"passed": None, "score": None, "ungraded": True,
+                       "grade_note": "the network log was not written, so the task was not graded"}
         else:
             try:
                 verdict = run_checker(task["task_id"], answer, har, private, checker_python,
@@ -594,7 +596,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
             verdict = {True: "PASS", False: "FAIL", None: "UNGRADED"}[result["passed"]]
             print(f"{verdict} {result['status']} {task['task_type']} {task['task_id']} "
-                  f"${result['cost_usd']:.3f} {result['seconds']}s {result['grade_note'] or ''}", flush=True)
+                  f"${result['cost_usd']:.3f} {result['seconds']}s {scrub(result['grade_note'] or '')}", flush=True)
             site_errors = site_errors + 1 if result["status"] == "site_error" else 0
             if site_errors >= SITE_ERRORS_TO_STOP:
                 print("::error::the site was not ready twice in a row; stopping the run")

@@ -195,7 +195,7 @@ its caps add up to more than `max_total_usd` (default $10), so the most it can s
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
 (the OSWorld workflow starts and stops the Google Cloud VM). `evals/bench_batch.py` reads and checks the cells.
 
-`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>`, `steps=<1..200>` (default 30),
+`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers), `steps=<1..200>` (default 30),
 `model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
 runners (`mind2web.yml`, `webarena.yml`). WebArena-Verified runs 25 fixed tasks on one site (shop admin), each on a fresh
 local copy of the site, graded by the benchmark's official checker, which calls no model. One site (shop admin) only:

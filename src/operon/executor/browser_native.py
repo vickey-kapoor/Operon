@@ -153,6 +153,9 @@ _NEW_PAGE_POLL_S = 0.02
 _LATE_PAGE_WATCH_S = 5.0
 # One live-view frame gives up after this long (a frame is 0.02 to 0.3 s when measured; KAN-391).
 _VIEWER_SHOT_TIMEOUT_MS = 2000
+# How long a shutdown waits for browser closes before it goes on (KAN-496): a stuck Chromium must not keep the
+# rest of the shutdown (which stops a billed desktop) from running.
+_SHUTDOWN_CLOSE_LIMIT_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -286,6 +289,8 @@ class NativeBrowserExecutor(Executor):
         # In-loop closes from cleanup_run. The loop only keeps a weak reference, so without this
         # set the task can be collected before the browser shuts down (KAN-193).
         self._close_tasks: set[asyncio.Task] = set()
+        # Shutdown's own closes, kept referenced when they outlast _SHUTDOWN_CLOSE_LIMIT_S.
+        self._shutdown_tasks: set[asyncio.Task] = set()
         self._live_view_lock = asyncio.Lock()
         self._fresh_session_run_id: str | None = None
         # Stores the last JavaScript dialog message per run_id so the loop can
@@ -2234,7 +2239,12 @@ class NativeBrowserExecutor(Executor):
     async def aclose(self) -> None:
         """Uniform server-shutdown teardown: every run's session still open (a batch
         session owns its own Chromium and Playwright), then the persistent browser.
-        Best-effort: one session's failure must not block the rest."""
+        Best-effort: one session's failure must not block the rest, and a close that hangs
+        is left running after _SHUTDOWN_CLOSE_LIMIT_S so the shutdown goes on."""
+        await self._wait_for_shutdown_close(self._close_sessions(), "the run sessions")
+        await self._wait_for_shutdown_close(self.close_persistent_browser(), "the persistent browser")
+
+    async def _close_sessions(self) -> None:
         for run_id in list(self._sessions):
             try:
                 await self.aclose_run(run_id)
@@ -2247,7 +2257,30 @@ class NativeBrowserExecutor(Executor):
         # cleanup_run's closes take no lock. asyncio.wait raises nothing: each error is logged by its done callback.
         if self._close_tasks:
             await asyncio.wait(set(self._close_tasks))
-        await self.close_persistent_browser()
+
+    async def _wait_for_shutdown_close(self, coro: Coroutine[Any, Any, None], what: str) -> None:
+        """Run one shutdown close, waiting at most _SHUTDOWN_CLOSE_LIMIT_S. A close that is still running then
+        is not cancelled: it keeps the profile lock until Chromium is really gone."""
+        task = asyncio.create_task(coro)
+        self._shutdown_tasks.add(task)
+        task.add_done_callback(self._forget_shutdown_task)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=_SHUTDOWN_CLOSE_LIMIT_S)
+        except asyncio.CancelledError:
+            # The caller gave up: pass it on, and let the close run its remaining steps within the same limit.
+            task.cancel()
+            await asyncio.wait({task}, timeout=_SHUTDOWN_CLOSE_LIMIT_S)
+            raise
+        if not done:
+            logger.warning("aclose: closing %s took over %s s; going on without it", what, _SHUTDOWN_CLOSE_LIMIT_S)
+
+    def _forget_shutdown_task(self, task: asyncio.Task) -> None:
+        self._shutdown_tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.warning("aclose: a browser close failed: %s", error)
 
     def _video_dir_for_run(self, run_id: str) -> Path:
         return safe_run_dir(self._artifact_dir, run_id) / "session_video"

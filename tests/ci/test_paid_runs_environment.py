@@ -507,13 +507,25 @@ def test_webarena_workflow_names_the_runners_site_image() -> None:
     assert _workflows()["webarena.yml"]["jobs"]["run"]["env"]["SITE_IMAGE"] == webarena.IMAGE
 
 
+def test_webarena_workflow_only_list_is_the_frozen_tasks() -> None:
+    """check-inputs has no checkout, so it repeats the frozen task numbers; they must stay the file's (KAN-496)."""
+    from evals import webarena
+
+    script = _workflows()["webarena.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    match = re.search(r'case "\$ONLY" in \(([^)]*)\)', script)
+    assert match, "the only check changed shape: update this test with it"
+    listed = [word.strip() for word in match.group(1).split("|") if word.strip() != '""']
+    frozen = json.loads(webarena.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+    assert listed == [str(task["task_id"]) for task in frozen]
+
+
 def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
     """Every flag the workflow's run step can add is one ``evals.webarena run`` parses (KAN-496)."""
     from evals import webarena
 
     steps = _workflows()["webarena.yml"]["jobs"]["run"]["steps"]
     script = next(s["run"] for s in steps if "python -m evals.webarena run" in s.get("run", ""))
-    values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "157", "$MODEL": "gpt-6.3-astra",
+    values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "344", "$MODEL": "gpt-6.3-astra",
               "$GEMINI_MODEL_ID": "gemini-3.5-flash"}
     argv = ["run"]
     for group in re.findall(r"args\+?=\((.*?)\)", script):
@@ -521,4 +533,4 @@ def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
     flags = {word for word in argv if word.startswith("--")}
     assert flags == set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", script.replace("set -o pipefail", "")))
     args = webarena.build_parser().parse_args(argv)
-    assert args.only == "157" and args.checker_python == ".checker-venv/bin/python"
+    assert args.only == "344" and args.checker_python == ".checker-venv/bin/python"

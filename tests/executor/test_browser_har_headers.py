@@ -9,8 +9,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from operon.api.runtime import loops
 from operon.core import secret_text
+from operon.core.runtime import current_runtime
 from operon.core.settings import Settings, startup_problems
+from operon.executor import browser_native
 from operon.executor.browser_native import NativeBrowserExecutor
 
 LOGIN = "admin:fake-pass-496"
@@ -93,3 +96,87 @@ async def test_shutdown_waits_for_a_close_already_running(executor):
         release.set()
         await asyncio.gather(ending, shutdown)
     assert closed == ["context"]
+
+
+@pytest.fixture()
+def short_limit(monkeypatch):
+    # The closes under test never finish on their own, so any limit ends the wait; 0.2 s leaves room for a slow CI.
+    monkeypatch.setattr(browser_native, "_SHUTDOWN_CLOSE_LIMIT_S", 0.2)
+
+
+async def _release_and_drain(executor, release: asyncio.Event) -> None:
+    release.set()
+    leftover = executor._shutdown_tasks | executor._close_tasks
+    if leftover:
+        await asyncio.wait_for(asyncio.gather(*leftover), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_goes_on_when_a_close_task_never_finishes(executor, short_limit, caplog):
+    release = asyncio.Event()
+
+    async def stuck_close(session, *, observable: bool = False) -> None:
+        await release.wait()
+
+    executor._sessions["run-1"] = MagicMock()
+    with patch.object(executor, "_close_session", new=stuck_close), \
+         patch.object(executor, "close_persistent_browser", new=AsyncMock()) as persistent:
+        executor.cleanup_run("run-1")
+        await asyncio.wait_for(executor.aclose(), timeout=5)
+        assert "going on without it" in caplog.text
+        persistent.assert_awaited_once()
+        assert executor._shutdown_tasks  # still referenced, not cancelled
+        assert not any(task.cancelled() or task.done() for task in executor._shutdown_tasks)
+        await _release_and_drain(executor, release)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_goes_on_when_the_session_lock_is_never_released(executor, short_limit, caplog):
+    release = asyncio.Event()
+    async with executor._session_lock:
+        with patch.object(executor, "close_persistent_browser", new=AsyncMock()) as persistent:
+            await asyncio.wait_for(executor.aclose(), timeout=5)
+        persistent.assert_awaited_once()
+        assert "the run sessions" in caplog.text
+    await _release_and_drain(executor, release)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_goes_on_when_the_persistent_browser_never_closes(executor, short_limit, caplog):
+    release = asyncio.Event()
+    with patch.object(executor, "close_persistent_browser", new=release.wait):
+        await asyncio.wait_for(executor.aclose(), timeout=5)
+        assert "the persistent browser" in caplog.text
+        await _release_and_drain(executor, release)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_shutdown_cancels_the_close_it_was_waiting_for(executor):
+    release = asyncio.Event()
+    with patch.object(executor, "close_persistent_browser", new=release.wait):
+        shutdown = asyncio.create_task(executor.aclose())
+        for _ in range(10):
+            await asyncio.sleep(0)
+        (closing,) = executor._shutdown_tasks
+        shutdown.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await shutdown
+        assert closing.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_browser_close_does_not_keep_the_desktop_provider_running(executor, short_limit):
+    release = asyncio.Event()
+    provider = MagicMock()
+    current_runtime().browser_loop = MagicMock(raw_executor=executor)
+    current_runtime().desktop_provider = provider
+
+    async def stuck_close(session, *, observable: bool = False) -> None:
+        await release.wait()
+
+    executor._sessions["run-1"] = MagicMock()
+    with patch.object(executor, "_close_session", new=stuck_close), \
+         patch.object(executor, "close_persistent_browser", new=AsyncMock()):
+        await asyncio.wait_for(loops.close_built_runtime(), timeout=5)
+        provider.stop.assert_called_once_with()
+        await _release_and_drain(executor, release)

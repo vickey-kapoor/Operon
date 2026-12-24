@@ -5,8 +5,8 @@ run-name: >-
 
 # The one place paid runs start. Every run spends model credits, so nothing runs on a push.
 # Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web and
-# WebArena-Verified. Operon's own
-# suites (browser, desktop, hybrid) no longer run on paid runs; they stay free (offline evals, replay, e2e tests).
+# WebArena-Verified. Operon's own suites (browser, desktop, hybrid) no longer run on paid runs; they stay free
+# (offline evals, replay, e2e tests).
 #
 # 1. By hand (Actions > Run Operon on test tasks (paid) > Run workflow): give cells to run a batch (KAN-105).
 # 2. A comment on a pull request by someone with write access:

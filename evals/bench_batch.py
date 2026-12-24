@@ -1,8 +1,7 @@
 """Read a benchmark batch: many paid cells, one GitHub Actions run (KAN-105, KAN-184).
 
 Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web (KAN-263) and WebArena-Verified (KAN-496).
-Operon's own
-suites no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
+Operon's own suites no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 Runs are queued during the day and run together once Vickey approves the batch. The batch
 workflow (``.github/workflows/benchmark.yml``: a manual run or a ``/bench batch`` PR comment)
 passes its cell list here; this module checks every line and turns it into the job matrices
@@ -20,7 +19,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
     mind2web limit=5
     mind2web only=3e5a model=claude-sonnet-5-5 cap=2
     webarena limit=5
-    webarena only=157 cap=1
+    webarena only=344 cap=1
 
 ``grounding`` words: ``zoom|zoom=dense|zoom=always`` (KAN-82: OPERON_ZOOM), ``per_set=<1..500>``
 (samples per set, default 100), ``pr=<number>`` (that PR's head) or ``ref=<branch, tag or commit>``
@@ -43,7 +42,7 @@ registry profiles and Gemini models as osworld), ``cap=<USD>`` (default 4). Mind
 
 ``webarena`` words (KAN-496: a fixed list of 25 WebArena-Verified tasks on the shop admin site, each on a fresh local copy
 of the site, graded by the benchmark's official checker): ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs
-all 25), ``only=<task number>``, ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as osworld), ``cap=<USD>``
+all 25), ``only=<task number>`` (one of the 25 frozen in ``evals/webarena_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as osworld), ``cap=<USD>``
 (default 3). WebArena always runs the default branch (as Mind2Web does), so ``pr=`` and ``ref=`` are refused, and so are
 ``donecheck`` and ``hybrid``.
 
@@ -68,6 +67,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
@@ -107,11 +107,17 @@ _REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$")
 _CAP = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,2})?$")
 _NUMBER = re.compile(r"^[0-9]{1,4}$")
 _TASK_PREFIX = re.compile(r"^[0-9a-f][0-9a-f-]{0,35}$")
-_TASK_NUMBER = re.compile(r"^[0-9]{1,3}$")  # a WebArena task id
+# The frozen WebArena list. Read here, not from evals.webarena, which needs Operon installed.
+_WEBARENA_TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
 
 
 class BatchError(ValueError):
     """A batch line that can't run; the message names the line."""
+
+
+def webarena_task_ids() -> set[str]:
+    document = json.loads(_WEBARENA_TASKS_FILE.read_text(encoding="utf-8"))
+    return {str(task["task_id"]) for task in document["tasks"]}
 
 
 @dataclass
@@ -119,11 +125,11 @@ class Cell:
     kind: str  # "grounding", "osworld", "mind2web" or "webarena"
     zoom: str = "off"  # grounding only
     per_set: int = DEFAULT_PER_SET  # grounding only
-    limit: int = OSWORLD_TASKS  # osworld only; 0 is read as all
-    only: str = ""  # osworld only: a task id prefix, overrides limit
+    limit: int = OSWORLD_TASKS  # every kind but grounding; 0 is read as all
+    only: str = ""  # every kind but grounding: a task id prefix (webarena: the whole number), overrides limit
     steps: int = DEFAULT_STEPS  # every kind but grounding (a mind2web or webarena cell starts at its own default)
-    model: str = ""  # osworld only: a registry profile; empty is Gemini
-    gemini_model: str = ""  # osworld only: a non-default Gemini model (KAN-361); empty is Operon's default
+    model: str = ""  # every kind but grounding: a registry profile; empty is Gemini
+    gemini_model: str = ""  # every kind but grounding: a non-default Gemini model (KAN-361); empty is Operon's default
     done_check: bool = False  # osworld only: OPERON_DONE_CHECK (KAN-208)
     hybrid: bool = False  # osworld only: structure plus file and shell tools (KAN-276)
     pr: str = ""
@@ -228,8 +234,8 @@ def parse_line(line: str, number: int) -> Cell | None:
             cell.limit = _number(word, "limit", 0, total, where) or total
         elif cell.kind == "webarena" and word.startswith("only="):
             cell.only = word.removeprefix("only=")
-            if not _TASK_NUMBER.match(cell.only):
-                raise BatchError(f"{where}: only= needs a WebArena task number such as 157.")
+            if cell.only not in webarena_task_ids():
+                raise BatchError(f"{where}: only= needs a WebArena task number from evals/webarena_tasks.json, such as 344.")
         elif cell.kind in ("osworld", "mind2web") and word.startswith("only="):
             cell.only = word.removeprefix("only=")
             if not _TASK_PREFIX.match(cell.only):

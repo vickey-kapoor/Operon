@@ -345,17 +345,37 @@ def test_the_official_checker_can_fail_a_task(tmp_path: Path, private_tmp: Path)
 
 
 @pytest.mark.parametrize("fake,status,note", [
-    (FakeRun(har=False), "ran", "no network log"),
     (FakeRun(answer=None), "ran", "no final answer"),
+    (FakeRun(answer=None, har=False), "ran", "no final answer"),
     (FakeRun(timeout=True), "timed_out", "timed out"),
+    (FakeRun(timeout=True, har=False), "timed_out", "timed out"),
 ])
-def test_a_task_without_answer_or_log_fails_without_grading(tmp_path: Path, private_tmp: Path, fake: FakeRun,
+def test_a_task_without_answer_or_in_time_fails_without_grading(tmp_path: Path, private_tmp: Path, fake: FakeRun,
                                                            status: str, note: str) -> None:
     _, report, _ = run_main(tmp_path, fake)
     row = report["results"][0]
     assert row["passed"] is False and row["status"] == status and note in row["grade_note"]
     assert report["graded"] is True and not fake.graded_answers  # an official-style fail is a score
     assert_nothing_left(tmp_path, private_tmp)
+
+
+def test_an_answered_task_with_no_network_log_is_left_ungraded(tmp_path: Path, private_tmp: Path, capsys) -> None:
+    fake = FakeRun(har=False)
+    _, report, _ = run_main(tmp_path, fake)
+    row = report["results"][0]
+    assert row["passed"] is None and row["score"] is None and row["ungraded"] is True
+    assert row["failure_cause"] == "bench_error" and "network log was not written" in row["grade_note"]
+    assert report["graded"] is False and report["summary"]["ungraded"] == [row["task_id"]]
+    assert not fake.graded_answers and "UNGRADED" in capsys.readouterr().out
+    assert_nothing_left(tmp_path, private_tmp)
+
+
+def test_the_printed_result_line_hides_the_demo_login(tmp_path: Path, private_tmp: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(w, "run_checker", lambda *a, **kw: {"passed": False, "score": 0.0, "ungraded": False,
+                                                           "grade_note": f"sent {w.DEMO_LOGIN}"})
+    run_main(tmp_path, FakeRun())
+    out = capsys.readouterr().out
+    assert "FAIL" in out and w.DEMO_PASSWORD not in out
 
 
 @pytest.mark.parametrize("checker", ["crash", "nothing"])
@@ -438,9 +458,9 @@ def test_nothing_is_spent_when_the_checker_or_the_image_is_not_ready(tmp_path: P
 
 
 def test_only_takes_an_exact_task_id() -> None:
-    tasks = [{"task_id": 15}, {"task_id": 157}]
-    assert w.select_tasks(tasks, "15", 0) == [{"task_id": 15}]
-    assert w.select_tasks(tasks, "1", 0) == []
+    tasks = [{"task_id": 34}, {"task_id": 344}]
+    assert w.select_tasks(tasks, "34", 0) == [{"task_id": 34}]
+    assert w.select_tasks(tasks, "3", 0) == []
 
 
 def test_the_operon_command_starts_at_the_first_start_url() -> None:

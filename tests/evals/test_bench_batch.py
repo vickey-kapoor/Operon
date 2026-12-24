@@ -741,11 +741,11 @@ def test_a_webarena_cell_and_its_defaults() -> None:
     assert cell.label == "Gemini · WebArena · 25 tasks"
     assert parse_line("webarena limit=5 steps=40 cap=1", 1).label == "Gemini · WebArena · 5 tasks · 40 steps"
     assert parse_line("webarena limit=0", 1).limit == 25
-    assert parse_line("webarena only=157 limit=5", 1).label == "Gemini · WebArena · task 157"
+    assert parse_line("webarena only=344 limit=5", 1).label == "Gemini · WebArena · task 344"
     assert "Claude" in parse_line("webarena model=claude-sonnet-5-5", 1).label
-    row = matrices([parse_line("webarena only=157 cap=1", 1)])
+    row = matrices([parse_line("webarena only=344 cap=1", 1)])
     assert row["has_webarena"] is True and row["has_mind2web"] is False
-    assert row["webarena"]["include"] == [{"label": "Gemini · WebArena · task 157", "limit": "25", "only": "157",
+    assert row["webarena"]["include"] == [{"label": "Gemini · WebArena · task 344", "limit": "25", "only": "344",
                                            "steps": "30", "model": "", "gemini_model": "", "cap": "1", "suffix": "-cell1"}]
 
 
@@ -758,6 +758,7 @@ def test_a_webarena_cell_runs_only_the_default_branch(line) -> None:
 @pytest.mark.parametrize("line, message", [
     ("webarena only=ab12", "WebArena task number"),
     ("webarena only=1234", "WebArena task number"),
+    ("webarena only=157", "WebArena task number"),  # a real task id, but not one of the frozen 25
     ("webarena limit=26", "limit= needs"),
     ("webarena steps=0", "steps= needs"),
     ("webarena donecheck", "donecheck is for osworld"),
@@ -790,7 +791,10 @@ def test_webarena_workflow_models_and_inputs_match_the_batch_and_the_registry() 
 
 @pytest.mark.parametrize("name, value, ok", [
     ("LIMIT", "25", True), ("LIMIT", "0", True), ("LIMIT", "26", False),
-    ("ONLY", "157", True), ("ONLY", "1570", False), ("ONLY", "1;id", False), ("STEPS", "x", False),
+    ("ONLY", "344", True), ("ONLY", "157", False), ("ONLY", "1570", False), ("ONLY", "1;id", False),
+    ("ONLY", "344\n374", False), ("LIMIT", "1\nx", False), ("STEPS", "30\nx", False), ("STEPS", "x", False),
+    ("STEPS", "0", False), ("STEPS", "1", True), ("STEPS", "200", True), ("STEPS", "201", False),
+    ("MAX_RUN_COST_USD", "3\nx", False), ("MAX_RUN_COST_USD", "1.5", True),
 ])
 def test_the_webarena_workflow_checks_its_inputs(name, value, ok) -> None:
     if sys.platform == "win32" or not shutil.which("bash"):

@@ -192,7 +192,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
 
 
-@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml"])
+@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webgames.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
     callers = [
@@ -346,6 +346,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("mind2web.yml", "run"),
         ("mind2web.yml", "grade"),
         ("mind2web.yml", "dry-run"),
+        ("webgames.yml", "run"),
+        ("webgames.yml", "dry-run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
@@ -415,6 +417,72 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+def test_the_webgames_page_is_built_without_any_key_outside_paid_runs() -> None:
+    # KAN-483: the build runs upstream's npm code, so it must never share a job with a model key.
+    jobs = _workflows()["webgames.yml"]["jobs"]
+    build = jobs["build-site"]
+    assert "environment" not in build and "secrets." not in json.dumps(build)
+    assert any("evals.webgames fetch" in s.get("run", "") for s in build["steps"])
+    for job in ("run", "dry-run"):
+        assert not any("fetch" in s.get("run", "") or "npm" in s.get("run", "") for s in jobs[job]["steps"])
+    assert jobs["build-site"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "build-site"
+
+
+def test_the_webgames_run_holds_only_its_models_key() -> None:
+    jobs = _workflows()["webgames.yml"]["jobs"]
+    env = jobs["run"]["env"]
+    assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert env["OPENAI_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+    )
+    assert "secrets." not in json.dumps(jobs["run"]["steps"])
+    holders = [s["name"] for s in jobs["run"]["steps"] if "github.token" in json.dumps(s)]
+    assert holders == ["Download the built page"]
+    assert set(jobs["dry-run"]["env"]) == {"GEMINI_API_KEY"}
+
+
+def test_webgames_runs_the_default_branch_only_and_checks_the_settings_first() -> None:
+    workflow = _workflows()["webgames.yml"]
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    jobs = workflow["jobs"]
+    assert "inputs.ref" not in json.dumps(jobs)
+    checkouts = [s for job in jobs.values() for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkouts) == 2
+    for step in checkouts:
+        assert step["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+        assert name in check["steps"][0]["run"], name
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
+@pytest.mark.parametrize(
+    ("limit", "only", "ok"),
+    [("", "", True), ("0", "tic-tac-toe", True), ("52", "a1", True), ("53", "", False), ("", "A", False),
+     ("", "a b", False), ("", "x" * 41, False), ("", "../x", False)],
+)
+def test_the_webgames_settings_check_runs_as_bash(limit: str, only: str, ok: bool) -> None:
+    script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    env = {"PATH": os.environ["PATH"], "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.5-flash", "LIMIT": limit, "ONLY": only,
+           "STEPS": "30", "MAX_RUN_COST_USD": "2"}
+    result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+
+
+def test_the_webgames_report_artifact_never_holds_a_run_folder_and_no_video_is_made() -> None:
+    steps = _workflows()["webgames.yml"]["jobs"]["run"]["steps"]
+    uploads = {s["with"]["name"].split("$")[0]: s["with"]["path"].split()
+               for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")}
+    assert set(uploads) == {"webgames-report", "webgames-run"}
+    # A `*` does not cross a folder, so these match only the summary and <out>/webgames-<stamp>/webgames-<stamp>.json.
+    assert uploads["webgames-report"] == ["webgames.txt", "webgames-out/webgames-*/webgames-*.json"]
+    assert uploads["webgames-run"] == ["webgames-out"]
+    assert "--videos" not in json.dumps(steps)
 
 
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:

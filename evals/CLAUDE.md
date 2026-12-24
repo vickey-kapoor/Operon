@@ -1,8 +1,8 @@
 # Benchmarks and eval tools
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
-(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all three on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
+all four on Gemini (gemini-3.5-flash) by default; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`osworld-bench.yml` with `benchmark=waa`; no batch cell or dashboard import yet); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -26,6 +26,11 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # container (4 cores, 8 GB) and runs evals.waa inside it, with Operon installed there by uv. Every run needs Vickey's OK.
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
+
+# WebGames (KAN-483; 52 fixed browser puzzles, a task passes only when the answer names the password the solved page shows):
+.venv\Scripts\python -m evals.webgames run --list                      # free
+.venv\Scripts\python -m evals.webgames fetch --site <dir>             # free, no key: builds the puzzle page (npm)
+.venv\Scripts\python -m evals.webgames run --site <dir> [--limit 5] [--only <task id prefix>] [--steps 30] [--max-cost-usd 2] [--model <profile> | --gemini-model <model>]
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
@@ -74,7 +79,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
-#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld and mind2web cells only.
+#       webgames [limit=<0..52>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebGames puzzles, default branch only, no grader; default cap 2)
+#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webgames cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR
@@ -103,7 +109,7 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 ## Run videos (KAN-185)
 
 Every benchmark workflow run makes one short captioned MP4 per task (`--videos` on
-`evals.live_bench`, `evals.osworld` and `evals.mind2web`): the screenshots a run already saved, stitched by
+`evals.live_bench`, `evals.osworld` and `evals.mind2web`; WebGames makes none, because a solved page shows its password): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
 last frame (a Mind2Web video is named `<task>-ran.mp4` and shows the run's status, since the grader scores it later). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
 `python -m evals.run_video --run .var/runs/<run_id> --out run.mp4` (or `--all .var/runs --out-dir videos`).
@@ -125,9 +131,9 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld, Mind2Web and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, Mind2Web, WebGames and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld and Mind2Web, 5 grounding; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, Mind2Web and WebGames, 5 grounding; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
@@ -155,6 +161,22 @@ with no label again on its own, marks a task with no screenshot or no label as f
 `--gemini-base-url` and `--grader-base-url` (empty = the provider's own) are the only way to point the task runs or the grader at another endpoint; the shell's `GEMINI_API_BASE_URL`, `OPENAI_BASE_URL` and friends are ignored. A plain `http://` URL is refused unless its host is loopback, and a non-default endpoint is written to the report (`gemini_base_url`, `grader_base_url`; null = default).
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
+
+## WebGames (KAN-483)
+
+`evals/webgames.py`: Operon on the 52 fixed puzzles of `evals/webgames_tasks.json`, made by `freeze` from upstream
+convergence-ai/webgames (Apache-2.0, arXiv:2502.18356). Each puzzle is a browser game that shows a password only when
+solved. A task passes only when the password is in the model's final answer, upstream's own rule, so there is no AI
+grader. The robo-check puzzle is left out: it needs Google's reCAPTCHA service, and Operon does not solve CAPTCHAs.
+`fetch` builds the puzzle page from upstream's npm code, in a job with no model key; the paid job only serves the
+built page.
+
+- No videos and no screenshots are published or uploaded to the dashboard: a solved page shows its password.
+- The workflow artifact `webgames-run` (the whole run folders, kept 14 days) is evidence only. It does show solved pages,
+  so it is never imported; upstream's public repository already lists the passwords.
+- The dashboard imports `webgames-report` only (Environment "WebGames"; score is solved or not).
+- Cost is not measured yet. The first run should be 5 puzzles with a low cap, asked for by cell:
+  "Gemini · WebGames · 5 tasks · once, about $X". Every run needs Vickey's OK.
 
 ## Free evaluation (KAN-245, $0)
 

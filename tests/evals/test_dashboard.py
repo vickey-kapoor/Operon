@@ -1246,3 +1246,98 @@ def test_a_graded_mind2web_report_with_unlabelled_tasks_is_flagged_not_scored() 
     assert run["summary"]["success_rate"] is None and len(run["summary"]["ungraded"]) == 2
     assert to_rows(run)[0]["flagged"].startswith("ungraded")
     assert not prepare(_mind2web_report(), {})["config"].get("flagged")
+
+
+# ---------- KAN-483: WebGames reports ----------
+
+
+def _webgames_report(tasks: int = 52, **top) -> dict:
+    """The shape evals/webgames.py writes, built by hand from the KAN-483 contract."""
+    results = []
+    for i in range(tasks):
+        status = "timed_out" if i == 1 else "error" if i == 2 else "passed" if i % 5 == 0 else "failed"
+        results.append({"task_id": f"game-{i}", "title": f"Game {i}", "skill": "logic", "difficulty": "easy", "run_id": f"r{i}",
+                        "passed": status == "passed", "status": status, "answered": True, "page_solved": None,
+                        "stop_reason": "done", "run_status": "done", "failure_cause": None, "error": None, "cost_usd": 0.1,
+                        "seconds": 30.0, "steps": 4, "steps_without_usage": 0, "unreadable_usage_files": 0})
+    return {
+        "benchmark": "webgames-base", "harness": "thin", "auto_confirm": True, "git_sha": "abc123", "source_commit": "3098",
+        "model": "", "model_id": "gemini-3.5-flash", "run_uid": "u1", "label": "Gemini · WebGames",
+        "started_at": "20261224T101500Z", "max_steps": 30, "cost_cap_usd": 2.0, "tasks_planned": tasks, "suite_size": 52,
+        "complete": True, "budget_stop": False,
+        "summary": {"tasks": tasks, "passed": sum(r["passed"] for r in results), "success_rate": 0.2, "errors": 1,
+                    "timed_out": 1, "by_cause": {}, "by_skill": {}, "cost_usd": 0.1 * tasks, "mean_seconds": 30.0,
+                    "steps_without_usage": 0, "unreadable_usage_files": 0},
+        "results": results,
+        **top,
+    }
+
+
+def test_a_webgames_report_is_imported_as_mode_and_suite_webgames(tmp_path) -> None:
+    (tmp_path / "webgames-20261224T101500.json").write_text(json.dumps(_webgames_report()))
+    assert [p.name for p in find_reports([tmp_path])] == ["webgames-20261224T101500.json"]
+    run, tasks = to_rows(prepare(_webgames_report(), {"git_sha": "branch"}))
+    assert (run["mode"], run["suite"], run["backend"], run["model"]) == ("webgames", "webgames", "computer_use", "gemini-3.5-flash")
+    assert run["flagged"] is None and run["git_sha"] == "abc123" and run["judge_model"] is None
+    assert run["summary"]["judge_cost_usd"] == 0.0 and run["summary"]["success"] == 11
+    assert run["summary"]["timeout"] == 1 and run["summary"]["error"] == 1
+    assert run["config"]["source_commit"] == "3098" and run["config"]["run_uid"] == "u1"
+    assert len(tasks) == 52 and tasks[0]["task"] == "game-0" and tasks[0]["category"] == "logic"
+    assert [t["outcome"] for t in tasks[:4]] == ["success", "timeout", "error", "failure"]
+
+
+def test_webgames_partial_budget_stop_profile_and_keys() -> None:
+    from evals.dashboard import run_key
+
+    assert to_rows(prepare(_webgames_report(tasks=5), {}))[0]["flagged"] == "partial: 5 of 52 tasks"
+    stopped = prepare(_webgames_report(tasks=5, budget_stop=True), {})
+    assert stopped["budget_stop"] == {"limit_usd": 2.0, "spent_usd": 0.5, "tasks_run": 5, "tasks_planned": 5}
+    assert stopped["config"]["flagged"].startswith("stopped at the $2 cost cap")
+    claude = prepare(_webgames_report(model="claude-sonnet-5-5"), {})
+    assert claude["config"]["model_profile"] == "claude-sonnet-5-5"
+    assert run_key(prepare(_webgames_report(), {})) != run_key(prepare(_webgames_report(run_uid="u2"), {}))
+
+
+def test_a_webgames_drop_is_flagged_and_named_webgames() -> None:
+    from evals.leaderboard.changes import DROP_POINTS, cell_name
+
+    assert DROP_POINTS["webgames"] == 8.0
+    report = prepare(_webgames_report(), {})
+    assert " · WebGames · " in cell_name(report)
+    old = [(f"game-{i}", "success") for i in range(52)]
+    previous = ("old-key", {"success": 52, "tasks": 52}, "https://gh/run/1", datetime(2026, 12, 1, tzinfo=timezone.utc))
+    add_change(_CellConn(previous, {"old-key": old}), report)
+    assert report["summary"]["drop"]["threshold"] == 8.0
+
+
+def test_no_screen_or_trace_of_a_webgames_run_is_ever_uploaded(tmp_path, monkeypatch) -> None:
+    """A solved page shows its password, so nothing is uploaded even when a screens folder is there."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "webgames-20261224T101500.json"
+    path.write_text(json.dumps(_webgames_report(tasks=1)))
+    screens = path.with_suffix("")
+    screens.mkdir()
+    (screens / "game-0.png").write_bytes(b"png")
+    uploaded: list = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([path], _NoConn(), {}, uploader=lambda files: uploaded.extend(files) or ["u"] * len(files)) == ["key"]
+    assert uploaded == []
+
+
+@pytest.mark.parametrize("parts", [("webgames-report", "webgames-out", "webgames-x"), ("webgames-out", "webgames-x"),
+                                   ("webgames-report-cell2",), ("webgames-report", "webgames-out", "other")])
+def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, monkeypatch, capsys, parts) -> None:
+    import evals.dashboard as dashboard
+
+    folder = tmp_path.joinpath("artifacts", "7", *parts)
+    folder.mkdir(parents=True)
+    (folder / "a.json").write_text(json.dumps(_osworld_report()))
+    (folder / "b.json").write_text(json.dumps(_webgames_report()))
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    assert import_reports([tmp_path / "artifacts" / "7"], _NoConn(), {}) == ["key"]
+    assert [r["mode"] for r in written] == ["webgames"]
+    assert "only a WebGames report" in capsys.readouterr().err

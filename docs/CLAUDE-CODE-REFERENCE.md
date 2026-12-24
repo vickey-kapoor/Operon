@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-21. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-24. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
 
@@ -107,7 +107,7 @@ runner token in the `paid-runs` environment), `~/.operon` and a local `.env`.
   earlier "merge" is not enough.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
-  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna) and ScreenSpot grounding (`grounding.yml`).
+  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebGames (`webgames.yml`, KAN-483; no grader) and ScreenSpot grounding (`grounding.yml`).
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Never add a scheduled starter for paid runs.
@@ -184,7 +184,7 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 | Jira | Project **KAN**, board 1. One open epic, KAN-380 "Operon open work": every open story sits under it, and the older epics are closed (Vickey, 2026-12-18). Everything not Done is on the board; Done stories and epics go to the Backlog. |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). Actions: approval required for all external contributors. |
-| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld, Online-Mind2Web, grounding and Windows Agent Arena only (KAN-184, KAN-263; WAA runs by hand through `osworld-bench.yml` with `benchmark=waa`, on the OSWorld VM). Engines: `osworld-bench.yml`, `mind2web.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |
+| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld, Online-Mind2Web, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483; WAA runs by hand through `osworld-bench.yml` with `benchmark=waa`, on the OSWorld VM). Engines: `osworld-bench.yml`, `mind2web.yml`, `webgames.yml`, `grounding.yml`. Syntax in `evals/CLAUDE.md`. |
 | Codex review | `codex-review-trigger.yml` posts `@codex review` on each non-draft pull request whose head is this repo, using the repo secret `CODEX_TRIGGER_TOKEN`. Not a required check. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
 | OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). |

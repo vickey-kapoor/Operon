@@ -38,7 +38,7 @@ most. There is no per-step critic call: the thin harness is the only harness.
 
 ## Levers, cheapest to try first
 
-1. **Run fewer benchmarks.** Paid runs are OSWorld, Online-Mind2Web, grounding and Windows Agent Arena only (KAN-184) and happen only on a `/bench` comment, a batch or a run started by hand (WAA is by hand only).
+1. **Run fewer benchmarks.** Paid runs are OSWorld, Online-Mind2Web, WebGames, grounding and Windows Agent Arena only (KAN-184) and happen only on a `/bench` comment, a batch or a run started by hand (WAA is by hand only).
    Use a small `limit=` or `per_set=` for a quick check and the full set only before a decision.
 2. **Thin harness.** No per-step critic call. Compare both harnesses on the grid before
    choosing: the critic can save failed tasks, which lowers cost per success.

@@ -90,7 +90,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #   python -m evals.replay check [evals/recordings/*.json]
 # Gemini runs only (Claude/GPT refused); hybrid replays via the desktop path. Scripted desktop/hybrid recordings ($0, KAN-178): python -m evals.scripted_recordings [--check]
 # Model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the runner token `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only; it removes leftover runners and mints the one-job runner, KAN-289) are secrets of the `paid-runs` GitHub Environment (every job
-# using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment). Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
+# using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
+# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used only by osworld-v2-tasks.yml, which costs $0 but also waits for Approve. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287). Keep Vercel Authentication (All Deployments) on for the dashboard.
 
@@ -163,6 +164,26 @@ with no label again on its own, marks a task with no screenshot or no label as f
 `--gemini-base-url` and `--grader-base-url` (empty = the provider's own) are the only way to point the task runs or the grader at another endpoint; the shell's `GEMINI_API_BASE_URL`, `OPENAI_BASE_URL` and friends are ignored. A plain `http://` URL is refused unless its host is loopback, and a non-default endpoint is written to the report (`gemini_base_url`, `grader_base_url`; null = default).
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
+
+## OSWorld 2.0 tasks (KAN-497)
+
+The first step toward OSWorld 2.0 (release `osworld-v2.1`): a free check of which of its 82 "offline" tasks we can run at
+first. Run it by hand: Actions > "List the OSWorld 2.0 tasks we can run (free)" (`osworld-v2-tasks.yml`). It costs $0 and
+calls no model, but it waits for Vickey's Approve because `HF_TOKEN` is a `paid-runs` secret. The token's account must have
+accepted access to both gated datasets (`xlangai/osworld_v2_tasks`, `xlangai/osworld_v2_assets_gated`), and a
+fine-grained token also needs the permission to read public gated repositories.
+
+The task files are secret and our logs are public, so it prints only task numbers, counts and fixed reason words
+(website, gitlab, moodle, google, ai_model, windows, phases, machine, ports, unclear, and under `unclear` a count for
+each fixed reason it could not be sure, such as "unusual task class", "network call", "starts a program" (the task
+file itself starts a program or browser on the host) or "could not be read" (a file too big or deeply nested to read,
+or one the check failed on; the run goes on to the next task). It never runs task code. The five tasks to
+start with are picked by a rule written before anyone read a task (see `evals/osworld_v2_tasks.py`). Keep it that way: never
+print task text, file names or error messages from the datasets.
+
+What it cannot see: the rules narrow the gap but do not close it. They are written for hash-pinned benchmark files,
+not hostile code. A library that is not on the check's lists, or a value handed from place to place, is not seen, and
+not every network call is checked. "Can run" is a shortlist that a real run has to confirm.
 
 ## Free evaluation (KAN-245, $0)
 

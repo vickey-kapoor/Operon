@@ -94,38 +94,41 @@ def _is_caller(job: dict) -> bool:
     return "uses" in job
 
 
-# KAN-289: the runner admin token is a secret of the paid-runs environment, so only a job that waits for Approve reads it.
-# A read is secrets.RUNNER_ADMIN_TOKEN, secrets['RUNNER_ADMIN_TOKEN'], secrets["RUNNER_ADMIN_TOKEN"], a computed index
-# (secrets[format(...)], secrets[inputs.x]: it could name the token), secrets.*, or the whole context (toJSON(secrets)).
+# KAN-289, KAN-497: the runner admin token and the Hugging Face token are secrets of the paid-runs environment, so only
+# a job that waits for Approve reads them. A read is secrets.NAME, secrets['NAME'], secrets["NAME"], a computed index
+# (secrets[format(...)], secrets[inputs.x]: it could name a token), secrets.*, or the whole context (toJSON(secrets)).
+GUARDED_TOKENS = ("RUNNER_ADMIN_TOKEN", "HF_TOKEN")
+_NAMES = "|".join(GUARDED_TOKENS)
 TOKEN_REF = re.compile(
-    r"secrets\.RUNNER_ADMIN_TOKEN\b"
+    rf"secrets\.(?:{_NAMES})\b"
     r"|secrets\.\*"
-    r"|secrets\[\s*(?!\\?['\"](?!RUNNER_ADMIN_TOKEN\\?['\"]))"
+    rf"|secrets\[\s*(?!\\?['\"](?!(?:{_NAMES})\\?['\"]))"
     r"|toJSON\(\s*secrets\s*\)",
     re.IGNORECASE,
 )
-# The one read allowed outside the environment: gate-dryrun.yml's real-no-env job asks only whether the repo secret is
+# The one read allowed outside the environment: gate-dryrun.yml's real-no-env job asks only whether each repo secret is
 # set (true or false, never the value) and fails when it is, which proves the repo secret is deleted.
-TOKEN_SET_CHECK = "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}"
+TOKEN_SET_CHECKS = tuple(f"${{{{ secrets.{name} != '' }}}}" for name in GUARDED_TOKENS)
 TOKEN_SET_EXEMPT_JOBS = {("gate-dryrun.yml", "real-no-env")}
 
 
-def _reads_the_admin_token(node: dict, allow_set_check: bool = False) -> bool:
+def _reads_a_guarded_token(node: dict, allow_set_check: bool = False) -> bool:
     text = json.dumps(node, default=str)
     if allow_set_check:
-        text = text.replace(TOKEN_SET_CHECK, "")
+        for check in TOKEN_SET_CHECKS:
+            text = text.replace(check, "")
     return bool(TOKEN_REF.search(text))
 
 
 def _token_readers_without_the_environment(name: str, wf: dict) -> list[str]:
     # A read at workflow level (env: ...) reaches every job. A caller job only passes the secret by name (and
     # _token_passed_outside_the_repo checks to whom); the called workflow's own jobs are checked when that file is.
-    workflow_wide = _reads_the_admin_token({k: v for k, v in wf.items() if k != "jobs"})
+    workflow_wide = _reads_a_guarded_token({k: v for k, v in wf.items() if k != "jobs"})
     return [
         f"{name}:{job_id}"
         for job_id, job in wf["jobs"].items()
         if not _is_caller(job)
-        and (workflow_wide or _reads_the_admin_token(job, allow_set_check=(name, job_id) in TOKEN_SET_EXEMPT_JOBS))
+        and (workflow_wide or _reads_a_guarded_token(job, allow_set_check=(name, job_id) in TOKEN_SET_EXEMPT_JOBS))
         and _environment_name(job) != "paid-runs"
     ]
 
@@ -136,40 +139,44 @@ def _token_passed_outside_the_repo(name: str, wf: dict) -> list[str]:
         f"{name}:{job_id}"
         for job_id, job in wf["jobs"].items()
         if _is_caller(job)
-        and _reads_the_admin_token({"secrets": job.get("secrets")})
+        and _reads_a_guarded_token({"secrets": job.get("secrets")})
         and not str(job["uses"]).startswith("./.github/workflows/")
     ]
 
 
-def test_every_job_that_reads_the_runner_admin_token_uses_the_paid_runs_environment() -> None:
+def test_every_job_that_reads_a_guarded_token_uses_the_paid_runs_environment() -> None:
     missing = [m for name, wf in _workflows().items() for m in _token_readers_without_the_environment(name, wf)]
-    assert not missing, f"jobs that read RUNNER_ADMIN_TOKEN without environment: paid-runs: {missing}"
+    assert not missing, f"jobs that read {GUARDED_TOKENS} without environment: paid-runs: {missing}"
 
 
-def test_no_caller_passes_the_runner_admin_token_outside_this_repo() -> None:
+def test_no_caller_passes_a_guarded_token_outside_this_repo() -> None:
     outside = [m for name, wf in _workflows().items() for m in _token_passed_outside_the_repo(name, wf)]
-    assert not outside, f"callers that pass RUNNER_ADMIN_TOKEN to a workflow of another repo: {outside}"
+    assert not outside, f"callers that pass {GUARDED_TOKENS} to a workflow of another repo: {outside}"
 
 
 def test_the_token_pattern_catches_every_spelling() -> None:
-    for text in (
-        "${{ secrets.RUNNER_ADMIN_TOKEN }}",
-        "${{ secrets['RUNNER_ADMIN_TOKEN'] }}",
-        '${{ secrets["RUNNER_ADMIN_TOKEN"] }}',
+    computed = (
         "${{ secrets[format('RUNNER_{0}', 'ADMIN_TOKEN')] }}",
         "${{ secrets[inputs.name] }}",
         "${{ join(secrets.*, '') }}",
         "${{ toJSON(secrets) }}",
-    ):
-        assert _reads_the_admin_token({"env": {"X": text}}), text
+    )
+    named = [
+        text
+        for name in ("RUNNER_ADMIN_TOKEN", "HF_TOKEN")
+        for text in (f"${{{{ secrets.{name} }}}}", f"${{{{ secrets['{name}'] }}}}", f'${{{{ secrets["{name}"] }}}}')
+    ]
+    for text in (*named, *computed):
+        assert _reads_a_guarded_token({"env": {"X": text}}), text
     for text in ("${{ secrets.GEMINI_API_KEY }}", "${{ secrets['GEMINI_API_KEY'] }}", '${{ secrets["OPENAI_API_KEY"] }}'):
-        assert not _reads_the_admin_token({"env": {"X": text}}), text
+        assert not _reads_a_guarded_token({"env": {"X": text}}), text
     # Only the exact true/false check is allowed in the exempt job, and only there.
-    check = {"env": {"X": TOKEN_SET_CHECK}}
-    assert _reads_the_admin_token(check) and not _reads_the_admin_token(check, allow_set_check=True)
-    assert _reads_the_admin_token({"env": {"X": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}}, allow_set_check=True)
-    gate = {"jobs": {"real-no-env": dict(check), "other": dict(check)}}
-    assert _token_readers_without_the_environment("gate-dryrun.yml", gate) == ["gate-dryrun.yml:other"]
+    for name, set_check in zip(GUARDED_TOKENS, TOKEN_SET_CHECKS, strict=True):
+        check = {"env": {"X": set_check}}
+        assert _reads_a_guarded_token(check) and not _reads_a_guarded_token(check, allow_set_check=True), name
+        assert _reads_a_guarded_token({"env": {"X": f"${{{{ secrets.{name} }}}}"}}, allow_set_check=True), name
+        gate = {"jobs": {"real-no-env": dict(check), "other": dict(check)}}
+        assert _token_readers_without_the_environment("gate-dryrun.yml", gate) == ["gate-dryrun.yml:other"], name
     # A caller that passes the token outside this repo is flagged; one that passes it to a local workflow is not.
     token = {"RUNNER_ADMIN_TOKEN": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}
     callers = {"jobs": {"a": {"uses": "other/repo/.github/workflows/x.yml@main", "secrets": token},
@@ -191,6 +198,10 @@ def test_the_token_pattern_catches_every_spelling() -> None:
         }
     }
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
+    hf = {"env": {"T": "${{ secrets.HF_TOKEN }}"}}
+    assert _token_readers_without_the_environment("x.yml", {"jobs": {"a": dict(hf)}}) == ["x.yml:a"]
+    outside = {"jobs": {"a": {"uses": "other/repo/.github/workflows/x.yml@main", "secrets": {"HF_TOKEN": hf["env"]["T"]}}}}
+    assert _token_passed_outside_the_repo("x.yml", outside) == ["x.yml:a"]
 
 
 @pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml"])

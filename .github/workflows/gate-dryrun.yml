@@ -197,26 +197,28 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
-  # Asserts no model key reaches a job outside the paid-runs environment, and the runner token is not set there
-  # (it asks only true or false, never the value), which shows the repo secrets are deleted.
+  # Asserts no model key reaches a job outside the paid-runs environment, and the runner token and the Hugging Face
+  # token are not set there (it asks only true or false, never the value), which shows the repo secrets are deleted.
   real-no-env:
-    name: No environment (model keys and runner token unset)
+    name: No environment (model keys and tokens unset)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'real' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check that a job outside paid-runs gets no model key and no runner token
+      - name: Check that a job outside paid-runs gets no model key, runner token or Hugging Face token
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
+          HF_TOKEN_SET: ${{ secrets.HF_TOKEN != '' }}
         run: |
           bad=""
           if [ -n "$GEMINI_API_KEY" ]; then bad="$bad GEMINI_API_KEY"; echo "GEMINI_API_KEY: non-empty"; else echo "GEMINI_API_KEY: empty"; fi
           if [ -n "$ANTHROPIC_API_KEY" ]; then bad="$bad ANTHROPIC_API_KEY"; echo "ANTHROPIC_API_KEY: non-empty"; else echo "ANTHROPIC_API_KEY: empty"; fi
           if [ -n "$OPENAI_API_KEY" ]; then bad="$bad OPENAI_API_KEY"; echo "OPENAI_API_KEY: non-empty"; else echo "OPENAI_API_KEY: empty"; fi
           if [ "$RUNNER_ADMIN_TOKEN_SET" = "true" ]; then bad="$bad RUNNER_ADMIN_TOKEN"; echo "RUNNER_ADMIN_TOKEN: set"; else echo "RUNNER_ADMIN_TOKEN: not set"; fi
+          if [ "$HF_TOKEN_SET" = "true" ]; then bad="$bad HF_TOKEN"; echo "HF_TOKEN: set"; else echo "HF_TOKEN: not set"; fi
           if [ -n "$bad" ]; then
             echo "::error::These still reach a job without the paid-runs environment, delete the repo secrets:$bad"; exit 1
           fi

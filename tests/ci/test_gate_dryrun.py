@@ -143,17 +143,20 @@ def test_real_mode_runs_only_on_main_and_passes_keys_by_name() -> None:
     batch = _wf("benchmark.yml")["jobs"]["batch-osworld"]
     assert osworld["permissions"] == batch["permissions"]  # what the called workflow's jobs ask for
     # Only the secret check lives outside the environment: all three model keys, failing when any is non-empty, and
-    # whether the runner token is set (only true or false, never the value), failing when it is; it prints only names.
+    # whether the runner token and the Hugging Face token are set (only true or false, never the value), failing when
+    # one is; it prints only names.
     no_env = jobs["real-no-env"]
     assert "environment" not in no_env and "uses" not in no_env
     assert len(no_env["steps"]) == 1
     assert no_env["steps"][0]["env"] == {
         **{key: f"${{{{ secrets.{key} }}}}" for key in MODEL_KEYS},
         "RUNNER_ADMIN_TOKEN_SET": "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}",
+        "HF_TOKEN_SET": "${{ secrets.HF_TOKEN != '' }}",
     }
     run = no_env["steps"][0]["run"]
     assert all(f'[ -n "${key}" ]' in run for key in MODEL_KEYS)
     assert '[ "$RUNNER_ADMIN_TOKEN_SET" = "true" ]' in run
+    assert '[ "$HF_TOKEN_SET" = "true" ]' in run
     assert 'echo "$' not in run and "echo $" not in run  # never echoes a value
     assert "exit 1" in run
     assert set(jobs["real-report"]["needs"]) == set(REAL_JOBS)

@@ -1850,11 +1850,9 @@ class AgentLoop:
             lock = self._run_locks[request.run_id] = asyncio.Lock()
         async with lock:
             # The executor has one "current run" that capture and execute read, so
-            # steps of different runs must not interleave on it: each step selects
-            # its run first and holds the executor until it ends.
+            # steps of different runs must not interleave on it: each step holds the
+            # executor until it ends, and selects its run once it knows it may step.
             async with self._executor_lock:
-                if hasattr(self.executor, "set_current_run_id"):
-                    self.executor.set_current_run_id(request.run_id)
                 try:
                     return await self._step_run_locked(request, on_begin)
                 finally:
@@ -1960,6 +1958,9 @@ class AgentLoop:
                 intent=intent_for_api(record.intent),
                 step_count=record.step_count,
             )
+        # Only now: a refused step must not take the executor off the run a person drives (KAN-479).
+        if hasattr(self.executor, "set_current_run_id"):
+            self.executor.set_current_run_id(record.run_id)
         # A run loaded from disk may have started in another environment provider: refuse
         # before this step changes anything (a no-op for browser runs and runs created here).
         self.check_resume_environment(record)

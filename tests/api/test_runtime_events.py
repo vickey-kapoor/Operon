@@ -7,6 +7,7 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -19,6 +20,9 @@ from operon.api.runtime import events as runtime_events
 from operon.api.runtime import tasks
 from operon.core import vault
 from operon.core.runtime import current_runtime
+from operon.executor import live_view
+from operon.executor.desktop import DesktopExecutor
+from operon.executor.live_view import LiveViewMixin
 from operon.models.common import RunResponse, RunStatus, StepRequest, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -26,7 +30,7 @@ from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store import background_writer
 from operon.store.run_logger import append_step_log
 from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
-from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
+from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, RecordingExecutor, build_loop
 from tests.fixtures.step_rows import step_row
 
 
@@ -468,6 +472,51 @@ async def test_stepping_a_paused_run_asks_for_no_second_approval(monkeypatch, tm
 
     assert executor.executed == []
     assert [e["type"] for e in published].count("hitl_required") == 1
+
+
+class _Desktop(LiveViewMixin, RecordingExecutor):
+    """The desktop executors' run selection and live view (the real code), over a fake screen."""
+
+    _current_run_id = None
+    set_current_run_id = DesktopExecutor.set_current_run_id
+
+    def _screen(self) -> dict:
+        return {"left": 0, "top": 0, "width": 100, "height": 100}
+
+    def _grab_jpeg(self) -> bytes:
+        return b"jpeg"
+
+
+@pytest.mark.parametrize("ended", [RunStatus.WAITING_FOR_USER, RunStatus.CANCELLED, RunStatus.SUCCEEDED])
+async def test_a_refused_step_leaves_the_desktop_on_the_taken_over_run(monkeypatch, tmp_path: Path, published, ended) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+    loop.executor = desktop = _Desktop()
+    monkeypatch.setattr(live_view._desktop, "pyautogui", Mock())
+    await loop.run_store.set_status(request.run_id, ended)
+    desktop.set_current_run_id("taken-over")  # the person drives this run from the live view
+
+    assert (await browser_routes.step_run(request)).status is ended
+
+    assert await desktop.live_frame_png("taken-over") == b"jpeg"
+    assert await desktop.user_input("taken-over", input_type="click", x_ratio=0.5, y_ratio=0.5) is True
+
+
+async def test_a_run_that_may_step_is_selected_before_the_capture(monkeypatch, tmp_path: Path, published) -> None:
+    loop, _, request = _route_loop(monkeypatch, tmp_path, CLICK_SAVE)
+    loop.executor = desktop = _Desktop()
+    desktop.set_current_run_id("other")
+    frame = loop.capture_service.capture.return_value
+    selected: list[str | None] = []
+
+    async def capture(*_args, **_kwargs):
+        selected.append(desktop._current_run_id)
+        return frame
+
+    loop.capture_service.capture.side_effect = capture
+
+    await browser_routes.step_run(request)
+
+    assert selected[:1] == [request.run_id]
 
 
 @pytest.mark.parametrize(("on_screen", "left"), [("other", ("other", _OTHER_LOOP)), ("run-1", (None, None))])

@@ -169,6 +169,40 @@ def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
     return image_is_secret(_step_of(relative), run_has_secret, secret_steps)
 
 
+def needs_cleaning(source: Path) -> bool:
+    """True for a run file that is neither an image nor a recording: `clean_artifact_bytes` decides what is served."""
+    return source.suffix.lower() not in _IMAGE_SUFFIXES | _MEDIA_SUFFIXES
+
+
+def clean_artifact_bytes(run_dir: Path | None, source: Path) -> bytes | None:
+    """The bytes the observer may serve for one non-image, non-media run file (KAN-422), by the export's rules.
+
+    Text and JSON are masked as ``clean_entries`` masks them. A binary file the export drops is served as it is
+    only when the run holds no secret. ``None`` means refuse (404): the run holds a secret, or the secrets or the
+    file cannot be read (fail closed, so never raw text). ``run_dir`` is None for a file with no run to judge by."""
+    try:
+        stored = vault.stored_secret_values(strict=True)
+        needles = default_masker().needles(stored)
+        run_has_secret = bool(stored) or (run_dir is not None and bool(effective_secret_steps(run_dir, None, stored)))
+        data = source.read_bytes()
+    except (OSError, vault.SecretError):
+        return None
+    try:
+        text = data.decode("utf-8") if b"\0" not in data else None
+    except UnicodeDecodeError:
+        text = None
+    if text is None:
+        return None if run_has_secret else data
+    suffix = source.suffix.lower()
+    if suffix == ".json":
+        cleaned = clean_json_text(text, needles)
+    elif suffix == ".jsonl":
+        cleaned = clean_jsonl_text(text, needles)
+    else:
+        cleaned = clean_text(text, needles)
+    return cleaned.encode("utf-8")
+
+
 def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -> tuple[list[tuple[str, bytes]], list[dict[str, str]]]:
     """Clean ``(arcname, source, path inside the run dir or None)`` entries.
 

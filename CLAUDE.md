@@ -190,7 +190,6 @@ Mistakes caught in review, by Codex, or by a failed run, one line each. A PR tha
 its lesson here, or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name that
 guard; [drift check: ...] names a test that only catches honest drift.
 
-- Keep Linux desktop CI at two isolated workers. With three simultaneous XFCE starts, the scroll fixture received only two of three wheel events (run 50731677110).
 - Repeated line separators can produce hundreds of thousands of empty lines. Preserve the boundaries and skip plan pattern matching on those lines.
 - Managed Chromium can block data URLs. Use Playwright route fulfillment for offline tests that need a real navigation.
 - Browser session tests need hashable page fakes that support weak references because the executor tracks listener registration in a `WeakSet`.
@@ -539,6 +538,8 @@ guard; [drift check: ...] names a test that only catches honest drift.
 - A run left on screen by one test (`active_run_id` and `active_loop` on the runtime's stream) took another test's control message, so a test failed only when both landed on the same xdist worker (Windows job on #633, reproduced on main) -> `tests/conftest.py` clears the run on screen after every test; reproduce an order failure by running the two tests as a pair, never re-run and hope (KAN-479) [drift check: `tests/api/test_runtime_events.py::test_no_test_starts_with_another_tests_run_on_screen`].
 - `tests/conftest.py` cleaned the runtime field by field after each test, so a note queued for "run-1" and other fields nobody had listed reached the next test -> give every test a new runtime (`reset_runtime()`), never a list of fields to clear (KAN-476) [guarded: `tests/test_runtime_context.py::test_no_test_starts_with_what_another_left_on_the_runtime`].
 - The file guard allowed any path inside the run folder, so a model could write_file over state.json, which a restart believes (task, work folder, approvals) -> an allowed folder that also holds Operon's own record refuses writes to the record, by place and not by a list of file names, before the intent and allowed-root checks (KAN-481) [guarded: `tests/agent/policy/test_file_guard.py::test_writing_the_runs_record_is_refused`, `::test_naming_the_record_or_allowing_its_folder_does_not_lift_the_refusal`, `::test_every_file_operon_makes_in_a_run_folder_is_one_it_protects`].
+- Keep Linux desktop CI at two isolated workers. With three simultaneous XFCE starts, the scroll fixture received only two of three wheel events (run 50731677110). The lost wheel click may instead be the KAN-451 cause (clicks sent back to back), not checked. [guarded: `tests/ci/test_ci_speed.py::test_linux_desktop_runs_the_full_suite_on_two_isolated_workers`]
+- A CI step that is skipped when its inputs did not change could be changed without ever running on its own PR -> list its own workflow file among the inputs [guarded: `tests/ci/test_ci_speed.py::test_only_unchanged_pr_inputs_can_skip_terraform_or_npm_audit`].
 
 ## Dev workflow (Claude plans, Haiku scans, Sonnet codes)
 
@@ -635,7 +636,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   no-approve rule is what stops that. After the move only Vickey is a required reviewer of `paid-runs`, so an agent cannot approve. An agent never changes the `paid-runs` environment (reviewers, branch rule, bypass,
   secrets) and never adds a model key as a repo secret.
 - Marker comments come from the same account that opens PRs, so they are only as trustworthy as the review behind them.
-  Gate merges use `GITHUB_TOKEN` and start no push CI, so the `start-main-ci` job starts `ci.yml` on `main` after a sweep that merged (KAN-283). The gate deletes the branch of a same-repo PR it merged, except `main`, a branch another open PR uses as head or base, or one that moved after the merge (KAN-381).
+  Gate merges use `GITHUB_TOKEN` and start no push CI, so the `start-main-ci` job starts `ci.yml` on `main` after a sweep that merged, unless a full run already covers that commit (KAN-283). The gate deletes the branch of a same-repo PR it merged, except `main`, a branch another open PR uses as head or base, or one that moved after the merge (KAN-381).
 
 Worktrees have no `.venv` of their own and the editable install points at the main checkout's
 `src/`, so in a worktree run the main checkout's venv by absolute path, from the worktree root, with `PYTHONPATH=src` (PowerShell:

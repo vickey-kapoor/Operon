@@ -180,8 +180,11 @@ def test_without_xdist_the_config_dir_is_unchanged() -> None:
 def test_only_unchanged_pr_inputs_can_skip_terraform_or_npm_audit() -> None:
     security = yaml.safe_load((ROOT / ".github/workflows/security.yml").read_text(encoding="utf-8"))
     for job, paths in (
-        (JOBS["terraform"], "infra .gitattributes"),
-        (security["jobs"]["npm-audit"], "dashboard .npmrc package.json package-lock.json npm-shrinkwrap.json .gitattributes"),
+        (JOBS["terraform"], "infra .gitattributes .github/workflows/ci.yml"),
+        (
+            security["jobs"]["npm-audit"],
+            "dashboard .npmrc package.json package-lock.json npm-shrinkwrap.json .gitattributes .github/workflows/security.yml",
+        ),
     ):
         checkout, probe, *checks = job["steps"]
         assert checkout["with"]["fetch-depth"] >= 2
@@ -193,3 +196,15 @@ def test_only_unchanged_pr_inputs_can_skip_terraform_or_npm_audit() -> None:
             "fi",
         ]
         assert checks and all(step["if"] == "steps.inputs.outputs.unchanged != 'true'" for step in checks)
+
+
+def test_a_push_and_a_dispatch_on_main_share_a_concurrency_group() -> None:
+    """Both fall through to github.ref on main; a schedule and a dispatch elsewhere keep their own group."""
+    assert CI["concurrency"] == {
+        "group": (
+            "ci-${{ github.event_name == 'schedule' && 'nightly' || "
+            "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && "
+            "format('nightly-dispatch-{0}', github.ref) || github.event.pull_request.number || github.ref }}"
+        ),
+        "cancel-in-progress": True,
+    }

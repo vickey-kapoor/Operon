@@ -513,9 +513,12 @@ workers each start a separate XFCE container from the same image and keep tests 
 Windows desktop and live-server tests remain serial.
 
 Terraform and npm audit still report a required check on every PR. They skip the expensive steps
-only when the merge tree matches the base for infrastructure or dashboard inputs respectively.
+only when the merge tree matches the base for infrastructure or dashboard inputs respectively; each
+check's own workflow file (`ci.yml` or `security.yml`) counts as an input.
 An unavailable diff runs the check. Pushes, scheduled checks and dispatches always run both checks
-in their respective workflows, including the weekly npm advisory scan.
+in their respective workflows, including the weekly npm advisory scan. A gate merge starts no Security
+run on main, so a new advisory against an unchanged lockfile shows in the weekly run at the latest.
+pip-audit runs on every PR.
 
 The gate reuses queued, active or successful full CI for the same branch and commit. A PR-only run
 cannot supply full E2E evidence. Main pushes and dispatches supersede one another, while nightly

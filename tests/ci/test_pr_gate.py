@@ -5382,26 +5382,34 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
     fake = """
     gh() {
       case "$*" in
-        "api "*"/actions/"*) echo "$RUNS" ;;
-        "api "*) echo "$TIP" ;;
+        "api "*"/actions/"*) echo "$RUNS"; [ "$FAIL" != runs ] ;;
+        "api "*) echo "$TIP"; [ "$FAIL" != sha ] ;;
         "workflow run "*) echo "$3" ;;
         *) exit 2 ;;
       esac
     }
     """
 
-    def dispatch(event="workflow_dispatch", status="success", sha=HEAD, ref=branch, tip=HEAD):
-        run = dict(head_sha=sha, head_branch=ref, event=event, status="completed", conclusion=status)
-        env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=json.dumps({"workflow_runs": [run]}))
+    def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail=""):
+        run = dict(head_sha=sha, head_branch=ref, event=event, status=status, conclusion=conclusion)
+        runs = json.dumps({"workflow_runs": [] if empty else [run]})
+        env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=runs, FAIL=fail)
         return subprocess.check_output(["bash", "-ec", fake + script], env=env, text=True).splitlines()
 
     assert "ci.yml" not in dispatch()
-    assert "ci.yml" in dispatch(status="failure")
+    assert "ci.yml" not in dispatch(status="queued", conclusion=None)
+    assert "ci.yml" not in dispatch(status="in_progress", conclusion=None)
+    assert "ci.yml" in dispatch(conclusion="failure")
+    assert "ci.yml" in dispatch(conclusion="cancelled")
+    assert "ci.yml" in dispatch(fail="runs")  # the fake still prints a matching run, then exits non-zero
+    assert "ci.yml" in dispatch(empty=True)
     assert "ci.yml" in dispatch(sha=OLD)
     assert "ci.yml" in dispatch(ref="another")
     assert "ci.yml" in dispatch(event="pull_request")
     if branch == "main":
         assert "ci.yml" not in dispatch(event="push")
+        assert "ci.yml" in dispatch(fail="sha")
     else:
         assert dispatch() == ["security.yml", "red-test.yml"]
         assert dispatch(tip=OLD) == [f"Skipping superseded head {HEAD}"]
+        assert dispatch(tip=OLD, fail="sha") == ["security.yml", "red-test.yml"]

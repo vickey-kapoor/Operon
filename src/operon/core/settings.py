@@ -26,6 +26,7 @@ one of :data:`DIRECT_READS`), and ``tests/test_settings.py`` checks both ways.
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import os
 import threading
@@ -64,7 +65,7 @@ DIRECT_READS: dict[str, str] = {
 # Values never written to a run's settings.json or a log.
 SECRET_VARIABLES = frozenset(
     {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
-     "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN"}
+     "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN", "OPERON_BROWSER_EXTRA_HEADERS"}
 )
 
 
@@ -132,6 +133,10 @@ class Settings(BaseModel):
     settle_detect: bool = _env_field("OPERON_SETTLE_DETECT", False)
     # Batch browser runs share one persistent profile of Operon's own, so sign-ins last between runs (KAN-406).
     browser_profile: bool = _env_field("OPERON_BROWSER_PROFILE", False)
+    # Folder where each run's browser traffic is saved as <run_id>.har; empty is off (KAN-496).
+    browser_har_dir: Path | None = _env_field("OPERON_BROWSER_HAR_DIR")
+    # Headers added to every request to every site; empty is off (KAN-496). The values are secrets.
+    browser_extra_headers: dict[str, str] = _env_field("OPERON_BROWSER_EXTRA_HEADERS", {})
     # Look at the screen again just before a pointer action; skip it if the spot changed (KAN-207).
     fresh_look: bool = _env_field("OPERON_FRESH_LOOK", False)
     # Gemini's own content filter: "default" sends no safetySettings, "high_only" relaxes it to
@@ -408,6 +413,23 @@ class _Parser:
                 self.warnings.append(f"{message}; using {default}")
             return convert(default)
 
+    def headers(self, name: str) -> dict[str, str]:
+        """A JSON object of header name to text value. The errors never show a value: it may be a sign-in."""
+        raw = self.stripped(name)
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict) or not all(isinstance(value, str) for value in parsed.values()):
+            self.errors.append(f'{name} must be a JSON object of text values, such as {{"X-Name": "value"}}')
+            return {}
+        if any(not key or set("\r\n") & set(key + value) for key, value in parsed.items()):
+            self.errors.append(f"{name} has an empty header name, or a line break in a name or value")
+            return {}
+        return parsed
+
     def choice(self, name: str, value: str, allowed: set[str], fallback: str) -> str:
         if value in allowed:
             return value
@@ -504,6 +526,8 @@ class _Parser:
             parallel_runs=max(1, self.number("OPERON_PARALLEL_RUNS", "1", int, fatal=False)),
             settle_detect=self.flag("OPERON_SETTLE_DETECT", "off"),
             browser_profile=self.flag("OPERON_BROWSER_PROFILE", "off"),
+            browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
+            browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
             fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),
             gemini_safety=gemini_safety,
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),

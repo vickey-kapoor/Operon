@@ -47,7 +47,7 @@ from operon.core.held_keys import (
 )
 from operon.core.key_names import history_direction
 from operon.core.logging_utils import url_origin_for_log
-from operon.core.paths import browser_artifacts_dir, safe_run_dir
+from operon.core.paths import browser_artifacts_dir, runs_dir, safe_run_dir
 from operon.core.secret_text import cut_without_fragment
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -2131,7 +2131,32 @@ class NativeBrowserExecutor(Executor):
                 "width": self._viewport_width,
                 "height": self._viewport_height,
             }
+        headers = get_settings().browser_extra_headers
+        if headers:
+            context_kwargs["extra_http_headers"] = dict(headers)
+        har_path = self._har_path(run_id)
+        if har_path is not None:
+            context_kwargs["record_har_path"] = str(har_path)
+            # "embed" and not "omit": "omit" also leaves out the text of what a request posted (KAN-496).
+            context_kwargs["record_har_content"] = "embed"
         return context_kwargs, video_dir
+
+    def _har_path(self, run_id: str) -> Path | None:
+        """Where this run's HAR goes (written when its context closes), or None when off (KAN-496).
+
+        A HAR holds cookies and sign-in headers, so a folder that exports or uploads read is refused."""
+        configured = get_settings().browser_har_dir
+        if configured is None:
+            return None
+        folder = configured.expanduser().resolve()
+        for shared in (runs_dir(), browser_artifacts_dir(), self._artifact_dir):
+            if folder.is_relative_to(shared.resolve()):
+                logger.warning(
+                    "OPERON_BROWSER_HAR_DIR is inside a folder of run files (%s): no HAR is recorded", shared
+                )
+                return None
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return Path(f"{safe_run_dir(folder, run_id)}.har")
 
     async def _stop_live_view(self) -> None:
         """Stop the screencast once an observable run's page closes, so its last frame
@@ -2210,6 +2235,10 @@ class NativeBrowserExecutor(Executor):
                 await self.aclose_run(run_id)
             except Exception:
                 logger.debug("aclose: closing the session of run %s failed", run_id, exc_info=True)
+        # A finished run's own close may still be running, with its session already taken off the list. It
+        # holds this lock, so wait for it: the process ends next, and an unfinished close writes no HAR.
+        async with self._session_lock:
+            pass
         await self.close_persistent_browser()
 
     def _video_dir_for_run(self, run_id: str) -> Path:

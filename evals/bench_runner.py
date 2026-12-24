@@ -71,6 +71,9 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
     "OPERON_SHORT_CONTEXT": "off",
+    # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
+    "OPERON_BROWSER_HAR_DIR": "",
+    "OPERON_BROWSER_EXTRA_HEADERS": "",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}

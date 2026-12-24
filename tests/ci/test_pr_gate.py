@@ -3493,7 +3493,7 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
             None,
         ),
         (
-            "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
+            "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
             None,
             {"enable-cache": True, "cache-dependency-glob": "uv.lock"},
             None,

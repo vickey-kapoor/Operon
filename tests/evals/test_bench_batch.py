@@ -872,3 +872,10 @@ def test_kan_510_no_runner_step_passes_a_gemini_model_with_a_registry_model(name
         assert done.returncode == 0 and done.stdout.strip() == "--model claude-opus-5-5", done.stdout + done.stderr
         done = _bash(script, MODEL="", **{var: "gemini-3.5-flash"})
         assert done.returncode == 0 and done.stdout.strip() == "--gemini-model gemini-3.5-flash", done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("kind", ["desktop", "browser"])
+def test_kan_510_an_old_name_passed_in_code_sets_the_new_one(kind) -> None:
+    for old, new in bench_runner.GEMINI_ALIASES.items():
+        env = bench_runner.benchmark_env(kind, extra={}, runs_root=None, model="", gemini_model=old, done_check=False)
+        assert env["GEMINI_MODEL"] == env[f"OPERON_{kind.upper()}_MODEL"] == new

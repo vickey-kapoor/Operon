@@ -56,7 +56,7 @@ on:
         description: "Run only the task whose id starts with this (optional, overrides limit; osworld-v2: give all three digits, such as 040, because 04 picks every task that starts with 04)"
         default: ""
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent (full 25: Claude or GPT on the default tier about $3-6, use 8; default Gemini about half of $3.11 until 2026-12-31 and about $3 from 2027, estimated; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, claude-opus-5-5 and gemini-4-carbon 5.3 and 2.7 times, estimated from prices not measured: scale the cap)"
+        description: "Stop starting tasks once this much is spent (full 25: Claude or GPT on the default tier about $3-6, use 8; default Gemini about half of $3.11 until 2026-12-31 and about $3 from 2027, estimated; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, claude-opus-5-5 and gemini-4-carbon both cost about 5.3 times until 2026-12-31 and 2.7 times from 2027, estimated from prices not measured: scale the cap)"
         default: "2"
       max_task_cost_usd:
         description: "osworld-v2 only: stop a task's Operon at this spend. A task starts only while max_cost_usd can still cover it, so raise both"

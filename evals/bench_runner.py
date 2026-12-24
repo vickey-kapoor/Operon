@@ -95,7 +95,7 @@ def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, mo
     Gemini run forces computer_use and an empty profile. ``gemini_model`` empty is the default model.
     ``gemini_base_url`` empty is Google's endpoint. ``extra`` is the runner's own settings and wins."""
     prefix = _KIND_PREFIX[kind]
-    chosen = gemini_model or DEFAULT_GEMINI_MODEL
+    chosen = current_gemini_model(gemini_model) or DEFAULT_GEMINI_MODEL
     env = {**os.environ, **({"OPERON_RUNS_ROOT": runs_root} if runs_root else {}),
            **SHARED_SETTINGS, **_KIND_SETTINGS[kind],
            f"{prefix}_BACKEND": "model" if model else "computer_use",

@@ -164,6 +164,8 @@ class RunFailureCause(StrEnum):
 class ResumeRequest(StrictModel):
     """Resume a run that is paused waiting for user input."""
     run_id: str = Field(min_length=1)
+    # KAN-473: ``waiting.question`` from the run's status; a yes for another question is refused.
+    question: str | None = Field(default=None, max_length=64)
 
 
 # Longest task text a run accepts. 500 rejected real tasks (an OSWorld task is 736 characters,

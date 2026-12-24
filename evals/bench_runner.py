@@ -33,13 +33,15 @@ MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
-DONE_CHECK_MODEL = "gemini-3.5-flash"
+DONE_CHECK_MODEL = "gemini-3.6-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
-INTENT_CHECK_MODEL = "gemini-3.5-flash"  # KAN-407: Operon's own default, never the runner's
+INTENT_CHECK_MODEL = "gemini-3.6-flash"  # KAN-407: Operon's own default, never the runner's
 SUBTASK_PLANNER_MODEL = "claude-opus-5-5"  # KAN-396: Operon's own default, never the runner's
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
+# Old Gemini ids Google now serves as another model (KAN-510).
+GEMINI_ALIASES: dict[str, str] = dict(_MODELS["gemini_aliases"])
 # A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
 GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
@@ -80,6 +82,12 @@ _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
 _KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_ROOTS": ""}, "browser": {}}
 
 
+def current_gemini_model(name: str) -> str:
+    """The model a run asking for ``name`` really gets (KAN-510). Every runner applies it where it reads its model
+    argument, so the environment, the report's model id and label, and the default-model checks name that model."""
+    return GEMINI_ALIASES.get(name, name)
+
+
 def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, model: str, gemini_model: str,
                   done_check: bool, gemini_base_url: str = "") -> dict[str, str]:
     """The environment of one ``operon run``; ``kind`` is "desktop" or "browser". Every model setting is set, never
@@ -87,7 +95,7 @@ def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, mo
     Gemini run forces computer_use and an empty profile. ``gemini_model`` empty is the default model.
     ``gemini_base_url`` empty is Google's endpoint. ``extra`` is the runner's own settings and wins."""
     prefix = _KIND_PREFIX[kind]
-    chosen = gemini_model or DEFAULT_GEMINI_MODEL
+    chosen = current_gemini_model(gemini_model) or DEFAULT_GEMINI_MODEL
     env = {**os.environ, **({"OPERON_RUNS_ROOT": runs_root} if runs_root else {}),
            **SHARED_SETTINGS, **_KIND_SETTINGS[kind],
            f"{prefix}_BACKEND": "model" if model else "computer_use",
@@ -486,7 +494,7 @@ def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_hel
                         help="Python that has Operon installed (3.14); default: this one")
     parser.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS)
                         + "); empty = Gemini. Spends that provider's credits: needs Vickey's OK")
-    parser.add_argument("--gemini-model", default="", help="Gemini model for a run without --model ("
+    parser.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model ("
                         + ", ".join(GEMINI_MODELS) + "); empty = Operon's default")
     parser.add_argument("--done-check", choices=("on", "off"), default="off",
                         help="OPERON_DONE_CHECK: one independent check of the model's done (KAN-208)")
@@ -528,11 +536,16 @@ def check_model_flags(parser: argparse.ArgumentParser, args: argparse.Namespace,
 def read_model_id(args: argparse.Namespace, env: dict[str, str], run: Callable[..., subprocess.CompletedProcess],
                   what: str) -> str | None:
     """KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
-    With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked."""
-    model_id = None if args.model else operon_model_id(args.operon_python, env, run)
-    if model_id is None and not args.model:
+    With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked.
+    A Gemini run that cannot be asked records the model ``benchmark_env`` sets for it (KAN-510): a report with no
+    model id is read by the dashboard as an old run of the old default."""
+    if args.model:
+        return None
+    model_id = operon_model_id(args.operon_python, env, run)
+    if model_id is None:
+        model_id = args.gemini_model or DEFAULT_GEMINI_MODEL
         print(f"::warning::Could not read the {what} from the Operon interpreter; "
-              "the dashboard will show the default model.")
+              f"the report records {model_id}, the model this run sets.")
     return model_id
 
 

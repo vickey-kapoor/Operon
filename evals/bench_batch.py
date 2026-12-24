@@ -29,7 +29,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
 ``model=<name>`` (a registry profile through the model adapter, KAN-168: ``claude-sonnet-5-5``,
 ``claude-opus-5-5``, ``claude-fable-5-2``, ``openai-computer-use`` (gpt-6.1-sol), ``gpt-6.2-sol`` or
-``gpt-6.3-astra``; or a Gemini model, KAN-361: ``gemini-3.5-flash`` (the default), ``gemini-3.8-flash`` or
+``gpt-6.3-astra``; or a Gemini model, KAN-361: ``gemini-3.6-flash`` (the default), ``gemini-3.8-flash`` or
 ``gemini-4-carbon``; no ``model=`` is Gemini's default), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
 default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
 default off, Gemini only for now, needs KAN-273), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
@@ -73,6 +73,7 @@ from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,  # the Gemini allow-list (KAN-361)
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
+    current_gemini_model,
 )
 
 KINDS = ("grounding", "osworld", "mind2web", "webarena")
@@ -206,7 +207,7 @@ def parse_line(line: str, number: int) -> Cell | None:
         if word.startswith("model="):
             if cell.kind == "grounding":
                 raise BatchError(f"{where}: model= is for osworld, mind2web and webarena cells; grounding calls Gemini's API directly.")
-            name = word.removeprefix("model=")
+            name = current_gemini_model(word.removeprefix("model="))
             if name in GEMINI_MODELS:
                 # The default model is the same as no model=, so the two cells are the same cell.
                 cell.gemini_model = "" if name == DEFAULT_GEMINI_MODEL else name

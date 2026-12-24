@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping
+from datetime import date
 from pathlib import Path
 from typing import Any, cast
 
@@ -41,10 +42,12 @@ OLD_ANTHROPIC_PRICES = {
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
 }
+# KAN-510: gemini-3.5-flash is an alias of gemini-3.6-flash since Google routes it there, so its price moved on purpose.
 OLD_GEMINI_PRICES = {
     "gemini-4-carbon": (4.00, 20.00, 0.20),
     "gemini-3.8-flash": (0.75, 3.75, 0.075),
-    "gemini-3.5-flash": (1.50, 9.00, 0.15),
+    "gemini-3.6-flash": (0.75, 3.75, 0.075),
+    "gemini-3.5-flash": (0.75, 3.75, 0.075),
     "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
     "gemini-3-flash-preview": (0.50, 3.00, 0.05),
     "gemini-2.5-flash": (0.30, 2.50, 0.03),
@@ -60,7 +63,7 @@ OLD_MODEL_LABELS = {
     "gpt-6.3-astra": "GPT-6.3 Astra",
 }
 OLD_GEMINI_MODELS = {
-    "gemini-3.5-flash": "Gemini 3.5 Flash",
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
     "gemini-3.8-flash": "Gemini 3.8 Flash",
     "gemini-4-carbon": "Gemini 4 Carbon",
 }
@@ -82,7 +85,7 @@ def _keeps(old: Mapping[str, object], new: Mapping[str, object], *, ordered: boo
 
 
 def test_the_catalog_prices_keep_the_old_tables() -> None:
-    cat = catalog()
+    cat = catalog()  # the list price before any dated change
     _keeps(OLD_ANTHROPIC_PRICES, cat.anthropic_prices, ordered=False)
     _keeps(OLD_GEMINI_PRICES, cat.gemini_prices, ordered=False)
 
@@ -90,10 +93,11 @@ def test_the_catalog_prices_keep_the_old_tables() -> None:
 @pytest.mark.parametrize(("provider", "table"), [("anthropic", OLD_ANTHROPIC_PRICES), ("gemini", OLD_GEMINI_PRICES)])
 def test_estimate_usage_cost_uses_every_old_price(provider: ModelProvider, table: dict[str, tuple[float, float, float]]) -> None:
     for model, (rate_in, rate_out, rate_cache) in table.items():
-        plain = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=1_000_000)
+        plain = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=1_000_000,
+                                    on=date(2026, 12, 31))
         assert plain[2] == pytest.approx(rate_in + rate_out)
         cached = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=0,
-                                     cache_read_input_tokens=1_000_000)
+                                     cache_read_input_tokens=1_000_000, on=date(2026, 12, 31))
         if provider == "anthropic":  # input_tokens excludes the cache reads
             assert cached[0] == pytest.approx(rate_in + rate_cache)
         else:  # the prompt count includes them
@@ -104,13 +108,13 @@ def test_osworld_labels_names_and_default_keep_main() -> None:
     cat = catalog()
     _keeps(OLD_MODEL_LABELS, cat.osworld_profiles)
     _keeps(OLD_GEMINI_MODELS, cat.osworld_gemini)
-    assert cat.default_gemini == "gemini-3.5-flash"
+    assert cat.default_gemini == "gemini-3.6-flash"
     _keeps(OLD_PROFILE_NAMES, cat.dashboard_profiles)
     from evals import bench_runner
 
     _keeps(OLD_MODEL_LABELS, bench_runner.MODEL_LABELS)
     _keeps(OLD_GEMINI_MODELS, bench_runner.GEMINI_MODELS)
-    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.5-flash"
+    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.6-flash"
     _keeps(OLD_GEMINI_NAMES, bench_runner.GEMINI_LABELS)
 
 
@@ -265,7 +269,7 @@ def test_a_catalog_with_no_osworld_default_is_a_clear_error(tmp_path: Path) -> N
     path = _write(tmp_path, {"catalog": {"a": {"provider": "gemini", "pricing": GEMINI["pricing"]}}})
     with pytest.raises(ModelRegistryError, match="osworld_default"):
         build_catalog(path)
-    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.5-flash"
+    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.6-flash"
 
 
 def test_a_repeated_key_in_models_yaml_is_refused(tmp_path: Path) -> None:
@@ -390,3 +394,46 @@ def test_two_keys_that_name_the_same_profile_are_refused(tmp_path: Path) -> None
     path.write_text(f"1: {body}\n'1': {body}\n", encoding="utf-8")
     with pytest.raises(ModelRegistryError, match="profile '1' is listed twice"):
         load_registry(path)
+
+
+OLD_FLASH, NEW_FLASH = "gemini-3.5-flash", "gemini-3.6-flash"
+FLASH_2026 = (0.75, 3.75, 0.075)
+FLASH_2027 = (1.50, 7.50, 0.15)
+
+
+def test_the_old_flash_id_is_an_alias_with_its_targets_price_on_every_date() -> None:
+    cat = catalog()
+    assert dict(cat.gemini_aliases) == {OLD_FLASH: NEW_FLASH}
+    for model in (OLD_FLASH, NEW_FLASH):
+        assert cat.price("gemini", model, date(2026, 12, 31)) == FLASH_2026, model
+        assert cat.price("gemini", model, date(2027, 1, 1)) == FLASH_2027, model
+        assert cat.price("gemini", model, date(2028, 6, 1)) == FLASH_2027, model
+    # A different real model, not an alias.
+    assert cat.price("gemini", "gemini-3.5-flash-lite", date(2027, 1, 1)) == (0.30, 2.50, 0.03)
+    # The runner and the dashboard: the alias is not a model to pick, and old saved reports stay "Gemini".
+    assert OLD_FLASH not in cat.osworld_gemini
+    assert NEW_FLASH not in dashboard_js_text() and OLD_FLASH not in dashboard_js_text()
+    assert json.loads(osworld_json_text())["gemini_aliases"] == {OLD_FLASH: NEW_FLASH}
+
+
+PRICE = {"input_per_mtok": 1, "output_per_mtok": 2, "cached_input_per_mtok": 0.1}
+ALIAS = {"provider": "gemini", "alias_of": "a"}
+
+
+@pytest.mark.parametrize(("entries", "message"), [
+    ({"b": ALIAS}, "unknown model"),
+    ({"a": GEMINI, "b": ALIAS, "c": {"provider": "gemini", "alias_of": "b"}}, "is itself an alias"),
+    ({"a": GEMINI, "b": {"provider": "anthropic", "alias_of": "a"}}, "same provider"),
+    ({"a": GEMINI, "b": {**ALIAS, "pricing": PRICE}}, "an alias has no pricing"),
+    ({"a": GEMINI, "b": {**ALIAS, "price_change": {"from": date(2027, 1, 1), "pricing": PRICE}}}, "an alias has no pricing"),
+    ({"a": GEMINI, "b": {**ALIAS, "label": "B", "osworld": True}}, "an alias has no pricing"),
+    ({"a": GEMINI, "b": {"provider": "gemini"}}, "needs pricing"),
+    ({"a": {**GEMINI, "price_change": {"from": "2027-01-01", "pricing": PRICE}}}, "invalid"),
+    ({"a": {**GEMINI, "price_change": {"from": 2027, "pricing": PRICE}}}, "invalid"),
+    ({"a": {**GEMINI, "price_change": {"pricing": PRICE}}}, "invalid"),
+    ({"a": {**GEMINI, "price_change": {"from": date(2027, 1, 1)}}}, "invalid"),
+    ({"a": {**GEMINI, "price_change": {"from": date(2027, 1, 1), "pricing": PRICE, "until": 1}}}, "invalid"),
+])
+def test_a_wrong_alias_or_price_change_is_refused(tmp_path: Path, entries: dict, message: str) -> None:
+    with pytest.raises(ModelRegistryError, match=message):
+        load_catalog(_write(tmp_path, {"catalog": entries}))

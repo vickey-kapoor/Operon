@@ -99,7 +99,7 @@ class Settings(BaseModel):
     # --- Gemini ------------------------------------------------------------------
     gemini_api_key: str | None = _env_field("GEMINI_API_KEY")
     google_api_key: str | None = _env_field("GOOGLE_API_KEY")
-    gemini_model: str = _env_field("GEMINI_MODEL", "gemini-3.5-flash")
+    gemini_model: str = _env_field("GEMINI_MODEL", "gemini-3.6-flash")
     gemini_api_base_url: str = _env_field(
         "GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/models"
     )
@@ -119,10 +119,10 @@ class Settings(BaseModel):
 
     # --- Per-environment models (None for thinking: the model's own default) --------
     desktop_backend: str = _env_field("OPERON_DESKTOP_BACKEND", "computer_use")
-    desktop_model: str = _env_field("OPERON_DESKTOP_MODEL", "gemini-3.5-flash")
+    desktop_model: str = _env_field("OPERON_DESKTOP_MODEL", "gemini-3.6-flash")
     desktop_thinking: str | None = _env_field("OPERON_DESKTOP_THINKING", "low")
     browser_backend: str = _env_field("OPERON_BROWSER_BACKEND", "computer_use")
-    browser_model: str = _env_field("OPERON_BROWSER_MODEL", "gemini-3.5-flash")
+    browser_model: str = _env_field("OPERON_BROWSER_MODEL", "gemini-3.6-flash")
     browser_thinking: str | None = _env_field("OPERON_BROWSER_THINKING", "low")
 
     # --- Harness and policy ---------------------------------------------------------
@@ -174,12 +174,12 @@ class Settings(BaseModel):
     subtask_planner: bool = _env_field("OPERON_SUBTASK_PLANNER", False)
     subtask_planner_model: str = _env_field("OPERON_SUBTASK_PLANNER_MODEL", "claude-opus-5-5")
     done_check: bool = _env_field("OPERON_DONE_CHECK", False)
-    done_check_model: str = _env_field("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash")
+    done_check_model: str = _env_field("OPERON_DONE_CHECK_MODEL", "gemini-3.6-flash")
     # One short check of a risky action the trust gate flagged but auto mode let through: a cheap model
     # that sees the task, the action and the screen says whether it fits the request. A "no" or an
     # error pauses the run and asks the person (KAN-407).
     intent_check: bool = _env_field("OPERON_INTENT_CHECK", False)
-    intent_check_model: str = _env_field("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash")
+    intent_check_model: str = _env_field("OPERON_INTENT_CHECK_MODEL", "gemini-3.6-flash")
     # Proof-backed done (KAN-332, KAN-333): the model names the step behind each part of its done, and a
     # free check against the run log sends an unproven done back as a note, at most twice per run.
     done_proof: bool = _env_field("OPERON_DONE_PROOF", False)
@@ -503,7 +503,7 @@ class _Parser:
             test_artifacts_root=self.path("OPERON_TEST_ARTIFACTS_ROOT"),
             gemini_api_key=self.raw("GEMINI_API_KEY"),
             google_api_key=self.raw("GOOGLE_API_KEY"),
-            gemini_model=self.text("GEMINI_MODEL", "gemini-3.5-flash"),
+            gemini_model=self.text("GEMINI_MODEL", "gemini-3.6-flash"),
             gemini_api_base_url=self.text("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/models"),
             use_vertex=self.text("OPERON_USE_VERTEX").lower() in {"1", "true", "yes"},
             vertex_project=self.raw("VERTEX_PROJECT"),
@@ -517,10 +517,10 @@ class _Parser:
             openai_api_key=self.raw("OPENAI_API_KEY"),
             openai_api_base_url=self.stripped("OPENAI_API_BASE_URL"),
             desktop_backend=self.stripped("OPERON_DESKTOP_BACKEND", "computer_use"),
-            desktop_model=self.or_default("OPERON_DESKTOP_MODEL", "gemini-3.5-flash"),
+            desktop_model=self.or_default("OPERON_DESKTOP_MODEL", "gemini-3.6-flash"),
             desktop_thinking=thinking("OPERON_DESKTOP_THINKING"),
             browser_backend=self.stripped("OPERON_BROWSER_BACKEND", "computer_use"),
-            browser_model=self.or_default("OPERON_BROWSER_MODEL", "gemini-3.5-flash"),
+            browser_model=self.or_default("OPERON_BROWSER_MODEL", "gemini-3.6-flash"),
             browser_thinking=thinking("OPERON_BROWSER_THINKING"),
             progress_revisit=self.flag("OPERON_PROGRESS_REVISIT", "off"),
             parallel_runs=max(1, self.number("OPERON_PARALLEL_RUNS", "1", int, fatal=False)),
@@ -547,9 +547,9 @@ class _Parser:
             subtask_planner=self.flag("OPERON_SUBTASK_PLANNER", "off"),
             subtask_planner_model=self.or_default("OPERON_SUBTASK_PLANNER_MODEL", "claude-opus-5-5"),
             done_check=self.flag("OPERON_DONE_CHECK", "off"),
-            done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash"),
+            done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.6-flash"),
             intent_check=self.flag("OPERON_INTENT_CHECK", "off"),
-            intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash"),
+            intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.6-flash"),
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),

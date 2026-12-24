@@ -837,6 +837,16 @@ def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:
     assert MARKER not in json.dumps(report)
 
 
+@pytest.mark.parametrize(("argv", "expected"), [
+    ([], "gemini-3.6-flash"), (["--gemini-model", "gemini-3.8-flash"], "gemini-3.8-flash"),
+    (["--model", "claude-sonnet-5-5"], None), (["--demo"], None)])
+def test_a_report_with_no_child_model_id_names_the_model_the_run_sets(argv: list[str], expected: str | None) -> None:
+    """KAN-510: a child that stopped before saving leaves no model id; a demo claims no model."""
+    args = runner.build_parser().parse_args(argv)
+    report = runner.public_report({}, [], args, planned=1, suite_size=1, complete=False, started_at="now")
+    assert report["model_id"] == expected
+
+
 def test_the_fixed_words_match_operons_own() -> None:
     assert set(runner.CAUSES) == {c.value for c in RunFailureCause}
     assert set(runner.RUN_STATUSES) == {s.value for s in RunStatus}
@@ -1119,3 +1129,11 @@ def test_setup_checks_the_free_space_when_the_image_is_already_there(tmp_path: P
 def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
     assert runner.MIN_RUN_FREE_GB * 1_000_000_000 > runner.ASSET_LIMIT_BYTES
     assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()
+
+
+@posix
+def test_kan_510_the_old_model_name_runs_as_3_6_flash(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    assert world.run("--gemini-model", "gemini-3.5-flash", "--only", "001") == 0
+    operon_env = json.loads((world.fake / "operon_env").read_text())
+    assert operon_env["OPERON_DESKTOP_MODEL"] == operon_env["GEMINI_MODEL"] == "gemini-3.6-flash"
+    assert world.report()[0]["label"].startswith("Gemini · ")

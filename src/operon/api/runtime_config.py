@@ -12,7 +12,7 @@ from operon.core.settings import Settings, get_settings
 _VALID_DESKTOP_BACKENDS = frozenset({"computer_use", "model"})
 _VALID_BROWSER_BACKENDS = frozenset({"computer_use", "model"})
 _JSON_REMOVED = "the json backend was removed with the Full harness (KAN-183); use computer_use or model"
-_DEFAULT_MODEL = "gemini-3.5-flash"
+_DEFAULT_MODEL = "gemini-3.6-flash"
 
 
 @dataclass(frozen=True)

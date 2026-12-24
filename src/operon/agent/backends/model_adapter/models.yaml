@@ -146,6 +146,9 @@ gpt-6.3-astra:
 # (set through OPERON_DESKTOP_MODEL) and needs a label; exactly one entry is `osworld_default`. Anthropic cache
 # writes (5-minute TTL) bill at 1.25x input (a billing rule in operon.models.usage); Gemini bills thinking tokens
 # as output.
+# `price_change: {from: <date>, pricing: {...}}` is a price that starts on that day (UTC); a price with an end date is
+# saved with its date. `alias_of: <id>` is an id the provider now serves as that other model: it takes that entry's
+# price on every date and has no pricing, label or osworld flags of its own (KAN-510).
 catalog:
   claude-fable-5-1:
     provider: anthropic
@@ -156,12 +159,21 @@ catalog:
   claude-sonnet-5:
     provider: anthropic
     pricing: {input_per_mtok: 2.0, output_per_mtok: 10.0, cached_input_per_mtok: 0.20}
-  gemini-3.5-flash:
+  # KAN-510: the default. Prices from https://aistudio.google.com/docs/pricing, checked 2026-12-24.
+  gemini-3.6-flash:
     provider: gemini
-    label: Gemini 3.5 Flash
+    label: Gemini 3.6 Flash
     osworld: true
     osworld_default: true
-    pricing: {input_per_mtok: 1.50, output_per_mtok: 9.00, cached_input_per_mtok: 0.15}
+    pricing: {input_per_mtok: 0.75, output_per_mtok: 3.75, cached_input_per_mtok: 0.075}
+    price_change:
+      from: 2027-01-01
+      pricing: {input_per_mtok: 1.50, output_per_mtok: 7.50, cached_input_per_mtok: 0.15}
+  # Google has served gemini-3.5-flash as gemini-3.6-flash since 2026-10-08 (ai.google.dev changelog and
+  # deprecations pages). gemini-3.5-flash-lite below is a different model.
+  gemini-3.5-flash:
+    provider: gemini
+    alias_of: gemini-3.6-flash
   # Google's INTRO price, through 2026-12-31 (checked 2026-12-16). From 2027-01-01 it is 1.50 / 7.50 / 0.15:
   # KAN-372 changes this price on 2027-01-01.
   gemini-3.8-flash:

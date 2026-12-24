@@ -28,7 +28,7 @@ run-name: >-
 # grounding cells take zoom, per_set=<n>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
 # model=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra, or a Gemini
-# model gemini-3.5-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.5-flash; raise cap=, e.g. cap=6, for a
+# model gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.6-flash; raise cap=, e.g. cap=6, for a
 # 25-task Claude/GPT cell, more for claude-fable-5-2 and gpt-6.3-astra),
 # donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
 # tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273) and
@@ -241,7 +241,7 @@ jobs:
       artifact_suffix: ${{ matrix.suffix }}
       max_steps: ${{ matrix.steps }}
       model: ${{ matrix.model }}
-      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       done_check: ${{ matrix.done_check }}
       hybrid: ${{ matrix.hybrid }}
       publish_videos: "false"  # publish-videos below keeps every cell's videos in one release
@@ -275,7 +275,7 @@ jobs:
       only: ${{ matrix.only }}
       steps: ${{ matrix.steps }}
       model: ${{ matrix.model }}
-      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       max_cost_usd: ${{ matrix.cap }}
       artifact_suffix: ${{ matrix.suffix }}
     # Named, never inherited. Passed by name (a called job gets an empty secret otherwise); the values come from the
@@ -302,7 +302,7 @@ jobs:
       only: ${{ matrix.only }}
       steps: ${{ matrix.steps }}
       model: ${{ matrix.model }}
-      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       max_cost_usd: ${{ matrix.cap }}
       artifact_suffix: ${{ matrix.suffix }}
     # Named, never inherited. Passed by name (a called job gets an empty secret otherwise); the values come from the

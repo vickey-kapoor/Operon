@@ -1,4 +1,4 @@
-"""Operon runs Gemini only: every model setting defaults to Gemini 3.5 Flash, and only
+"""Operon runs Gemini only: every model setting defaults to Gemini 3.6 Flash, and only
 the Gemini backends are accepted."""
 
 import pytest
@@ -18,10 +18,10 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("config", [browser_mode_config, desktop_mode_config])
-def test_every_model_defaults_to_gemini_3_5_flash(config) -> None:
+def test_every_model_defaults_to_gemini_3_6_flash(config) -> None:
     cfg = config()
     assert cfg.backend == "computer_use"
-    assert cfg.primary_model == "gemini-3.5-flash"
+    assert cfg.primary_model == "gemini-3.6-flash"
 
 
 @pytest.mark.parametrize("env", ["OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"])

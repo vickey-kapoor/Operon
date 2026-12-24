@@ -118,20 +118,20 @@ async def test_aclose_closes_open_batch_sessions(tmp_path: Path) -> None:
     from operon.executor.browser_native import NativeBrowserExecutor
 
     executor = NativeBrowserExecutor(artifact_dir=tmp_path)
-    closed: list[str] = []
+    session_a, session_b = object(), object()
+    closed: list[object] = []
 
-    async def aclose_run(run_id: str) -> int:
-        closed.append(run_id)
-        executor._sessions.pop(run_id, None)
-        return 1
+    async def close_session(session: object, *, observable: bool = False) -> None:
+        closed.append(session)
 
-    executor._sessions = {"run-a": object(), "run-b": object()}
-    executor.aclose_run = aclose_run
+    executor._sessions = {"run-a": session_a, "run-b": session_b}
+    executor._close_session = close_session
     executor.close_persistent_browser = AsyncMock()
 
     await executor.aclose()
 
-    assert sorted(closed) == ["run-a", "run-b"]
+    assert closed == [session_a, session_b]
+    assert executor._sessions == {}
     executor.close_persistent_browser.assert_awaited_once()
 
 

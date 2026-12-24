@@ -31,7 +31,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 .venv\Scripts\python -m evals.webarena run --list    # free
 .venv\Scripts\python -m evals.webarena run --checker-python <venv with evals/webarena_checker_requirements.txt>/bin/python [--limit 5] [--only <task number>] [--max-cost-usd 3] [--model <profile> | --gemini-model <model>]
 # Needs Docker (a fresh copy of the site per task). Name it "Gemini · WebArena · 25 tasks · once, about $X". One site only:
-# compares only roughly with published scores over all 812 tasks.
+# compares only roughly with published scores over all 812 tasks. A crash, a refused key, a site or a recording problem
+# leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run.
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]

@@ -47,15 +47,20 @@ def iter_built_executors():
 
 async def close_built_runtime() -> None:
     """Release what the built loops hold: each executor's ``aclose()``, then the
-    desktop environment provider's ``stop()`` (KAN-80). Never raises."""
-    for executor in iter_built_executors():
-        aclose = getattr(executor, "aclose", None)
-        if aclose is None:
-            continue
+    desktop environment provider's ``stop()`` (KAN-80). Never raises.
+
+    The executors close side by side: each close has its own time limit, and one after another the
+    (billed) machine would stay on for the sum of them (KAN-496)."""
+
+    async def close(aclose: Any) -> None:
         try:
             await aclose()
         except Exception as exc:  # shutdown cleanup must not raise
             logger.warning("executor shutdown cleanup skipped: %s", exc)
+
+    executors = {id(executor): executor for executor in iter_built_executors()}
+    closers = [getattr(executor, "aclose", None) for executor in executors.values()]
+    await asyncio.gather(*(close(aclose) for aclose in closers if aclose is not None))
     runtime = current_runtime()
     runtime.shutting_down = True  # first: a retry still running in a worker thread must not start a machine now
     start_timed_out = await _wait_for_pending_start(runtime)

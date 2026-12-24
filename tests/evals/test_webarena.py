@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from evals import dashboard
 from evals import webarena as w
 from operon.models.common import MAX_INTENT_CHARS
 
@@ -237,9 +238,11 @@ class FakeRun:
     """Stands in for ``operon run`` and the official checker; writes the files they would."""
 
     def __init__(self, answer: str | None = json.dumps(ANSWER), *, har: bool = True, status: str = "success",
-                 timeout: bool = False, checker: str = "ok", cost: float = 0.25, interrupt: bool = False) -> None:
+                 timeout: bool = False, checker: str = "ok", cost: float = 0.25, interrupt: bool = False,
+                 state: dict | None = None, exit_code: int = 0, start_error: str = "") -> None:
         self.answer, self.har, self.status, self.timeout = answer, har, status, timeout
         self.checker, self.cost, self.interrupt = checker, cost, interrupt
+        self.state, self.exit_code, self.start_error = state or {"status": "succeeded"}, exit_code, start_error
         self.operon_env: dict[str, str] = {}
         self.operon_calls = 0
         self.graded_answers: list[str] = []
@@ -255,20 +258,24 @@ class FakeRun:
     def _operon(self, cmd, env, timeout, **kwargs):
         self.operon_calls += 1
         self.operon_env = env
+        if self.start_error == "os":
+            raise OSError("cannot start python")
+        if self.start_error == "crash":  # died before any run state was saved
+            return subprocess.CompletedProcess(cmd, 1, "", "ImportError: no module")
         run_dir = Path(env["OPERON_RUNS_ROOT"]) / RUN_ID
         (run_dir / "step_1").mkdir(parents=True, exist_ok=True)
         (run_dir / "step_1" / "a_usage.json").write_text(json.dumps({"estimated_cost_usd": self.cost}), encoding="utf-8")
         row = {"step_index": 1, "executed_action": {"success": True,
                                                     "action": {"action_type": "stop", "text": self.answer}}}
         (run_dir / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-        (run_dir / "state.json").write_text(json.dumps({"status": "succeeded"}), encoding="utf-8")
+        (run_dir / "state.json").write_text(json.dumps(self.state), encoding="utf-8")
         if self.har:
             (Path(env["OPERON_BROWSER_HAR_DIR"]) / f"{RUN_ID}.har").write_text(NETWORK_LOG, encoding="utf-8")
         if self.interrupt:
             raise KeyboardInterrupt
         if self.timeout:
             raise subprocess.TimeoutExpired(cmd, timeout, output=f"Run {RUN_ID} started")
-        return subprocess.CompletedProcess(cmd, 0, f"Run {RUN_ID} started\nprompt {w.DEMO_PASSWORD}", "")
+        return subprocess.CompletedProcess(cmd, self.exit_code, f"Run {RUN_ID} started\nprompt {w.DEMO_PASSWORD}", "")
 
     def _checker(self, cmd, env, **kwargs):
         self.checker_env = env
@@ -347,9 +354,11 @@ def test_the_official_checker_can_fail_a_task(tmp_path: Path, private_tmp: Path)
 
 @pytest.mark.parametrize("fake,status,note", [
     (FakeRun(answer=None), "ran", "no final answer"),
-    (FakeRun(answer=None, har=False), "ran", "no final answer"),
-    (FakeRun(timeout=True), "timed_out", "timed out"),
-    (FakeRun(timeout=True, har=False), "timed_out", "timed out"),
+    (FakeRun(answer=None, har=False, state={"status": "succeeded"}), "ran", "no final answer"),  # ended normally
+    (FakeRun(timeout=True, state={"status": "running"}), "timed_out", "timed out"),
+    (FakeRun(timeout=True, har=False, state={"status": "running"}), "timed_out", "timed out"),
+    (FakeRun(answer=None, state={"status": "failed", "failure_cause": "max_steps"}, exit_code=1), "ran",
+     "no final answer"),
 ])
 def test_a_task_without_answer_or_in_time_fails_without_grading(tmp_path: Path, private_tmp: Path, fake: FakeRun,
                                                            status: str, note: str) -> None:
@@ -369,6 +378,57 @@ def test_an_answered_task_with_no_network_log_is_left_ungraded(tmp_path: Path, p
     assert report["graded"] is False and report["summary"]["ungraded"] == [row["task_id"]]
     assert not fake.graded_answers and "UNGRADED" in capsys.readouterr().out
     assert_nothing_left(tmp_path, private_tmp)
+
+
+API_ERROR = {"status": "failed", "failure_cause": "api_error", "failure_detail": "401 bad key admin:admin1234"}
+
+
+@pytest.mark.parametrize("options,cause,note", [
+    ({"start_error": "crash"}, "bench_error", "operon run exited 1: ImportError"),
+    ({"start_error": "os"}, "bench_error", "OSError: cannot start python"),
+    ({"state": {"status": "running"}, "exit_code": 1, "answer": None}, "bench_error", "operon run exited 1"),
+    ({"state": API_ERROR, "exit_code": 1, "answer": None}, "api_error", "api_error: 401 bad key"),
+    ({"state": API_ERROR, "timeout": True}, "api_error", "api_error"),
+    ({"state": {"status": "failed", "failure_cause": "environment_error"}}, "environment_error", "environment_error"),
+    ({"state": {"status": "failed", "failure_cause": "run_crashed"}}, "run_crashed", "run_crashed"),
+    ({"state": {"status": "cancelled"}, "answer": None}, "cancelled", "cancelled"),
+])
+def test_a_failure_that_is_not_the_models_leaves_the_task_ungraded(tmp_path: Path, private_tmp: Path,
+                                                                options: dict, cause: str, note: str) -> None:
+    fake = FakeRun(**options)
+    _, report, _ = run_main(tmp_path, fake)
+    row = report["results"][0]
+    assert row["passed"] is None and row["score"] is None and row["ungraded"] is True
+    assert row["failure_cause"] == cause and note in row["grade_note"] and w.DEMO_PASSWORD not in row["grade_note"]
+    assert report["summary"]["by_cause"] == {cause: 1} and not fake.graded_answers
+    run = dashboard.prepare(report, {})
+    assert run["config"]["flagged"].startswith("ungraded") and run["summary"]["success_rate"] is None
+    assert_nothing_left(tmp_path, private_tmp)
+
+
+@pytest.mark.parametrize("har", [True, False])
+def test_a_run_that_ended_and_then_hung_is_graded_when_it_has_its_network_log(tmp_path: Path, private_tmp: Path,
+                                                                           har: bool) -> None:
+    fake = FakeRun(timeout=True, har=har)
+    _, report, _ = run_main(tmp_path, fake)
+    row = report["results"][0]
+    assert row["status"] == "ran" and row["passed"] is (True if har else None)
+    assert bool(fake.graded_answers) is har
+    assert har or "network log was not written" in row["grade_note"]
+    assert_nothing_left(tmp_path, private_tmp)
+
+
+@pytest.mark.parametrize("options", [{"start_error": "os"}, {"state": API_ERROR, "exit_code": 1}])
+def test_two_failures_of_ours_in_a_row_stop_the_run(tmp_path: Path, private_tmp: Path, capsys, options: dict) -> None:
+    fake = FakeRun(**options)
+    code, report, site = run_main(tmp_path, fake, None, "--limit", "4")
+    assert code == 1 and fake.operon_calls == 2 and len(report["results"]) == 2 and report["complete"] is False
+    assert "::error::two tasks in a row" in capsys.readouterr().out
+
+
+def test_a_site_error_and_a_crash_in_a_row_stop_the_run(tmp_path: Path, private_tmp: Path) -> None:
+    code, report, _ = run_main(tmp_path, FakeRun(start_error="crash"), FakeSite(["no"]), "--limit", "4")
+    assert code == 1 and [r["status"] for r in report["results"]] == ["site_error", "error"]
 
 
 def test_the_printed_result_line_hides_the_demo_login(tmp_path: Path, private_tmp: Path, monkeypatch, capsys) -> None:

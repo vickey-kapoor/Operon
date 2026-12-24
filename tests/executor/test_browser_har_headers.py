@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -101,7 +102,9 @@ async def test_shutdown_waits_for_a_close_already_running(executor):
 @pytest.fixture()
 def short_limit(monkeypatch):
     # The closes under test never finish on their own, so any limit ends the wait; 0.2 s leaves room for a slow CI.
-    monkeypatch.setattr(browser_native, "_SHUTDOWN_CLOSE_LIMIT_S", 0.2)
+    # raising=False: on code without the limit these tests must fail for what it does, not for the missing name.
+    monkeypatch.setattr(browser_native, "_SHUTDOWN_CLOSE_LIMIT_S", 0.2, raising=False)
+    monkeypatch.setattr(browser_native, "_SHUTDOWN_STEP_LIMIT_S", 0.2, raising=False)
 
 
 async def _release_and_drain(executor, release: asyncio.Event) -> None:
@@ -180,3 +183,98 @@ async def test_a_stuck_browser_close_does_not_keep_the_desktop_provider_running(
         await asyncio.wait_for(loops.close_built_runtime(), timeout=5)
         provider.stop.assert_called_once_with()
         await _release_and_drain(executor, release)
+
+
+def _session(*, context_close=None, browser_close=None, profile_lock=None):
+    return MagicMock(
+        owns_context=True, profile_lock=profile_lock, video_dir=None,
+        context=MagicMock(close=context_close or AsyncMock()),
+        browser=MagicMock(close=browser_close or AsyncMock()),
+        playwright=MagicMock(stop=AsyncMock()),
+    )
+
+
+async def _never() -> None:
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_session_does_not_keep_a_healthy_one_from_closing(executor, short_limit):
+    release = asyncio.Event()
+    healthy = _session()
+    executor._sessions.update({"run-1": _session(context_close=release.wait), "run-2": healthy})
+    with patch.object(executor, "close_persistent_browser", new=AsyncMock()) as persistent:
+        await asyncio.wait_for(executor.aclose(), timeout=5)
+    healthy.context.close.assert_awaited_once()  # closing the context is what writes the HAR
+    healthy.browser.close.assert_awaited_once()
+    persistent.assert_awaited_once()
+    await _release_and_drain(executor, release)
+
+
+@pytest.mark.asyncio
+async def test_a_session_stored_while_shutdown_waits_for_the_lock_is_closed_too(executor):
+    late = _session()
+    async with executor._session_lock:  # a run is starting
+        shutdown = asyncio.create_task(executor.aclose())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        executor._sessions["run-1"] = late
+    await asyncio.wait_for(shutdown, timeout=5)
+    late.context.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_two_stuck_executors_cost_one_limit_before_the_provider_stops(tmp_path, short_limit):
+    release = asyncio.Event()
+    started: list[float] = []
+
+    class _Stuck:
+        async def aclose(self) -> None:
+            started.append(asyncio.get_running_loop().time())
+            await release.wait()
+
+    provider = MagicMock()
+    current_runtime().browser_loop = MagicMock(raw_executor=_Stuck())
+    current_runtime().desktop_loop = MagicMock(raw_executor=_Stuck())
+    current_runtime().desktop_provider = provider
+    closing = asyncio.create_task(loops.close_built_runtime())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(started) == 2  # the second close does not wait for the first
+    provider.stop.assert_not_called()
+    release.set()
+    await asyncio.wait_for(closing, timeout=5)
+    provider.stop.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_one_deadline_covers_the_sessions_and_the_persistent_browser(executor, monkeypatch):
+    monkeypatch.setattr(browser_native, "_SHUTDOWN_CLOSE_LIMIT_S", 1.0, raising=False)
+    monkeypatch.setattr(browser_native, "_SHUTDOWN_STEP_LIMIT_S", 0.1, raising=False)
+    release = asyncio.Event()
+    executor._sessions["run-1"] = _session(context_close=release.wait)
+    with patch.object(executor, "close_persistent_browser", new=release.wait):
+        started = asyncio.get_running_loop().time()
+        await asyncio.wait_for(executor.aclose(), timeout=10)
+        # 1.0 s for the sessions and 0.1 s for the browser; two full limits would be 2.0 s.
+        assert asyncio.get_running_loop().time() - started < 1.8
+        await _release_and_drain(executor, release)
+
+
+def test_a_process_with_a_stuck_browser_still_ends_and_keeps_the_profile_lock(executor, short_limit):
+    """asyncio.run cancels the leftover close once; the steps after it must not wait for ever."""
+    lock = MagicMock()
+    executor._sessions["run-1"] = _session(context_close=_never, browser_close=_never, profile_lock=lock)
+    worker = threading.Thread(target=lambda: asyncio.run(executor.aclose()), daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    lock.release.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_normal_close_frees_the_profile_lock(executor):
+    lock = MagicMock()
+    executor._sessions["run-1"] = _session(profile_lock=lock)
+    await executor.aclose()
+    lock.release.assert_called_once_with()

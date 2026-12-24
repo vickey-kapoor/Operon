@@ -199,7 +199,9 @@ front. Grounding cells run side by side on hosted runners; OSWorld cells run one
 `model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
 runners (`mind2web.yml`, `webarena.yml`). WebArena-Verified runs 25 fixed tasks on one site (shop admin), each on a fresh
 local copy of the site, graded by the benchmark's official checker, which calls no model. One site (shop admin) only:
-compares only roughly with published scores over all 812 tasks.
+compares only roughly with published scores over all 812 tasks. A WebArena task that failed for a reason that is not the
+model's (the site, a crash, the API key or machine, a missing network log, the checker) is left ungraded, and the report
+is then imported for its cost only; two site, crash, API or machine failures in a row stop the run.
 
 ## Adding models later
 

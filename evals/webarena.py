@@ -11,6 +11,9 @@ model's last JSON answer and the browser's network log (HAR) go to the OFFICIAL 
 ``evals/webarena_checker_requirements.txt``; it needs no model. Operon's own done is not the score. The HAR holds the
 login header and cookies: it lives in a private temp folder and is deleted after grading.
 One site only, so the result compares only roughly with published scores over all 812 tasks.
+A task that fails for a reason that is not the model's (site, start, crash, API key or machine, missing recording, checker)
+is left ungraded; two such failures in a row (not a missing recording or a checker crash)
+stop the run.
 Running costs real credits (the agent model): it is started by hand and needs Vickey's OK.
 """
 
@@ -51,7 +54,7 @@ from evals.bench_runner import (
     run_usage_gaps,
     write_task_log,
 )
-from evals.failure_cause import bench_cause, by_cause
+from evals.failure_cause import bench_cause, by_cause, state_cause_value
 from operon.core.launch_env import launch_env
 
 TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
@@ -88,7 +91,10 @@ DEMO_PASSWORD = "admin1234"
 DEMO_LOGIN = "admin:" + DEMO_PASSWORD
 EXTRA_HEADERS = json.dumps({"X-M2-Admin-Auto-Login": DEMO_LOGIN})
 TASK_TIMEOUT_S = 480.0
-SITE_ERRORS_TO_STOP = 2
+INFRA_FAILURES_TO_STOP = 2
+# Saved run causes that are not the model's doing: such a task is left ungraded. Every other cause (max steps, gave up,
+# only talked, blocked, unusable reply, waiting for a person) is the model's failure.
+NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -483,13 +489,22 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_id = run_id or find_run_since(runs_root, wall)
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
-        if exit_code and not error and not run_status:  # a non-zero exit that no saved run state explains
+        # A non-zero exit that no finished run explains: it crashed at start, or in the middle of the run.
+        if exit_code and not error and run_status in (None, "pending", "running"):
             error = f"operon run exited {exit_code}: {scrub(m._stderr_tail(err_text or out_text))}"
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)
+        # A run that had already ended and then hung while shutting down did not run out of time.
+        timed_out = timed_out and run_status not in ("succeeded", "failed")
+        saved_cause = state_cause_value(run_status, stop_reason, state_cause)
+        ours = saved_cause if saved_cause in NOT_THE_MODELS else None
         missing = "the task timed out" if timed_out else "the model gave no final answer" if answer is None else None
-        if missing:  # the model's failure: it wins over a missing network log
+        if error or ours:
+            detail = " ".join(scrub(state_detail or "").split())[:200]
+            why = error or f"the run ended with {ours}" + (f": {detail}" if detail else "")
+            verdict = {"passed": None, "score": None, "ungraded": True, "grade_note": f"not graded: {why}"}
+        elif missing:  # the model's failure: it wins over a missing network log
             verdict = {"passed": False, "score": 0.0, "ungraded": False,
                        "grade_note": f"failed without grading: {missing}"}
         elif har is None:  # our recording failed, not the model
@@ -503,9 +518,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 verdict = {"passed": None, "score": None, "ungraded": True,
                            "grade_note": f"the checker could not be run ({type(exc).__name__})"}
         passed = verdict["passed"]
-        cause = ("bench_error" if passed is None else
-                 bench_cause(passed=passed, bench_error=bool(error) and not state_cause, run_status=run_status,
-                             stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out))
+        cause = (ours or "bench_error" if passed is None else
+                 bench_cause(passed=passed, bench_error=False, run_status=run_status, stop_reason=stop_reason,
+                             state_cause=state_cause, timed_out=timed_out))
         return {**_result_base(task), "run_id": run_id,
                 "status": "error" if error else "timed_out" if timed_out else "ran", "stop_reason": stop_reason,
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
@@ -529,6 +544,12 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
                         for k in TYPE_QUOTA},
             "by_cause": by_cause(r.get("failure_cause") for r in results if r.get("passed") is not True),
             "ungraded": [r["task_id"] for r in results if r.get("ungraded")]}
+
+
+def infrastructure_failure(result: dict[str, Any]) -> bool:
+    """True when the task failed for a reason the next task would likely hit too: the site, the start or a crash, the
+    model API or the machine."""
+    return result["status"] in ("site_error", "error") or result["failure_cause"] in NOT_THE_MODELS
 
 
 def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dict[str, Any]]:
@@ -579,7 +600,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                   "note": NOTE, "summary": summarize(results), "results": results}
         target.write_text(scrub(json.dumps(report, indent=1)), encoding="utf-8")
 
-    spent, site_errors, finished = 0.0, 0, False
+    spent, infra_failures, finished = 0.0, 0, False
     try:
         for task in tasks:
             if cap and spent >= cap:
@@ -597,9 +618,10 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             verdict = {True: "PASS", False: "FAIL", None: "UNGRADED"}[result["passed"]]
             print(f"{verdict} {result['status']} {task['task_type']} {task['task_id']} "
                   f"${result['cost_usd']:.3f} {result['seconds']}s {scrub(result['grade_note'] or '')}", flush=True)
-            site_errors = site_errors + 1 if result["status"] == "site_error" else 0
-            if site_errors >= SITE_ERRORS_TO_STOP:
-                print("::error::the site was not ready twice in a row; stopping the run")
+            infra_failures = infra_failures + 1 if infrastructure_failure(result) else 0
+            if infra_failures >= INFRA_FAILURES_TO_STOP:
+                print("::error::two tasks in a row failed for a reason that is not the model's (site, start, crash, "
+                      "API or machine); stopping the run")
                 break
         else:
             finished = True
@@ -610,7 +632,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             m.save_task_videos([{**r, "level": r["task_type"]} for r in results], out, args.operon_python,
                                videos_dir=base / "videos")
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
-    return 1 if site_errors >= SITE_ERRORS_TO_STOP else 0
+    return 1 if infra_failures >= INFRA_FAILURES_TO_STOP else 0
 
 
 # -- command line --------------------------------------------------------------------------------

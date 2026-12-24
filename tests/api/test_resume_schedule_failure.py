@@ -20,7 +20,9 @@ class _Loop:
     def _run_log_path(self, run_id: str) -> Path:
         return store_path(self.run_store, run_id)
 
-    async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
+    async def resume_run(
+        self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None
+    ) -> RunResponse:
         return await self._resumed(run_id)
 
     async def resume_interrupted(self, run_id: str) -> RunResponse:

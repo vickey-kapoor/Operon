@@ -107,7 +107,7 @@ _MAY = {
 }
 
 
-def _seen(button: str, text: str, no_good: bool) -> tuple[str, list[str]]:
+def _seen(button: str, text: str, no_good: bool, status: int = 0) -> tuple[str, list[str]]:
     """What the person reads (inline or in an alert) and what the page does, in order."""
     if button == "sendTask":
         return text, ["refreshRuns"] if no_good else []
@@ -115,7 +115,8 @@ def _seen(button: str, text: str, no_good: bool) -> tuple[str, list[str]]:
         return text, []
     if button == "toggleControl":
         return "", [f"alert: {text}", "refreshNow"]
-    return "", (["refreshNow"] if no_good else []) + [f"alert: {text}"]
+    # KAN-473: a refused answer also reloads the run, to show what it asks now.
+    return "", (["refreshNow"] if no_good or (button, status) == ("answer", 409) else []) + [f"alert: {text}"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
@@ -132,8 +133,10 @@ def test_a_button_with_no_good_answer_says_it_may_have_gone_through(tmp_path: Pa
         for name in ("noAnswer", "unreadable", "crashed"):
             shown, seen = _seen(button, may, True)
             assert (got[name]["shown"], got[name]["seen"]) == (shown, seen), (button, name)
-        for name, words in (("cleanedUp", "The start failed and was cleaned up"), ("refused", "Run is succeeded")):
-            shown, seen = _seen(button, words, False)
+        for name, status, words in (
+            ("cleanedUp", 500, "The start failed and was cleaned up"), ("refused", 409, "Run is succeeded")
+        ):
+            shown, seen = _seen(button, words, False, status)
             assert (got[name]["shown"], got[name]["seen"]) == (shown, seen), (button, name)
         assert got["signedOut"]["shown"] == "" and not [s for s in got["signedOut"]["seen"] if s.startswith("alert")]
         assert all(case["calls"] == 1 for case in got.values()), button  # never sent again by itself

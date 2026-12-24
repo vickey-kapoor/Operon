@@ -64,6 +64,11 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     assert m2w_lists, "mind2web.yml's Gemini allow-list must be found"
     for allowed in m2w_lists:
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
+    webarena = (workflow.parent / "webarena.yml").read_text(encoding="utf-8")
+    wa_lists = re.findall(r'case "\$GEMINI_MODEL_ID" in \(([^)]*)\)', webarena)
+    assert wa_lists, "webarena.yml's Gemini allow-list must be found"
+    for allowed in wa_lists:
+        accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
     for model in sorted(accepted):
         cost = estimate_usage_cost(provider="gemini", model=model, input_tokens=1, output_tokens=1)[2]
         assert cost is not None, f"{model} is accepted by a benchmark runner but has no price in models.yaml (add the model there)"

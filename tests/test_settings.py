@@ -191,6 +191,8 @@ _EXPERIMENTAL_OFF = [
     ("progress_revisit", False),
     ("settle_detect", False),
     ("browser_profile", False),
+    ("browser_har_dir", None),
+    ("browser_extra_headers", {}),
     ("fresh_look", False),
     ("change_note", False),
     ("running_plan", False),

@@ -43,7 +43,9 @@ from evals.bench_runner import (
     benchmark_env,
     checkout_commit,
     checkout_version,
+    cost_cap,
     find_run_since,
+    new_run_folder,
     parse_run_id,
     run_cost,
     run_failure,
@@ -296,7 +298,8 @@ def final_answer(row: dict[str, Any]) -> str | None:
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:
     """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
     try:
-        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
+        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         return []
     rows = []
@@ -485,27 +488,12 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         parser.error(f"--gemini-model is for Gemini runs; --model {args.model} does not read it. Nothing ran.")
     if not tasks:
         parser.error("no task matches --only/--limit. Nothing ran.")
-    cap = args.max_cost_usd
-    if cap is None:
-        try:
-            cap = float(os.environ.get("MAX_RUN_COST_USD") or 0.0)
-        except ValueError:
-            parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
+    cap = cost_cap(parser, args.max_cost_usd)
     model_id = None if args.model else (args.gemini_model or DEFAULT_GEMINI_MODEL)
     git_sha = checkout_commit()
     base = Path(args.out_dir)
-    base.mkdir(parents=True, exist_ok=True)
-    # Each run gets its own folder, so a second run into the same out dir cannot overwrite this one's trajectories.
-    stamp = time.strftime("%Y%m%dT%H%M%S")
-    name, n = f"mind2web-{stamp}", 1
-    while True:
-        try:
-            (base / name).mkdir()
-            break
-        except FileExistsError:
-            n += 1
-            name = f"mind2web-{stamp}-{n}"
-    out = base / name
+    out = new_run_folder(base, "mind2web")  # its own folder, so a second run cannot overwrite these trajectories
+    name = out.name
     target = out / f"{name}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     run_uid = uuid.uuid4().hex[:12]  # two runs that start in the same second (parallel batch cells) stay apart

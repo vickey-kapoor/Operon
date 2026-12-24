@@ -18,7 +18,8 @@ MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INT
 # Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE",
-    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER"}
+    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER",
+    "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS"}
 
 
 def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:
@@ -58,11 +59,12 @@ def test_the_settings_guard_sees_the_usual_ways_to_write_one() -> None:
 
 
 def _three_envs() -> dict[str, dict[str, str]]:
-    from evals import mind2web, osworld, waa
+    from evals import mind2web, osworld, waa, webarena
 
     return {"osworld": osworld.operon_env("http://vm:5000", "/runs"),
             "waa": waa.waa_env("http://vm:5000", "/runs"),
-            "mind2web": mind2web.operon_env("/runs")}
+            "mind2web": mind2web.operon_env("/runs"),
+            "webarena": webarena.task_env("/runs", Path("har"))}
 
 
 def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyPatch) -> None:

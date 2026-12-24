@@ -83,6 +83,9 @@ from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
 
+# The words of a final reply are the task's answer, so they get far more room than a step's reason. A bound stays only so
+# that a runaway reply cannot fill the run's files.
+FINAL_WORDS_LIMIT = 100_000
 _CONTINUE = "Continue with the task. When it is fully done, reply with one sentence saying so and make no call."
 _DONE_RULE = (
     "When the task is fully done, reply with one short sentence saying what the screen shows and make no "
@@ -427,7 +430,8 @@ class OpenAIComputerUseBackend(AgentBackend):
             })
         if decision is None:
             if _has_acted(state) and not is_plan_only(text):
-                decision = _stop(text or "", None)
+                # This reply's words are the answer itself, so they are kept whole, as Gemini's and Claude's are.
+                decision = _stop(text or "", None, limit=FINAL_WORDS_LIMIT)
             else:
                 wait_payload: dict[str, Any] = {
                     "action": {"action_type": "wait", "wait_ms": 1000},

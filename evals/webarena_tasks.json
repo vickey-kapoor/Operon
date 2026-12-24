@@ -1,0 +1,235 @@
+{
+ "source": "ServiceNow/webarena-verified",
+ "dataset_version": "1.2.3",
+ "dataset_sha256": "d65275660814663375028e9017e1f929e3c38321041b125795e2713b52243d30",
+ "license": "Apache-2.0",
+ "attribution": "WebArena-Verified tasks (c) ServiceNow, Apache-2.0: https://github.com/ServiceNow/webarena-verified",
+ "selection": "Take the tasks whose sites are exactly ['shopping_admin']; sort them by sha256(task_id); keep at most one task per intent_template_id; take the first 12 retrieve, 11 mutate and 2 navigate (the task_type of the expected answer).",
+ "tasks": [
+  {
+   "task_id": 245,
+   "task_type": "retrieve",
+   "intent_template_id": 244,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the name of the customer who is the most unhappy with Antonia racer tank"
+  },
+  {
+   "task_id": 374,
+   "task_type": "navigate",
+   "intent_template_id": 266,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Go to the Magento Blank theme settings page"
+  },
+  {
+   "task_id": 344,
+   "task_type": "retrieve",
+   "intent_template_id": 248,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "How many reviews did our shop receive so far?"
+  },
+  {
+   "task_id": 500,
+   "task_type": "mutate",
+   "intent_template_id": 284,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Update order #301 with the DHL tracking number 239028439840"
+  },
+  {
+   "task_id": 471,
+   "task_type": "mutate",
+   "intent_template_id": 257,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Cancel order 307"
+  },
+  {
+   "task_id": 549,
+   "task_type": "mutate",
+   "intent_template_id": 252,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Add a new size XXXL to green Minerva LumaTech V-Tee"
+  },
+  {
+   "task_id": 463,
+   "task_type": "mutate",
+   "intent_template_id": 247,
+   "start_urls": [
+    "__SHOPPING_ADMIN__/catalog/product/edit/id/996/"
+   ],
+   "intent": "Increase the price of the product on the current page by 15%"
+  },
+  {
+   "task_id": 774,
+   "task_type": "mutate",
+   "intent_template_id": 246,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Delete all pending reviews with less than 4 stars"
+  },
+  {
+   "task_id": 211,
+   "task_type": "retrieve",
+   "intent_template_id": 364,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the customer name and email with phone number 8015551212. Return a list of objects with keys \"name\" and \"email\"."
+  },
+  {
+   "task_id": 290,
+   "task_type": "retrieve",
+   "intent_template_id": 234,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the product SKUs in the most recent cancelled orders of the customer who has the most cancellations in the history"
+  },
+  {
+   "task_id": 780,
+   "task_type": "mutate",
+   "intent_template_id": 742,
+   "start_urls": [
+    "__SHOPPING_ADMIN__/catalog/product/edit/id/1481/"
+   ],
+   "intent": "Increase the price of white Ingrid Running with size L and above by $17"
+  },
+  {
+   "task_id": 216,
+   "task_type": "retrieve",
+   "intent_template_id": 249,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the title and rating for all reviews with 3 stars or below for Electra Bra Top. Return a list of objects with keys \"title\" and \"rating\"."
+  },
+  {
+   "task_id": 771,
+   "task_type": "mutate",
+   "intent_template_id": 243,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Approve reviews with four stars or higher to display in our store."
+  },
+  {
+   "task_id": 109,
+   "task_type": "retrieve",
+   "intent_template_id": 270,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the monthly count of completed orders from Jan to December 2022, inclusive. Return a list of objects with keys \"month\" (month name) and \"count\" (as integer) only, without any additional details."
+  },
+  {
+   "task_id": 65,
+   "task_type": "retrieve",
+   "intent_template_id": 276,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get customer email(s) who completed the fifth most number of orders in the entire history"
+  },
+  {
+   "task_id": 501,
+   "task_type": "mutate",
+   "intent_template_id": 287,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Mark all Taurus Elements Shell as out of stock"
+  },
+  {
+   "task_id": 695,
+   "task_type": "mutate",
+   "intent_template_id": 256,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Add a simple product named \"Energy-Bulk Man Yoga Pant\" with 50 in stock, available in size 38 and color yellow, priced at $69.99 using the appropriate attribute set."
+  },
+  {
+   "task_id": 708,
+   "task_type": "navigate",
+   "intent_template_id": 268,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Show the tax report for for this year (today is March 15, 2023)."
+  },
+  {
+   "task_id": 543,
+   "task_type": "mutate",
+   "intent_template_id": 251,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Update the product description of Bella Tank to \"{count} customer(s) love it!\" where count is the number of reviews with 4 stars or above, or \"don't miss out on this amazing product\" when there are no such reviews."
+  },
+  {
+   "task_id": 122,
+   "task_type": "retrieve",
+   "intent_template_id": 250,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get title and rating for all reviews with 4 stars or above for Olivia zip jacket. Return a list of objects with keys \"title\" and \"rating\"."
+  },
+  {
+   "task_id": 195,
+   "task_type": "retrieve",
+   "intent_template_id": 367,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the total payment amount of the last 5 pending orders. Return the value as a number (e.g., 10.99) only, without any additional details."
+  },
+  {
+   "task_id": 491,
+   "task_type": "mutate",
+   "intent_template_id": 280,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Notify Sarah Miller in their most recent pending order with message \"the order is ready to be shipped soon!\""
+  },
+  {
+   "task_id": 128,
+   "task_type": "retrieve",
+   "intent_template_id": 1002,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "What's the total number of items sold in the most recent 2 complete orders?"
+  },
+  {
+   "task_id": 200,
+   "task_type": "retrieve",
+   "intent_template_id": 366,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Get the billing name of the oldest complete order."
+  },
+  {
+   "task_id": 186,
+   "task_type": "retrieve",
+   "intent_template_id": 368,
+   "start_urls": [
+    "__SHOPPING_ADMIN__"
+   ],
+   "intent": "Give me the product names and the sizes of the products that have 2-3 units left. Return a list of objects with keys \"name\" and \"size\"."
+  }
+ ]
+}

@@ -593,3 +593,30 @@ def test_the_operon_command_starts_at_the_first_start_url() -> None:
     assert command[command.index("--url") + 1] == "http://localhost:7780/admin/sales/order/"
     assert command[command.index("--max-steps") + 1] == "12" and "--headless" in command
     assert command[-1] == w.render_prompt(task)
+
+
+# What webarena-verified 1.2.3 requires at one exact version (its requires_dist on PyPI). Remake it when the checker moves.
+CHECKER_VERSION = "1.2.3"
+CHECKER_EXACT = {
+    "beautifulsoup4": "4.14.2", "compact-json": "1.8.1", "geographiclib": "2.1", "geopy": "2.4.1", "jsonpath-ng": "1.7.0",
+    "pint": "0.25", "price-parser": "0.5.0", "pydantic": "2.12.0", "python-dateutil": "2.9.0.post0",
+    "pytimeparse2": "1.7.1", "unidecode": "1.4.0", "url-normalize": "2.2.1", "us": "3.2.0", "usaddress": "0.5.16",
+    "usaddress-scourgify": "0.6.0", "word2number": "1.1"}
+
+
+def pinned_versions(name: str) -> dict[str, str]:
+    text = (Path(w.__file__).parent / name).read_text(encoding="utf-8")
+    return dict(line.split()[0].split("==") for line in text.splitlines() if "==" in line and line[0].isalnum())
+
+
+def test_the_checkers_exact_pins_are_kept_and_dependabot_leaves_them_alone() -> None:
+    import yaml
+
+    checker, other_grader = (pinned_versions(f"{name}_requirements.txt") for name in ("webarena_checker", "mind2web_grader"))
+    assert checker["webarena-verified"] == CHECKER_VERSION, "a new checker version: remake CHECKER_EXACT from PyPI"
+    assert {name: checker.get(name) for name in CHECKER_EXACT} == CHECKER_EXACT
+
+    config = yaml.safe_load((Path(w.__file__).parents[1] / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    [entry] = [u for u in config["updates"] if u["package-ecosystem"] == "pip" and u["directory"] == "/evals"]
+    # An ignore covers every file of the folder, so a package the Mind2Web grader also uses keeps its security fixes.
+    assert entry["ignore"] == [{"dependency-name": name} for name in sorted(CHECKER_EXACT.keys() - other_grader.keys())]

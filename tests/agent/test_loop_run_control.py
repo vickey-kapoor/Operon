@@ -448,8 +448,17 @@ def _tool(name: str, **args) -> AgentAction:
         (_tool("write_file", path="a.txt", content="x"), "tool text 'write_file: a.txt' (1 character of content not shown)"),
         (_tool("write_file", path="a.txt", content=""), "tool text 'write_file: a.txt' (with no content: the file will be empty)"),
         (_tool("read_file", path="a.txt"), "tool text 'read_file: a.txt'"),
+        (_tool("read_file", path="docs/my  report.txt"), "tool text 'read_file: docs/my  report.txt'"),
+        (_tool("list_dir", path="my  docs"), "tool text 'list_dir: my  docs'"),
+        (
+            _tool("write_file", path="docs/my  report.txt", content="hi"),
+            "tool text 'write_file: docs/my  report.txt' (2 characters of content not shown)",
+        ),
     ],
-    ids=["comment-then-delete", "crlf", "spaces", "file", "one-character", "empty-file", "read"],
+    ids=[
+        "comment-then-delete", "crlf", "spaces", "file", "one-character", "empty-file", "read",
+        "read-spaces", "list-spaces", "write-spaces",
+    ],
 )
 def test_the_approval_line_shows_the_whole_tool_call(action: AgentAction, line: str) -> None:
     assert _describe_for_approval(action) == line
@@ -493,6 +502,35 @@ def test_a_secret_in_a_shell_command_is_masked_in_the_question(
     text = gate_loop._pre_execution_gate_text(_decision(shell, confidence=0.5), intent="x", run_id="r")
 
     assert text is not None and "run_shell (2 lines): a" in text
+    assert stored[:3] not in text
+
+
+def test_hidden_characters_are_shown_as_escapes_to_the_person() -> None:
+    command = "rm x\x1b[2K\x08\t\u202eecho\u200b\U000e0001"
+    action = _tool("run_shell", command=command)
+
+    assert _describe_for_approval(action) == (
+        "tool text 'run_shell: rm x\\x1b[2K\\x08\\t\\u202eecho\\u200b\\U000e0001'"
+    )
+    # The intent checker's line is another reader's: it is left as it was.
+    assert f"text '{action.text}'" in _describe_for_approval(action, full=True)
+
+
+def test_a_secret_in_a_tool_path_is_masked_in_the_question(
+    gate_loop: AgentLoop, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from operon.core import vault
+
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    stored = "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    vault.set_secret("pw", stored)
+    monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.8)
+    # The secret crosses the length limit, so a cut before the mask would leave half of it.
+    read = _tool("read_file", path="my  docs/" + "a" * 7986 + f"{stored}.txt")
+
+    text = gate_loop._pre_execution_gate_text(_decision(read, confidence=0.5), intent="x", run_id="r")
+
+    assert text is not None and "read_file: my  docs/a" in text
     assert stored[:3] not in text
 
 

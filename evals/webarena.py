@@ -492,6 +492,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         # A non-zero exit that no finished run explains: it crashed at start, or in the middle of the run.
         if exit_code and not error and run_status in (None, "pending", "running"):
             error = f"operon run exited {exit_code}: {scrub(m._stderr_tail(err_text or out_text))}"
+        elif timed_out and run_status in (None, "pending"):  # it hung before its first step
+            error = "operon run did not start a run before the time limit"
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)

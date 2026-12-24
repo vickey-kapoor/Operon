@@ -258,6 +258,8 @@ class FakeRun:
     def _operon(self, cmd, env, timeout, **kwargs):
         self.operon_calls += 1
         self.operon_env = env
+        if self.start_error == "hang":
+            raise subprocess.TimeoutExpired(cmd, timeout, output="")
         if self.start_error == "os":
             raise OSError("cannot start python")
         if self.start_error == "crash":  # died before any run state was saved
@@ -386,6 +388,7 @@ API_ERROR = {"status": "failed", "failure_cause": "api_error", "failure_detail":
 @pytest.mark.parametrize("options,cause,note", [
     ({"start_error": "crash"}, "bench_error", "operon run exited 1: ImportError"),
     ({"start_error": "os"}, "bench_error", "OSError: cannot start python"),
+    ({"start_error": "hang"}, "bench_error", "did not start a run before the time limit"),
     ({"state": {"status": "running"}, "exit_code": 1, "answer": None}, "bench_error", "operon run exited 1"),
     ({"state": API_ERROR, "exit_code": 1, "answer": None}, "api_error", "api_error: 401 bad key"),
     ({"state": API_ERROR, "timeout": True}, "api_error", "api_error"),

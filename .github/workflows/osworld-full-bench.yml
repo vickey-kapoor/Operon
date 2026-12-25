@@ -2,12 +2,13 @@
 # (evals/osworld_full.json), scored by OSWorld itself. Started by hand only, and it always runs the default branch.
 # It spends model credits, so nothing starts it for you. docs/osworld-runner.md has the setup.
 #
-# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then bench, then stop-vm.
+# Jobs: `earlier` (free, gets the reports of earlier runs and runs no repo code), `check` (free, no secret, checks every
+# setting before any click), then start-vm, then bench, then stop-vm.
 # start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
 # Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
 # on), the second for the model calls: press it right away, or Reject to stop the VM.
 #
-# A task is never paid for twice: give resume_run_ids the ids of the earlier runs of this workflow. `check` takes their
+# A task is never paid for twice: give resume_run_ids the ids of the earlier runs of this workflow. `earlier` takes their
 # reports (kept 90 days) and passes on only what tells which tasks have a score; a run whose report is missing stops it.
 #
 # Cost: estimated, not measured on this list, about $5.50 for a part of 90 tasks on the default Gemini until 2026-12-31
@@ -68,61 +69,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Every setting is checked here, free and without a secret, before anyone is asked to Approve. Runs in a dry run too.
-  check:
-    name: Check the settings (free)
+  # The only job that downloads an earlier run's artifact. It checks out and runs no code of this repository, so nothing
+  # downloaded can reach code that runs (CodeQL: cache poisoning). It always runs, and only its step is conditional: a
+  # skipped job would make start-vm skip too.
+  earlier:
+    name: Get the reports of earlier runs (free)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      actions: read  # the reports of earlier runs
-    env:
-      PART: ${{ inputs.part }}
-      RESUME: ${{ inputs.resume_run_ids }}
-      LIMIT: ${{ inputs.limit }}
-      MAX_COST: ${{ inputs.max_cost_usd }}
-      MAX_MINUTES: ${{ inputs.max_minutes }}
-      MAX_STEPS: ${{ inputs.max_steps }}
-      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
-      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
-      DONE_CHECK: ${{ inputs.done_check }}
+      actions: read
     outputs:
-      minutes: ${{ steps.minutes.outputs.minutes }}
       resume: ${{ steps.resume.outputs.data }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Check the inputs
-        run: |
-          bad_part() { echo "::error::part must be k/n with 1 <= k <= n <= 24, for example 2/4"; exit 1; }
-          case "$PART" in (*[!0-9/]* | */*/* | /* | */) bad_part;; (*/*) ;; (*) bad_part;; esac
-          if ! { [ "${PART%/*}" -ge 1 ] && [ "${PART%/*}" -le "${PART#*/}" ] && [ "${PART#*/}" -le 24 ]; }; then bad_part; fi
-          case "$RESUME" in (*[!0-9\ ]*) echo "::error::resume_run_ids must be run ids, separated by spaces"; exit 1;; esac
-          if [ -n "$RESUME" ] && [ -z "${RESUME// /}" ]; then echo "::error::resume_run_ids holds only spaces"; exit 1; fi
-          for number in "$LIMIT" "$MAX_STEPS"; do
-            case "$number" in (*[!0-9]* | "") echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
-          done
-          case "$MAX_COST" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
-          if ! awk -v cost="$MAX_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
-          case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac
-          if ! { [ "$MAX_MINUTES" -ge 45 ] && [ "$MAX_MINUTES" -le 870 ]; }; then echo "::error::max_minutes must be from 45 to 870"; exit 1; fi
-          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
-      # The reports are data from an earlier run: kept outside the workspace, read by jq, never executed. A report that
-      # cannot be had stops the run here, since leaving it out would pay for its tasks again.
+      # The reports are data from an earlier run: read by jq, never executed, and saved under names made here (the
+      # artifact's file names are not used). A report that cannot be had stops the run here, since leaving it out would
+      # pay for its tasks again.
       - name: Get the reports of the earlier runs
         id: resume
         if: inputs.resume_run_ids != ''
         env:
+          RESUME: ${{ inputs.resume_run_ids }}
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -o pipefail
+          case "$RESUME" in (*[!0-9\ ]*) echo "::error::resume_run_ids must be run ids, separated by spaces"; exit 1;; esac
+          if [ -z "${RESUME// /}" ]; then echo "::error::resume_run_ids holds only spaces"; exit 1; fi
           out="$RUNNER_TEMP/resume"
+          n=0
           mkdir -p "$out"
           for id in $RESUME; do
             run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")" || { echo "::error::Could not read run $id"; exit 1; }
@@ -134,15 +108,67 @@ jobs:
             gh run download "$id" --repo "$GITHUB_REPOSITORY" --name osworld-report-full --dir "$dir" || { echo "::error::Run $id has no osworld-report-full artifact to download (none uploaded, or it expired)"; exit 1; }
             found=0
             while IFS= read -r -d '' file; do
-              jq -c 'del(.summary) | .results |= map({id, status, passed, failure_cause})' "$file" > "$out/$id-${file##*/}"
+              n=$(( n + 1 ))
+              jq -c 'del(.summary) | .results |= map({id, status, passed, failure_cause})' "$file" > "$out/$id-$n.json"
               found=1
             done < <(find "$dir" -type f -path '*/.var/bench/osworld-*.json' ! -path '*/.var/bench/osworld-*/*' -print0)
             if [ "$found" = 0 ]; then echo "::error::The artifact of run $id holds no report: take it out of resume_run_ids if it scored no task"; exit 1; fi
           done
           data="$(tar -C "$out" -czf - . | base64 -w0)"
-          # The bench job gets the reports as this output, which it reads through an environment variable.
+          # The check and bench jobs get the reports as this output, which they read through an environment variable.
           if [ "${#data}" -gt 100000 ]; then echo "::error::Too many reports to pass on: name fewer runs"; exit 1; fi
           echo "data=$data" >> "$GITHUB_OUTPUT"
+
+  # Every setting is checked here, free and without a secret, before anyone is asked to Approve. Runs in a dry run too.
+  check:
+    name: Check the settings (free)
+    needs: earlier
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PART: ${{ inputs.part }}
+      LIMIT: ${{ inputs.limit }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_MINUTES: ${{ inputs.max_minutes }}
+      MAX_STEPS: ${{ inputs.max_steps }}
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+    outputs:
+      minutes: ${{ steps.minutes.outputs.minutes }}
+      resume: ${{ needs.earlier.outputs.resume }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check the inputs
+        run: |
+          bad_part() { echo "::error::part must be k/n with 1 <= k <= n <= 24, for example 2/4"; exit 1; }
+          case "$PART" in (*[!0-9/]* | */*/* | /* | */) bad_part;; (*/*) ;; (*) bad_part;; esac
+          if ! { [ "${PART%/*}" -ge 1 ] && [ "${PART%/*}" -le "${PART#*/}" ] && [ "${PART#*/}" -le 24 ]; }; then bad_part; fi
+          for number in "$LIMIT" "$MAX_STEPS"; do
+            case "$number" in (*[!0-9]* | "") echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
+          done
+          case "$MAX_COST" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          if ! awk -v cost="$MAX_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+          case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac
+          if ! { [ "$MAX_MINUTES" -ge 45 ] && [ "$MAX_MINUTES" -le 870 ]; }; then echo "::error::max_minutes must be from 45 to 870"; exit 1; fi
+          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
+      # The reports of earlier runs, from the job above: data, read by the module below and never executed.
+      - name: Unpack the earlier reports
+        if: inputs.resume_run_ids != ''
+        env:
+          RESUME_REPORTS: ${{ needs.earlier.outputs.resume }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/resume"
+          printf '%s' "$RESUME_REPORTS" | base64 -d | tar -xzf - -C "$RUNNER_TEMP/resume"
       # A part with nothing left, or a report of another kind of run, stops here, before the VM starts and bills.
       - name: Check there is a task of this part left to run
         run: |

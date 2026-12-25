@@ -66,7 +66,8 @@ def test_each_benchmark_has_its_own_hand_started_workflow_with_only_its_inputs(f
     assert set(wf[True]) == {"workflow_dispatch"}  # no schedule, no caller
     assert set(wf[True]["workflow_dispatch"]["inputs"]) == INPUTS[file]
     assert wf["permissions"] == {"contents": "read"}
-    assert set(wf["jobs"]) == {"check", "start-vm", "stop-vm", *BENCHES[file]}
+    first = {"earlier"} if file == FULL else set()
+    assert set(wf["jobs"]) == {"check", "start-vm", "stop-vm", *first, *BENCHES[file]}
 
 
 def test_the_defaults_and_caps_of_the_split_benchmarks() -> None:
@@ -154,10 +155,11 @@ def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     jobs = _wf(file)["jobs"]
     check = jobs["check"]
     assert "environment" not in check and "secrets." not in json.dumps(check)
-    # The full list's check also reads the reports of earlier runs, and passes them on.
-    assert check["permissions"] == {"contents": "read", **({"actions": "read"} if file == FULL else {})}
+    assert check["permissions"] == {"contents": "read"}
     assert check["timeout-minutes"] == 10
-    assert check["runs-on"] == "ubuntu-latest" and "needs" not in check and "if" not in check
+    assert check["runs-on"] == "ubuntu-latest" and "if" not in check
+    # The full list's check waits for the job that gets the reports of earlier runs.
+    assert check.get("needs") == ("earlier" if file == FULL else None)
     checkout = check["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
@@ -165,7 +167,7 @@ def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     # A dry run runs the free checks too, and inputs reach bash only through env.
     assert all("dry_run" not in str(s.get("if", "")) for s in check["steps"])
     assert all("${{" not in s.get("run", "") for s in check["steps"])
-    resume = {"resume": "${{ steps.resume.outputs.data }}"} if file == FULL else {}
+    resume = {"resume": "${{ needs.earlier.outputs.resume }}"} if file == FULL else {}
     assert check["outputs"] == {"minutes": "${{ steps.minutes.outputs.minutes }}", **resume}
 
 
@@ -343,7 +345,7 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
     expected.update({OSWORLD: {"HYBRID": "hybrid"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
                      "waa-bench.yml": {"TASK": "task"},
-                     FULL: {"PART": "part", "RESUME": "resume_run_ids", "MAX_MINUTES": "max_minutes"}}[file])
+                     FULL: {"PART": "part", "MAX_MINUTES": "max_minutes"}}[file])
     if file == FULL:
         del expected["ONLY"]
     wanted = {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
@@ -398,7 +400,7 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
 
 
 # The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.
-FULL_GOOD = {"PART": "1/24", "RESUME": "", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
+FULL_GOOD = {"PART": "1/24", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
              "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
 FULL_LIST = json.loads((ROOT / "evals" / "osworld_full.json").read_text(encoding="utf-8"))
 
@@ -435,8 +437,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
 
 @pytest.mark.parametrize("odd", [
     {"PART": ""}, {"PART": "1"}, {"PART": "0/4"}, {"PART": "5/4"}, {"PART": "1/25"}, {"PART": "1/4/2"},
-    {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"RESUME": "12a"}, {"RESUME": "1;id"},
-    {"RESUME": "  "}, {"RESUME": "1\n2"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
+    {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
     {"MAX_COST": "0"}, {"MAX_COST": "-1"}, {"MAX_COST": "nan"}, {"MAX_COST": "1.2.3"}, {"MAX_MINUTES": "44"},
     {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"},
     {"MODEL": "claude-haiku-5-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
@@ -448,7 +449,7 @@ def test_full_odd_inputs_are_refused_by_the_free_check(odd: dict[str, str]) -> N
 
 
 @pytest.mark.parametrize("good", [
-    {}, {"PART": "24/24"}, {"PART": "1/1", "MAX_MINUTES": "45"}, {"MAX_MINUTES": "870", "RESUME": "1 22 333"},
+    {}, {"PART": "24/24"}, {"PART": "1/1", "MAX_MINUTES": "45"}, {"MAX_MINUTES": "870"},
     {"MAX_COST": "0.5", "MODEL": "claude-sonnet-5-5", "DONE_CHECK": "on"},
 ])
 def test_full_good_inputs_pass(good: dict[str, str]) -> None:
@@ -484,14 +485,14 @@ def _earlier(tmp_path: Path, rows: list[int], **changes: object) -> Path:
 
 
 def _fetch(tmp_path: Path, artifact: Path | None, **run: object) -> tuple[subprocess.CompletedProcess[str], str]:
-    """The check's download step with a fake ``gh``: ``run`` overrides what the API says of run 7."""
+    """The download step of ``earlier`` with a fake ``gh``: ``run`` overrides what the API says of run 7."""
     said = {"path": f".github/workflows/{FULL}", "head_branch": "main", "head_repository": {"full_name": "o/r"}, **run}
     (tmp_path / "run.json").write_text(json.dumps(said), encoding="utf-8")
     download = f'cp -r "{artifact}/." "${{@: -1}}"' if artifact else "exit 1"
     _script(tmp_path / "bin", "gh", f'if [ "$1" = api ]; then [ "$2" = repos/o/r/actions/runs/7 ] && cat '
                                     f'"{tmp_path}/run.json"; else mkdir -p "${{@: -1}}"; {download}; fi')
     output = tmp_path / "output"
-    done = _bash(_full_step("check", "Get the reports of the earlier runs"), RESUME=" 7 ", DEFAULT_BRANCH="main",
+    done = _bash(_full_step("earlier", "Get the reports of the earlier runs"), RESUME=" 7 ", DEFAULT_BRANCH="main",
                  GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(tmp_path / "temp"),
                  PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin")
     data = output.read_text(encoding="utf-8").removeprefix("data=").strip() if output.exists() else ""
@@ -516,22 +517,75 @@ def test_a_missing_or_empty_artifact_of_an_earlier_run_is_an_error(tmp_path: Pat
     assert done.returncode != 0 and "holds no report" in done.stdout and not data
 
 
-def _left(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def _unpack(data: str, temp: Path) -> subprocess.CompletedProcess[str]:
+    return _bash(_full_step("check", "Unpack the earlier reports"), RESUME_REPORTS=data, RUNNER_TEMP=str(temp))
+
+
+def _left(tmp_path: Path, data: str) -> subprocess.CompletedProcess[str]:
+    """The check job on its own machine: unpack what ``earlier`` passed on, then list what is left."""
+    unpacked = _unpack(data, tmp_path / "check")
+    assert unpacked.returncode == 0, unpacked.stdout + unpacked.stderr
     return _bash(_full_step("check", "Check there is a task of this part left to run"), **FULL_GOOD,
-                 RUNNER_TEMP=str(tmp_path / "temp"))
+                 RUNNER_TEMP=str(tmp_path / "check"))
+
+
+def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:
+    wf = _wf(FULL)
+    jobs = wf["jobs"]
+    earlier = jobs["earlier"]
+    # Always runs: a skipped ancestor would make start-vm skip through its implicit success().
+    assert "if" not in earlier and "needs" not in earlier
+    assert earlier["runs-on"] == "ubuntu-latest" and earlier["timeout-minutes"] == 10
+    assert earlier["permissions"] == {"actions": "read"}
+    assert "environment" not in earlier and "secrets." not in json.dumps(earlier) and "env" not in earlier
+    (step,) = earlier["steps"]
+    assert "uses" not in step and "uses" not in earlier  # no checkout, no action
+    assert step["if"] == "inputs.resume_run_ids != ''"
+    assert "${{" not in step["run"] and not re.search(r"\b(python3?|node|pip|npm|make)\b|\.sh\b|scripts/|evals[./]",
+                                                     step["run"])
+    assert earlier["outputs"] == {"resume": "${{ steps.resume.outputs.data }}"}
+    # No other job downloads anything, so no job both downloads and runs the repository's code.
+    for job_id, job in jobs.items():
+        if job_id != "earlier":
+            text = json.dumps(job.get("steps", []))
+            assert "gh run download" not in text and "download-artifact" not in text, job_id
+    unpack = _step(jobs["check"]["steps"], "Unpack the earlier reports")
+    assert unpack["if"] == "inputs.resume_run_ids != ''"
+    assert unpack["env"] == {"RESUME_REPORTS": "${{ needs.earlier.outputs.resume }}"}
+
+
+@pytest.mark.parametrize("odd", ["12a", "1;id", "  ", "1\n2", "$(id)", "*"])
+def test_odd_resume_ids_are_refused_before_they_are_used(tmp_path: Path, odd: str) -> None:
+    _script(tmp_path / "bin", "gh", f'touch "{tmp_path}/called"; exit 1')
+    done = _bash(_full_step("earlier", "Get the reports of the earlier runs"), RESUME=odd, DEFAULT_BRANCH="main",
+                 GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT=str(tmp_path / "output"), RUNNER_TEMP=str(tmp_path / "temp"),
+                 PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    assert done.returncode != 0 and "::error::resume_run_ids" in done.stdout, done.stdout + done.stderr
+    assert not (tmp_path / "called").exists() and not (tmp_path / "output").exists()
+
+
+def test_the_passed_on_files_are_not_named_by_the_artifact(tmp_path: Path) -> None:
+    artifact = _earlier(tmp_path, [0])
+    bench = artifact / ".var" / "bench"
+    (bench / "osworld-$(id) x.json").write_text((bench / "osworld-20261225T000000.json").read_text(encoding="utf-8"),
+                                                encoding="utf-8")
+    done, data = _fetch(tmp_path, artifact)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _unpack(data, tmp_path / "vm").returncode == 0
+    assert sorted(p.name for p in (tmp_path / "vm" / "resume").iterdir()) == ["7-1.json", "7-2.json"]
 
 
 def test_earlier_reports_pass_from_the_check_to_the_run_step(tmp_path: Path) -> None:
     # Part 1 of 24 is every 24th task of the list, from the first.
     done, data = _fetch(tmp_path, _earlier(tmp_path, [0, 24]))
     assert done.returncode == 0 and data and len(data) < 2000, done.stdout + done.stderr
-    assert _left(tmp_path).returncode == 0
+    assert _left(tmp_path, data).returncode == 0
 
     vm = tmp_path / "vm"
     put = _bash(_full_step("bench", "Put the earlier reports back"), RESUME_REPORTS=data, RUNNER_TEMP=str(vm))
     assert put.returncode == 0, put.stdout + put.stderr
     (report,) = (vm / "resume").glob("*.json")
-    assert report.name == "7-osworld-20261225T000000.json"
+    assert report.name == "7-1.json"
 
     # The run step's command, up to Operon: the real module lists what the passed-on report leaves.
     home = tmp_path / "home"
@@ -560,18 +614,18 @@ def test_earlier_reports_pass_from_the_check_to_the_run_step(tmp_path: Path) -> 
 
 
 def test_a_part_with_nothing_left_stops_the_check(tmp_path: Path) -> None:
-    done, _ = _fetch(tmp_path, _earlier(tmp_path, list(range(0, 360, 24))))
+    done, data = _fetch(tmp_path, _earlier(tmp_path, list(range(0, 360, 24))))
     assert done.returncode == 0, done.stdout + done.stderr
-    left = _left(tmp_path)
+    left = _left(tmp_path, data)
     assert left.returncode != 0 and "::error::Every task of part 1/24" in left.stdout
 
 
 @pytest.mark.parametrize("change", [{"max_steps": 100}, {"benchmark": "osworld-verified-subset"},
                                     {"osworld_commit": "d" * 40}])
 def test_a_report_of_another_kind_of_run_stops_the_check(tmp_path: Path, change: dict) -> None:
-    done, _ = _fetch(tmp_path, _earlier(tmp_path, [0], **change))
+    done, data = _fetch(tmp_path, _earlier(tmp_path, [0], **change))
     assert done.returncode == 0, done.stdout + done.stderr
-    left = _left(tmp_path)
+    left = _left(tmp_path, data)
     assert left.returncode != 0 and next(iter(change)) in left.stderr, left.stdout + left.stderr
 
 

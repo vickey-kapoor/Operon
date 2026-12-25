@@ -22,7 +22,8 @@ stop-vm    (osworld-vm-stop.yml) gcloud compute instances stop operon-osworld (a
 ```
 
 `osworld-v2-bench.yml` and `waa-bench.yml` have the same `check`, `start-vm` and `stop-vm`, with their own task or image
-jobs in place of `bench`, and `osworld-full-bench.yml` has its own `bench`. All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
+jobs in place of `bench`, and `osworld-full-bench.yml` has its own `bench` and one job before `check`, `earlier`, which
+gets the reports of earlier runs and runs no code of this repository. All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
 under a label unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts
@@ -211,9 +212,10 @@ the parts and a score are is in `evals/CLAUDE.md`, "OSWorld full list".
   `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),
   `gemini_model`, `done_check`. No `only` and no hybrid.
 - **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
-  again. The free `check` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
-  VM starts if an id is not a run of this workflow on the default branch, a report is missing or expired, the runs
-  differ in model, done check, step limit, list or OSWorld commit, or nothing is left to run. It cannot compare the
+  again. The free `earlier` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
+  VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free
+  `check` job then stops it if the runs differ in model, done check, step limit, list or OSWorld commit, or nothing is
+  left to run. It cannot compare the
   model id (that needs Operon installed): another `gemini_model` is refused by the run itself, after the VM started and
   before any task.
 - **Cost.** The cap is checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%:

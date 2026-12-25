@@ -218,6 +218,7 @@ def test_the_gitleaks_download_retries_a_busy_github_and_still_checks_the_hash()
     run = next(step["run"] for step in security["jobs"]["gitleaks"]["steps"] if step.get("name") == "Install gitleaks")
     curl = next(line for line in run.splitlines() if line.startswith("curl "))
     assert " --retry 5 --retry-all-errors --connect-timeout 30 " in curl
+    assert " --max-time 60 --retry-max-time 180 " in curl  # a stalled try ends, and the retries stop well inside the job's limit
     assert run.index("curl ") < run.index('echo "${GITLEAKS_SHA256}') < run.index("sha256sum -c -") < run.index("tar -x")
 
 

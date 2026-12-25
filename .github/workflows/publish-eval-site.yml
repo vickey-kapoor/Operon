@@ -1,0 +1,44 @@
+name: Publish the eval site (daily, midnight Chicago)
+
+# KAN-382: Vercel built the eval site (dashboard/) on every push of every branch and hit the free plan's limit of 100
+# deployments a day. dashboard/vercel.json now turns those builds off, and this workflow publishes main once a day.
+# The "Run workflow" button publishes now (from main only; on another branch it does nothing).
+# scripts/publish_eval_site.py calls a Vercel deploy hook and waits for the "Vercel" commit status: up to 3 attempts
+# (2 retries, a minute apart) when the call or the build fails. With no verdict after 10 minutes it stops without a
+# retry, since the build may still be running. It calls no model and starts no paid run.
+#
+# One-time setup: in the Vercel project, Settings > Git > Deploy Hooks, create a hook for branch main, then save its
+# URL as the repository secret VERCEL_DEPLOY_HOOK_URL. The URL alone can start a build, so treat it as a password.
+
+on:
+  schedule:
+    # 7 past: GitHub delays schedules most at the start of an hour.
+    - cron: "7 0 * * *"
+      timezone: "America/Chicago"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-eval-site
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the eval site
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # 3 attempts of 10 minutes and the gaps between them.
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish and wait for Vercel
+        env:
+          VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_eval_site.py

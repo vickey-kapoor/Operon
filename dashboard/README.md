@@ -154,7 +154,13 @@ npm test                                  # API route tests against a fake datab
 ## Deploy on Vercel
 
 The project is `operon-evals` (Root Directory `dashboard`, Framework Preset *Other*,
-no build settings). Every push to `main` that touches `dashboard/` redeploys it.
+no build settings).
+
+Pushes build nothing (`git.deploymentEnabled` is off in `vercel.json`, to stay under the free plan's
+100 deployments a day, KAN-382), so there are no preview builds either. The workflow **Publish the eval
+site (daily, midnight Chicago)** publishes `main` once a day; its **Run workflow** button publishes now.
+It tries up to 3 times and needs the repository secret `VERCEL_DEPLOY_HOOK_URL`: create a hook for
+branch `main` under **Settings > Git > Deploy Hooks** in the Vercel project and save its URL there.
 
 To connect the database: in the Vercel project, **Storage → Create Database →
 Neon**, connect it to the project (this sets `DATABASE_URL`), then copy the same

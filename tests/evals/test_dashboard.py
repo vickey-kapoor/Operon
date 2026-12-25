@@ -1356,6 +1356,18 @@ def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, m
     assert "only a WebGames report" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("name", ["bench-1", "grounding-computer_use", "osworld-report", "osworld-report-v2",
+                                  "osworld-report-full", "mind2web-report", "webarena-report", "webgames-report",
+                                  "webgames-run-cell1"])
+def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str) -> None:
+    """The per-benchmark rules can hide a name missing from BENCHMARK_ARTIFACTS, so ask the shared rule itself."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / name / "x.json"
+    assert dashboard.from_another_benchmarks_artifact(path, [tmp_path], "some-other-benchmark")
+    assert not dashboard.from_another_benchmarks_artifact(path, [tmp_path], name)
+
+
 @pytest.mark.parametrize("folder,kept", [
     ("grounding-cell1", False), ("grounding-cell1/.var/bench", False), ("osworld-report-cell2/.var/bench", False),
     ("mind2web-report/a/b", False), ("bench-1", False), ("webarena-report-cell3", False),

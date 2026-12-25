@@ -34,6 +34,7 @@ ROWS = [_row("one", WORD_A), _row("one-easy", "delta-Word-000", "easy"), _row("m
 
 @pytest.fixture
 def site_dir(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)  # importing the server loads this machine's .env
     site = tmp_path / "site"
     (site / "dist" / "assets").mkdir(parents=True)
     (site / "dist" / "index.html").write_text("<html>page</html>", encoding="utf-8")

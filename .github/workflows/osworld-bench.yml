@@ -3,7 +3,7 @@
 # Started by hand (Actions > Run OSWorld test tasks (own VM) > Run workflow) or as a cell of the paid-run
 # batch (benchmark.yml, KAN-184); it always runs the default branch. It spends model credits, so nothing starts it for you: you pick how many
 # tasks and the cost cap. It runs OSWorld only: OSWorld 2.0 and Windows Agent Arena have their own workflows,
-# osworld-v2-bench.yml and waa-bench.yml (KAN-511).
+# osworld-v2-bench.yml and waa-bench.yml (KAN-511); one part of OSWorld's full list has osworld-full-bench.yml (KAN-524).
 #
 # Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then bench, then stop-vm.
 # start-vm starts the Google Cloud VM operon-osworld (KAN-224, made by infra/gcp) and bench runs
@@ -241,6 +241,7 @@ jobs:
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
       - name: Run the tasks
         run: |
+          set -o pipefail   # a run with no score exits 1: tee must not turn that into a green step
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
           args=(--osworld-repo "$HOME/OSWorld" --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")

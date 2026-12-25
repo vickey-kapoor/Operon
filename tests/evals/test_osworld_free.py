@@ -408,22 +408,52 @@ def test_the_debian_job_loads_osworld_2_with_only_the_vms_packages() -> None:
     assert re.search(r"^PACKAGES=\(.+\)$", startup, re.MULTILINE)  # the line the job reads
 
 
+def test_kan_515_the_debian_job_also_loads_the_first_osworld_with_only_the_vms_packages() -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job, v2 = doc["jobs"]["setup-debian"], doc["jobs"]["setup-v2-debian"]
+    assert "environment" not in job and "secrets." not in yaml.safe_dump(job)
+    assert job["permissions"] == {"contents": "read"}
+    assert job["container"] == v2["container"]
+    assert job["steps"][:2] == v2["steps"][:2]  # the checkout and the VM's package list
+    assert job["env"] == {"UV_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu",
+                          "UV_INDEX_STRATEGY": "unsafe-best-match"}
+    assert job["steps"][-1]["run"] == 'OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"'
+    for path in ("scripts/osworld-vm/setup.sh", "scripts/osworld-vm/setup-full.sh", "evals/osworld_full.json"):
+        assert path in doc[True]["pull_request"]["paths"]
+
+
+@pytest.mark.parametrize(("rows", "code"), [
+    ([{"error": "a"}, {"error": "b"}], 1),
+    ([{"error": "a"}, {}], 0),
+    ([], 0),
+])
+def test_kan_515_a_replay_in_which_every_task_errored_fails(tmp_path: Path, capsys, rows, code) -> None:
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    assert got == code
+    assert ("::error::" in capsys.readouterr().out) is (code == 1)
+
+
 # --- which jobs a pull request runs (KAN-528) ----------------------------------------------------------------
 
-# path -> (probe, probe-v2, setup-v2-debian)
+# path -> (probe, probe-v2, setup-v2-debian, setup-debian)
 TABLE = {
-    ".github/workflows/osworld-free.yml": (True, True, True),
-    "evals/osworld_free.py": (True, True, True),
-    "evals/bench_runner.py": (True, True, True),
-    "evals/osworld_v2.py": (False, True, True),
-    "evals/osworld_v2_tasks.py": (False, True, True),
-    "evals/osworld_v2_demo_task.py": (False, True, False),
-    "evals/osworld_v2_demo_recording.json": (False, True, False),
-    "scripts/osworld-vm/setup-v2.sh": (False, True, True),
-    "infra/gcp/startup.sh": (False, False, True),
+    ".github/workflows/osworld-free.yml": (True, True, True, True),
+    "evals/osworld_free.py": (True, True, True, True),
+    "evals/bench_runner.py": (True, True, True, True),
+    "evals/osworld_v2.py": (False, True, True, False),
+    "evals/osworld_v2_tasks.py": (False, True, True, False),
+    "evals/osworld_v2_demo_task.py": (False, True, False, False),
+    "evals/osworld_v2_demo_recording.json": (False, True, False, False),
+    "scripts/osworld-vm/setup-v2.sh": (False, True, True, False),
+    "scripts/osworld-vm/setup.sh": (False, False, False, True),
+    "scripts/osworld-vm/setup-full.sh": (False, False, False, True),
+    "evals/osworld_full.json": (False, False, False, True),
+    "infra/gcp/startup.sh": (False, False, True, True),
 }
-ALL = (True, True, True)
-OUTPUTS = {"probe": "probe", "probe-v2": "probe_v2", "setup-v2-debian": "setup_v2_debian"}
+ALL = (True, True, True, True)
+OUTPUTS = {"probe": "probe", "probe-v2": "probe_v2", "setup-v2-debian": "setup_v2_debian",
+           "setup-debian": "setup_debian"}
 
 FAKE_GH = """
 import json, os, subprocess, sys
@@ -480,7 +510,7 @@ def test_every_path_that_starts_the_workflow_is_in_the_map(tmp_path: Path) -> No
 
 
 def test_every_page_and_the_old_name_of_a_rename_count(tmp_path: Path) -> None:
-    assert _choose(tmp_path, ["infra/gcp/startup.sh"], ["evals/osworld_v2_demo_task.py"]) == (False, True, True)
+    assert _choose(tmp_path, ["infra/gcp/startup.sh"], ["evals/osworld_v2_demo_task.py"]) == (False, True, True, True)
     renamed = {"filename": "evals/moved.py", "previous_filename": "evals/osworld_free.py"}
     assert _choose(tmp_path, ["infra/gcp/startup.sh", renamed]) == ALL
 

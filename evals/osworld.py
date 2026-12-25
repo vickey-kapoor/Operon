@@ -240,7 +240,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             save_recordings(results, out, args.operon_python, git_sha=git_sha, done_check=done_check)
 
     return run_suite(SPEC, args, tasks, suite_size=len(subset), model_id=model_id,
-                     env_factory=lambda: env_factory(repo), run_task=run_task, after_run=after_run)
+                     env_factory=lambda: env_factory(repo), run_task=run_task, after_run=after_run,
+                     fail_without_score=True)
 
 
 if __name__ == "__main__":

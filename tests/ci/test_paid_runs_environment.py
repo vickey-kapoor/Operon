@@ -393,6 +393,7 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("osworld-v2-bench.yml", "osworld_v2"),
         ("waa-bench.yml", "waa_image"),
         ("waa-bench.yml", "waa"),
+        ("osworld-full-bench.yml", "bench"),
         ("grounding.yml", "grounding"),
         ("grounding.yml", "dry-run"),
         ("mind2web.yml", "check-grader"),
@@ -619,8 +620,10 @@ def test_each_benchmark_keeps_its_own_step_cap() -> None:
     assert wf[True]["workflow_call"]["inputs"]["max_steps"]["default"] == "50"
     caps = {job: _workflows()[file]["jobs"][job]["env"]["MAX_STEPS"] for file, job in (
         ("osworld-bench.yml", "bench"), ("waa-bench.yml", "waa"), (V2_FILE, "osworld_v2"))}
+    full = _workflows()["osworld-full-bench.yml"]["jobs"]["bench"]["env"]["MAX_STEPS"]
     assert caps == {"bench": "${{ inputs.max_steps || '50' }}", "waa": "${{ inputs.max_steps || '50' }}",
                     "osworld_v2": "${{ inputs.max_steps || '150' }}"}
+    assert full == caps["bench"]
 
 
 def _bash(script: str, env: dict[str, str], cwd: Path = REPO) -> subprocess.CompletedProcess[str]:

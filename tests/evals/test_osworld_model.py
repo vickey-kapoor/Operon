@@ -10,8 +10,9 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-from evals import bench_runner, osworld, osworld_v2, waa
+from evals import bench_runner, osworld, osworld_full, osworld_v2, waa
 
 
 def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
@@ -601,6 +602,50 @@ def test_kan_510_the_old_model_name_runs_and_is_labelled_as_3_6_flash(tmp_path, 
     assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · OSWorld"
 
 
+def test_kan_515_an_osworld_run_of_only_errors_exits_1_with_its_report_saved(tmp_path, monkeypatch, capsys) -> None:
+    _stub_task(monkeypatch)
+
+    def broken(*_: object) -> float:
+        raise RuntimeError("no VM")
+
+    monkeypatch.setattr(_FakeEnv, "evaluate", broken)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")],
+                        env_factory=lambda repo: _FakeEnv(), run=lambda *a, **k: _Done())
+    assert code == 1 and _read_report(tmp_path)["results"][0]["status"] == "error"
+    assert "::error::Every task broke down" in capsys.readouterr().out
+
+
+def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> None:
+    """The OSWorld 2.0 child calls ``run_suite`` and must hand its report back with 0."""
+    args = argparse.Namespace(out=str(tmp_path), done_check="off", model="", gemini_model="", max_cost_usd=0.0,
+                              hybrid="off", running_plan="off", planner="")
+
+    def run_task(env, task, **_):
+        return bench_runner.error_result(task, "setup error: x", "RuntimeError: x")
+
+    task = {"domain": "chrome", "id": "abcd1234"}
+    assert bench_runner.run_suite(osworld.SPEC, args, [task], suite_size=1, model_id=None, env_factory=object,
+                                  run_task=run_task) == 0
+    assert "::error::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["osworld-bench", "osworld-full-bench", "grounding", "mind2web", "webarena", "waa-bench"])
+def test_kan_515_the_workflow_step_fails_when_the_runner_does(name) -> None:
+    """GitHub's default shell has no pipefail, so ``| tee`` would hide the runner's exit 1."""
+    workflow = Path(__file__).resolve().parents[2] / f".github/workflows/{name}.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    # WAA's runner is ``python -m evals.waa`` inside its container, started by ``waa.sh run``.
+    runner = re.compile(r"(?:-m evals\.\w+|waa\.sh run)\b[^\n]*\| tee ")
+    piped = []
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            script = step.get("run", "").replace("\\\n", " ")  # join continued lines
+            found = runner.search(script)
+            if found:
+                piped.append(script[:found.start()])
+    assert piped and all("set -o pipefail" in before for before in piped)
+
+
 # --- KAN-516: the running plan and the planner model ---------------------------------------------
 
 _PLANNING_VARS = ("OPERON_RUNNING_PLAN", "OPERON_SUBTASK_PLANNER", "OPERON_PLANNER")
@@ -613,11 +658,11 @@ def _planning(env: dict[str, str]) -> tuple[str, ...]:
 def test_the_running_plan_and_both_planners_are_off_whatever_the_shell_holds(monkeypatch) -> None:
     for name in _PLANNING_VARS:
         monkeypatch.setenv(name, "on")
-    envs = [osworld.operon_env("http://vm:5000", "/runs"),
+    envs = [osworld.operon_env("http://vm:5000", "/runs"), osworld_full.operon_env("http://vm:5000", "/runs"),
             bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000"), bench_runner.desktop_env(waa.SPEC, "http://vm:5000"),
             bench_runner.benchmark_env("browser", extra={}, runs_root=None, model="", gemini_model="", done_check=False)]
-    assert [_planning(env) for env in envs] == [("off", "off", "off")] * 4
-    assert not (osworld_v2.SPEC.planning or waa.SPEC.planning)
+    assert [_planning(env) for env in envs] == [("off", "off", "off")] * 5
+    assert not (osworld_full.SPEC.planning or osworld_v2.SPEC.planning or waa.SPEC.planning)
 
 
 @pytest.mark.parametrize(("kwargs", "expected"), [

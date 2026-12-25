@@ -74,6 +74,30 @@ def test_month_burn_without_a_budget_has_no_budget_figures() -> None:
     assert burn["spent"] == 4 and burn["budget"] is None
 
 
+def test_a_healthy_part_of_the_osworld_full_list_is_not_wasted_as_a_flagged_run() -> None:
+    source = APP_JS.read_text(encoding="utf-8")
+    script = _function_source(source, "renderWaste")
+    script += """
+const el = (tag, attrs = {}, ...kids) => ({ tag, kids: kids.flat(9) });
+const text = (n) => typeof n === "object" ? n.kids.map(text).join("|") : String(n);
+const host = { replaceChildren: (...nodes) => { host.text = nodes.map(text).join("|"); } };
+const document = { getElementById: () => host };
+const state = { tasks: [] };
+const OUTCOME_LABELS = { failure: "fail", error: "error" }, OUTCOME_COLORS = {};
+const fmtUsd = (v) => "$" + v, fmtPct = (v) => String(v), runSpend = () => 0, taskSpend = (t) => t.cost_usd;
+const task = (flagged, outcome, cost_usd) => ({ run: { config: { flagged } }, outcome, cost_usd });
+const costTasks = () => [
+  task("part 1 of 4: 88 of 360 tasks", "success", 1), task("part 1 of 4: 88 of 360 tasks", "failure", 2),
+  task("part 1 of 4: 88 of 360 tasks", "error", 4), task("partial: 5 of 25 tasks", "success", 8),
+  task("no score: every task broke down", "error", 16),
+];
+renderWaste([]);
+process.stdout.write(host.text);"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert "Flagged runs|2 tasks|$24" in done.stdout
+    assert "fail|1 task|$2" in done.stdout and "error|1 task|$4" in done.stdout
+
+
 def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> None:
     source = APP_JS.read_text(encoding="utf-8")
     script = _function_source(source, "checkNote")
@@ -94,5 +118,6 @@ def test_every_suite_colour_slot_is_defined() -> None:
     assert slots
     names = re.findall(r'"([^"]+)"', slots.group(1))
     assert "webarena|webarena" in names and "osworld2|osworld2" in names
+    assert "osworldfull|osworldfull" in names
     style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
     assert style.count(f"--series-{len(names)}:") == 3  # light, system dark and forced dark

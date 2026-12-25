@@ -41,7 +41,7 @@ variable "github_repository_id" {
 }
 
 # A job of a called workflow is known by the file it is written in, not by the caller's. So the benchmarks that call the
-# shared start and stop (osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml) are not listed: only the files that
+# shared start and stop (osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml, osworld-full-bench.yml) are not listed: only the files that
 # sign in are.
 variable "github_workflow_refs" {
   description = "The only workflow files and ref whose jobs may act as the CI service account."

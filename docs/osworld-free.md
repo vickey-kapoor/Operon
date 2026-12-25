@@ -23,7 +23,7 @@ The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworl
 (removed to save runner time; it used to run at 03:41 UTC when the repo variable `OPERON_OSWORLD_FREE_REPLAY` was `on`,
 and that variable is no longer read). Start a replay by hand with `probe_only` off.
 A pull request that touches the workflow, `evals/osworld_free.py`, `evals/bench_runner.py`, the OSWorld 2.0 files
-(`evals/osworld_v2*`) or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the
+(`evals/osworld_v2*`), `scripts/osworld-vm/setup.sh`, `scripts/osworld-vm/setup-full.sh`, `evals/osworld_full.json` or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the
 desktop and report. A manual run with `probe_only` off replays. The job has no secrets and no `environment:`, so it
 never waits for an Approve. A pull request runs only the jobs its files can affect (the workflow's first job holds the
 map; all of them run when it cannot tell). Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting
@@ -55,6 +55,11 @@ VM's startup script installs (`infra/gcp/startup.sh`), and stops after OSWorld 2
 in the VM's package list brings, so the job first fails if the container has it.
 It also sets `OSW2_FFMPEG_BACKUP=1`, so ffmpeg comes from the script's backup address and each run proves it works
 (KAN-525).
+
+The fourth job, `setup-debian`, does the same for the first OSWorld's setup scripts (`scripts/osworld-vm/setup-full.sh`, which
+runs `setup.sh` first; KAN-524): it installs OSWorld's requirements and Operon, loads both, adds the full list's pinned
+checkout and loads its desktop code, then stops (`OSW_PYTHON_ONLY=1`; KAN-515). It takes the
+CPU-only torch wheels.
 
 ## What is pinned, and what is not
 

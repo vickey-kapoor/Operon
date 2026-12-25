@@ -2,7 +2,7 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all four on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+all four on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 
 ```
@@ -34,7 +34,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 .venv\Scripts\python -m evals.webarena run --checker-python <venv with evals/webarena_checker_requirements.txt>/bin/python [--limit 5] [--only <task number>] [--max-cost-usd 3] [--model <profile> | --gemini-model <model>]
 # Needs Docker (a fresh copy of the site per task). Name it "Gemini · WebArena · 25 tasks · once, about $X". One site only:
 # compares only roughly with published scores over all 812 tasks. A crash, a refused key, a site or a recording problem
-# leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run.
+# leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run. A run with no
+# verdict at all exits 1.
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
@@ -87,6 +88,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webarena cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 #   OSWorld 2.0 and Windows Agent Arena have their own: osworld-v2-bench.yml and waa-bench.yml (KAN-511).
+#   One part of the OSWorld full list: osworld-full-bench.yml (KAN-524).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR
 # replays it through the real loop for $0 (tests/evals/test_replay.py); a changed action fails with the step.
@@ -112,9 +114,36 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 # and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
 ```
 
+## OSWorld full list (KAN-524)
+
+`evals/osworld_full.py`: OSWorld's own `test_nogdrive.json` list (360 tasks, no Google Drive), run in parts beside the
+25-task `evals.osworld`, which it does not change. The list (`evals/osworld_full.json`) is pinned to one OSWorld commit;
+a run refuses another checkout. `run` costs credits and needs Vickey's OK. Rough estimate, not measured on this list:
+at the about $0.06 a task of `docs/osworld-runner.md` (Gemini, until 2026-12-31; twice that from 2027), all 360 are about
+$22 and a part of 90 about $5.50. One task may take up to 35 minutes at worst (25 of run, 10 for the VM).
+
+```
+python -m evals.osworld_full make-list --osworld-repo <OSWorld checkout>     # free; only to remake the list
+python -m evals.osworld_full run --osworld-repo <checkout> --part 1/4 --max-cost-usd 8 [--max-minutes 330] [--resume <report.json> ...] [--videos]
+python -m evals.osworld_full run --part 1/4 --list [--resume <report.json> ...] [--gemini-model <model>]   # free: the tasks still without a score
+python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]   # free
+```
+
+- From GitHub: `osworld-full-bench.yml`, one part per run, by hand (`docs/osworld-runner.md`).
+- `--part k/n` is `tasks[k-1::n]`; groups and domains are balanced when `n` divides 24.
+- `--resume` skips tasks with a score in a report of the same benchmark, model, done check, step limit, task timeout,
+  list and OSWorld commit. A score (`is_score`, also used by `merge` and the dashboard flag) is a passed, failed or
+  timed_out row whose task did not break down (`broke_down`, "A run with no score" below; a pass always counts); other
+  rows run again. The cost cap covers only the new run's spend.
+- A model's own give-up is passed to OSWorld's evaluator as "FAIL" (an infeasible task scores 1 only then); the 25 do not.
+  Full runs set `OPERON_GIVE_UP_LINE=on`; every other benchmark sets it off.
+- Groups: ordinary 270, proxy 49 (run without OSWorld's proxy, so read their line apart), infeasible 26, thunderbird 15.
+- Only `merge` with a score for all 360 prints a full score. The merged file is not imported by the dashboard (the parts
+  carry the cost); parts import as their own "OSWorld full" environment, flagged as partial.
+
 ## Run videos (KAN-185)
 
-Every OSWorld, Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on
+Every OSWorld (25 tasks, not the full list), Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on
 `evals.live_bench`, `evals.osworld`, `evals.mind2web` and `evals.webarena`): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
 last frame (a Mind2Web or WebArena video is named `<task>-ran.mp4` and shows the run's status, not its score). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
@@ -138,10 +167,26 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld, OSWorld 2.0, Mind2Web, WebArena and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web and WebArena, 5 grounding; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web and WebArena, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
+
+**A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
+site, or for a reason that is not the model's (API, machine, crash; `evals/failure_cause.py`). An empty or unusable model
+reply, a wrong result or a give-up is a real result, and so is a time limit reached after the run began. In OSWorld,
+OSWorld full, OSWorld 2.0, WAA, Mind2Web and WebArena, an `operon run` that exits non-zero before its saved state shows an end (no
+state, `pending` or `running`), or reaches its time limit before its first step (no state or `pending`), is an error.
+A task stopped at its cost cap is not. A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
+is `needs_user`, a real result, and so is a score above 0 unless the task's status is an error. OSWorld 2.0's public rows
+drop the failure detail, so their `failure_cause` is settled before it is dropped.
+
+When every task broke down, or there are no results, the OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena and grounding
+runners print an `::error::` line and exit 1 (grounding: every sample is `error`; this wins over the cost cap's exit 3). In grounding every failed call counts as an error, an empty model reply too.
+WebArena also exits 1 when no task got a verdict for another reason (a lost network log, a checker crash), and says so.
+The free replay (`evals.osworld_free`) exits 1 when every recording ended in an error. The report is saved first.
+`mind2web grade` then leaves the report ungraded and calls no grader. The dashboard flags the run "no score", with no
+pass rate, and keeps its spend.
 
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
 
@@ -198,7 +243,7 @@ stops before the VM starts). The workflow downloads in one step (`--fetch`, the 
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at
 `max_task_cost_usd` (default $2) and a task starts only while `max_cost_usd` can still cover it (the default $2 covers
 one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only
-(for an error also its exception type; a run in which every task errors is marked failed); a pass is a score of 1.0 and
+(for an error also its exception type; a run in which every task broke down is marked failed); a pass is a score of 1.0 and
 partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" benchmark.
 
 `--demo` is free: one made-up task of ours through the same loader, desktop, evaluator and Operon loop with scripted
@@ -291,3 +336,5 @@ Mistakes already made in benchmarks, replays, the dashboard and its import (`eva
 - A new generated file was not given LF endings in `.gitattributes`, so the byte comparison failed on Windows only -> every file `generated_files()` writes has an `eol=lf` line (KAN-521, #678) [guarded: `tests/models/test_catalog.py::test_every_generated_file_is_checked_out_with_lf_endings`].
 - A task cut off mid-run was left out of the report's and the dashboard's counts but still counted as a failure in the stored score range, which reads the rows itself -> when a result row gets a "leave me out" mark, apply it in every reader that turns rows into a rate, and keep the row for cost (KAN-521) [guarded: `tests/evals/test_dashboard.py::test_a_cut_off_task_is_left_out_of_the_stored_score_range`, `tests/evals/test_dashboard_pages.py::test_the_priciest_tasks_leave_a_cut_off_attempt_out_of_passed_but_keep_its_cost`].
 - Paid jobs were counted by name, so a job that ran again in a later attempt expected one report and a missing one raised no gap -> count executions, after dropping the copies a re-run lists again (KAN-521) [guarded: `tests/evals/test_cost_records.py::test_a_paid_job_that_ran_again_in_a_later_attempt_expects_its_own_report`].
+- A benchmark run in which every task broke down (a refused key, a dead machine) exited 0 and could read as a real 0% -> each runner and the dashboard import use the one rule in `evals/failure_cause.py` (`no_score`): exit 1, or flag "no score", keeping the report and its spend; a `| tee` step needs `set -o pipefail` (KAN-515) [guarded: `tests/evals/test_failure_cause.py::test_a_task_that_broke_down`, `tests/evals/test_osworld_model.py::test_kan_515_the_workflow_step_fails_when_the_runner_does`].
+- A fix for one reader of a broken run missed its copies (a saved `pending` or `running` state, a public row whose failure detail was dropped, an `import operon` load check, the free replay) -> judge how an `operon run` ended with `broke_off` and a row without its detail with `judged_cause`, keep every load check on `OPERON_IMPORTS`, and judge a saved state with `run_cause`, since a run `operon run` cancelled for want of a terminal needed a person (KAN-515) [guarded: `tests/evals/test_failure_cause.py::test_kan_515_an_operon_run_that_broke_off`, `tests/evals/test_waa.py::test_kan_515_every_load_check_names_the_same_operon_modules`, `tests/evals/test_failure_cause.py::test_kan_515_a_task_that_stopped_for_a_person_is_the_models_result`].

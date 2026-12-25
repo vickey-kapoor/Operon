@@ -1,7 +1,7 @@
 # OSWorld runner on Google Cloud (KAN-224)
 
 Terraform for the VM that runs the OSWorld, OSWorld 2.0 and Windows Agent Arena benchmarks (`osworld-bench.yml`,
-`osworld-v2-bench.yml` and `waa-bench.yml` in `.github/workflows`, see `docs/osworld-runner.md`). Project `propane-cubist-479515-c5`, region `us-central1`, zone `us-central1-a`.
+`osworld-v2-bench.yml`, `waa-bench.yml` and `osworld-full-bench.yml` in `.github/workflows`, see `docs/osworld-runner.md`). Project `propane-cubist-479515-c5`, region `us-central1`, zone `us-central1-a`.
 Terraform 1.10 or newer (CI uses 1.17.2), provider `hashicorp/google` 8.12.0 (pinned; `.terraform.lock.hcl` is committed
 for Linux and Windows).
 

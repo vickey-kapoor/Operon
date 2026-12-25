@@ -25,7 +25,12 @@ from evals.dashboard import (
     to_rows,
     trace_files,
 )
-from evals.leaderboard.changes import DROP_POINTS, cell_name, change_line
+from evals.leaderboard.changes import (
+    DROP_POINTS,
+    cell_name,
+    change_line,
+    change_markdown,
+)
 
 
 def _report(**top) -> dict:
@@ -1293,11 +1298,65 @@ def test_an_osworld_2_error_keeps_its_word_and_type() -> None:
     assert not run["flagged"]  # the other task has a score
 
 
+NO_SCORE = "no score: every task broke down before it could be scored"
+
+
 def test_a_run_in_which_every_task_errored_has_no_score() -> None:
     for report in (_osworld_report(), _osworld_v2_report(suite_size=5)):  # both are also short of their suite
         for row in report["results"]:
             row.update(status="error", passed=False, score=0.0)
-        assert to_rows(prepare(report, {}))[0]["flagged"] == "no score: every task ended in an error"
+        assert to_rows(prepare(report, {}))[0]["flagged"] == NO_SCORE
+
+
+def _all_broken(report: dict) -> dict:
+    """Every task ran and ended on the model API refusing the key; no verdict is true."""
+    for row in report["results"]:
+        row.update(status="ran" if "task_id" in row else "failed", passed=False, score=0.0, failure_cause="api_error",
+                   error="401 bad key")
+    return report
+
+
+@pytest.mark.parametrize("make", [
+    _full_osworld_report,
+    lambda: _osworld_v2_report(),
+    lambda: _mind2web_report(graded=True),
+    lambda: _mind2web_report(graded=False),
+    lambda: _webarena_report(graded=True),
+    lambda: _webarena_report(graded=False),
+])
+def test_kan_515_an_all_broken_run_has_no_pass_rate_and_keeps_its_spend(make) -> None:
+    raw = _all_broken(make())
+    raw["budget_stop"] = {"limit_usd": 5.0, "spent_usd": 5.1, "tasks_run": 2, "tasks_planned": 25}
+    report = prepare(raw, {})
+    assert report["config"]["flagged"] == NO_SCORE
+    summary = report["summary"]
+    assert summary["passed"] is None and summary["success_rate"] is None and summary.get("mean_score") is None
+    assert summary["cost_usd"] == raw["summary"]["cost_usd"]
+    add_change(_CellConn(None, {}), report)
+    assert "score_range" not in report["summary"] and "change" not in report["summary"]
+    sent: list[str] = []
+    assert check_alerts(None, report, sent.append) and len(sent) == 1  # the cost cap stop still alerts
+    assert to_rows(report)[0]["flagged"] == NO_SCORE
+    comment = change_markdown([comment_row(report)])
+    assert f"| no score ⚠️ {NO_SCORE} |" in comment
+
+
+def test_kan_515_one_real_result_among_broken_tasks_keeps_the_score() -> None:
+    raw = _all_broken(_full_osworld_report())
+    raw["results"][0].update(failure_cause="wrong_result", error=None)
+    report = prepare(raw, {})
+    assert not report["config"].get("flagged") and report["summary"]["success_rate"] == 0.333
+
+
+@pytest.mark.parametrize(("error", "samples"), [(300, 300), (0, 0)])
+def test_kan_515_a_grounding_run_of_only_errors_has_no_score_and_keeps_its_spend(error: int, samples: int) -> None:
+    raw = _grounding_report()
+    raw["summary"].update(samples=samples, hit=0, miss=0, no_click=0, error=error, accuracy=0.0)
+    report = prepare(raw, {})
+    assert report["config"]["flagged"] == "no score: every sample broke down before it could be scored"
+    assert report["summary"]["success_rate"] is None and report["summary"]["cost_usd"] == 3.2
+    add_change(None, report)
+    assert "change" not in report["summary"]
 
 
 def _previous_osworld2(rows: list[tuple[str, str]]):

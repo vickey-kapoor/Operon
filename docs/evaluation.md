@@ -156,6 +156,7 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 | Operon's own suites (`live_bench` and the desktop and hybrid benches) | $3 per backend | reads `MAX_RUN_COST_USD`; `0` = no cap; exits with code 3 when capped |
 | `evals.grounding` | $5 | reads `MAX_RUN_COST_USD`; `0` = no cap |
 | `evals.osworld`, `evals.waa` | $8 | |
+| `evals.osworld_full` | $8 | `0` is refused; each run or resumed run has its own cap |
 | `evals.osworld_v2` | $10 | `0` is refused |
 | `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
 
@@ -185,8 +186,10 @@ commit (PRs from forks are refused):
 `/bench osworld`, `/bench mind2web` and `/bench webarena` are errors too: they run only the default branch, so start them as a batch cell or with their own workflow below.
 OSWorld 2.0 (KAN-497) has its own workflow, **Run OSWorld 2.0 test tasks (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
+The OSWorld full list (KAN-524) has its own workflow too, **Run OSWorld full list, one part (own VM)**, started by hand only, with no batch cell: see
+[osworld-runner.md](osworld-runner.md#one-part-of-osworlds-full-list-on-the-same-vm-kan-524).
 
-The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)** and **Run WebArena-Verified web tasks (engine)** workflows can also be started by hand,
+The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)**, **Run WebArena-Verified web tasks (engine)** and **Run OSWorld full list, one part (own VM)** workflows can also be started by hand,
 with inputs for cost cap (`max_cost_usd`).
 
 ## Benchmark batch

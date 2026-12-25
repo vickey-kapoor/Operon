@@ -16,8 +16,10 @@
 # package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries that
 # nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 # It takes ffmpeg from the script's backup address (KAN-525), so every run of it proves that address works.
+# The fourth job, setup-debian, does the same for the first OSWorld's setup scripts: scripts/osworld-vm/setup-full.sh (the
+# full list, KAN-524), which runs setup.sh first.
 # A pull request runs only the jobs its changed files can affect (KAN-528): the first job, `changes`, maps each path below
-# to jobs. When it cannot tell (no list, no known path, or it failed) all three run. Add a new path to `paths` and to its
+# to jobs. When it cannot tell (no list, no known path, or it failed) all four run. Add a new path to `paths` and to its
 # map together. A manual run skips `changes`.
 name: Replay OSWorld tasks on a free desktop
 
@@ -38,6 +40,9 @@ on:
       - 'evals/osworld_v2_demo_task.py'
       - 'evals/osworld_v2_demo_recording.json'
       - 'scripts/osworld-vm/setup-v2.sh'
+      - 'scripts/osworld-vm/setup.sh'
+      - 'scripts/osworld-vm/setup-full.sh'
+      - 'evals/osworld_full.json'
       - 'infra/gcp/startup.sh'
 
 permissions: {}
@@ -59,6 +64,7 @@ jobs:
       probe: ${{ steps.choose.outputs.probe }}
       probe_v2: ${{ steps.choose.outputs.probe_v2 }}
       setup_v2_debian: ${{ steps.choose.outputs.setup_v2_debian }}
+      setup_debian: ${{ steps.choose.outputs.setup_debian }}
     steps:
       - name: Choose from the changed files
         id: choose
@@ -69,26 +75,29 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
-          probe=false probe_v2=false debian=false known=false
+          probe=false probe_v2=false v2_debian=false debian=false known=false
           # The files API stops at 3000 files, so a list that long may be cut short and is not trusted.
           if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
               && [ "$CHANGED_FILES" -lt 3000 ]; then
             while IFS= read -r file; do
               case "$file" in
                 .github/workflows/osworld-free.yml | evals/osworld_free.py | evals/bench_runner.py)
-                  probe=true probe_v2=true debian=true known=true ;;
+                  probe=true probe_v2=true v2_debian=true debian=true known=true ;;
                 evals/osworld_v2.py | evals/osworld_v2_tasks.py | scripts/osworld-vm/setup-v2.sh)
-                  probe_v2=true debian=true known=true ;;
+                  probe_v2=true v2_debian=true known=true ;;
                 evals/osworld_v2_demo_task.py | evals/osworld_v2_demo_recording.json) probe_v2=true known=true ;;
-                infra/gcp/startup.sh) debian=true known=true ;;
+                scripts/osworld-vm/setup.sh | scripts/osworld-vm/setup-full.sh | evals/osworld_full.json)
+                  debian=true known=true ;;
+                infra/gcp/startup.sh) v2_debian=true debian=true known=true ;;
               esac
             done <<<"$files"
           fi
           if [ "$known" = false ]; then
             echo "::notice::cannot tell what this change affects, so every check runs"
-            probe=true probe_v2=true debian=true
+            probe=true probe_v2=true v2_debian=true debian=true
           fi
-          printf 'probe=%s\nprobe_v2=%s\nsetup_v2_debian=%s\n' "$probe" "$probe_v2" "$debian" | tee -a "$GITHUB_OUTPUT"
+          printf 'probe=%s\nprobe_v2=%s\nsetup_v2_debian=%s\nsetup_debian=%s\n' \
+            "$probe" "$probe_v2" "$v2_debian" "$debian" | tee -a "$GITHUB_OUTPUT"
 
   probe:
     name: Probe whether OSWorld boots here, and replay recordings
@@ -414,3 +423,35 @@ jobs:
       - name: Install OSWorld 2.0's Python code and Operon and load both (the paid VM's script)
         shell: bash
         run: OSW2_PYTHON_ONLY=1 OSW2_FFMPEG_BACKUP=1 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
+
+  setup-debian:
+    name: Check that OSWorld loads on a plain Debian 12, like our VM
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.setup_debian != 'false' || inputs.probe_only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # The CPU-only torch wheels: the default ones pull several GB of CUDA.
+      UV_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
+      UV_INDEX_STRATEGY: unsafe-best-match
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the paid VM's packages (the list in infra/gcp/startup.sh)
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          read -ra packages <<<"$(sed -n 's/^PACKAGES=(\(.*\))$/\1/p' infra/gcp/startup.sh)"
+          [ "${#packages[@]}" -gt 0 ] || { echo "::error::no PACKAGES=(...) line in infra/gcp/startup.sh"; exit 1; }
+          apt-get -o DPkg::Lock::Timeout=600 update -q
+          apt-get -o DPkg::Lock::Timeout=600 install -y -q "${packages[@]}"
+
+      - name: Install OSWorld's Python code and Operon and load both (the paid VM's script)
+        shell: bash
+        run: OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"

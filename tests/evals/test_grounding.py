@@ -233,3 +233,41 @@ async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_
 
     (saved,) = (tmp_path / "out").glob("grounding-*.json")
     assert asked == ["gemini-3.6-flash"] and json.loads(saved.read_text())["model"] == "gemini-3.6-flash"
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+@pytest.mark.parametrize(("asks", "cap", "code"), [
+    (["boom", "boom"], "0", 1),
+    (["boom", "30,30"], "0", 0),
+    ([], "0", 1),
+])
+async def test_kan_515_a_run_in_which_every_sample_errored_fails(tmp_path, monkeypatch, capsys, flags, asks, cap,
+                                                               code) -> None:
+    monkeypatch.chdir(tmp_path)
+    usage = type("Usage", (), {"estimated_cost_usd": 0.01})()
+    samples = [Sample(f"s{i}", "pro", ask, "x.png", (10, 10, 50, 50), "text", "app") for i, ask in enumerate(asks)]
+    args = grounding.build_parser().parse_args(
+        ["--set", "pro", "--out-dir", str(tmp_path / "out"), "--max-cost-usd", cap, *flags])
+
+    got = await grounding.run(args, make_backend=lambda s: FakeBackend(s, usage), dataset=FakeDataset(samples))
+
+    assert got == code
+    (saved,) = (tmp_path / "out").glob("grounding-*.json")
+    out, err = capsys.readouterr()
+    assert ("::error::" in err) is (code == 1) and "::error::" not in out
+    if flags:
+        assert json.loads(out) == json.loads(saved.read_text(encoding="utf-8"))
+
+
+async def test_kan_515_no_score_wins_over_the_budget_exit_code(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    samples = [Sample(f"s{i}", "pro", "boom", "x.png", (10, 10, 50, 50), "text", "app") for i in range(2)]
+
+    async def stopped_at_the_cap(*a, **k):
+        results, _ = await real(*a, **k)
+        return results, {"limit_usd": 1.0, "spent_usd": 1.0, "tasks_planned": 2, "tasks_run": 2}
+
+    real = grounding.run_samples
+    monkeypatch.setattr(grounding, "run_samples", stopped_at_the_cap)
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
+    assert await grounding.run(args, make_backend=lambda s: FakeBackend(s, None), dataset=FakeDataset(samples)) == 1

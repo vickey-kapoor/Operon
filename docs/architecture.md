@@ -513,8 +513,8 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
 Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so
-Windows-specific tooling regressions may first surface on the next full run. Every other job runs on PRs
-in full, browser and desktop end to end, live server tests and scripted evals included.
+Windows-specific tooling regressions may first surface on the next full run. Every other job except "Nightly report" runs
+on PRs, browser and desktop end to end, live server tests and scripted evals included; Terraform may skip steps (below).
 Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
 Pushes to main, nightly runs and manual dispatches also run the full Windows suite. The PR's own run is the
 pre-merge E2E evidence, so there is no need to dispatch CI on a PR branch. The dashboard Node tests are part of

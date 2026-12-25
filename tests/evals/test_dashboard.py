@@ -1676,7 +1676,7 @@ def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_pat
     assert report["summary"]["by_cause"] == {}  # the cut-off task is no failure of any cause
 
     run, tasks = to_rows(prepare(report, {}))
-    assert run["flagged"] == "incomplete: the run ended after 4 of 25 tasks (crashed, timed out or cancelled)"
+    assert run["flagged"] == "incomplete: the run ended after 3 of 25 tasks (crashed, timed out or cancelled)"
     summary = run["summary"]
     assert (summary["tasks"], summary["success"], summary["error"], summary["success_rate"]) == (3, 3, 0, 1.0)
     assert summary["cost_usd"] == 0.8 and summary["incomplete"] is True and len(tasks) == 4

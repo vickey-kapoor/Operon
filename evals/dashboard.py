@@ -751,8 +751,9 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         )
     if report.get("complete") is False and not config.get("flagged"):
         planned = report.get("tasks_planned")
+        finished = sum(not r.get("cut_off") for r in report["results"])  # as the summary counts them
         config["flagged"] = (
-            f"incomplete: the run ended after {len(report['results'])}" + (f" of {planned}" if planned else "")
+            f"incomplete: the run ended after {finished}" + (f" of {planned}" if planned else "")
             + " tasks (crashed, timed out or cancelled)"
         )
     if report.get("trust_gate"):

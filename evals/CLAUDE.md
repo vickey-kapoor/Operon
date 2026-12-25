@@ -280,7 +280,7 @@ the tasks' `usage` and `run_costs` are not shown yet. A number that is not known
 - **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
   thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `tasks_without_usage`
   and `prices` (grounding too, from its report's `summary.usage`). A task cut off by Ctrl+C leaves a row with what it
-  spent (on Mind2Web and WebArena it is also left out of the pass rate); a killed process leaves none (a cancelled workflow most likely kills it, not checked).
+  spent (it is also left out of the pass rate, on every one of these benchmarks and the OSWorld full list); a killed process leaves none (a cancelled workflow most likely kills it, not checked).
 - **Per workflow run**, report or not: table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and

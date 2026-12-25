@@ -101,13 +101,14 @@ GIT_TIMEOUT_S = 300.0
 # of them together after GIT_TIMEOUT_S. (npm and pnpm retry their own downloads.)
 FETCH_WAITS = (5.0, 15.0)
 FETCH_TRY_S = 90.0
-FETCH_FINAL = re.compile(r"returned error: 4(?!29)\d\d|certificate|not our ref|repository not found|no space left",
+FETCH_FINAL = re.compile(r"returned error: 4(?!08|29)\d\d|certificate|not our ref|repository not found|no space left",
                          re.IGNORECASE)  # looked for first: git may add "hung up unexpectedly" to any of them
-FETCH_BUSY = re.compile(r"returned error: (?:429|5\d\d)|internal server error|could not resolve host|failed to connect|"
+FETCH_BUSY = re.compile(r"returned error: (?:408|429|5\d\d)|internal server error|could not resolve host|failed to connect|"
                         r"couldn't connect|timed out|connection (?:was |has been )?(?:reset|refused|closed|aborted)|"
                         r"recv failure|send failure|gnutls recv error|gnutls_handshake\(\) failed|ssl_error_syscall|"
                         r"not closed cleanly|transfer closed|early eof|unexpected disconnect|hung up unexpectedly|"
-                        r"empty reply from server", re.IGNORECASE)
+                        r"empty reply from server|unexpected eof while reading|expected 'packfile'|"
+                        r"failed to receive handshake", re.IGNORECASE)
 INSTALL_TIMEOUT_S = 600.0
 BUILD_TIMEOUT_S = 600.0
 
@@ -175,7 +176,8 @@ def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subproce
     program = shutil.which(cmd[0])
     if not program:
         raise WebGamesError(f"{cmd[0]} is not installed or not on PATH")
-    shown = " ".join(cmd[:4])
+    settings = {i for i, word in enumerate(cmd) if word == "-c"}
+    shown = " ".join([word for i, word in enumerate(cmd) if not {i, i - 1} & settings][:4])  # git's "-c x=y" hid the command
     try:
         done = run([program, *cmd[1:]], cwd=str(cwd), env=env or child_env(), capture_output=True, text=True,
                    timeout=timeout, check=False)

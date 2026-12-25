@@ -483,7 +483,10 @@ BUSY = "fatal: unable to access 'https://github.com/x/': The requested URL retur
     "gnutls_handshake() failed: The TLS connection was non-properly terminated.",
     "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
     "curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)", "remote: Internal Server Error",
-    "error: RPC failed; curl 18 transfer closed with outstanding read data remaining"])
+    "error: RPC failed; curl 18 transfer closed with outstanding read data remaining",
+    "fatal: unable to access 'https://github.com/x/': The requested URL returned error: 408",
+    "error:0A000126:SSL routines::unexpected eof while reading", "fatal: expected 'packfile'",
+    "schannel: failed to receive handshake, SSL/TLS connection failed"])
 def test_a_busy_or_dropped_source_download_is_tried_again(tmp_path: Path, monkeypatch, first) -> None:
     waits: list = []
     monkeypatch.setattr(w.shutil, "which", lambda name: name)
@@ -532,6 +535,16 @@ def test_a_source_download_that_stays_busy_ends_within_its_limits(tmp_path: Path
     with pytest.raises(w.WebGamesError, match="did not finish"):
         w._fetch_source(second, run)
     assert calls == [90.0, 5.0] and clock[0] <= 100.0
+
+
+def test_a_failed_command_is_named_without_its_settings(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(w.shutil, "which", lambda name: name)
+
+    def failed(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "boom")
+
+    with pytest.raises(w.WebGamesError, match="'git checkout --quiet FETCH_HEAD' exited 1: boom"):
+        w._call(["git", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], tmp_path, 1.0, failed)
 
 
 def test_ci_builds_the_page_on_the_same_node_as_the_paid_workflow() -> None:

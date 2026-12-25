@@ -3544,7 +3544,7 @@ def _pr_job_names() -> tuple[set[str], set[str]]:
             langs = (job.get("strategy") or {}).get("matrix", {}).get("language")
             names = {name.replace("${{ matrix.language }}", lang) for lang in langs} if langs else {name}
             allnames |= names
-            if "if" not in job:  # Only the explicitly deferred jobs and main report may have conditions.
+            if "if" not in job:  # Only the main report may have a condition.
                 on_pr |= names
     return allnames, on_pr
 
@@ -3562,28 +3562,34 @@ def test_every_pr_job_in_ci_and_security_is_a_required_check() -> None:
 
 
 def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
-    """PR-required jobs always run; only named post-merge suites may be deferred from PRs."""
-    deferred = {
-        "Desktop (Linux container)",
-        "Desktop (Windows runner)",
-        "Browser end to end (Chromium)",
-        "Live server tests",
-        "Scripted evals",
-    }
+    """PR-required jobs always run: only the nightly report may have a condition."""
     for wf in ("ci.yml", "security.yml", "red-test.yml"):
         doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
         for trigger in ("pull_request",):
             assert "paths" not in doc[True][trigger] and "paths-ignore" not in doc[True][trigger], wf
         for job in doc["jobs"].values():
-            if wf == "ci.yml" and job["name"] in deferred:
-                deferred.remove(job["name"])
-                assert job.get("if") == (
-                    "github.event_name == 'push' || github.event_name == 'schedule' "
-                    "|| github.event_name == 'workflow_dispatch'"
-                ), (wf, job["name"])
-            elif job["name"] != "Nightly report":
+            if job["name"] != "Nightly report":
                 assert "if" not in job, (wf, job["name"])
-    assert not deferred, deferred
+
+
+def test_the_end_to_end_jobs_run_on_the_pr_and_are_required() -> None:
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    jobs = {job["name"]: job for job in doc["jobs"].values()}
+    for name in (
+        "Desktop (Linux container)",
+        "Desktop (Windows runner)",
+        "Browser end to end (Chromium)",
+        "Live server tests",
+        "Scripted evals",
+    ):
+        assert name in gate.REQUIRED_CHECKS, name
+        assert "if" not in jobs[name], name
+
+
+def test_the_playbook_and_pipeline_skill_do_not_dispatch_ci_on_a_pr_branch() -> None:
+    """The PR's own run is complete, so a dispatch of the branch only repeats it."""
+    for doc in ("docs/local-playbook.md", ".claude/skills/pipeline/SKILL.md"):
+        assert "gh workflow run ci.yml --ref <branch>" not in (ROOT / doc).read_text(encoding="utf-8"), doc
 
 
 # The write grants these workflows already had when KAN-319 made their edits risky: any other write fails the drift test.

@@ -10,7 +10,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## Coding sessions (Claude Code in the cloud, Vickey, 2026-12-18)
 - Coding runs in Claude Code in the cloud (claude.ai/code), not on her PC. Read `docs/local-playbook.md` first: session limits, the Real check
-  by dispatching free CI on the pushed branch (`gh workflow run ci.yml --ref <branch>`), gate gotchas, Jira rules.
+  from the draft PR's own `ci.yml` run (no extra dispatch), gate gotchas, Jira rules.
 - Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The planning project's memory
   and run-time log do not apply; PR attribution lines follow what the session itself is told.
 

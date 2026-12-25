@@ -437,7 +437,7 @@ jobs:
               echo "Skipping superseded head $sha"
               continue
             fi
-            # Only a full dispatch covers E2E on a branch. Never reuse a PR-only run.
+            # update-branch starts no pull_request run, so only a dispatch of this head counts.
             if ! gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$sha" |
                 jq -e --arg sha "$sha" --arg branch "$branch" 'any(.workflow_runs[];
                   .head_sha == $sha and .head_branch == $branch and .event == "workflow_dispatch" and

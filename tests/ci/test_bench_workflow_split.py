@@ -533,6 +533,39 @@ def _left(tmp_path: Path, data: str) -> subprocess.CompletedProcess[str]:
                  RUNNER_TEMP=str(tmp_path / "check"))
 
 
+@pytest.mark.parametrize("attempt, refused", [("1", False), ("2", True), ("11", True)])
+def test_running_all_jobs_again_is_refused_before_anything_else(attempt: str, refused: bool) -> None:
+    jobs = _wf(FULL)["jobs"]
+    first = jobs["earlier"]["steps"][0]
+    done = _bash(first["run"], GITHUB_RUN_ATTEMPT=attempt, GITHUB_RUN_ID="4711")
+    assert (done.returncode != 0) is refused, done.stdout + done.stderr
+    if refused:
+        assert "::error::" in done.stdout and "start a new run" in done.stdout
+        assert "4711" in done.stdout and "resume_run_ids" in done.stdout
+    # A failed ``earlier`` stops every later job: none of these conditions can hold without its success.
+    assert jobs["check"]["needs"] == "earlier" and "if" not in jobs["check"]
+    assert jobs["start-vm"]["needs"] == "check" and "if" not in jobs["start-vm"]
+    assert "needs.start-vm.result == 'success'" in jobs["bench"]["if"]
+    assert jobs["stop-vm"]["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
+
+
+@pytest.mark.parametrize("model, gemini, refused", [
+    ("", "gemini-3.6-flash", False), ("", "gemini-3.8-flash", True), ("", "gemini-3.5-flash", False),
+    ("claude-sonnet-5-5", "gemini-3.6-flash", False),  # not a Gemini run: its report has no model id
+])
+def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, model: str, gemini: str,
+                                                            refused: bool) -> None:
+    earlier = _earlier(tmp_path, [0], **({"model": model, "model_id": None} if model else {}))
+    done, data = _fetch(tmp_path, earlier)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _unpack(data, tmp_path / "check").returncode == 0
+    left = _bash(_full_step("check", "Check there is a task of this part left to run"),
+                 **{**FULL_GOOD, "MODEL": model, "OSWORLD_GEMINI_MODEL": gemini}, RUNNER_TEMP=str(tmp_path / "check"))
+    assert (left.returncode != 0) is refused, left.stdout + left.stderr
+    if refused:
+        assert "model_id is 'gemini-3.6-flash', not 'gemini-3.8-flash'" in left.stderr
+
+
 def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:
     wf = _wf(FULL)
     jobs = wf["jobs"]
@@ -542,8 +575,9 @@ def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:
     assert earlier["runs-on"] == "ubuntu-latest" and earlier["timeout-minutes"] == 10
     assert earlier["permissions"] == {"actions": "read"}
     assert "environment" not in earlier and "secrets." not in json.dumps(earlier) and "env" not in earlier
-    (step,) = earlier["steps"]
-    assert "uses" not in step and "uses" not in earlier  # no checkout, no action
+    rerun, step = earlier["steps"]
+    assert "uses" not in rerun and "uses" not in step and "uses" not in earlier  # no checkout, no action
+    assert "if" not in rerun
     assert step["if"] == "inputs.resume_run_ids != ''"
     assert "${{" not in step["run"] and not re.search(r"\b(python3?|node|pip|npm|make)\b|\.sh\b|scripts/|evals[./]",
                                                      step["run"])
@@ -716,6 +750,14 @@ def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Pat
     broken = run(*setup, check=False)
     assert broken.returncode != 0 and "::error::" in broken.stderr
     _script(loads.parent, loads.name, "exit 0")
+    # Already at the pinned commit: nothing is fetched (GitHub being down would not stop it), and edits are undone.
+    run("git", "config", "--global", "--unset", f"url.{upstream}.insteadOf")
+    run("git", "config", "--global", f"url.{tmp_path / 'gone'}.insteadOf", "https://github.com/xlang-ai/OSWorld")
+    (full / "requirements.txt").write_text("changed", encoding="utf-8")
+    run(*setup)
+    assert (full / "requirements.txt").read_text(encoding="utf-8") == "pinned"
+    run("git", "config", "--global", "--unset", f"url.{tmp_path / 'gone'}.insteadOf")
+    run("git", "config", "--global", f"url.{upstream}.insteadOf", "https://github.com/xlang-ai/OSWorld")
     run("git", "-C", str(full), "fetch", "-q", str(upstream), commits[1])
     run("git", "-C", str(full), "checkout", "-q", commits[1])
     (full / "requirements.txt").write_text("changed", encoding="utf-8")

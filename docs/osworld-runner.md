@@ -229,10 +229,11 @@ the parts and a score are is in `evals/CLAUDE.md`, "OSWorld full list".
 - **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
   again. The free `earlier` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
   VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free
-  `check` job then stops it if the runs differ in model, done check, step limit, list or OSWorld commit, or nothing is
-  left to run. It cannot compare the
-  model id (that needs Operon installed): another `gemini_model` is refused by the run itself, after the VM started and
-  before any task.
+  `check` job then stops it if the runs differ in model, `gemini_model`, done check, step limit, list or OSWorld commit,
+  or nothing is left to run.
+- **No "Re-run all jobs".** It keeps the old inputs and would pay again for scored tasks, so the `earlier` job refuses it.
+  Start a new run and put the old run's id in `resume_run_ids`. Re-running just a failed `start-vm` job stays possible;
+  never re-run `start-vm` or `bench` once tasks have run.
 - **Cost.** The cap is checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%:
   type a lower number than the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of

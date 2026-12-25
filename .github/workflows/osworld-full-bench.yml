@@ -81,6 +81,13 @@ jobs:
     outputs:
       resume: ${{ steps.resume.outputs.data }}
     steps:
+      # "Re-run all jobs" keeps the old inputs, so it would pay again for the tasks attempt 1 scored. Only this job
+      # refuses it: re-running just a failed start-vm job does not run this job again.
+      - name: Refuse to run all jobs again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            echo "::error::Do not re-run all jobs: start a new run and put this run's id ($GITHUB_RUN_ID) in resume_run_ids"; exit 1
+          fi
       # The reports are data from an earlier run: read by jq, never executed, and saved under names made here (the
       # artifact's file names are not used). A report that cannot be had stops the run here, since leaving it out would
       # pay for its tasks again. A row's `error` is left out to keep this small: the runner saved `judged_cause`, the
@@ -174,6 +181,7 @@ jobs:
       - name: Check there is a task of this part left to run
         run: |
           args=(run --list --part "$PART" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --model "$MODEL")
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           for report in "$RUNNER_TEMP"/resume/*.json; do
             if [ -f "$report" ]; then args+=(--resume "$report"); fi
@@ -289,7 +297,6 @@ jobs:
             .var/bench/osworld-*.json
             .var/bench/osworld-runs/
             .var/bench/osworld-logs/
-            .var/bench/recordings/
           if-no-files-found: ignore
           retention-days: 90
       - name: Close any task machine left running

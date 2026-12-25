@@ -957,7 +957,7 @@ def test_kan_510_the_old_default_name_next_to_a_registry_model_passes(model, gem
 _GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("osworld-v2-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
-                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
+                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 2), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
                      ("webarena.yml", "GEMINI_MODEL_ID", 1, 1)]
 
 

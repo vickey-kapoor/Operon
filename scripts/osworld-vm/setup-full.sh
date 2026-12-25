@@ -13,9 +13,12 @@ commit="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["o
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "evals/osworld_full.json holds no OSWorld commit" >&2; exit 1; }
 
 full="$HOME/OSWorld-full"
-git init -q "$full"
-git -C "$full" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld "$commit"
-git -C "$full" checkout -q --detach --force "$commit"
+[ -d "$full/.git" ] || git init -q "$full"
+if [ "$(git -C "$full" rev-parse --verify -q HEAD || true)" != "$commit" ]; then
+  git -C "$full" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld "$commit"
+  git -C "$full" checkout -q --detach --force "$commit"
+fi
+git -C "$full" reset -q --hard "$commit"
 git -C "$full" clean -q -ffdx
 head="$(git -C "$full" rev-parse HEAD)"
 changed="$(git -C "$full" status --porcelain)"

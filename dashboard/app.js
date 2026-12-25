@@ -293,6 +293,8 @@ function scoreOf(run) {
     const ungraded = /^ungraded: (.*?)(; imported for its cost only)?$/.exec(flag);
     const none = /^no score: (.*)/.exec(flag);
     if (none) return { why: `had no score: ${none[1]}` };
+    // One part of the OSWorld full list (KAN-524): a healthy run, only not the whole list.
+    if (flag.startsWith("part ")) return { why: `was ${flag}` };
     return { why: part ? `was partial: ${part[1]}` : ungraded ? `was not graded: ${ungraded[1]}` : `was flagged: ${flag}` };
   }
   if (run.mode === "grounding") {

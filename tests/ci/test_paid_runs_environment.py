@@ -620,8 +620,10 @@ def test_each_benchmark_keeps_its_own_step_cap() -> None:
     assert wf[True]["workflow_call"]["inputs"]["max_steps"]["default"] == "50"
     caps = {job: _workflows()[file]["jobs"][job]["env"]["MAX_STEPS"] for file, job in (
         ("osworld-bench.yml", "bench"), ("waa-bench.yml", "waa"), (V2_FILE, "osworld_v2"))}
+    full = _workflows()["osworld-full-bench.yml"]["jobs"]["bench"]["env"]["MAX_STEPS"]
     assert caps == {"bench": "${{ inputs.max_steps || '50' }}", "waa": "${{ inputs.max_steps || '50' }}",
                     "osworld_v2": "${{ inputs.max_steps || '150' }}"}
+    assert full == caps["bench"]
 
 
 def _bash(script: str, env: dict[str, str], cwd: Path = REPO) -> subprocess.CompletedProcess[str]:

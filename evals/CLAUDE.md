@@ -143,7 +143,7 @@ python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]  
 
 ## Run videos (KAN-185)
 
-Every OSWorld, Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on
+Every OSWorld (25 tasks, not the full list), Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on
 `evals.live_bench`, `evals.osworld`, `evals.mind2web` and `evals.webarena`): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
 last frame (a Mind2Web or WebArena video is named `<task>-ran.mp4` and shows the run's status, not its score). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
@@ -175,13 +175,13 @@ unflagged run over the same samples) in it. A run that fell by the drop threshol
 **A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
 site, or for a reason that is not the model's (API, machine, crash; `evals/failure_cause.py`). An empty or unusable model
 reply, a wrong result or a give-up is a real result, and so is a time limit reached after the run began. In OSWorld,
-OSWorld 2.0, WAA, Mind2Web and WebArena, an `operon run` that exits non-zero before its saved state shows an end (no
+OSWorld full, OSWorld 2.0, WAA, Mind2Web and WebArena, an `operon run` that exits non-zero before its saved state shows an end (no
 state, `pending` or `running`), or reaches its time limit before its first step (no state or `pending`), is an error.
 A task stopped at its cost cap is not. A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
 is `needs_user`, a real result, and so is a score above 0 unless the task's status is an error. OSWorld 2.0's public rows
 drop the failure detail, so their `failure_cause` is settled before it is dropped.
 
-When every task broke down, or there are no results, the OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena and grounding
+When every task broke down, or there are no results, the OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena and grounding
 runners print an `::error::` line and exit 1 (grounding: every sample is `error`; this wins over the cost cap's exit 3). In grounding every failed call counts as an error, an empty model reply too.
 WebArena also exits 1 when no task got a verdict for another reason (a lost network log, a checker crash), and says so.
 The free replay (`evals.osworld_free`) exits 1 when every recording ended in an error. The report is saved first.

@@ -61,6 +61,8 @@ def test_the_headline_comes_from_the_first_benchmark_with_a_score() -> None:
      "Dec 24 run was not graded: no grader key"),
     ("run('osworld2', '20261224T000000Z', 0, 1, { flagged: 'no score: every task broke down before it could be scored' })",
      "Dec 24 run had no score: every task broke down before it could be scored"),
+    ("run('osworld', '20261224T000000Z', 3, 90, { flagged: 'part 1 of 4: 90 of 360 tasks' })",
+     "Dec 24 run was part 1 of 4: 90 of 360 tasks"),
     ("run('osworld', '20261224T000000Z', 3, 25, { flagged: 'stopped at its cost cap' })",
      "Dec 24 run was flagged: stopped at its cost cap"),
     ("run('webarena', '20261224T000000Z', 0, 25, {}, { error: 25 })", "Dec 24 run ended in errors only"),

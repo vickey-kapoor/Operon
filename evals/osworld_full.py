@@ -214,11 +214,13 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     part = f"{args.part[0]}/{args.part[1]}" if args.part else None
     tasks = listed[args.part[0] - 1::args.part[1]] if args.part else listed
     done_check = args.done_check == "on"
-    # Everything but model_id, which only an installed Operon can name.
+    # model_id is added below: the run asks the installed Operon for it, --list only knows a chosen --gemini-model.
     identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": done_check,
                 "max_steps": args.max_steps, "task_timeout": args.task_timeout,
                 "task_list_sha256": list_hash(listed)}
     if args.list or args.job_minutes:  # free: no checkout, so the commit is the list's
+        if args.gemini_model and not args.model:
+            identity["model_id"] = args.gemini_model
         reports = read_resumed(args.resume, {**identity, "osworld_commit": data["osworld_commit"]})
         bench_runner.pick_tasks(args, without_scored(tasks, reports))
         return 0

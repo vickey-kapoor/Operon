@@ -4,8 +4,8 @@ Run by .github/workflows/publish-eval-site.yml. Vercel reports the build as a ``
 built. A failed build or hook call is retried (3 attempts in all); a build with no final status is not, because it may
 still be running and another hook call would cancel it or use up another build. For the same reason a hook call that got
 no HTTP answer (timeout, dropped connection), or a gateway's 502 or 504, is not repeated: Vercel may have started the
-build, so its status is waited for instead. Only a call that surely never arrived (DNS, connection refused) counts as failed. Stdlib only. The hook URL
-is a secret and is never printed.
+build, so its status is waited for instead. A call that surely never arrived (DNS, connection refused) or got any other
+error answer counts as failed. Stdlib only. The hook URL is a secret and is never printed.
 
 Env: ``VERCEL_DEPLOY_HOOK_URL``, ``GITHUB_TOKEN``, ``GITHUB_REPOSITORY``; ``GITHUB_STEP_SUMMARY`` is optional.
 """

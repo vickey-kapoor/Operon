@@ -367,7 +367,8 @@ def test_kan_515_a_run_that_never_ended_broke_down(repo, tmp_path, state, how, s
 
 def test_kan_515_every_load_check_names_the_same_operon_modules(repo, tmp_path) -> None:
     root = Path(__file__).resolve().parents[2] / "scripts"
-    scripts = ("waa-vm/waa.sh", "osworld-vm/setup.sh", "osworld-vm/setup-v2.sh")
+    scripts = ("waa-vm/waa.sh", "osworld-vm/setup.sh", "osworld-vm/setup-v2.sh",
+               "sanity-setup.sh")
     for name in scripts:
         text = (root / name).read_text(encoding="utf-8")
         assert re.findall(r'-c "(import operon[^"]*)"', text) == [bench_runner.OPERON_IMPORTS], name

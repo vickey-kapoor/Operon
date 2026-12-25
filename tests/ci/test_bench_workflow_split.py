@@ -1,8 +1,7 @@
-"""KAN-511: OSWorld 2.0 and Windows Agent Arena have their own workflows, with the VM's start and stop shared.
+"""KAN-511: each benchmark on the VM has its own workflow, with the VM's start and stop shared.
 
 Offline: the workflow files and infra/gcp are read as text, and single steps run in bash. Nothing calls GitHub,
-Google Cloud or a model. While osworld-bench.yml keeps its own copy of the start and stop (PR 2 removes it), a drift
-check holds the two copies together.
+Google Cloud or a model.
 """
 
 from __future__ import annotations
@@ -22,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 BENCHES = {"osworld-v2-bench.yml": ["osworld_v2"], "waa-bench.yml": ["waa_image", "waa"]}
 START, STOP = "osworld-vm-start.yml", "osworld-vm-stop.yml"
+OSWORLD = "osworld-bench.yml"
+# Every benchmark workflow and its jobs on the VM. OSWorld's can also be called (batch cells, the gate's dry run).
+ALL = {OSWORLD: ["bench"], **BENCHES}
 # These workflows offer "gemini" where osworld-bench.yml offers "", and map it back to "" at every use.
 MODEL = "inputs.model != 'gemini' && inputs.model || ''"
 INPUTS = {
@@ -59,7 +61,7 @@ def test_each_benchmark_has_its_own_hand_started_workflow_with_only_its_inputs(f
     assert set(wf["jobs"]) == {"check", "start-vm", "stop-vm", *BENCHES[file]}
 
 
-def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks() -> None:
+def test_the_defaults_and_caps_of_the_split_benchmarks() -> None:
     v2 = _wf("osworld-v2-bench.yml")[True]["workflow_dispatch"]["inputs"]
     assert {k: v2[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps",
                                           "done_check", "dry_run", "model")} == {
@@ -69,6 +71,33 @@ def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks
     assert waa["task"] == {**waa["task"], "type": "choice", "default": "run", "options": ["run", "build-image"]}
     assert {k: waa[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_steps", "done_check", "dry_run")} == {
         "limit": "5", "only": "", "max_cost_usd": "2", "max_steps": "50", "done_check": "off", "dry_run": "false"}
+
+
+def test_osworld_bench_holds_only_osworld() -> None:
+    wf = _wf(OSWORLD)
+    assert wf["name"] == "Run OSWorld test tasks (own VM)"
+    assert set(wf["jobs"]) == {"check", "start-vm", "bench", "stop-vm", "publish-videos"}
+    both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner",
+            "dry_run"}
+    dispatch = wf[True]["workflow_dispatch"]["inputs"]
+    called = wf[True]["workflow_call"]
+    assert set(dispatch) == both
+    assert set(called["inputs"]) == both | {"artifact_suffix", "publish_videos"}
+    assert set(called["secrets"]) == {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "RUNNER_ADMIN_TOKEN"}
+    assert {k: dispatch[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_steps", "done_check", "hybrid",
+                                                "dry_run", "model")} == {
+        "limit": "5", "only": "", "max_cost_usd": "2", "max_steps": "50", "done_check": "off", "hybrid": "off",
+        "dry_run": "false", "model": ""}
+    assert {k: called["inputs"][k]["default"] for k in ("limit", "max_cost_usd", "max_steps")} == {
+        "limit": "25", "max_cost_usd": "3", "max_steps": "50"}
+    text = (WORKFLOWS / OSWORLD).read_text(encoding="utf-8")
+    for gone in ("HF_TOKEN", "inputs.benchmark", "max_task_cost_usd", "waa.sh", "evals.waa", "osworld_v2", "gcloud"):
+        assert gone not in text, gone
+
+
+def test_only_the_shared_start_and_stop_sign_in_to_google() -> None:
+    signing_in = {p.name for p in WORKFLOWS.glob("*.y*ml") if "google-github-actions/auth@" in p.read_text(encoding="utf-8")}
+    assert signing_in == {START, STOP}
 
 
 @pytest.mark.parametrize("file", BENCHES)
@@ -94,7 +123,7 @@ def test_the_model_choices_and_checks_are_osworld_benchs(file: str) -> None:
 
 
 def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
-    for file in ("osworld-bench.yml", *BENCHES):
+    for file in ALL:
         assert _wf(file)["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}, file
     # A group on a called workflow would wait on its own caller.
     for file in (START, STOP):
@@ -103,7 +132,7 @@ def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
         assert "concurrency" not in wf and all("concurrency" not in j for j in wf["jobs"].values()), file
 
 
-@pytest.mark.parametrize("file", [*BENCHES, START, STOP])
+@pytest.mark.parametrize("file", [*ALL, START, STOP])
 def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> None:
     for job_id, job in _wf(file)["jobs"].items():
         if "uses" in job:
@@ -113,7 +142,7 @@ def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> N
             assert job.get("environment") == "paid-runs", job_id
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     jobs = _wf(file)["jobs"]
     check = jobs["check"]
@@ -130,7 +159,7 @@ def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     assert check["outputs"] == {"minutes": "${{ steps.minutes.outputs.minutes }}"}
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     start = _wf(file)["jobs"]["start-vm"]
     assert start["uses"] == f"./.github/workflows/{START}"
@@ -144,7 +173,10 @@ def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     assert set(called["secrets"]) == {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "RUNNER_ADMIN_TOKEN",
                                       "HF_TOKEN"}
     assert start["with"]["dry_run"] == "${{ inputs.dry_run }}"
-    if file == "osworld-v2-bench.yml":
+    if file == OSWORLD:
+        assert "needs_hf_token" not in start["with"]
+        assert start["with"]["model"] == "${{ inputs.model }}"
+    elif file == "osworld-v2-bench.yml":
         assert start["with"]["needs_hf_token"] == "${{ 'true' }}"
         assert start["with"]["model"] == f"${{{{ {MODEL} }}}}"
     else:
@@ -154,7 +186,7 @@ def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     assert _wf(START)[True]["workflow_call"]["outputs"]["runner_label"]["value"] == "${{ jobs.start-vm.outputs.runner_label }}"
 
 
-@pytest.mark.parametrize(("file", "job"), [(f, j) for f, jobs in BENCHES.items() for j in jobs])
+@pytest.mark.parametrize(("file", "job"), [(f, j) for f, jobs in ALL.items() for j in jobs])
 def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, job: str) -> None:
     spec = _wf(file)["jobs"][job]
     assert spec["needs"] == ["check", "start-vm"]
@@ -165,21 +197,24 @@ def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, 
     assert spec["steps"][0]["with"] == {"ref": "${{ github.event.repository.default_branch }}",
                                         "persist-credentials": False}
     assert not any(s.get("name") == "Check the inputs" for s in spec["steps"])  # the free check job gates it
-    assert "HYBRID" not in json.dumps(spec) and "artifact_suffix" not in json.dumps(spec)
+    # Only OSWorld has the hybrid, running plan and planner switches and the batch cells' artifact names.
+    assert ("RUNNING_PLAN" in json.dumps(spec)) is ("PLANNER" in json.dumps(spec)) is (file == OSWORLD)
+    assert ("HYBRID" in json.dumps(spec)) is ("artifact_suffix" in json.dumps(spec)) is (file == OSWORLD)
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_stop_is_shared_and_waits_for_every_job_on_the_vm(file: str) -> None:
     stop = _wf(file)["jobs"]["stop-vm"]
     assert stop["uses"] == f"./.github/workflows/{STOP}"
-    assert stop["needs"] == ["start-vm", *BENCHES[file]]
+    assert stop["needs"] == ["start-vm", *ALL[file]]
+    # always(): a failed or cancelled job on the VM still reaches the stop.
     # Also in a dry run: it proves that Google trusts the stop file, and an untrusted stop leaves the VM billing.
     assert stop["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
     assert stop["with"]["dry_run"] == "${{ inputs.dry_run }}"
     assert set(stop["with"]) <= set(_wf(STOP)[True]["workflow_call"]["inputs"])
     assert stop["permissions"] == {"contents": "read", "id-token": "write"}
     assert "secrets" not in stop
-    results = [f"needs.{j}.result" for j in BENCHES[file]]
+    results = [f"needs.{j}.result" for j in ALL[file]]
     assert stop["with"]["result"] == " ".join(f"${{{{ {r} }}}}" for r in results)
     failed = " && ".join(f"{r} != 'success'" for r in results)
     assert stop["with"]["show_memory_log"] == f"${{{{ {failed} && 'true' || 'false' }}}}"
@@ -212,49 +247,6 @@ def test_a_dry_run_of_the_shared_stop_signs_in_and_reads_the_vm_but_changes_noth
         assert step["if"].startswith("inputs.dry_run != 'true'"), step["name"]
     assert [s["name"] for s in steps[2:]] == [
         "Show the VM's memory log", "Stop the VM", "Clear the runner script from the VM"]
-
-
-def _machine(step: dict) -> dict:
-    return {k: step.get(k) for k in ("name", "run", "uses", "with", "env")}
-
-
-@pytest.mark.parametrize("name", [
-    "Pick this run's runner label",
-    "Clear a runner script left from an earlier run",
-    "Check the runner token and remove leftover runners",
-    "Start the VM",
-    "Start a one-job runner on the VM",
-])
-def test_the_shared_start_steps_match_osworld_benchs(name: str) -> None:
-    old = _wf("osworld-bench.yml")["jobs"]["start-vm"]
-    new = _wf(START)["jobs"]["start-vm"]
-    assert _machine(_step(new["steps"], name)) == _machine(_step(old["steps"], name))
-    for key in ("name", "runs-on", "timeout-minutes", "environment", "permissions"):
-        assert new[key] == old[key], key
-    for var in ("VM_NAME", "GCP_ZONE", "GCP_PROJECT"):
-        assert new["env"][var] == old["env"][var]
-
-
-def test_the_shared_sign_in_and_stop_match_osworld_benchs() -> None:
-    def auth(job: dict) -> dict:
-        return _machine(next(s for s in job["steps"] if str(s.get("uses", "")).startswith("google-github-actions/auth@")))
-
-    old = _wf("osworld-bench.yml")["jobs"]
-    new_start, new_stop = _wf(START)["jobs"]["start-vm"], _wf(STOP)["jobs"]["stop-vm"]
-    assert auth(new_start) == auth(old["start-vm"]) and auth(new_stop) == auth(old["stop-vm"])
-    for name in ("Stop the VM", "Clear the runner script from the VM"):
-        new = _step(new_stop["steps"], name)
-        # The shared file adds only the dry-run gate.
-        assert new.pop("if") == "inputs.dry_run != 'true'"
-        assert _machine(new) == _machine(_step(old["stop-vm"]["steps"], name))
-    for key in ("name", "runs-on", "timeout-minutes", "permissions"):
-        assert new_stop[key] == old["stop-vm"][key], key
-    log = "Show the VM's memory log"
-
-    def body(job: dict) -> list[str]:
-        return [line for line in _step(job["steps"], log)["run"].splitlines() if "memory log (" not in line]
-
-    assert body(new_stop) == body(old["stop-vm"])
 
 
 def test_the_machine_start_uses_mains_code() -> None:
@@ -332,14 +324,16 @@ def test_waa_good_inputs_pass_and_build_image_ignores_the_task_inputs(good: dict
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     env = _wf(file)["jobs"]["check"]["env"]
     expected = {"LIMIT": "limit", "ONLY": "only", "MAX_COST": "max_cost_usd", "MAX_STEPS": "max_steps",
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
-    expected.update({"MAX_TASK_COST": "max_task_cost_usd"} if file == "osworld-v2-bench.yml" else {"TASK": "task"})
+    expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
+                     "waa-bench.yml": {"TASK": "task"}}[file])
     wanted = {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
-    wanted["MODEL"] = f"${{{{ {MODEL} }}}}"
+    if file != OSWORLD:
+        wanted["MODEL"] = f"${{{{ {MODEL} }}}}"
     assert env == wanted
 
 
@@ -364,7 +358,8 @@ def test_a_failed_sizing_stops_the_check(tmp_path: Path) -> None:
     fake = tmp_path / "python3"
     fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     fake.chmod(0o755)
-    for file, env in (("waa-bench.yml", WAA_GOOD), ("osworld-v2-bench.yml", {"LIMIT": "5", "ONLY": ""})):
+    for file, env in (("waa-bench.yml", WAA_GOOD), ("osworld-v2-bench.yml", {"LIMIT": "5", "ONLY": ""}),
+                      (OSWORLD, {"LIMIT": "5", "ONLY": ""})):
         script = _step(_wf(file)["jobs"]["check"]["steps"], "Size the bench job's timeout")["run"]
         done = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=30,
                               env={**env, "PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_OUTPUT": str(tmp_path / "out")},
@@ -383,5 +378,5 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
     block = re.search(r'variable "github_workflow_refs" \{(.*?)^\}', variables, re.M | re.S)
     assert block and "type        = set(string)" in block.group(1)
     trusted = re.findall(r'"vickey-kapoor/Operon/\.github/workflows/([\w.-]+)@refs/heads/main"', block.group(1))
-    assert sorted(trusted) == sorted(signing_in) == ["osworld-bench.yml", START, STOP]
+    assert sorted(trusted) == sorted(signing_in) == [START, STOP]
     assert block.group(1).count("vickey-kapoor/") == len(trusted)  # nothing trusted on another ref

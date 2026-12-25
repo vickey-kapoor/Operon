@@ -37,6 +37,8 @@ DONE_CHECK_MODEL = "gemini-3.6-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
 INTENT_CHECK_MODEL = "gemini-3.6-flash"  # KAN-407: Operon's own default, never the runner's
 SUBTASK_PLANNER_MODEL = "claude-opus-5-5"  # KAN-396: Operon's own default, never the runner's
+# KAN-516: the planner models OSWorld's --planner may name (Operon takes a priced Claude model only).
+PLANNER_MODELS: dict[str, str] = {k: v for k, v in MODEL_LABELS.items() if k.startswith("claude")}
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
@@ -55,12 +57,14 @@ NO_MODEL_CALL = "No model call"
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
 # label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
-# KAN-396: nor does it ever run the planner model or take the shell's choice of it.
+# KAN-396: nor does it take the shell's choice of the planner model; it runs only when OSWorld's --planner asks (KAN-516).
+# KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
     "OPERON_DONE_CHECK_MODEL": DONE_CHECK_MODEL,
+    "OPERON_PLANNER": "off",
     "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
@@ -73,6 +77,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
     "OPERON_SHORT_CONTEXT": "off",
+    "OPERON_RUNNING_PLAN": "off",
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
     "OPERON_BROWSER_HAR_DIR": "",
     "OPERON_BROWSER_EXTRA_HEADERS": "",
@@ -86,6 +91,15 @@ def current_gemini_model(name: str) -> str:
     """The model a run asking for ``name`` really gets (KAN-510). Every runner applies it where it reads its model
     argument, so the environment, the report's model id and label, and the default-model checks name that model."""
     return GEMINI_ALIASES.get(name, name)
+
+
+def planning_settings(running_plan: bool, planner: str) -> dict[str, str]:
+    """OSWorld's two planning switches (KAN-516) as settings that win over the shared ones; empty when both are off.
+    ``planner`` is a PLANNER_MODELS id."""
+    settings = {"OPERON_RUNNING_PLAN": "on"} if running_plan else {}
+    if planner:
+        settings |= {"OPERON_SUBTASK_PLANNER": "on", "OPERON_SUBTASK_PLANNER_MODEL": planner}
+    return settings
 
 
 def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, model: str, gemini_model: str,
@@ -123,6 +137,7 @@ class BenchSpec:
     desktop_min_bytes: int  # the smallest screenshot that counts as a drawn desktop
     hybrid: bool  # has --hybrid, and "hybrid" in its report
     none_reset_is_error: bool  # reset returning None means it failed
+    planning: bool = False  # has --running-plan and --planner, and "running_plan" and "planner" in its report
 
 
 def operon_command(spec: BenchSpec, instruction: str, max_steps: int, python: str | None = None) -> list[str]:
@@ -484,7 +499,8 @@ def add_list_flag(parser: argparse.ArgumentParser) -> None:
 
 def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_help: str,
                   job_minutes_help: str) -> None:
-    """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid`` only if the spec has it."""
+    """The flags both desktop benchmarks take, after their own repo flags; ``--hybrid``, ``--running-plan`` and
+    ``--planner`` only if the spec has them."""
     parser.add_argument("--limit", type=int, default=0, help=limit_help)
     parser.add_argument("--only", default="", help="run only the task whose id starts with this")
     parser.add_argument("--max-steps", type=int, default=50)
@@ -502,6 +518,12 @@ def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_hel
         parser.add_argument("--hybrid", choices=("on", "off"), default="off",
                             help="screen structure, file and shell tools on the task VM, http_get from the runner "
                             "(KAN-276; Gemini only for now; needs KAN-273)")
+    if spec.planning:
+        parser.add_argument("--running-plan", choices=("on", "off"), default="off",
+                            help="OPERON_RUNNING_PLAN: the screen model keeps its own plan (KAN-388)")
+        parser.add_argument("--planner", default="", help="planner model over the screen model, OPERON_SUBTASK_PLANNER "
+                            "(" + ", ".join(PLANNER_MODELS) + "); empty = none. Spends Anthropic credits and needs "
+                            "ANTHROPIC_API_KEY: needs Vickey's OK")
     parser.add_argument("--job-minutes", action="store_true", help=job_minutes_help)
 
 
@@ -524,6 +546,13 @@ def pick_tasks(args: argparse.Namespace, subset: list[dict[str, str]]) -> list[d
 
 def check_model_flags(parser: argparse.ArgumentParser, args: argparse.Namespace, *, unknown_model_end: str = "") -> None:
     """Refuse a model choice that cannot run as asked, before anything starts."""
+    planner = getattr(args, "planner", "")  # only a spec with planning has it (KAN-516)
+    if planner and planner not in PLANNER_MODELS:
+        parser.error(f"--planner must be one of: {', '.join(PLANNER_MODELS)} (or empty for none). Nothing ran.")
+    if planner and args.running_plan == "on":
+        # The planner model owns the plan, so the running plan would be a label with no effect.
+        parser.error("--planner and --running-plan on cannot run together: with a planner model the screen model "
+                     "keeps no plan of its own. Drop one. Nothing ran.")
     if args.model and args.model not in MODEL_LABELS:
         parser.error(f"--model must be one of: {', '.join(MODEL_LABELS)} (or empty for Gemini){unknown_model_end}")
     if args.gemini_model and args.gemini_model not in GEMINI_MODELS:
@@ -574,12 +603,17 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
 
     def save(complete: bool = False) -> dict[str, Any]:
         hybrid = spec.hybrid and args.hybrid == "on"
+        running_plan = spec.planning and args.running_plan == "on"
+        planner = args.planner if spec.planning else ""
         name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
                   **({"hybrid": hybrid} if spec.hybrid else {}),
+                  **({"running_plan": running_plan, "planner": planner} if spec.planning else {}),
                   "label": f"{name} · {spec.title}" + (" · hybrid" if hybrid else "")
+                  + (" · running plan" if running_plan else "")
+                  + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).

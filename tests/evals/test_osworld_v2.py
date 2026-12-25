@@ -29,7 +29,7 @@ from evals import osworld_v2 as runner
 from evals import osworld_v2_tasks as tool
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 
-posix = pytest.mark.skipif(sys.platform == "win32", reason="the runner needs Linux; process groups are POSIX")
+posix = pytest.mark.skipif(sys.platform != "linux", reason="the runner needs Linux (/proc, process groups)")
 
 MARKER = "ZZMARKER"
 TOKEN = "hf_made_up_value_for_tests"
@@ -1060,6 +1060,11 @@ def test_the_pins_are_plain_lines_setup_can_read(capsys: pytest.CaptureFixture[s
 
 SETUP_SCRIPT = Path(__file__).resolve().parents[2] / "scripts/osworld-vm/setup-v2.sh"
 SHA = "a" * 40
+# The one ffmpeg archive OSWorld-V2's osworld-ffmpeg package downloads on linux-x86_64 (KAN-525).
+FFMPEG_SHA256 = "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"
+FFMPEG_URL = "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz"
+FFMPEG_BACKUP = ("https://huggingface.co/espnet/ci_tools/resolve/28caafa16f031ab94bcef5fa2f842cf04d888891/"
+                 "ffmpeg-release-amd64-static.tar.xz")
 
 
 class Setup:
@@ -1074,6 +1079,9 @@ class Setup:
             archive.writestr("image.qcow2", "the image")
             archive.writestr("other.txt", "not wanted")
         (tmp / "kvm").write_text("", encoding="utf-8")
+        # The checkout's builds.json as committed. The fake git puts it there; the fake uv notes what each sync saw.
+        self.builds = tmp / "builds.json"
+        self.set_builds(FFMPEG_SHA256)
         self.pins = {"CODE_COMMIT": SHA, "IMAGE_URL": "https://huggingface.co/datasets/xlangai/x/image.zip",
                      "IMAGE_BYTES": str(self.zip.stat().st_size),
                      "IMAGE_SHA256": hashlib.sha256(self.zip.read_bytes()).hexdigest(), "IMAGE_FILE": "image.qcow2",
@@ -1090,7 +1098,10 @@ class Setup:
             "docker": "exit 0\n",
             "sleep": log,
             # A file "sync_failures" holds how many more syncs fail (KAN-512: the ffmpeg download's HTTP 415).
-            "uv": log + f'''if [ "$1" = sync ] && [ -e "{tmp}/sync_failures" ]; then
+            "uv": log + f'''if [ "$1" = sync ]; then
+  cat "$HOME/OSWorld-V2/packages/osworld-ffmpeg/builds.json" >> "{tmp}/synced"; echo >> "{tmp}/synced"
+fi
+if [ "$1" = sync ] && [ -e "{tmp}/sync_failures" ]; then
   left=$(cat "{tmp}/sync_failures")
   if [ "$left" -gt 0 ]; then echo $((left - 1)) > "{tmp}/sync_failures"; echo "HTTP Error 415" >&2; exit 1; fi
 fi
@@ -1105,9 +1116,11 @@ case "$*" in *" -r -") sed "s/^/uv stdin /" >> "{self.log}" ;; esac
             "curl": log + f'while [ "$1" != "-o" ]; do shift; done; cp "{self.zip}" "$2"\n',
             "git": log + f'''if [ "$1" = init ]; then mkdir -p "$3/.git"; exit 0; fi
 dir=$2; shift 2
-case "$1" in
-  rev-parse) cat "$dir/.git/sha" 2>/dev/null || exit 1 ;;
-  checkout) echo {SHA} > "$dir/.git/sha" ;;
+builds="$dir/packages/osworld-ffmpeg/builds.json"
+case "$*" in
+  "rev-parse"*) cat "$dir/.git/sha" 2>/dev/null || exit 1 ;;
+  "checkout -q -- packages/osworld-ffmpeg/builds.json") cp "{self.builds}" "$builds" ;;
+  "checkout"*) echo {SHA} > "$dir/.git/sha"; mkdir -p "$dir/packages/osworld-ffmpeg"; cp "{self.builds}" "$builds" ;;
 esac
 ''',
         }
@@ -1126,6 +1139,24 @@ esac
                "OSW2_KVM": str(self.tmp / "kvm"), "PYTHONDONTWRITEBYTECODE": "1", **extra}
         return subprocess.run(["bash", str(SETUP_SCRIPT), str(repo)], env=env, capture_output=True, text=True,
                               timeout=60, check=False)
+
+    def set_builds(self, sha256: str, artifacts: int = 1) -> None:
+        artifact = {"url": FFMPEG_URL, "sha256": sha256, "kind": "tar.xz"}
+        other = {"linux-aarch64": {"artifacts": [{"url": "https://example.invalid/arm", "sha256": "b" * 64}]}}
+        self.builds.write_text(json.dumps({"linux-x86_64": {"artifacts": [artifact] * artifacts}, **other}),
+                               encoding="utf-8")
+
+    def synced(self) -> list[dict]:
+        """The linux-x86_64 ffmpeg artifact each sync saw."""
+        text, seen = (self.tmp / "synced").read_text(encoding="utf-8").strip(), []
+        while text:
+            builds, end = json.JSONDecoder().raw_decode(text)
+            seen.append(builds["linux-x86_64"]["artifacts"][0])
+            text = text[end:].strip()
+        return seen
+
+    def builds_in_checkout(self) -> str:
+        return (self.home / "OSWorld-V2/packages/osworld-ffmpeg/builds.json").read_text(encoding="utf-8")
 
     def calls(self, tool_name: str) -> list[str]:
         lines = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -1206,6 +1237,74 @@ def test_setup_gives_up_after_four_failed_syncs(tmp_path: Path) -> None:
     assert setup.calls("sleep") == ["sleep 20", "sleep 40", "sleep 60"]
     assert not [c for c in setup.calls("uv") if " pip " in c or " venv " in c]
     assert not setup.calls("python") and not setup.calls("curl")
+
+
+def restores(setup: Setup) -> list[str]:
+    return [c for c in setup.calls("git") if c.endswith("checkout -q -- packages/osworld-ffmpeg/builds.json")]
+
+
+def test_setup_adds_the_ffmpeg_backup_after_a_failed_sync_and_restores_the_file(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    (tmp_path / "sync_failures").write_text("2", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    first, second, third = setup.synced()
+    assert first["url"] == FFMPEG_URL and "fallback_urls" not in first
+    # The backup goes first: setup.py asks a fallback only after an error, not after a web page answered 200.
+    assert second == third == {**first, "url": FFMPEG_BACKUP, "fallback_urls": [FFMPEG_URL]}
+    assert (tmp_path / "synced").read_text(encoding="utf-8").endswith("}\n\n")  # the written file ends its line
+    assert len(restores(setup)) == 1
+    assert setup.builds_in_checkout() == setup.builds.read_text(encoding="utf-8")
+
+
+def test_setup_leaves_builds_json_alone_when_the_first_sync_works(tmp_path: Path) -> None:
+    # uv rebuilds the package when the file's time changes, which would download ffmpeg again on every run.
+    setup = Setup(tmp_path)
+    assert setup.run().returncode == 0
+    path = setup.home / "OSWorld-V2/packages/osworld-ffmpeg/builds.json"
+    os.utime(path, (1, 1))
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert path.stat().st_mtime == 1 and not restores(setup)
+    assert all(a["url"] == FFMPEG_URL and "fallback_urls" not in a for a in setup.synced())
+
+
+OTHER_ARCHIVES = pytest.mark.parametrize(("sha256", "artifacts"), [("c" * 64, 1), (FFMPEG_SHA256, 2)])
+
+
+@OTHER_ARCHIVES
+def test_setup_warns_and_retries_as_usual_when_the_ffmpeg_backup_does_not_fit(
+        tmp_path: Path, sha256: str, artifacts: int) -> None:
+    setup = Setup(tmp_path)
+    setup.set_builds(sha256, artifacts)
+    (tmp_path / "sync_failures").write_text("2", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    warnings = [line for line in done.stdout.splitlines() if line.startswith("::warning::")]
+    assert len(warnings) == 1 and "backup address" in warnings[0]
+    first, second, third = setup.synced()
+    assert first == second == third and first["url"] == FFMPEG_URL and not restores(setup)
+    assert setup.builds_in_checkout() == setup.builds.read_text(encoding="utf-8")
+
+
+@OTHER_ARCHIVES
+def test_setup_switch_stops_when_the_ffmpeg_backup_does_not_fit(tmp_path: Path, sha256: str, artifacts: int) -> None:
+    setup = Setup(tmp_path)
+    setup.set_builds(sha256, artifacts)
+    done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_FFMPEG_BACKUP="1")
+    assert done.returncode != 0 and "backup address" in done.stderr, done.stdout + done.stderr
+    assert not (tmp_path / "synced").exists()
+
+
+def test_setup_switch_uses_the_ffmpeg_backup_from_the_first_sync(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_FFMPEG_BACKUP="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    (artifact,) = setup.synced()
+    assert artifact["url"] == FFMPEG_BACKUP and artifact["sha256"] == FFMPEG_SHA256
+    assert not artifact.get("fallback_urls")
+    assert len(restores(setup)) == 1
+    assert setup.builds_in_checkout() == setup.builds.read_text(encoding="utf-8")
 
 
 def test_setup_python_only_needs_no_kvm_and_downloads_nothing(tmp_path: Path) -> None:

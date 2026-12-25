@@ -1,8 +1,9 @@
 name: Check the paid-run Approve gate ($0)
 run-name: Check the paid-run Approve gate (${{ github.event_name == 'workflow_dispatch' && inputs.target || 'test' }})
 
-# Proves the paid-runs Approve gate on GitHub without spending anything (KAN-282). No job here calls a model, starts a
-# machine or checks out code; every check prints a length at most, never a secret value.
+# Proves the paid-runs Approve gate on GitHub without spending anything (KAN-282). No job here calls a model or starts a
+# machine; every check prints a length at most, never a secret value. No job written in this file checks out code (real
+# mode's OSWorld dry run checks out the default branch in its free settings check).
 #
 # Test mode (a manual start with target `test`) uses two throwaway
 # environments Vickey creates: `dryrun-gate` (required reviewer Vickey, no branch rule, secret DRYRUN_KEY with any dummy
@@ -12,7 +13,8 @@ run-name: Check the paid-run Approve gate (${{ github.event_name == 'workflow_di
 #
 # Real mode (a manual start with target real, on main only, after the setup in docs/osworld-runner.md) calls the real
 # grounding and OSWorld workflows with dry_run true: they wait for Approve on paid-runs and check their keys, then stop
-# before any model call or machine start.
+# before any model call or machine start. The OSWorld one also signs in to Google Cloud and reads the VM's status (in
+# its start and stop), which changes nothing.
 
 on:
   workflow_dispatch:
@@ -190,7 +192,7 @@ jobs:
       limit: "1"
       dry_run: "true"
       publish_videos: "false"
-    # No RUNNER_ADMIN_TOKEN: start-vm's first step checks that it is set only outside a dry run, and the cleanup and
+    # No RUNNER_ADMIN_TOKEN: the start's first step checks that it is set only outside a dry run, and the cleanup and
     # runner steps that read it are skipped in a dry run, so a dry run needs no token.
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

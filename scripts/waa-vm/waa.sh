@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run OSWorld test tasks
-# (own VM)" workflow calls it on the VM's one-job runner, as the runner user, with
-# benchmark=waa-image or waa; waa-bench.yml (KAN-511) does the same with task=build-image or run.
+# Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run Windows Agent Arena test
+# tasks (own VM)" workflow (waa-bench.yml, KAN-511) calls it on the VM's one-job runner, as the runner user, with
+# task=build-image or run.
 #
 #   waa.sh build-image   one-time: download Microsoft's Windows 11 Enterprise evaluation ISO (pinned URL, size and
 #                        sha256), then let WAA's own container install Windows and WAA's apps into a golden image
@@ -585,8 +585,7 @@ PY
   echo "Golden image ready in $DATA/golden"
 }
 
-# Both ways a run can start (KAN-511).
-HOW_TO_BUILD="waa-bench.yml task=build-image, or osworld-bench.yml benchmark=waa-image"
+HOW_TO_BUILD="waa-bench.yml task=build-image"
 
 start() {
   fresh_shots run-shots

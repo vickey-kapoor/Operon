@@ -197,6 +197,40 @@ def test_a_task_operon_never_started_has_no_score(repo, tmp_path) -> None:
     assert (row["status"], row["passed"], row["score"]) == ("error", False, 0.0)
 
 
+class _SpendingOperon(_Operon):
+    """Each ``operon run`` also saves one model call of $0.25."""
+
+    def __call__(self, cmd, env=None, **kw):
+        done = super().__call__(cmd, env=env, **kw)
+        if env and "Run " in done.stdout:
+            step = Path(env["OPERON_RUNS_ROOT"]) / done.stdout.split()[1] / "step_1"
+            step.mkdir()
+            (step / "computer_use_usage.json").write_text(json.dumps(
+                {"model": "gemini-3.6-flash", "input_tokens": 100, "output_tokens": 10, "estimated_cost_usd": 0.25}),
+                encoding="utf-8")
+        return done
+
+
+def test_the_import_counts_each_parts_own_calls_once(repo, tmp_path) -> None:
+    """KAN-521: a resumed part saves, and the dashboard sums, only what its own run paid for."""
+    operon = _SpendingOperon()
+    _run(repo, tmp_path / "a", "--part", "1/90", "--limit", "1", operon=operon)
+    (first,) = (tmp_path / "a").glob("osworld-*.json")
+    _run(repo, tmp_path / "b", "--part", "1/90", "--resume", str(first), operon=operon)
+
+    for out, tasks in (("a", 1), ("b", 3)):
+        raw = _report(tmp_path / out)
+        assert raw["prices"]["gemini-3.6-flash"]["input"] > 0
+        report = dashboard.prepare(raw, {})
+        summary = report["summary"]
+        assert (summary["tasks"], summary["cost_usd"], summary["calls"]) == (tasks, 0.25 * tasks, tasks)
+        assert (summary["input_tokens"], summary["output_tokens"]) == (100 * tasks, 10 * tasks)
+        assert summary["by_model"]["gemini-3.6-flash"]["cost_usd"] == 0.25 * tasks
+        assert summary["by_kind"]["acting"]["requests"] == tasks and summary["prices"]
+        _, rows = dashboard.to_rows(report)
+        assert [r["input_tokens"] for r in rows] == [100] * tasks and all("usage" not in r["result"] for r in rows)
+
+
 def test_the_25_task_runner_is_unchanged(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("OPERON_GIVE_UP_LINE", raising=False)
     monkeypatch.setattr(osworld, "task_config", lambda repo, task: {})

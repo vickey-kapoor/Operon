@@ -573,19 +573,20 @@ def record_stopped_task(runs_root: str, results: list[dict[str, Any]],
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(1 for r in results if r["passed"])
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+    n = len(finished)
+    passed = sum(1 for r in finished if r["passed"])
     by_domain: dict[str, list[int]] = {}
-    for r in results:
+    for r in finished:
         row = by_domain.setdefault(r["domain"], [0, 0])
         row[0] += int(r["passed"])
         row[1] += 1
-    errors = sum(1 for r in results if r.get("status") == "error")
-    timed_out = sum(1 for r in results if r.get("status") == "timed_out")
+    errors = sum(1 for r in finished if r.get("status") == "error")
+    timed_out = sum(1 for r in finished if r.get("status") == "timed_out")
     return {"tasks": n, "passed": passed, "errors": errors, "timed_out": timed_out,
-            "by_cause": by_cause(r.get("failure_cause") for r in results if not r["passed"]),
-            "success_rate": round(passed / n, 3) if n else 0.0,
-            "mean_seconds": round(sum(r.get("seconds", 0) for r in results) / n, 2) if n else 0.0,
+            "by_cause": by_cause(r.get("failure_cause") for r in finished if not r["passed"]),
+            "success_rate": round(passed / n, 3) if n else None if results else 0.0,
+            "mean_seconds": round(sum(r.get("seconds", 0) for r in finished) / n, 2) if n else 0.0,
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),

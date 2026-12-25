@@ -39,7 +39,7 @@ days (each task's final screen stays). It only prints and writes the list unless
 file cannot be brought back, so only a list a person approved is ever deleted. ``import
 --blob-cleanup`` runs the same check at the end of an import.
 
-For OSWorld, OSWorld 2.0, Mind2Web and WebArena the tokens and calls each task saved (``usage``, KAN-521) go into the
+For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web and WebArena the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
 (its machine time and the model cost of the reports imported from it).
@@ -400,7 +400,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         task = f"{result['domain']}/{result['id']}" if result.get("domain") else result["id"]
         results.append({**result, "task": task, "category": result.get("domain"), "outcome": osworld_outcome(result)})
     # The outcome chart and run summary read these counters (as live_bench writes them): one per outcome.
-    counts = {o: sum(r["outcome"] == o for r in results) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is not one the rate divides by
+    counts = {o: sum(r["outcome"] == o for r in finished) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
     summary = {
         **s,
         **counts,
@@ -629,7 +630,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
 
 
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
-USAGE_MODES = ("osworld", "osworld2", "mind2web", "webarena")
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena")
 MAX_INTEGER_COLUMN = 2**31 - 1
 
 

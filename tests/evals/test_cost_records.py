@@ -316,6 +316,18 @@ def test_a_paid_job_that_ran_again_in_a_later_attempt_expects_its_own_report() -
     assert _gaps([first, again], [_stored("k")], run_attempt=2) == ["cells_without_report"]
     assert _gaps([first, again], [_stored("k1"), _stored("k2")], run_attempt=2) == []
 
+def test_a_full_list_run_owes_a_report_only_when_its_paid_job_ran() -> None:
+    jobs = _workflow("osworld-full-bench.yml")["jobs"]
+    bench = _job(jobs["bench"]["name"], "10:03:00", "10:59:00", labels=["operon-osworld-77-1-x"])
+    record = _record([_start(), bench, _stop()])
+    assert record["vm_seconds"] == 3600 and record["paid_cells"] == 1
+    assert _gaps([_start(), bench, _stop()]) == ["no_report"]
+    assert _gaps([_start(), bench, _stop()], [_stored("k", "osworldfull")]) == []  # a resumed part is one report too
+    skipped = _job(jobs["bench"]["name"], "10:00:00", "10:00:00", conclusion="skipped")
+    dry = [_start(step="skipped"), skipped, _stop(step="skipped")]
+    assert _record(dry)["vm_seconds"] == 0 and _gaps(dry) == ["no_paid_task_ran"]
+
+
 def test_a_run_without_a_report_is_saved_and_the_cost_of_reports_is_summed(tmp_path) -> None:
     run_file, jobs_file = tmp_path / "run.json", tmp_path / "jobs.json"
     run_file.write_text(json.dumps(_run()), encoding="utf-8")
@@ -371,10 +383,13 @@ def test_a_model_cost_that_lacks_something_says_so() -> None:
 def test_the_paid_job_names_the_gaps_read_are_the_workflows_own() -> None:
     from evals import run_costs
 
-    files = ("osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "mind2web.yml", "webarena.yml",
-             "grounding.yml")
-    names = {j.get("name") for f in files for j in _workflow(f)["jobs"].values()}
-    assert set(run_costs.PAID_JOBS) | set(run_costs.GRADER_JOBS) <= names
+    files = ("osworld-bench.yml", "osworld-full-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "mind2web.yml",
+             "webarena.yml", "grounding.yml")
+    jobs = [j for f in files for j in _workflow(f)["jobs"].values()]
+    known = set(run_costs.PAID_JOBS) | set(run_costs.GRADER_JOBS)
+    assert known <= {j.get("name") for j in jobs}
+    # and every task job behind the paid Approve is one of them, or its missing report raises no gap
+    assert {j["name"] for j in jobs if j.get("environment") == "paid-runs" and j["name"].startswith("Run ")} <= known
 
 
 def test_a_newer_answer_replaces_the_row_whole_and_an_older_attempt_never_does() -> None:
@@ -409,7 +424,7 @@ def test_the_job_and_step_names_the_vm_time_reads_are_the_workflows_own() -> Non
     for file, job, step in parts:
         steps = next(j for j in _workflow(file)["jobs"].values() if j.get("name") == job)["steps"]
         assert step in [s.get("name") for s in steps], (file, step)
-    for engine in ("osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"):
+    for engine in ("osworld-bench.yml", "osworld-full-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"):
         for file, job, _ in parts:  # the job that calls the shared part has the same name, so the record finds it
             caller = next(j for j in _workflow(engine)["jobs"].values() if str(j.get("uses", "")).endswith(file))
             assert caller["name"] == job, (engine, file)
@@ -558,3 +573,17 @@ def test_a_suite_stopped_mid_task_saves_the_row_and_stays_incomplete(tmp_path) -
                      run_task=run_task)
     report = json.loads(next(tmp_path.glob("osworld-*.json")).read_text(encoding="utf-8"))
     assert report["complete"] is False and report["results"][0]["cost_usd"] == 0.0023
+    assert (report["summary"]["tasks"], report["summary"]["success_rate"]) == (0, None)
+
+
+@pytest.mark.parametrize("finished, shown", [(0, (None, 0, None)), (1, (1, 1, 1.0))])
+def test_an_osworld_task_cut_off_mid_run_is_not_counted_in_the_rate(finished, shown) -> None:
+    ok = {**_result("a"), "status": "passed", "score": 1.0}
+    cut = {**_result("b"), "passed": False, "status": "error", "score": 0.0, "cut_off": True}
+    rows = [ok] * finished + [cut]
+    summary = br.summarize(rows)
+    report = prepare({**_report(*rows), "summary": summary, "complete": False}, {})
+    stored = report["summary"]
+    assert (stored["passed"], stored["tasks"], stored["success_rate"]) == shown
+    assert stored["error"] == 0 and stored["cost_usd"] == 0.005 * len(rows)  # the spend still counts
+    assert report["config"]["flagged"].startswith("incomplete" if finished else "no score")

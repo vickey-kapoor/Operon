@@ -20,8 +20,8 @@ VM_STOP_STEP = "Stop the VM"
 _HOSTED_LABELS = ("ubuntu-", "windows-", "macos-")  # GitHub's own machines, free for this public repo
 MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
-PAID_JOBS = ("Run the OSWorld tasks", "Run the OSWorld 2.0 tasks", "Run the Windows Agent Arena tasks",
-             "Run the web tasks", "Run the click-accuracy test")
+PAID_JOBS = ("Run the OSWorld tasks", "Run one part of the OSWorld full list", "Run the OSWorld 2.0 tasks",
+             "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the click-accuracy test")
 GRADER_JOBS = ("Check the grader works", "Grade with the official grader")
 
 

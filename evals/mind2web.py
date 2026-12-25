@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zlib
@@ -549,6 +551,16 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+GRADER_RETRY_WAITS = (2, 5, 10)  # seconds before the second, third and fourth try of one download
+
+
+def _worth_retrying(error: Exception) -> bool:
+    """GitHub busy (5xx, 429), a dropped connection or a timeout; any other HTTP answer (404, 403) is final."""
+    if isinstance(error, urllib.error.HTTPError):  # first: it is also a URLError
+        return error.code == 429 or 500 <= error.code < 600
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead))
+
+
 def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None) -> None:
     """Download the pinned grader files (raw.githubusercontent.com at one commit) into ``grader_dir``."""
     def get(url: str) -> bytes:
@@ -558,7 +570,17 @@ def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None)
     for rel in GRADER_SHA256:
         dest = grader_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(fetch(FETCH_URL.format(commit=GRADER_COMMIT, path=rel)))
+        url = FETCH_URL.format(commit=GRADER_COMMIT, path=rel)
+        for wait in (*GRADER_RETRY_WAITS, None):
+            try:
+                data = fetch(url)
+                break
+            except (OSError, http.client.IncompleteRead) as error:  # URLError and TimeoutError are OSError
+                if wait is None or not _worth_retrying(error):
+                    raise
+                print(f"grader download of {rel} failed ({error}); retrying in {wait}s", file=sys.stderr)
+                time.sleep(wait)
+        dest.write_bytes(data)
 
 
 def verify_grader(grader_dir: Path) -> None:

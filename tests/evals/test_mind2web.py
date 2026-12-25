@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import subprocess
 import sys
 import textwrap
 import time
+import urllib.error
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -454,6 +457,100 @@ def test_fetch_downloads_then_verifies(tmp_path: Path, monkeypatch) -> None:
     assert all(f"/{m.GRADER_COMMIT}/" in u and u.startswith("https://raw.githubusercontent.com/") for u in urls)
     with pytest.raises(m.GraderError):
         m.fetch_grader(tmp_path / "bad", lambda url: b"tampered") or m.verify_grader(tmp_path / "bad")
+
+
+class _Reply:
+    """What the default opener gets from urlopen: a response whose body read returns bytes or raises."""
+
+    def __init__(self, body: bytes | Exception) -> None:
+        self.body = body
+
+    def __enter__(self) -> _Reply:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        if isinstance(self.body, Exception):
+            raise self.body
+        return self.body
+
+
+def one_grader_file(monkeypatch) -> list[float]:
+    """Pin one made-up grader file and record the waits instead of sleeping them."""
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": hashlib.sha256(b"grader").hexdigest()})
+    waits: list[float] = []
+    monkeypatch.setattr(m.time, "sleep", waits.append)
+    return waits
+
+
+def http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.invalid", code, "Backend.max_conn reached", Message(), None)
+
+
+def answering(*answers: bytes | Exception):
+    """An opener that gives these answers in turn, and the URLs it was asked for."""
+    calls: list[str] = []
+
+    def opener(url: str) -> bytes:
+        calls.append(url)
+        answer = answers[len(calls) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return opener, calls
+
+
+@pytest.mark.parametrize("error", [
+    http_error(503), http_error(500), http_error(429), urllib.error.URLError("no route"), TimeoutError("timed out"),
+    ConnectionResetError("reset"), http.client.RemoteDisconnected("closed"), http.client.IncompleteRead(b"gra"),
+], ids=["503", "500", "429", "urlerror", "timeout", "reset", "disconnected", "incomplete"])
+def test_a_busy_or_dropped_download_is_tried_again(tmp_path: Path, monkeypatch, capsys, error: Exception) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(error, b"grader")
+    m.fetch_grader(tmp_path, opener)
+    m.verify_grader(tmp_path)
+    assert len(calls) == 2 and waits == [2]
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "src/run.py" in lines[0] and str(error) in lines[0]
+
+
+def test_the_default_opener_tries_again_when_the_body_is_cut_off(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    replies = [_Reply(http.client.IncompleteRead(b"gra")), _Reply(b"grader")]
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: replies.pop(0))
+    m.fetch_grader(tmp_path)
+    m.verify_grader(tmp_path)
+    assert not replies and waits == [2]
+
+
+def test_a_download_that_stays_busy_raises_its_error_after_four_tries(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    errors = [http_error(503) for _ in range(5)]
+    opener, calls = answering(*errors)
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        m.fetch_grader(tmp_path, opener)
+    assert raised.value is errors[3] and len(calls) == 4 and waits == [2, 5, 10]
+
+
+@pytest.mark.parametrize("code", [403, 404])
+def test_a_refused_download_fails_at_once(tmp_path: Path, monkeypatch, code: int) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(http_error(code), b"grader")
+    with pytest.raises(urllib.error.HTTPError):
+        m.fetch_grader(tmp_path, opener)
+    assert len(calls) == 1 and waits == []
+
+
+def test_a_wrong_file_is_refused_and_not_downloaded_again(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(b"tampered", b"grader")
+    m.fetch_grader(tmp_path, opener)
+    with pytest.raises(m.GraderError, match="sha256"):
+        m.verify_grader(tmp_path)
+    assert len(calls) == 1 and waits == []
 
 
 def test_the_pinned_table_names_the_expected_files() -> None:

@@ -7,7 +7,7 @@ changes, change this file in the same PR. Open items and current state live in J
 for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-24. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-25. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment, plus `HF_TOKEN`, a read-only Hugging Face token for the gated OSWorld 2.0
 tasks that `osworld-v2-tasks.yml` (costs $0) and the download step of a paid `osworld-v2` run use; both wait for

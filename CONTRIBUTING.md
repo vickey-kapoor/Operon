@@ -25,7 +25,7 @@ system. Add `-n auto` to run it on all your CPU cores. If it doesn't pass, that'
   If you genuinely can't test it offline, mark it `@pytest.mark.live_server` and
   say so in the PR — but that code path won't be covered by CI, so keep it thin.
 
-CI runs the offline suite on Python 3.14 on Linux (with a coverage report), Windows and macOS, plus ruff and mypy. Two `live_server` files
+CI runs the offline suite on Python 3.14 on Linux (with a coverage report), Windows and macOS, plus ruff and mypy (a macOS job that GitHub drops for want of a free Mac is re-run automatically, up to 3 times). Two `live_server` files
 (`tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py`) run in the "Live server tests" job, which starts the API
 itself. Browser and desktop end-to-end tests and the scripted evals run on every PR too. The Security workflow (secret, dependency, code and workflow scans) also runs on every PR; see [Automated checks](SECURITY.md#automated-checks).
 

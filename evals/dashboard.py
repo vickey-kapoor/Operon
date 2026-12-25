@@ -373,6 +373,10 @@ def plain_budget_stop(run: dict, report: dict, results: list[dict]) -> None:
         run.pop("budget_stop", None)
 
 
+# A run with no score: its 0% is never a result or a baseline.
+NO_SCORE = "no score: every task ended in an error"
+
+
 def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     """An OSWorld report in the shape of a benchmark run (mode and suite ``osworld``).
 
@@ -413,7 +417,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
     if results and summary["error"] == len(results):
-        config["flagged"] = "no score: every task ended in an error"
+        config["flagged"] = NO_SCORE
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # For a run not flagged here, prepare() flags a budget_stop or complete=False; check_alerts sends the Slack
@@ -492,6 +496,8 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
                         "ungraded": unlabelled or [r["task_id"] for r in report["results"]]})
+    elif results and summary["error"] == len(results):  # nothing to grade, yet the grade step marks it graded
+        config["flagged"] = NO_SCORE
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,
@@ -506,7 +512,8 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
 
     A task passes when the model's answer holds the puzzle's password, so there is no judge and no judge cost. The
     Gemini run is backend ``computer_use`` so the Leaderboard counts it, a registry profile keeps its name. A run of
-    fewer than the suite's tasks is flagged, so it never replaces the full run."""
+    fewer than the suite's tasks is flagged, so it never replaces the full run, and so is a run in which every task
+    ended in an error."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
     if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
         raise UnusableReport("a WebGames report needs a started_at, or a file name like webgames-<YYYYmmddTHHMMSS>.json")
@@ -531,7 +538,9 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"source_commit": report["source_commit"]} if report.get("source_commit") else {}),
     }
     full = report.get("suite_size") or 52
-    if s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
+    if results and summary["error"] == len(results):
+        config["flagged"] = NO_SCORE
+    elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     run = {"suite": "webgames", "mode": "webgames", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),

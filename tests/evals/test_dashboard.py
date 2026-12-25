@@ -1420,7 +1420,8 @@ def test_an_osworld_2_error_keeps_its_word_and_type() -> None:
 
 
 def test_a_run_in_which_every_task_errored_has_no_score() -> None:
-    for report in (_osworld_report(), _osworld_v2_report(suite_size=5)):  # both are also short of their suite
+    for report in (_osworld_report(), _osworld_v2_report(suite_size=5),  # both are also short of their suite
+                   _webgames_report(), _webgames_report(tasks=5), _mind2web_report()):
         for row in report["results"]:
             row.update(status="error", passed=False, score=0.0)
         assert to_rows(prepare(report, {}))[0]["flagged"] == "no score: every task ended in an error"

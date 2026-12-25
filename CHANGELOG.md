@@ -21,7 +21,11 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   the older turns and only the latest turns whole, and what you told the run is kept. Off by default (KAN-395).
 - WebArena-Verified (shop admin site) and OSWorld 2.0 benchmarks, scored by their official checkers (KAN-496,
   KAN-497).
+- WebGames benchmark: 52 browser puzzles, each passed only by naming the password the solved page shows (KAN-483).
 - An optional planner model over the screen model, off by default (KAN-396).
+- The whole OSWorld list (360 tasks, no Google Drive) can be run in parts by hand, also from GitHub, never paying
+  for a task twice,
+  and Claude and GPT can be told how to give up (`OPERON_GIVE_UP_LINE`, off by default) (KAN-524).
 
 ### Changed
 - The default Gemini model is named `gemini-3.6-flash`, with its own price (KAN-510).

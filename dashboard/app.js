@@ -294,6 +294,8 @@ function scoreOf(run) {
     const ungraded = /^ungraded: (.*?)(; imported for its cost only)?$/.exec(flag);
     const none = /^no score: (.*)/.exec(flag);
     if (none) return { why: `had no score: ${none[1]}` };
+    // One part of the OSWorld full list (KAN-524): a healthy run, only not the whole list.
+    if (flag.startsWith("part ")) return { why: `was ${flag}` };
     return { why: part ? `was partial: ${part[1]}` : ungraded ? `was not graded: ${ungraded[1]}` : `was flagged: ${flag}` };
   }
   if (run.mode === "grounding") {
@@ -365,7 +367,7 @@ function headlineOf(states) {
   return { title: first.says(first.score), sub: `${first.name}, ${longDateFmt.format(parseStamp(first.run.started_at))}. ${rest}` };
 }
 
-// The in-house tests: one row per other environment and suite, the newest first.
+// Everything that is no benchmark: one row per other environment and suite, the newest first.
 function olderSuites(runs) {
   const groups = new Map();
   for (const run of runs) {
@@ -391,7 +393,7 @@ function setupText(run) {
   const harness = c.harness_profile || "full";
   if (!harness.startsWith("thin")) return configLabel(run);
   const parts = [c.model && state.multiModel.has(baseLabel(run)) ? `${familyName(run)} (${c.model})` : familyName(run)];
-  if (run.mode === "osworld" || run.mode === "osworld2") parts.push(harness.includes("hybrid") ? "hybrid" : "pixels only");
+  if (["osworld", "osworld2", "osworldfull"].includes(run.mode)) parts.push(harness.includes("hybrid") ? "hybrid" : "pixels only");
   else if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
   const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
@@ -462,12 +464,17 @@ function resultsView() {
   if (state.runs === null) return [...head(state.runsError ? "Results could not be loaded" : "Loading…", state.runsError)];
   const states = benchmarkStates(state.runs);
   const h = headlineOf(states);
-  const older = olderSuites(state.runs);
+  const others = olderSuites(state.runs);
+  // Parts of OSWorld's full list (KAN-524) are no in-house test.
+  const older = others.filter((s) => s.runs[0].mode !== "osworldfull");
+  const parts = others.filter((s) => s.runs[0].mode === "osworldfull");
   return [
     ...head(h.title, h.sub),
     el("h2", {}, "Benchmarks"),
     ...states.map(summaryRow),
     older.length ? fold("older", `Older in-house tests (${older.length})`, (body) => body.append(...older.map(summaryRow))) : null,
+    parts.length ? fold("full-list", `OSWorld full list, in parts (${parts.reduce((n, s) => n + s.runs.length, 0)})`,
+      (body) => body.append(...parts.map(summaryRow))) : null,
     fold("compare", "Compare models", compareModels),
   ];
 }
@@ -1130,7 +1137,7 @@ function finerViews(item, runs) {
         renderMatrix(clean);
       }));
   }
-  if (!BENCHMARKS.some((b) => b.id === item.id)) {
+  if (!BENCHMARKS.some((b) => b.id === item.id) && item.id !== "osworldfull/osworldfull") {
     views.push(fold("judge", "Judge check", (body) => { body.append(el("div", { id: "judge" })); renderJudge(); }));
   }
   return views;
@@ -1169,12 +1176,12 @@ function detailView(path) {
 // ---------- cost ----------
 // Test run spend is counted across every environment and suite, flagged runs included: a broken run still cost money.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
+const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
+const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite is grey; add a slot with a new suite.
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
-  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "webgames|webgames"];
+  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull", "webgames|webgames"];
 // Runs that are not task benchmarks (ScreenSpot grounding): Results shows their ScreenSpot-Pro set only, and
 // the model comparison leaves them out.
 const COST_ONLY_MODES = new Set(["grounding"]);
@@ -1511,7 +1518,8 @@ function renderTopTasks(runs) {
       el("td", { class: "num" }, el("strong", {}, fmtUsd(g.spend / g.attempts))), el("td", { class: "num" }, fmtUsd(g.spend))))
       : el("tr", {}, el("td", { class: "empty", colspan: 7 }, "No per-task cost recorded yet."))));
 }
-// Spend that bought no pass: every task in a flagged run, and failed tasks elsewhere.
+// Spend that bought no pass: every task in a flagged run, and failed tasks elsewhere. A healthy part of the OSWorld full
+// list is flagged only because it is not the whole list (KAN-524), so it counts like any other run.
 function renderWaste(runs) {
   const host = document.getElementById("cost-waste");
   if (state.tasks === null) { host.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
@@ -1525,7 +1533,8 @@ function renderWaste(runs) {
   };
   for (const t of costTasks(runs)) {
     const spend = taskSpend(t);
-    if (t.run.config && t.run.config.flagged) add("Flagged runs", spend, "var(--series-6)");
+    const flag = t.run.config && t.run.config.flagged;
+    if (flag && !String(flag).startsWith("part ")) add("Flagged runs", spend, "var(--series-6)");
     else if (t.outcome !== "success") add(OUTCOME_LABELS[t.outcome] || t.outcome, spend, OUTCOME_COLORS[t.outcome] || "var(--soft)");
   }
   const rows = [...buckets.values()].sort((a, b) => b.value - a.value);
@@ -1637,7 +1646,7 @@ function spendCharts(body) {
     ...chart("Spend by model", "Per day: the agent's models and the judge.", legend("lg-models"), host("ch-models")),
     ...chart("Cache hit rate", "Share of input tokens read from the prompt cache. Higher is cheaper.", host("ch-cache")),
     ...chart("Most expensive tasks", "Average spend per attempt.", table("cost-top-tasks")),
-    ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs.", el("div", { id: "cost-waste" })),
+    ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs (a part of the OSWorld full list counts as a normal run).", el("div", { id: "cost-waste" })),
     ...chart("By suite", "Where the money went.", table("cost-suites")),
     soft("Counts model calls by benchmark runs, grounding evals and judge checks. Local runs and idle VM hours are left out."));
   renderCumulative(entries);
@@ -1832,7 +1841,7 @@ function lbColor(index) {
 function checkNote(m) {
   if (m.ownDone) return null;
   const runs = [...m.bySuite.values()];
-  if (runs.length && runs.every((r) => r.mode === "osworld" || r.mode === "osworld2")) return "Scored by OSWorld's own checker";
+  if (runs.length && runs.every((r) => ["osworld", "osworld2", "osworldfull"].includes(r.mode))) return "Scored by OSWorld's own checker";
   if (runs.length && runs.every((r) => r.mode === "mind2web")) return "Graded by Online-Mind2Web's official grader (WebJudge)";
   if (runs.length && runs.every((r) => r.mode === "webgames")) return "Scored by WebGames' own password: solved or not";
   if (runs.length && runs.every((r) => r.mode === "webarena")) {

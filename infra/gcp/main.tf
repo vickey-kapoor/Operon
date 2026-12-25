@@ -81,7 +81,7 @@ resource "google_compute_instance" "osworld" {
   }
 
   # Billing backstop: whatever happens to the workflow, a run longer than 17 hours is stopped
-  # (the longest bench job, 25 tasks, is sized at 905 minutes).
+  # (the longest bench job, one part of the OSWorld full list, is sized at up to 960 minutes).
   scheduling {
     provisioning_model          = "STANDARD"
     instance_termination_action = "STOP"

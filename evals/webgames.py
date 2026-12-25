@@ -398,12 +398,14 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
                    hide(out_text), hide(err_text))
     run_id = run_id or find_run_since(runs_root, wall)
     steps = m.read_steps(Path(runs_root) / run_id) if run_id else []
-    answer = None if timed_out else answer_of(steps)
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
     broke = broke_off(exit_code, timed_out, run_status)
     if broke and not error:
         error = f"{broke}: {m.stderr_tail(err_text or out_text, hide=hide)}" if exit_code else broke
+    # A run that had already ended and then hung while shutting down did not run out of time (as for WebArena).
+    timed_out = timed_out and run_status not in ("succeeded", "failed")
+    answer = None if timed_out else answer_of(steps)
     passed = (not error and not timed_out and run_status == "succeeded" and bool(password)
               and answer is not None and password in answer)
     cause = bench_cause(passed=passed, bench_error=bool(error) and not state_cause, run_status=run_status,

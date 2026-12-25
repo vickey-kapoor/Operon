@@ -16,7 +16,8 @@
 # package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries that
 # nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 # It takes ffmpeg from the script's backup address (KAN-525), so every run of it proves that address works.
-# The fourth job, setup-debian, does the same for the first OSWorld's setup script (scripts/osworld-vm/setup.sh).
+# The fourth job, setup-debian, does the same for the first OSWorld's setup scripts: scripts/osworld-vm/setup-full.sh (the
+# full list, KAN-524), which runs setup.sh first.
 # A pull request runs only the jobs its changed files can affect (KAN-528): the first job, `changes`, maps each path below
 # to jobs. When it cannot tell (no list, no known path, or it failed) all four run. Add a new path to `paths` and to its
 # map together. A manual run skips `changes`.
@@ -40,6 +41,8 @@ on:
       - 'evals/osworld_v2_demo_recording.json'
       - 'scripts/osworld-vm/setup-v2.sh'
       - 'scripts/osworld-vm/setup.sh'
+      - 'scripts/osworld-vm/setup-full.sh'
+      - 'evals/osworld_full.json'
       - 'infra/gcp/startup.sh'
 
 permissions: {}
@@ -83,7 +86,8 @@ jobs:
                 evals/osworld_v2.py | evals/osworld_v2_tasks.py | scripts/osworld-vm/setup-v2.sh)
                   probe_v2=true v2_debian=true known=true ;;
                 evals/osworld_v2_demo_task.py | evals/osworld_v2_demo_recording.json) probe_v2=true known=true ;;
-                scripts/osworld-vm/setup.sh) debian=true known=true ;;
+                scripts/osworld-vm/setup.sh | scripts/osworld-vm/setup-full.sh | evals/osworld_full.json)
+                  debian=true known=true ;;
                 infra/gcp/startup.sh) v2_debian=true debian=true known=true ;;
               esac
             done <<<"$files"
@@ -450,4 +454,4 @@ jobs:
 
       - name: Install OSWorld's Python code and Operon and load both (the paid VM's script)
         shell: bash
-        run: OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
+        run: OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"

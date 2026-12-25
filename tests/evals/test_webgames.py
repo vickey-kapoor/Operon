@@ -187,15 +187,21 @@ def test_a_password_across_the_cut_leaves_no_fragment(site_dir: Path, tasks_file
     assert "alpha" not in row["error"]
 
 
-def test_a_timeout_fails_even_with_the_password_saved(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
-    saved = fake_operon([WORD_A])
+@pytest.mark.parametrize(("status", "cause", "expected"), [
+    ("running", None, ("timed_out", False, False, "timeout")),
+    ("succeeded", None, ("passed", True, True, None)),  # it had ended in time, then hung while shutting down
+    ("failed", "max_steps", ("failed", False, True, "max_steps")),
+])
+def test_a_timeout_fails_unless_the_run_had_already_ended(site_dir: Path, tasks_file: Path, tmp_path: Path, status,
+                                                          cause, expected) -> None:
+    saved = fake_operon([WORD_A], status=status, cause=cause)
 
     def run(cmd, **kwargs):
         saved(cmd, **kwargs)
         raise subprocess.TimeoutExpired(cmd, 1, output=f"Run {RUN_ID} started\n{WORD_A}".encode())
 
     row = _score(site_dir, tasks_file, tmp_path, run)
-    assert (row["status"], row["passed"], row["answered"], row["failure_cause"]) == ("timed_out", False, False, "timeout")
+    assert (row["status"], row["passed"], row["answered"], row["failure_cause"]) == expected
     log = next((tmp_path / "out").glob("webgames-*/logs/one.log")).read_text(encoding="utf-8")
     assert "[password]" in log and WORD_A not in log
 

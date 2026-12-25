@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import bench_runner, osworld, osworld_v2, waa
+from evals import bench_runner, osworld, osworld_full, osworld_v2, waa
 
 
 def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
@@ -629,7 +629,7 @@ def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> Non
     assert "::error::" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["osworld-bench", "grounding", "mind2web", "webarena", "webgames", "waa-bench"])
+@pytest.mark.parametrize("name", ["osworld-bench", "osworld-full-bench", "grounding", "mind2web", "webarena", "webgames", "waa-bench"])
 def test_kan_515_the_workflow_step_fails_when_the_runner_does(name) -> None:
     """GitHub's default shell has no pipefail, so ``| tee`` would hide the runner's exit 1."""
     workflow = Path(__file__).resolve().parents[2] / f".github/workflows/{name}.yml"
@@ -658,11 +658,11 @@ def _planning(env: dict[str, str]) -> tuple[str, ...]:
 def test_the_running_plan_and_both_planners_are_off_whatever_the_shell_holds(monkeypatch) -> None:
     for name in _PLANNING_VARS:
         monkeypatch.setenv(name, "on")
-    envs = [osworld.operon_env("http://vm:5000", "/runs"),
+    envs = [osworld.operon_env("http://vm:5000", "/runs"), osworld_full.operon_env("http://vm:5000", "/runs"),
             bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000"), bench_runner.desktop_env(waa.SPEC, "http://vm:5000"),
             bench_runner.benchmark_env("browser", extra={}, runs_root=None, model="", gemini_model="", done_check=False)]
-    assert [_planning(env) for env in envs] == [("off", "off", "off")] * 4
-    assert not (osworld_v2.SPEC.planning or waa.SPEC.planning)
+    assert [_planning(env) for env in envs] == [("off", "off", "off")] * 5
+    assert not (osworld_full.SPEC.planning or osworld_v2.SPEC.planning or waa.SPEC.planning)
 
 
 @pytest.mark.parametrize(("kwargs", "expected"), [

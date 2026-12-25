@@ -25,7 +25,8 @@
   --series-13: #2f9e8f;
   --series-14: #b0688a;
   --series-15: #b5651d;
-  --series-16: #a03fc4;
+  --series-16: #4d7c8a;
+  --series-17: #a03fc4;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -56,7 +57,8 @@
     --series-13: #5fd0bf;
     --series-14: #d68fb1;
     --series-15: #e0a060;
-    --series-16: #c98be6;
+    --series-16: #7fb7c6;
+    --series-17: #c98be6;
   }
 }
 
@@ -87,7 +89,8 @@
   --series-13: #5fd0bf;
   --series-14: #d68fb1;
   --series-15: #e0a060;
-  --series-16: #c98be6;
+  --series-16: #7fb7c6;
+  --series-17: #c98be6;
 }
 
 * { box-sizing: border-box; min-width: 0; }

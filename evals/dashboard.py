@@ -40,7 +40,7 @@ file cannot be brought back, so only a list a person approved is ever deleted. `
 --blob-cleanup`` runs the same check at the end of an import.
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap, or an OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -74,6 +74,9 @@ from evals.leaderboard.changes import (
     score_range,
 )
 from evals.osworld import load_subset
+from evals.osworld_full import SPEC as OSWORLD_FULL_SPEC
+from evals.osworld_full import is_score as is_osworld_full_score
+from evals.osworld_full import load_list
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
@@ -174,6 +177,14 @@ def is_osworld_v2_report(data: object) -> bool:
     )
 
 
+def is_osworld_full_report(data: object) -> bool:
+    """A part report from ``evals.osworld_full`` (KAN-524). Its merged file is not one: the parts carry the cost."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == OSWORLD_FULL_SPEC.benchmark
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_mind2web_report(data: object) -> bool:
     """A report from ``evals.mind2web`` (KAN-263): tasks graded by Online-Mind2Web's WebJudge."""
     return (
@@ -200,7 +211,7 @@ def is_webgames_report(data: object) -> bool:
 
 def is_report(data: object) -> bool:
     if (is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
-            or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)):
+            or is_osworld_full_report(data) or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -254,6 +265,19 @@ def crosses_the_osworld_v2_artifact(path: Path, roots: list[Path], is_v2: bool) 
     return from_another_benchmarks_artifact(path, roots, OSWORLD_V2_ARTIFACT)
 
 
+# The artifact a full-list part uploads its report in (KAN-524); its name starts like OSWorld's own too.
+OSWORLD_FULL_ARTIFACT = "osworld-report-full"
+
+
+def crosses_the_osworld_full_artifact(path: Path, roots: list[Path], is_full: bool) -> bool:
+    """Whether a full-list report lies in another benchmark's artifact, or another report in the full list's."""
+    folders = artifact_folders(path, roots)
+    if not is_full:
+        return any(part.startswith(OSWORLD_FULL_ARTIFACT) for part in folders)
+    others = (*OTHER_ARTIFACTS, "webarena-report")
+    return any(part.startswith(others) and not part.startswith(OSWORLD_FULL_ARTIFACT) for part in folders)
+
+
 def from_a_mind2web_run_artifact(path: Path) -> bool:
     """A report the dashboard-data workflow took from a ``mind2web-run*`` artifact (its grade job uploaded none): the
     workflow copies it straight into a folder named after that artifact."""
@@ -276,6 +300,8 @@ def run_key(report: dict) -> str:
         *([config["model_profile"]] if config.get("model_profile") else []),
         report["started_at"],
     ]
+    if report["suite"] == "osworldfull" and config.get("part"):  # parts run side by side can share a second
+        parts[-1:-1] = [str(config["part"]).replace("/", "of")]
     if report["suite"] in ("mind2web", "webarena", "webgames"):  # KAN-263, KAN-483: Gemini variants have no profile, and parallel cells can share a second
         parts[-1:-1] = [config.get("model") or "unknown"] if not config.get("model_profile") else []
         parts += [config["run_uid"]] if config.get("run_uid") else []
@@ -466,6 +492,26 @@ def osworld_v2_as_run(report: dict, stamp: str | None = None) -> dict:
     return {**run, "suite": "osworld2", "mode": "osworld2"}
 
 
+def osworld_full_as_run(report: dict, stamp: str | None = None) -> dict:
+    """One part of the full OSWorld list (KAN-524) as a run of its own (mode and suite ``osworldfull``), never mixed
+    with the 25-task ``osworld``. Unless every task of the list has a score it is flagged, so it stays out of trends."""
+    run = osworld_as_run(report, stamp)
+    config = run["config"]
+    part = report.get("part")
+    listed = report.get("suite_size") or len(load_list()["tasks"])
+    scored = sum(is_osworld_full_score(r) for r in report["results"])
+    if scored < listed and config.get("flagged") != no_score_flag():  # every task broke down keeps "no score"
+        where = f"part {str(part).replace('/', ' of ')}" if part else "partial"
+        config["flagged"] = f"{where}: {scored} of {listed} tasks"
+    if part:
+        config["part"] = part
+    config["osworld_commit"] = report.get("osworld_commit")
+    # add_change compares runs over the same list, step limit and time limit only.
+    config["task_list"] = (f"{str(report.get('task_list_sha256'))[:12]}-{report.get('max_steps')}steps-"
+                           f"{report.get('task_timeout')}s")
+    return {**run, "suite": "osworldfull", "mode": "osworldfull"}
+
+
 def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     """A graded Online-Mind2Web report in the shape of a benchmark run (mode and suite ``mind2web``, KAN-263).
 
@@ -630,6 +676,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         report = osworld_as_run(report, stamp)
     elif is_osworld_v2_report(report):
         report = osworld_v2_as_run(report, stamp)
+    elif is_osworld_full_report(report):
+        report = osworld_full_as_run(report, stamp)
     elif is_mind2web_report(report):
         report = mind2web_as_run(report, stamp)
     elif is_webarena_report(report):
@@ -660,7 +708,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     for field, value in overrides.items():
         if value is not None:
             config[field] = value
-    if report["mode"] in ("osworld", "osworld2", "mind2web", "webarena", "webgames"):
+    if report["mode"] in ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames"):
         # The import's commit is the ref the workflow was started from, which is not always the code that ran
         # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
         config["git_sha"] = report.get("git_sha")
@@ -1323,8 +1371,8 @@ def post_slack(webhook_url: str, text: str) -> None:
 
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
-    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld 2.0, Mind2Web,
-    WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
+    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld full, OSWorld 2.0,
+    Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
     ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
     Other score and cost changes are not critical, so they are not sent."""
@@ -1421,8 +1469,8 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
-    the last unflagged run over the same samples. An OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that
-    fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
+    the last unflagged run over the same samples. An OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run
+    that fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
     alert and the comment read (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
     summary = report["summary"] = dict(report["summary"])
     mode = report.get("mode")
@@ -1452,7 +1500,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding reports are flagged, whatever --drop-points says
+    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
     if mode == "osworld2" and threshold:  # the list may be short: one task's luck is never a drop
@@ -1553,6 +1601,12 @@ def import_reports(
                 print(f"::warning::Skipping {path.name}: " + (
                     "an OSWorld 2.0 report is not imported from another benchmark's artifact" if is_v2 else
                     "only an OSWorld 2.0 report is imported from an OSWorld 2.0 artifact"), file=sys.stderr)
+                continue
+            is_full = "osworldfull" in (report["suite"], report["mode"])
+            if crosses_the_osworld_full_artifact(path, paths, is_full):  # both ways, as for OSWorld 2.0 (KAN-524)
+                print(f"::warning::Skipping {path.name}: " + (
+                    "a full-list OSWorld report is not imported from another benchmark's artifact" if is_full else
+                    "only a full-list OSWorld report is imported from its artifact"), file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():
@@ -1695,8 +1749,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "delete removes them without a list approval, so it is only for after the first approved cleanup")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
-                     help="flag an OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell this many points or more against its last good run "
-                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames and 5 for grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
+                     help="flag an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell this many points or more against its last good run "
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")

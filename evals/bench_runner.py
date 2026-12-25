@@ -70,6 +70,7 @@ NO_MODEL_CALL = "No model call"
 # KAN-396: nor does it take the shell's choice of the planner model; it runs only when OSWorld's --planner asks (KAN-516).
 # KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
+# KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
@@ -88,6 +89,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_STRUCTURE": "off",
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
+    "OPERON_GIVE_UP_LINE": "off",
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
     "OPERON_BROWSER_HAR_DIR": "",
     "OPERON_BROWSER_EXTRA_HEADERS": "",
@@ -443,13 +445,15 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             task_env: Callable[[str], dict[str, str]], max_steps: int, timeout_s: float, python: str | None,
             runs_root: str | None, settle_s: float, logs_dir: str | None,
             run: Callable[..., subprocess.CompletedProcess], needs_state: bool = True,
-            we_stopped: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+            we_stopped: Callable[[], bool] = lambda: False,
+            before_evaluate: Callable[[str | None], None] | None = None) -> dict[str, Any]:
     """One task. ``url`` is asked after the reset (a VM may only have its address then); ``task_env`` gives the
     environment of ``operon run`` for it. An ``Exception`` in reset, Operon or evaluate is recorded as an error result
     (score 0, the cost and run id so far kept); ``BaseException`` (Ctrl+C) still propagates. So is an ``operon run``
     that broke off (``failure_cause.broke_off``), and the evaluator is not asked. ``needs_state`` is off for a command
     that is not ``operon run`` and saves no state (the OSWorld 2.0 demo's replay). ``we_stopped`` says the caller
-    ended the process itself, so its exit code is no crash."""
+    ended the process itself, so its exit code is no crash.
+    ``before_evaluate`` is given the run id after Operon ended by itself (not after a timeout), before the score."""
     started = time.monotonic()
     wall_started = time.time()
     phase = "reset"
@@ -487,6 +491,8 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             if why:  # the task log holds what it printed; stderr may hold a secret, so none of it is quoted here
                 raise RuntimeError(f"{why}; see the task log")
         phase = "evaluate"
+        if before_evaluate and not timed_out:
+            before_evaluate(run_id)
         time.sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
         score = float(env.evaluate())  # the benchmark's own evaluator decides
     except Exception as exc:  # one task's failure must not stop the others
@@ -602,13 +608,16 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
               model_id: str | None, env_factory: Callable[[], Any],
               run_task: Callable[..., dict[str, Any]],
               after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
-              reserve_usd: float = 0.0, fail_without_score: bool = False) -> int:
+              reserve_usd: float = 0.0, fail_without_score: bool = False,
+              stop_before: Callable[[dict[str, str]], bool] | None = None,
+              amend: Callable[[dict[str, Any]], None] | None = None) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
     ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497).
-    With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way."""
+    With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way.
+    ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
     env = env_factory()
@@ -639,6 +648,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   "summary": summarize(results), "results": results,
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
                   "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
+        if amend:
+            amend(report)
         target.write_text(json.dumps(report, indent=1), encoding="utf-8")
         return report
 
@@ -649,6 +660,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                 print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
                 stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(spent, 6), "tasks_run": len(results),
                            "tasks_planned": planned}
+                break
+            if stop_before and stop_before(task):
                 break
             started = time.monotonic()
             try:

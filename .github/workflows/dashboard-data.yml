@@ -18,8 +18,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # Both secrets are optional: without them the results are imported on their own.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
-# last, 14 days) or reports committed at a git ref (backfill_ref; the default is
-# the last commit that kept them in dashboard/data/reports). Untick screens to import
+# last: 14 days, OSWorld full list reports 90) or reports committed at a git ref (backfill_ref;
+# the default is the last commit that kept them in dashboard/data/reports). Untick screens to import
 # run_ids without uploading screenshots and traces, when the blob store is nearly full (KAN-385).
 # blob_cleanup (KAN-386) checks the blob store for files no task links to and for old
 # runs' step screens and trace zips: dry-run prints the list and saves it as the
@@ -31,7 +31,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"

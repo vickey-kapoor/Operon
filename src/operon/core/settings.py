@@ -185,6 +185,8 @@ class Settings(BaseModel):
     done_proof: bool = _env_field("OPERON_DONE_PROOF", False)
     # One line in the model's instructions saying it may send several certain actions in one reply (KAN-85).
     batch_hint: bool = _env_field("OPERON_BATCH_HINT", False)
+    # Tell the native Claude and GPT computer-use models how to give up, and take that reply as a give-up (KAN-524).
+    give_up_line: bool = _env_field("OPERON_GIVE_UP_LINE", False)
     # Send the model only its most recent screenshots (KAN-85); 0 keeps them all.
     keep_screenshots: int = _env_field("OPERON_KEEP_SCREENSHOTS", 0)
     # Send the model the task, a short record of older turns and only the last few turns whole (KAN-395).
@@ -552,6 +554,7 @@ class _Parser:
             intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.6-flash"),
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
+            give_up_line=self.flag("OPERON_GIVE_UP_LINE", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
             short_context=self.flag("OPERON_SHORT_CONTEXT", "off"),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},

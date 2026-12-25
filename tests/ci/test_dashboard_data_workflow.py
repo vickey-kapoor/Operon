@@ -24,6 +24,7 @@ PAID_NAMES = [
     "Run WebGames browser puzzles (engine)",
     "Run OSWorld 2.0 test tasks (own VM)",
     "Run Windows Agent Arena test tasks (own VM)",
+    "Run OSWorld full list, one part (own VM)",
 ]
 
 

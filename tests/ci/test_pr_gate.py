@@ -1355,6 +1355,7 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/webarena.yml",
         ".github/workflows/sanity.yml",
         ".github/workflows/sanity-free.yml",
+        ".github/workflows/webgames.yml",
         ".github/workflows/pr-gate.yml",
         ".github/workflows/gate-dryrun-called.yml",
         ".github/workflows/brand-new.yml",
@@ -1615,6 +1616,7 @@ def test_dashboard_import_names_current_paid_workflows() -> None:
         "Run OSWorld test tasks (own VM)",
         "Run Online-Mind2Web web tasks (engine)",
         "Run WebArena-Verified web tasks (engine)",
+        "Run WebGames browser puzzles (engine)",
         "Run OSWorld 2.0 test tasks (own VM)",
         "Run Windows Agent Arena test tasks (own VM)",
         "Run OSWorld full list, one part (own VM)",
@@ -3326,7 +3328,7 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 # Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
 # only notice a listed workflow starting to look like a paid one.
 _PAID_WORKFLOWS = (
-    "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml",
+    "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml", "webgames.yml",
     "gate-dryrun.yml", "gate-dryrun-called.yml", "osworld-v2-tasks.yml",
     "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
     "osworld-full-bench.yml",
@@ -3871,7 +3873,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run ci.yml --repo "$REPO" --ref "$branch"' in run
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
-    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml",
+    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
                    "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
                    "osworld-full-bench.yml", "sanity.yml"):
         assert banned not in run, banned

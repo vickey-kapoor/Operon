@@ -5,8 +5,8 @@ headline built from the stored data (a fixed template, no model call, so it upda
 Finer views start closed. The address keeps your place (`#results`, `#cost`, `#nightly`, or one test such as
 `#osworld/osworld`), so the browser's Back works; old tab names still lead to the new tabs.
 
-**Results** lists five public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
-grounding run), OSWorld 2.0, Online-Mind2Web and WebArena-Verified. The headline comes from the first one with a
+**Results** lists six public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
+grounding run), OSWorld 2.0, Online-Mind2Web, WebArena-Verified and WebGames. The headline comes from the first one with a
 score. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
 A run that is flagged, partial, ungraded or all errors is never shown as a score or compared, and a benchmark with
 nothing else says why. The same holds for a ScreenSpot-Pro run with fewer than 100 samples per set or with zoom on
@@ -38,7 +38,8 @@ grader did not score, or left any task without a label, is imported flagged, for
 WebArena-Verified runs (KAN-496: 25 fixed tasks on one site, the shop admin, graded by its official checker in the
 run's own job; a run with any task the checker gave no verdict for is imported flagged, for its spend only) can use
 the same model profiles. One site (shop admin) only: compares only roughly with published scores over all 812
-tasks. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
+tasks. WebGames runs (KAN-483: 52 fixed browser puzzles, passed only by naming the password a solved page shows, so
+no grader) can use them too. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
 
 - `index.html`, `app.js`, `style.css`: the page. Plain JS and inline SVG charts, no build step.
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
@@ -145,7 +146,7 @@ Grounding evals (`evals.grounding`) are stored as runs with mode and suite
 ScreenSpot-Pro set.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
-every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)",
+every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
 "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
@@ -192,7 +193,7 @@ Without the secret, results are imported without screenshots.
 Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right away, from the "Save run results to dashboard" workflow:
 
 - a run stopped at its cost cap (`MAX_RUN_COST_USD`, the workflows' `max_cost_usd` input),
-- an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena or grounding run fell past the drop threshold against the last good run (KAN-258),
+- an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run fell past the drop threshold against the last good run (KAN-258),
 - a benchmark run failed (crashed or timed out; a run you cancel yourself sends nothing), or
 - the dashboard import itself failed.
 

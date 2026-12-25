@@ -327,15 +327,18 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
     return {"steps": len(steps), "screenshots": len(history)}
 
 
-def _stderr_tail(text: str, limit: int = 300) -> str:
+def stderr_tail(text: str, limit: int = 300, hide: Callable[[str], str] | None = None) -> str:
     """The last lines of a process's output, trimmed, with secrets hidden by ``operon.core.secret_text`` before it is
-    cut. If the masker cannot be loaded, the output is withheld, never shown unmasked."""
+    cut. ``hide`` masks anything else the caller must not keep, also before the cut. If the masker cannot be loaded,
+    the output is withheld, never shown unmasked."""
     try:
         from operon.core.secret_text import build_needles, clean_text
         from operon.core.settings import SECRET_VARIABLES
 
         values = [os.environ[name] for name in sorted(SECRET_VARIABLES) if os.environ.get(name)]
         text = clean_text(text, build_needles(values))
+        if hide:
+            text = hide(text)
     except Exception as exc:  # fail closed: no masker, no output
         return f"output withheld ({type(exc).__name__})"
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
@@ -375,7 +378,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     state_cause, state_detail = run_failure(run_id, runs_root)
     why = broke_off(exit_code, timed_out, run_status)
     if why and not error:
-        error = f"{why}: {_stderr_tail(err_text or out_text)}" if exit_code else why
+        error = f"{why}: {stderr_tail(err_text or out_text)}" if exit_code else why
     cause = bench_cause(passed=False, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
     gaps = run_usage_gaps(run_id, runs_root)

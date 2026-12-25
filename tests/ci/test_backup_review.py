@@ -427,3 +427,53 @@ def test_backup_review_workflow_shape() -> None:
     run = next(step for step in job["steps"] if step.get("run"))
     assert run["run"] == "python3 scripts/backup_review.py run"
     assert run["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+
+
+# --- the real _collect: a wait only when a backup could come of it (KAN-528) ---------------------------------
+
+
+def _collect_with(monkeypatch: pytest.MonkeyPatch, *pulls: list[dict[str, Any]]) -> tuple[list[Any], list[int]]:
+    """``_collect`` over one pull request per comment list (numbers 1, 2, ...), each first run 10*n minutes old."""
+    shas = [chr(ord("a") + index) * 40 for index in range(len(pulls))]
+    listed = [{**_pull(number), "head": {"sha": sha, "repo": {"full_name": "o/r"}}}
+              for number, sha in enumerate(shas, start=1)]
+
+    def gh_text(args: list[str]) -> str:
+        endpoint = args[-1]
+        if endpoint.endswith("/comments"):
+            return json.dumps(pulls[int(endpoint.split("/")[-2]) - 1])
+        assert endpoint == "repos/o/r/pulls?state=open&per_page=100", endpoint
+        return json.dumps(listed)
+
+    def gh_json(args: list[str]) -> Any:
+        endpoint = args[1]
+        if "head_sha=" in endpoint:
+            number = shas.index(endpoint.split("head_sha=")[1].split("&")[0]) + 1
+            return {"workflow_runs": [{"created_at": (NOW - timedelta(minutes=10 * number)).isoformat()}]}
+        if endpoint == "repos/o/r/actions/runs/1":
+            return {"status": "completed", "conclusion": "success"}
+        assert endpoint == "repos/o/r/actions/runs/1/artifacts?per_page=100", endpoint
+        return {"artifacts": [{"name": "backup-review"}]}
+
+    monkeypatch.setattr(br.gate_common, "gh_text", gh_text)
+    monkeypatch.setattr(br.gate_common, "gh_json", gh_json)
+    return br._collect("o/r", NOW)
+
+
+def test_no_wait_for_a_head_codex_already_reviewed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _collect_with(monkeypatch, [_codex(HEAD)]) == ([], [])
+
+
+def test_no_wait_for_a_head_that_already_has_a_backup(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _collect_with(monkeypatch, [_backup(HEAD)]) == ([], [])
+
+
+@pytest.mark.parametrize("comments", [[], [_codex(HEAD, status="in_progress")], [_codex(OTHER)]])
+def test_an_unreviewed_head_waits_out_the_rest_of_the_hour(
+    monkeypatch: pytest.MonkeyPatch, comments: list[dict[str, Any]]
+) -> None:
+    assert _collect_with(monkeypatch, comments) == ([], [br.BACKUP_AFTER_S - 600])
+
+
+def test_only_the_unreviewed_pull_request_adds_a_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _collect_with(monkeypatch, [_codex(HEAD)], []) == ([], [br.BACKUP_AFTER_S - 1200])

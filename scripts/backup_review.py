@@ -113,6 +113,13 @@ def _backup_posted_for(comments: list[Any], head: str, runs: dict[int, dict[str,
     return False
 
 
+def _head_reviewed(comments: list[Any], head: str, backup_runs: dict[int, dict[str, Any]] | None) -> bool:
+    """Whether ``head`` already has a completed Codex review or a posted backup, so no backup is wanted."""
+    if gate_common.completed_codex_review(comments, head) is not None:
+        return True
+    return _backup_posted_for(comments, head, backup_runs)
+
+
 def should_review(
     now: datetime | None,
     first_run_at: datetime | None,
@@ -129,10 +136,7 @@ def should_review(
     """
     if not review_due(now, first_run_at, after_s=after_s):
         return False
-    posted = comments or []
-    if gate_common.completed_codex_review(posted, head) is not None or _backup_posted_for(posted, head, backup_runs):
-        return False
-    return True
+    return not _head_reviewed(comments or [], head, backup_runs)
 
 
 def review_diff(diff: str) -> list[str]:
@@ -384,7 +388,8 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
                     "number": number,
                 }
             )
-        else:
+        elif not _head_reviewed(comments, sha, backup_runs):
+            # Only a head that could still get a backup is worth holding a runner for.
             wait = wait_seconds(now, first)
             if wait is not None and wait > 0:
                 waits.append(wait)

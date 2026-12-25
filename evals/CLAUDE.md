@@ -256,6 +256,7 @@ built page.
   so it is never imported; upstream's public repository already lists the passwords. `webgames-site` (the built page, kept
   1 day, for the next job) holds upstream's task file with every password too.
 - The dashboard imports `webgames-report` only (Environment "WebGames"; score is solved or not).
+- A paid run cannot be re-run, nor can a WebGames cell of a batch (it would spend a new cap): start a new one. A dry run can.
 - Cost is not measured yet. The first run should be 5 puzzles with a low cap, asked for by cell:
   "Gemini · WebGames · 5 tasks · once, about $X". Every run needs Vickey's OK.
 

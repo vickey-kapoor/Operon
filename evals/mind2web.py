@@ -468,11 +468,13 @@ def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, 
         "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
         "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results)}
     if graded:
-        passed = sum(bool(r.get("passed")) for r in results)
-        by_level = {lv: {"tasks": sum(r.get("level") == lv for r in results),
-                         "passed": sum(r.get("level") == lv and bool(r.get("passed")) for r in results)}
+        finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+        passed = sum(bool(r.get("passed")) for r in finished)
+        by_level = {lv: {"tasks": sum(r.get("level") == lv for r in finished),
+                         "passed": sum(r.get("level") == lv and bool(r.get("passed")) for r in finished)}
                     for lv in LEVEL_QUOTA}
-        summary.update({"passed": passed, "success_rate": round(passed / n, 3) if n else 0.0, "by_level": by_level,
+        rate = round(passed / len(finished), 3) if finished else None if results else 0.0
+        summary.update({"passed": passed, "success_rate": rate, "by_level": by_level,
                         "by_cause": by_cause(r.get("failure_cause") for r in results if not r.get("passed")),
                         "ungraded": [r["task_id"] for r in results if r.get("ungraded")]})
     return summary
@@ -907,6 +909,9 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     texts = frozen_tasks(Path(args.tasks_file))
     known_ids = frozenset(texts)
     for r in results:
+        if r.get("cut_off"):  # never finished: neither passed nor failed, and nothing to ask the grader
+            r.update(passed=None, score=None, grade_note="the run was stopped during this task")
+            continue
         reason = ungradable_reason(r, trajectories, known_ids)
         if reason:
             r.update(passed=False, score=0, grade_note=f"failed without grading: {reason}")
@@ -974,7 +979,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     report["summary"] = summarize(results, graded=True)
     report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     s = report["summary"]
-    print(f"graded {s['tasks']} tasks: {s['passed']} passed ({s['success_rate']:.1%}), ungraded {len(s['ungraded'])}")
+    rate = "no score" if s["success_rate"] is None else f"{s['success_rate']:.1%}"
+    print(f"graded {s['tasks']} tasks: {s['passed']} passed ({rate}), ungraded {len(s['ungraded'])}")
     return 0
 
 

@@ -342,6 +342,11 @@ def _gaps(jobs, reports=(), **run) -> list[str]:
 def test_a_model_cost_that_lacks_something_says_so() -> None:
     web = _job("Run the web tasks", "10:00:00", "10:10:00")
     assert _gaps([web]) == ["no_report"]
+    start = _job("Start the Google Cloud VM", "10:00:00", "10:05:00")
+    assert _gaps([start]) == ["no_paid_task_ran"]  # nothing paid ran, so no report was lost
+    conn = _Conn()
+    write_run_cost(conn, _record([start]))
+    assert conn.calls[-1][1]["model_cost_usd"] is None
     assert _gaps([web], [_stored("k", tasks_without_usage=0, unpriced_calls=0, calls_without_tokens=0)]) == []
     assert _gaps([web], [_stored("k", "mind2web")]) == ["grader_cost_unknown"]
     assert _gaps([web, _job("Grade with the official grader", "10:10:00", "10:20:00")], [_stored("k")]) == [

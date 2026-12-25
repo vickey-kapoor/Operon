@@ -453,7 +453,10 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     s = report["summary"]
     results = [{**r, "task": r["task_id"], "category": r.get("level"),
                 "outcome": mind2web_outcome(r) if graded else "error"} for r in report["results"]]
-    counts = {o: sum(r["outcome"] == o for r in results) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is not one the rate divides by
+    counts = {o: sum(r["outcome"] == o for r in finished) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
+    if len(finished) < len(results):
+        s = {**s, "tasks": len(finished)}
     summary = {
         **s,
         **counts,
@@ -479,7 +482,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     if not graded or unlabelled:
         # Codex on #521: a grader that exits cleanly but leaves tasks without a label is not a scored run either.
         why = ("the official grader did not score this run" if not graded
-               else f"the official grader gave no label for {len(unlabelled)} of {len(report['results'])} tasks")
+               else f"the official grader gave no label for {len(unlabelled)} of {len(finished)} tasks")
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
                         "ungraded": unlabelled or [r["task_id"] for r in report["results"]]})
@@ -520,7 +523,10 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
         scored = graded and not r.get("ungraded") and r.get("status") != "site_error"
         results.append({**r, "task": r["task_id"], "category": r.get("task_type"),
                         "outcome": mind2web_outcome(r) if scored else "error"})
-    counts = {o: sum(r["outcome"] == o for r in results) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is not one the rate divides by
+    counts = {o: sum(r["outcome"] == o for r in finished) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
+    if len(finished) < len(results):
+        s = {**s, "tasks": len(finished)}
     summary = {
         **s,
         **counts,
@@ -544,10 +550,10 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
     }
     full = report.get("suite_size") or 25
-    unscored = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []
+    unscored = [r["task_id"] for r in finished if r.get("ungraded")] if graded else []
     if not graded or unscored:
         why = ("the official checker did not score this run" if not graded
-               else f"the official checker gave no verdict for {len(unscored)} of {len(report['results'])} tasks")
+               else f"the official checker gave no verdict for {len(unscored)} of {len(finished)} tasks")
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
                         "ungraded": unscored or [r["task_id"] for r in report["results"]]})
@@ -1731,7 +1737,8 @@ def imported_reports(conn, record: dict) -> tuple[list[str] | None, float | None
     if record["conclusion"] is None:
         gaps.add("run_not_finished")
     if not rows:
-        return None, None, sorted(gaps | {"no_report"})
+        # A run whose paid jobs never ran (skipped, or cancelled before them) is not one that lost its report.
+        return None, None, sorted(gaps | {"no_report" if record["paid_cells"] else "no_paid_task_ran"})
     if record["paid_cells"] > len(rows):
         gaps.add("cells_without_report")
     try:

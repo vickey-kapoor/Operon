@@ -575,13 +575,15 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(r.get("passed") is True for r in results)
-    ungraded = [r["task_id"] for r in results if r.get("ungraded")]
-    rate = None if ungraded else round(passed / n, 3) if n else 0.0  # no score while a task is ungraded
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+    n = len(finished)
+    passed = sum(r.get("passed") is True for r in finished)
+    ungraded = [r["task_id"] for r in finished if r.get("ungraded")]
+    # no score while a finished task is ungraded, or when every task was cut off
+    rate = None if ungraded or (results and not n) else round(passed / n, 3) if n else 0.0
     return {**m.summarize(results), "passed": passed, "success_rate": rate,
-            "by_type": {k: {"tasks": sum(r["task_type"] == k for r in results),
-                            "passed": sum(r["task_type"] == k and r.get("passed") is True for r in results)}
+            "by_type": {k: {"tasks": sum(r["task_type"] == k for r in finished),
+                            "passed": sum(r["task_type"] == k and r.get("passed") is True for r in finished)}
                         for k in TYPE_QUOTA},
             "by_cause": by_cause(r.get("failure_cause") for r in results if r.get("passed") is not True),
             "ungraded": ungraded}

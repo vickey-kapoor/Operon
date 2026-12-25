@@ -437,3 +437,11 @@ ALIAS = {"provider": "gemini", "alias_of": "a"}
 def test_a_wrong_alias_or_price_change_is_refused(tmp_path: Path, entries: dict, message: str) -> None:
     with pytest.raises(ModelRegistryError, match=message):
         load_catalog(_write(tmp_path, {"catalog": entries}))
+
+
+
+def test_every_generated_file_is_checked_out_with_lf_endings() -> None:
+    """stale_files() compares bytes, so a CRLF checkout on Windows would call a generated file stale."""
+    lines = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    for path in catalog_module.generated_files():
+        assert f"{path.relative_to(REPO).as_posix()} text eol=lf" in lines

@@ -1596,3 +1596,44 @@ def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
     assert import_reports([har], _NoConn(), {}) == [] and not written
+
+
+def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_path) -> None:
+    from evals import bench_runner as br
+    from evals import webarena as w
+
+    report = _webarena_report(tasks=3)
+    for r in report["results"]:
+        r.update(status="ran", passed=True, score=1.0)
+    runs, task = tmp_path / "runs", {"task_id": 103, "task_type": "retrieve", "intent": "x",
+                                     "start_urls": ["__SHOPPING_ADMIN__"]}
+    with pytest.raises(KeyboardInterrupt), br.record_stopped_task(
+            str(runs), report["results"], lambda run_id: w.stopped_result(task, run_id)):
+        (runs / "abc12345" / "step_1").mkdir(parents=True)
+        raise KeyboardInterrupt
+    report["results"][3]["cost_usd"] = 0.5
+    report.update(complete=False, tasks_planned=25, summary=w.summarize(report["results"]))
+    assert (report["summary"]["passed"], report["summary"]["success_rate"], report["summary"]["ungraded"]) == (3, 1.0, [])
+
+    run, tasks = to_rows(prepare(report, {}))
+    assert run["flagged"] == "incomplete: the run ended after 4 of 25 tasks (crashed, timed out or cancelled)"
+    summary = run["summary"]
+    assert (summary["tasks"], summary["success"], summary["error"], summary["success_rate"]) == (3, 3, 0, 1.0)
+    assert summary["cost_usd"] == 0.8 and summary["incomplete"] is True and len(tasks) == 4
+
+
+def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
+    from evals import mind2web
+
+    done = [{"task_id": f"t{i}", "level": "easy", "status": "ran", "passed": True, "cost_usd": 0.1} for i in range(3)]
+    cut = {**mind2web.stopped_result({"task_id": "t3", "level": "easy", "website": "w", "confirmed_task": "x"}, "r"),
+           "cut_off": True, "cost_usd": 0.5}
+    results = [*done, cut]
+    summary = mind2web.summarize(results, graded=True)
+    assert (summary["passed"], summary["success_rate"], summary["by_level"]["easy"]["tasks"]) == (3, 1.0, 3)
+    report = {"benchmark": mind2web.BENCHMARK, "graded": True, "started_at": "20261224T101500Z", "complete": False,
+              "tasks_planned": 25, "suite_size": 25, "summary": summary, "results": results}
+    run, tasks = to_rows(prepare(report, {}))
+    assert run["flagged"].startswith("incomplete") and len(tasks) == 4
+    assert (run["summary"]["tasks"], run["summary"]["success"], run["summary"]["error"]) == (3, 3, 0)
+    assert run["summary"]["cost_usd"] == 0.8

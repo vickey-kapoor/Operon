@@ -886,7 +886,9 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "model_id": model_id, "done_check": done_check,
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
-        "summary": summary, "results": rows, "prices": run_prices(rows, started_at), "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
+        "summary": summary, "results": rows,
+        "prices": run_prices(rows, started_at),
+        "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
         "budget_stop": {"limit_usd": _number(stop.get("limit_usd")), "spent_usd": _number(stop.get("spent_usd")),
                         "tasks_run": int(_number(stop.get("tasks_run"))), "tasks_planned": planned}
         if isinstance(stop, dict) else None,

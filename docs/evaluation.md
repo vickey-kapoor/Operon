@@ -172,8 +172,10 @@ or compared with OSWorld numbers. It counts as that day's one paid run and needs
 
 "Measure a small open model on the free runner (free)" (`open-model-speed.yml`) is a free trial (Vickey, 2026-12-24,
 KAN-527). It times one Operon step (read one screenshot, answer with one action) on two small open models, with and
-without the OSWorld desktop running, and says whether a step fits in 60 seconds. It only measures: it uses no key, is
-not a PR check, is not a benchmark, and is not a decision to use open models.
+without the OSWorld desktop running: first steps with the prompt cache off, and short runs of four steps with it on. It
+says a model is fast enough only when the median first step and the median step 3 or 4 both take at most 60 seconds at
+the same picture size with the desktop running. It only measures: it uses no key, is not a PR check, is not a benchmark,
+and is not a decision to use open models.
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
 commit (PRs from forks are refused):

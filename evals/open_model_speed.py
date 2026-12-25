@@ -8,7 +8,8 @@
 
 A free trial that only measures: not a benchmark, not a score, not a decision to use open models. llama.cpp serves the
 model in Docker on 127.0.0.1 and it gets the real Operon step request (one screenshot, one action), built by Operon's
-own model adapter. Nothing here calls a paid model. ``fetch``, ``convert``, ``shots`` and ``report`` need only the
+own model adapter: first steps with the prompt cache off, then whole runs of four steps with it on, because later steps
+send more screenshots. Nothing here calls a paid model. ``fetch``, ``convert``, ``shots`` and ``report`` need only the
 standard library; ``measure`` imports ``operon``. Exit 0 also when the answer is "too slow"; 1 only when it could not
 measure.
 """
@@ -41,7 +42,7 @@ LOAD_TIMEOUT_S = 600.0
 REQUEST_TIMEOUT_S = 300.0
 STEP_LIMIT_S = 60.0  # the stop sign: a median step slower than this is too slow
 REPEATS = 3
-BUDGET_MINUTES = 25.0
+BUDGET_MINUTES = 20.0  # for each pass (prompt cache off, then on)
 # Picture sizes by name, as max_pixels for Operon's smart resize; None is the qwen3-vl profile's own.
 SIZES: dict[str, int | None] = {"about 1280x720": 1280 * 720, "profile's normal": None}
 SHOTS: dict[str, str] = {
@@ -49,6 +50,12 @@ SHOTS: dict[str, str] = {
     "gedit": "Type the word hello into the text editor.",
     "chrome": "Click the address bar and type example.com.",
 }
+# The second pass: short whole runs, one fixed task, so later steps carry the history Operon's adapter really sends.
+RUNS = 2  # of each picture size
+RUN_SHOTS = ("desktop", "gedit", "chrome", "desktop")
+RUN_TASK = "Write the word hello in the text editor and save the file."
+LATER_STEPS = (3, 4)  # the steps that send three screenshots
+FIRST, LATER = "first step, cache off", "steps 3 and 4 of a run, cache on"
 CONDITIONS = ("running", "stopped")
 GB = 1e9
 
@@ -371,8 +378,10 @@ class Step:
             task_prompt_path=Path(operon.__file__).parent / "prompts" / "model_adapter_task_prompt.txt")
         self.work = work
         self.count = 0
+        self.state: Any = None  # the run in progress
 
-    async def __call__(self, shot: Path, task: str) -> dict[str, Any]:
+    async def __call__(self, shot: Path, task: str, step: int = 1) -> dict[str, Any]:
+        """Step 1 starts a new run; a later step goes on in it, with the history the adapter keeps."""
         import httpx
         from PIL import Image
 
@@ -380,17 +389,20 @@ class Step:
         from operon.agent.backends.model_adapter.backend import INVALID_PREFIX
         from operon.models.capture import CaptureFrame
         from operon.models.common import RunStatus
+        from operon.models.execution import ExecutedAction
         from operon.models.state import AgentState
 
-        self.count += 1
-        run_id = f"speed-{self.count}-{time.monotonic_ns()}"
-        folder = self.work / run_id
+        if step == 1:
+            self.count += 1
+            run_id = f"speed-{self.count}-{time.monotonic_ns()}"
+            self.state = AgentState(run_id=run_id, intent=task, status=RunStatus.RUNNING)
+        state = self.state
+        folder = self.work / state.run_id / f"step_{step}"
         folder.mkdir(parents=True, exist_ok=True)
         picture = folder / "screen.png"
         shutil.copy(shot, picture)
         with Image.open(picture) as image:
             width, height = image.size
-        state = AgentState(run_id=run_id, intent=task, status=RunStatus.RUNNING)
         self.seen.clear()
         started = time.monotonic()
         try:
@@ -401,6 +413,8 @@ class Step:
             timed_out = isinstance(self.seen.get("cause"), httpx.TimeoutException)
             return {"seconds": round(time.monotonic() - started, 2), "outcome": "timeout" if timed_out else "error",
                     "note": str(exc)[:300]}
+        # Nothing runs here: the next step is told the action worked, as in a run where it did.
+        state.action_history.append(ExecutedAction(action=decision.action, success=True, detail="ok"))
         seconds = round(time.monotonic() - started, 2)
         body = self.seen.get("body") or {}
         usage, timings = body.get("usage") or {}, body.get("timings") or {}
@@ -418,11 +432,20 @@ def plan_calls() -> list[tuple[str, str]]:
     return [(shot, size) for _ in range(REPEATS) for size in SIZES for shot in SHOTS]
 
 
+def plan_runs() -> list[str]:
+    """The size of each run of the second pass, taking turns, so a short budget still covers every size."""
+    return [size for _ in range(RUNS) for size in SIZES]
+
+
 def measure(model: str, folder: Path, shots: Path, condition: str, out: Path, *, run: Run = subprocess.run,
             ready: Callable[[str], bool] = healthy, memory: Callable[[str], Memory] = Memory,
             step_for: Callable[[str, int | None, Path], Any] | None = None, clock: Callable[[], float] = time.monotonic,
             sleep: Callable[[float], None] = time.sleep, budget_s: float = BUDGET_MINUTES * 60) -> dict[str, Any]:
-    """Both passes (prompt cache off, then on) for one desktop condition. Writes the JSON after every call."""
+    """Both passes (first steps with the prompt cache off, then whole runs with it on) for one desktop condition.
+
+    Each pass has ``budget_s`` to start calls, so a slow first pass cannot leave the later steps unmeasured. Writes
+    the JSON after every call.
+    """
     missing = [name for name in SHOTS if not (shots / f"{name}.png").is_file()]
     if missing:
         raise CannotMeasure(f"no screenshot for {', '.join(missing)} in {shots}")
@@ -436,10 +459,9 @@ def measure(model: str, folder: Path, shots: Path, condition: str, out: Path, *,
     def save() -> None:
         target.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
-    began = clock()
     for cache in (False, True):
         label = "on" if cache else "off"
-        if result["oom"] or clock() - began >= budget_s:
+        if result["oom"]:
             break
         run(["docker", "rm", "-f", SERVER], capture_output=True, text=True, check=False, timeout=120)
         started = clock()
@@ -454,23 +476,37 @@ def measure(model: str, folder: Path, shots: Path, condition: str, out: Path, *,
                 _print(f"{condition}, cache {label}: loaded in {info['load_seconds']} s")
                 steps = {size: make(model, pixels, work) for size, pixels in SIZES.items()}
                 last = list(SHOTS)[-1]  # the warm-up's screenshot differs from the first counted one
-                calls = [(last, next(iter(SIZES))), *plan_calls()]
-                for number, (shot, size) in enumerate(calls):
-                    if number and clock() - began >= budget_s:
-                        _print(f"time budget used: {number - 1} of {len(calls) - 1} calls made with cache {label}")
-                        break
-                    row = asyncio.run(steps[size](shots / f"{shot}.png", SHOTS[shot]))
-                    row.update(shot=shot, size=size, cache=label)
-                    result["warmups" if not number else "calls"].append(row)
-                    _print(f"{'warm-up ' if not number else ''}{json.dumps(row)}")
-                    save()
-                    if row["outcome"] != "ok":
-                        state = server_state(run)
-                        if state["oom"]:
-                            result["oom"] = True
+                groups: list[list[tuple[str, str, str, int]]] = [[(last, next(iter(SIZES)), SHOTS[last], 1)]]
+                if cache:
+                    groups += [[(shot, size, RUN_TASK, number) for number, shot in enumerate(RUN_SHOTS, 1)]
+                               for size in plan_runs()]
+                else:
+                    groups += [[(shot, size, SHOTS[shot], 1)] for shot, size in plan_calls()]
+                total, made, began = sum(map(len, groups)) - 1, -1, clock()
+                # One event loop for the whole pass: each step's HTTP client keeps its connection between calls.
+                with asyncio.Runner() as runner:
+                    for index, group in enumerate(groups):
+                        if result["oom"]:
                             break
-                        if not state["running"]:
-                            raise CannotMeasure(f"llama-server stopped (exit {state['exit_code']}): {row['note']}")
+                        for shot, size, task, number in group:
+                            if index and clock() - began >= budget_s:
+                                break
+                            row = runner.run(steps[size](shots / f"{shot}.png", task, number))
+                            made += 1
+                            row.update(shot=shot, size=size, cache=label, step=number)
+                            result["calls" if index else "warmups"].append(row)
+                            _print(f"{'' if index else 'warm-up '}{json.dumps(row)}")
+                            save()
+                            if row["outcome"] != "ok":
+                                state = server_state(run)
+                                if state["oom"]:
+                                    result["oom"] = True
+                                elif not state["running"]:
+                                    raise CannotMeasure(
+                                        f"llama-server stopped (exit {state['exit_code']}): {row['note']}")
+                                break  # without this step's answer the rest would not be later steps of a run
+                if made < total:
+                    _print(f"{made} of {total} calls made with cache {label}")
         info.update(watch.result())
         result["oom"] = result["oom"] or info["machine_oom_kills"] > 0 or server_state(run)["oom"]
         result["passes"].append(info)
@@ -485,8 +521,16 @@ def measure(model: str, folder: Path, shots: Path, condition: str, out: Path, *,
 # ── report ──────────────────────────────────────────────────────────────────
 
 
-def _timed(calls: list[dict[str, Any]], cache: str, size: str) -> list[dict[str, Any]]:
-    return [c for c in calls if c["cache"] == cache and c["size"] == size and c["outcome"] in ("ok", "timeout")]
+def _timed(calls: list[dict[str, Any]], kind: str, size: str) -> list[dict[str, Any]]:
+    """The calls behind one table row: first steps with the cache off, or later steps of a run with it on."""
+    cache, steps = ("off", (1,)) if kind == FIRST else ("on", LATER_STEPS)
+    return [c for c in calls if c["cache"] == cache and c["step"] in steps and c["size"] == size
+            and c["outcome"] in ("ok", "timeout")]
+
+
+def _median(rows: list[dict[str, Any]], key: str) -> float | None:
+    values = [row[key] for row in rows if row.get(key) is not None]
+    return round(statistics.median(values), 1) if values else None
 
 
 def _worst(passes: list[dict[str, Any]], key: str, pick: Callable[..., Any]) -> Any:
@@ -499,22 +543,39 @@ def _cell(value: Any, unit: str = "") -> str:
 
 
 def verdict(model: str, running: dict[str, Any] | None) -> str:
-    """The stop sign, on the desktop-running numbers with the prompt cache off (the slowest honest case)."""
+    """The stop sign, with the desktop running: a first step and a later step must both be in time at one size."""
     name = MODELS[model]["title"]
     if running is None:
         return f"{name}: could not measure with the desktop running."
     if running["oom"]:
         return f"{name}: stop here: it ran out of memory with the desktop running."
-    medians = {size: statistics.median(c["seconds"] for c in rows)
-               for size in SIZES if (rows := _timed(running["calls"], "off", size))}
-    if not medians:
-        return f"{name}: could not measure with the desktop running."
-    size, best = min(medians.items(), key=lambda item: item[1])
-    if best <= STEP_LIMIT_S:
-        return (f"{name}: fits and is fast enough to try the five tasks "
-                f"(median {best:.1f} s a step at {size} size, limit {STEP_LIMIT_S:.0f} s).")
-    return (f"{name}: stop here: the fastest median step is {best:.1f} s ({size} size), "
-            f"over {STEP_LIMIT_S:.0f} s.")
+    kinds = {"first step": FIRST, "later step": LATER}
+    times: dict[str, dict[str, float | None]] = {}
+    for size in SIZES:
+        rows = {what: _timed(running["calls"], kind, size) for what, kind in kinds.items()}
+        times[size] = {what: statistics.median(c["seconds"] for c in r) if r else None for what, r in rows.items()}
+
+    def known(size: str) -> list[float]:
+        return [t for t in times[size].values() if t is not None]
+
+    def words(pairs: list[tuple[str, float]]) -> str:
+        return " and ".join(f"the median {what} is {seconds:.1f} s" for what, seconds in pairs)
+
+    passing = [size for size in SIZES if len(known(size)) == len(kinds) and max(known(size)) <= STEP_LIMIT_S]
+    if passing:
+        size = min(passing, key=lambda s: max(known(s)))
+        first, later = known(size)
+        return (f"{name}: fits and is fast enough to try the five tasks (median {first:.1f} s for a first step and "
+                f"{later:.1f} s for a later step at {size} size, limit {STEP_LIMIT_S:.0f} s).")
+    # A size with no slow number but a missing one might still pass, so there is no answer yet.
+    unknown = [size for size in SIZES if all(t <= STEP_LIMIT_S for t in known(size))]
+    if unknown:
+        missing = "; ".join(f"no {' or '.join(w for w, t in times[size].items() if t is None)} time at {size} size"
+                            for size in unknown)
+        return f"{name}: could not measure with the desktop running: {missing}."
+    size = min(SIZES, key=lambda s: max(known(s)))
+    slow = [(what, t) for what, t in times[size].items() if t is not None and t > STEP_LIMIT_S]
+    return f"{name}: stop here: at the best size ({size}) {words(slow)}, over {STEP_LIMIT_S:.0f} s."
 
 
 def report(model: str, folder: Path, out: Path) -> tuple[str, int]:
@@ -529,23 +590,24 @@ def report(model: str, folder: Path, out: Path) -> tuple[str, int]:
             data = json.loads(path.read_text(encoding="utf-8"))
             if data["oom"] or any(c["outcome"] in ("ok", "timeout") for c in data["calls"]):
                 found[condition] = data
-    lines = ["| Model | Desktop | Picture size | Prompt cache | Calls | Median s | Slowest s | Tokens/s | "
-             "Peak memory | Lowest free | Swap used | On disk |", "|" + "---|" * 12]
+    lines = ["| Model | Desktop | Picture size | Step | Calls | Median s | Slowest s | Tokens/s | "
+             "Tokens from cache | Peak memory | Lowest free | Swap used | On disk |", "|" + "---|" * 13]
     for condition, data in found.items():
         passes = data["passes"]
-        for cache in ("off", "on"):
+        for kind, cache in ((FIRST, "off"), (LATER, "on")):
             own = [p for p in passes if p["cache"] == cache]
             for size in SIZES:
-                rows = _timed(data["calls"], cache, size)
+                rows = _timed(data["calls"], kind, size)
                 seconds = [c["seconds"] for c in rows]
-                speeds = [c["tokens_per_second"] for c in rows if c.get("tokens_per_second")]
-                median = round(statistics.median(seconds), 1) if seconds else None
                 late = sum(c["outcome"] == "timeout" for c in rows)
+                errors = sum(c["outcome"] == "error" and c["cache"] == cache and c["size"] == size
+                             for c in data["calls"])
+                extra = ", ".join(f"{n} {what}" for n, what in ((late, "timed out"), (errors, "errors")) if n)
                 lines.append("| " + " | ".join([
-                    MODELS[model]["title"], condition, size, cache,
-                    f"{len(rows)}" + (f" ({late} timed out)" if late else ""),
-                    _cell(median), _cell(max(seconds) if seconds else None),
-                    _cell(round(statistics.median(speeds), 1) if speeds else None),
+                    MODELS[model]["title"], condition, size, kind,
+                    f"{len(rows)}" + (f" ({extra})" if extra else ""),
+                    _cell(_median(rows, "seconds")), _cell(max(seconds) if seconds else None),
+                    _cell(_median(rows, "tokens_per_second")), _cell(_median(rows, "cached_tokens")),
                     _cell(_worst(own, "peak_container_gb", max), " GB"),
                     _cell(_worst(own, "min_available_gb", min), " GB"),
                     _cell(_worst(own, "max_swap_gb", max), " GB"), on_disk]) + " |")
@@ -558,15 +620,18 @@ def report(model: str, folder: Path, out: Path) -> tuple[str, int]:
                                       for c, d in found.items() for p in d["passes"]) or "-"),
         f"Free disk at the model folder: {_cell(disk.get('free_gb_before'), ' GB')} before the download, "
         f"{_cell(disk.get('free_gb_after'), ' GB')} after.",
-        "Each call is a first step (one screenshot). A later step of a real run sends up to three, so it takes longer.",
+        "A first step sends one screenshot. Steps 3 and 4 of a run send three, with the run's history, as a real run "
+        "does (the actions are not run).",
     ]
+    errors = sorted({c["note"] for c in calls if c["outcome"] == "error"})
+    notes += [f"Error: {' '.join(note.split())}" for note in errors]
     line = verdict(model, found.get("running"))
     text = "\n".join([f"**{line}**", "", *lines, "", *(f"- {note}" for note in notes)]) + "\n"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"report-{model}.json").write_text(
         json.dumps({"model": model, "verdict": line, "disk": disk, "conditions": found}, indent=2) + "\n",
         encoding="utf-8")
-    return text, 0 if len(found) == len(CONDITIONS) else 1
+    return text, 0 if len(found) == len(CONDITIONS) and "could not measure" not in line else 1
 
 
 def build_parser() -> argparse.ArgumentParser:

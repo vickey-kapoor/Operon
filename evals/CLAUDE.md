@@ -40,7 +40,8 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 
 # Small open model speed trial (Vickey, 2026-12-24, KAN-527; evals/open_model_speed.py, workflow open-model-speed.yml):
 # how long one Operon step takes on GUI-Owl 1.5 2B and Qwen3-VL 2B on a free GitHub runner, with and without the OSWorld
-# desktop running. A free trial that only measures: no key, not a PR check (it runs only when its two files change or by
+# desktop running: first steps (cache off) and runs of 4 steps (cache on), both of which must be at most 60 s.
+# A free trial that only measures: no key, not a PR check (it runs only when its two files change or by
 # hand), not a benchmark, and not a decision to use open models.
 
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):

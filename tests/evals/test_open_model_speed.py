@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +117,64 @@ def test_the_request_is_the_one_operons_model_adapter_sends(tmp_path: Path) -> N
         assert image.size == (1280, 704)
 
 
+CLICK = {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+    {"id": "c1", "type": "function", "function": {"name": "click", "arguments": '{"x": 500, "y": 500}'}}]}}]}
+
+
+def test_every_call_of_a_pass_works_over_one_kept_alive_connection(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"  # keep-alive, as llama-server
+
+        def do_POST(self) -> None:
+            sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps(CLICK).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(speed, "PORT", server.server_address[1])
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    for name in speed.SHOTS:
+        Image.new("RGB", (1920, 1080), "white").save(shots / f"{name}.png")
+    try:
+        result = speed.measure(MODEL, tmp_path, shots, "running", tmp_path / "out", run=Docker(),
+                               ready=lambda url: True, memory=NoMemory)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    rows = result["warmups"] + result["calls"]
+    assert [row["outcome"] for row in rows] == ["ok"] * (2 + 18 + 16)
+    # The last run: one task, the adapter's own history, three screenshots from step 3 on.
+    run = sent[-4:]
+    pictures = [sum(part["type"] == "image_url" for m in body["messages"] if isinstance(m["content"], list)
+                    for part in m["content"]) for body in run]
+    assert pictures == [1, 2, 3, 3]
+    assert all(speed.RUN_TASK in body["messages"][1]["content"] for body in run)
+    assert [m["content"] for m in run[-1]["messages"] if m["role"] == "tool"] == ["OK"] * 3
+
+
+def test_a_too_long_prompt_is_an_error_with_the_servers_words(tmp_path: Path) -> None:
+    def serve(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "request exceeds the available context size"}})
+
+    step = speed.Step(MODEL, None, tmp_path / "work", transport=httpx.MockTransport(serve))
+    row = asyncio.run(step(_shot(tmp_path), "Do it."))
+    assert row["outcome"] == "error"
+    assert "HTTP 400" in row["note"] and "exceeds the available context size" in row["note"]
+
+
 def test_a_slow_server_is_a_timeout_result(tmp_path: Path) -> None:
     def serve(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("", request=request)
@@ -165,9 +225,9 @@ def _shots(tmp_path: Path) -> Path:
 
 
 def _measure(tmp_path: Path, row: dict[str, Any], docker: Docker, condition: str = "running",
-             ready: bool = True) -> dict[str, Any]:
-    async def step(shot: Path, task: str) -> dict[str, Any]:
-        return dict(row)
+             ready: bool = True, later: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def step(shot: Path, task: str, number: int = 1) -> dict[str, Any]:
+        return dict(later if later and number > 1 else row)
 
     return speed.measure(MODEL, tmp_path, tmp_path / "shots", condition, tmp_path / "out", run=docker,
                          ready=lambda url: ready, memory=NoMemory, step_for=lambda *a: step,
@@ -178,10 +238,15 @@ def _ok(seconds: float) -> dict[str, Any]:
     return {"seconds": seconds, "outcome": "ok", "parsed": True, "action": "click", "tokens_per_second": 10.0}
 
 
-def test_measure_counts_three_calls_each_and_keeps_the_warm_up_apart(tmp_path: Path) -> None:
+def test_measure_makes_first_steps_then_whole_runs_and_keeps_the_warm_up_apart(tmp_path: Path) -> None:
     _shots(tmp_path)
     result = _measure(tmp_path, _ok(5.0), Docker())
-    assert len(result["warmups"]) == 2 and len(result["calls"]) == 2 * 3 * 2 * 3
+    assert len(result["warmups"]) == 2
+    assert [c["step"] for c in result["calls"] if c["cache"] == "off"] == [1] * 18
+    runs = [c for c in result["calls"] if c["cache"] == "on"]
+    assert [(c["size"], c["step"], c["shot"]) for c in runs] == [
+        (size, number, shot) for _ in range(2) for size in (SMALL, NORMAL)
+        for number, shot in enumerate(("desktop", "gedit", "chrome", "desktop"), 1)]
     assert not result["oom"]
 
 
@@ -202,21 +267,46 @@ def test_out_of_memory_is_a_result_and_a_crash_is_not(tmp_path: Path) -> None:
         _measure(tmp_path, {"seconds": 1.0, "outcome": "error", "note": "HTTP 500"}, docker)
 
 
-@pytest.mark.parametrize(("row", "words"), [
-    (_ok(60.0), "fits and is fast enough to try the five tasks"),
-    (_ok(60.1), "stop here: the fastest median step is 60.1 s"),
-    ({"seconds": 300.0, "outcome": "timeout", "note": "slow"}, "stop here: the fastest median step is 300.0 s"),
+FITS = "fits and is fast enough to try the five tasks"
+
+
+@pytest.mark.parametrize(("first", "later", "words", "exit_code"), [
+    (_ok(60.0), _ok(60.0), FITS, 0),
+    (_ok(60.1), _ok(5.0), "stop here: at the best size (about 1280x720) the median first step is 60.1 s", 0),
+    (_ok(5.0), _ok(60.1), "stop here: at the best size (about 1280x720) the median later step is 60.1 s", 0),
+    ({"seconds": 300.0, "outcome": "timeout", "note": "slow"}, None, "the median first step is 300.0 s", 0),
+    (_ok(5.0), {"seconds": 1.0, "outcome": "error", "note": "HTTP 400: too long"},
+     "could not measure with the desktop running: no later step time", 1),
 ])
-def test_report_table_and_verdict_at_the_sixty_second_edge(tmp_path: Path, row: dict[str, Any], words: str) -> None:
+def test_report_table_and_verdict_at_the_sixty_second_edge(
+        tmp_path: Path, first: dict[str, Any], later: dict[str, Any] | None, words: str, exit_code: int) -> None:
     _shots(tmp_path)
     (tmp_path / "disk.json").write_text(json.dumps({"files": {"a": 1_100_000_000, "b": 400_000_000}}))
     for condition in speed.CONDITIONS:
-        _measure(tmp_path, row, Docker(), condition)
+        _measure(tmp_path, first, Docker(), condition, later=later)
     text, code = speed.report(MODEL, tmp_path, tmp_path / "out")
-    assert code == 0 and words in text.splitlines()[0]
-    assert "| running | about 1280x720 | off |" in text and "| stopped | profile's normal | on |" in text
+    assert code == exit_code and words in text.splitlines()[0]
+    assert "| running | about 1280x720 | first step, cache off |" in text
+    assert "| stopped | profile's normal | steps 3 and 4 of a run, cache on |" in text
     assert "1.50 GB" in text and "2.5 GB" in text
+    if later and later["outcome"] == "error":
+        assert "- Error: HTTP 400: too long" in text and "(2 errors)" in text
     assert json.loads((tmp_path / "out" / f"report-{MODEL}.json").read_text())["verdict"] in text
+
+
+def test_a_spent_budget_leaves_later_steps_unmeasured_not_passed(tmp_path: Path) -> None:
+    _shots(tmp_path)
+
+    async def step(shot: Path, task: str, number: int = 1) -> dict[str, Any]:
+        return _ok(5.0)
+
+    ticks = iter(range(0, 10_000, 1))
+    for condition in speed.CONDITIONS:
+        speed.measure(MODEL, tmp_path, tmp_path / "shots", condition, tmp_path / "out", run=Docker(),
+                      ready=lambda url: True, memory=NoMemory, step_for=lambda *a: step,
+                      clock=lambda: next(ticks), sleep=lambda s: None, budget_s=3)
+    text, code = speed.report(MODEL, tmp_path, tmp_path / "out")
+    assert code == 1 and "could not measure" in text.splitlines()[0]
 
 
 def test_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

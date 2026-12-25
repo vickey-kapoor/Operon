@@ -12,18 +12,16 @@ It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubis
 `needs-vickey`, KAN-279). It used to run on the Azure VM `operon-linux`, which was deleted.
 
 ```
-start-vm   check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start the VM
-           (gcloud compute instances start operon-osworld, ubuntu-latest, Google Cloud OIDC sign-in), mint the one-job runner
+check      free, no secret and no VM: checks the settings and sizes the bench job's timeout
+start-vm   (osworld-vm-start.yml) check keys, prove the token and remove leftover runners (jit-runner.sh cleanup), start
+           the VM (gcloud compute instances start operon-osworld, Google Cloud OIDC sign-in), mint the one-job runner
 bench      one-job runner on operon-osworld                 scripts/osworld-vm/setup.sh, then python -m evals.osworld
-waa_image  (benchmark=waa-image) one-job runner on operon-osworld  scripts/waa-vm/waa.sh build-image (once)
-waa        (benchmark=waa) one-job runner on operon-osworld        scripts/waa-vm/waa.sh start, then run (evals.waa)
-osworld_v2 (benchmark=osworld-v2) one-job runner on operon-osworld  scripts/osworld-vm/setup-v2.sh, then evals.osworld_v2
-stop-vm    gcloud compute instances stop operon-osworld    (always, even when the run fails); the next run's start-vm tries to remove a leftover runner
+stop-vm    (osworld-vm-stop.yml) gcloud compute instances stop operon-osworld (always, even when the run fails); the
+           next run's start-vm tries to remove a leftover runner
 ```
 
-`osworld-v2-bench.yml` and `waa-bench.yml` run `check` (free, no secret, checks the settings), then `start-vm`, their
-own task or image job, and `stop-vm`; their start and stop are the shared `osworld-vm-start.yml` and
-`osworld-vm-stop.yml`.
+`osworld-v2-bench.yml` and `waa-bench.yml` have the same `check`, `start-vm` and `stop-vm`, with their own task or image
+jobs in place of `bench`. All three share `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
 under a label unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts
@@ -57,7 +55,7 @@ run id, so it still counts toward the cost cap. The summary adds `errors` and `t
 
 Timeout: the `bench` job's `timeout-minutes` is sized to the tasks chosen, `30 + 35 * tasks` (30 min for
 `setup.sh`; 25 min task timeout plus 10 min for VM reset and boot, desktop wait, settle, evaluate and video
-render per task): 905 for 25 tasks, 205 for 5, 65 for 1. The `start-vm` job computes it with
+render per task): 905 for 25 tasks, 205 for 5, 65 for 1. The `check` job computes it with
 `python -m evals.osworld --job-minutes [--limit N | --only ID]`, which is free and needs no VM.
 
 Scoring: OSWorld's `DesktopEnv.evaluate()` decides pass or fail, never Operon's own done-check.
@@ -98,7 +96,7 @@ pairs from their reports, and note each run's commit from its Actions run.
 2. The `paid-runs` environment secret `RUNNER_ADMIN_TOKEN` (Settings > Environments > paid-runs, not a repo
    secret): a fine-grained personal access token for this repository only, permission Administration: read
    and write, nothing else. Make a NEW token for the environment and revoke the old one; do not copy the old value
-   (as a repo secret it was readable by every workflow). Only the `start-vm` job reads it (after Approve; in the two new workflows that job is in `osworld-vm-start.yml`). Its step
+   (as a repo secret it was readable by every workflow). Only the `start-vm` job (in `osworld-vm-start.yml`) reads it, after Approve. Its step
    "Check the runner token and remove leftover runners" runs before the VM starts: it lists the runners and asks for a
    registration token (dropped unread), so an expired token, or one without Administration write, fails there and
    the VM is never started. It deletes the old lasting runner and this VM's offline leftovers; then the runner step
@@ -106,9 +104,8 @@ pairs from their reports, and note each run's commit from its Actions run.
    the task or image jobs (`bench`, `osworld_v2`, `waa`, `waa_image`) never see the token. A runner whose job never started stays registered, offline, and the next run's
    `start-vm` tries to remove it.
 
-3. The sign-in is trusted for this repository's `main` branch and for jobs written in `osworld-bench.yml` (also
-   when `benchmark.yml` calls it), `osworld-vm-start.yml` or `osworld-vm-stop.yml` only, so the workflows can only be
-   run from `main`. Its service account
+3. The sign-in is trusted for this repository's `main` branch and for jobs written in `osworld-vm-start.yml` or
+   `osworld-vm-stop.yml` only, so the workflows can only be run from `main`. Its service account
    `operon-osworld-ci` can only get, start, stop, change the metadata of and read the serial console of
    `operon-osworld`. If the VM has another name or zone, set the repo variables `OSWORLD_VM_NAME` and
    `OSWORLD_GCP_ZONE` (and `GCP_PROJECT_ID` for another project).
@@ -148,7 +145,8 @@ merge, then step 7.
    a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by `osworld-v2-tasks.yml` (and by the download step of an `osworld-v2` run, below); `osworld-v2-tasks.yml` costs $0
    but also waits for Approve. It is never a repo secret.
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
-8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call, no machine start, no checkout.
+8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call and no machine start. No job written in that file checks out
+   code (real mode's OSWorld dry run checks out the default branch in its free settings check).
    Only Vickey starts the check; agents do not.
    - Before the merge: create both test environments first, then start the workflow (if a job names an environment that
      does not exist yet, GitHub creates it without protection). `dryrun-gate`: required reviewer Vickey, no branch
@@ -166,8 +164,9 @@ merge, then step 7.
    - After the check, keep or delete the two test environments as you like. If you delete them and start the workflow
      again by hand, GitHub recreates them unprotected and the report goes red.
    - After the merge and step 7: start "Check the paid-run Approve gate" by hand with target `real`, from main, and Approve the
-     waiting jobs. It runs the OSWorld workflow's `start-vm` job with `dry_run` true (it checks the keys, then stops
-     before any sign-in or VM start) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN`
+     waiting jobs. It runs the OSWorld workflow with `dry_run` true (the free `check` job, then `start-vm` after
+     Approve: it checks the keys, signs in to Google Cloud and reads the VM's status, and starts nothing; `stop-vm` signs in
+     the same way and stops nothing) and `grounding.yml`'s separate `dry-run` job (it checks the key and stops), and checks that a job outside `paid-runs` has none of the three model keys and that the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN`
      repo secrets are not set (true or false only), which shows the repo secrets are gone.
 
    What this does not prove:
@@ -178,7 +177,8 @@ merge, then step 7.
    - The main-only rule on `paid-runs` itself (real mode runs on main, so it never meets the rule).
    - The admin-bypass and self-review settings.
    - The `benchmark.yml` and `/bench` paths.
-   - OSWorld's second Approve (`bench`) and the Google sign-in: a dry run stops before them.
+   - OSWorld's second Approve (`bench`): a dry run skips that job.
+   - That the VM can be started or stopped: a dry run only reads its status.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
    - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
      The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` repo secrets are set (true
@@ -205,9 +205,6 @@ and its cells run one after another.
 Start it by hand only: Actions > **Run OSWorld 2.0 test tasks (own VM)** (`osworld-v2-bench.yml`) > Run workflow. It
 spends model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch.
 
-That workflow needs the `terraform apply` in `infra/gcp/README.md` ("After KAN-511"). Until then, and until a follow-up
-removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is the working path.
-
 - **Task list.** `evals/osworld_v2_subset.json` names the tasks by number and sha256. It holds the first five of the 17
   tasks that can run on our setup (Actions run 51591832900, 2026-12-24), picked by the written rule. An empty list
   (or an `only` that matches nothing) stops the run before the VM starts.
@@ -221,7 +218,10 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
-  before every run). Installing that lock is tried up to 4 times, because a download in it now and then fails.
+  before every run). Installing that lock is tried up to 4 times, because the ffmpeg download in it, from
+  johnvansickle.com, now and then fails. After a failed try the script puts a backup address (the same file on Hugging
+  Face, with the same checksum, KAN-525) ahead of that one and puts OSWorld-V2's file back once the install works.
+  The run after a rescued one downloads ffmpeg once more, because uv sees a changed file time.
   OSWorld's lock, installed with no extras, brings
   `opencv-python`, which needs a graphics library that nothing in the VM's package list brings, so the script installs the same version of the headless
   build instead. It loads OSWorld 2.0's desktop code and Operon before the image, so a machine that cannot run them
@@ -241,8 +241,8 @@ Limits to know:
   processes. The task files are pinned by hash to the released ones and checked, not sandboxed.
 - Google stops the VM 17 hours (1020 minutes) after it starts (`max_run_duration` in `infra/gcp/main.tf`). A task is
   given 130 minutes, so at most 6 tasks fit in one run: the job's `30 + 130 * tasks + 90` minutes plus 60 for the second
-  Approve. A longer run is refused before the VM starts, by the free `check` job in `osworld-v2-bench.yml` and by
-  `start-vm` in `osworld-bench.yml`. A longer list has to be run in parts with `only`.
+  Approve. A longer run is refused before the VM starts, by the free `check` job in `osworld-v2-bench.yml`. A longer
+  list has to be run in parts with `only`.
 - The public report is rewritten while the run goes on (`complete: false` until the end), so a cancelled run keeps the
   finished scores and the spend, the running task's included as far as its usage files show it.
 - If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
@@ -256,22 +256,18 @@ Limits to know:
 started by hand only. It reuses everything above: the one-job runner, the stop, and the `paid-runs` Approve on every job
 on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
 
-That workflow needs the `terraform apply` in `infra/gcp/README.md` ("After KAN-511"). Until then, and until a follow-up
-removes it, **Run OSWorld test tasks (own VM)** with `benchmark=waa-image` or `benchmark=waa` is the working path. In
-`waa-bench.yml` those are `task=build-image` and `task=run`.
-
-- `benchmark=waa-image`, once: `scripts/waa-vm/waa.sh build-image` downloads Microsoft's Windows 11 Enterprise
+- `task=build-image`, once: `scripts/waa-vm/waa.sh build-image` downloads Microsoft's Windows 11 Enterprise
   evaluation ISO (URL, size and sha256 pinned in the script; a mismatch deletes it and stops), then runs WAA's own
   container (`windowsarena/winarena`, pinned by digest) with `--prepare-image true` to install Windows and WAA's apps
   into `~/waa-data/golden` (4 cores, 8 GB; upstream says about 20 minutes, not measured here). No model key reaches this
   job. A failed build leaves an earlier golden image as it was.
-- `benchmark=waa`: `waa.sh start` copies the golden image (WAA's reset closes apps but does not revert the disk), boots
+- `task=run`: `waa.sh start` copies the golden image (WAA's reset closes apps but does not revert the disk), boots
   it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
-  step cap and model inputs. The report is the `waa-report` artifact. Vision only: hybrid is refused.
+  step cap and model inputs. The report is the `waa-report` artifact. Vision only: there is no hybrid.
 - The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
   starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
-  rebuild with `benchmark=waa-image` before then (not checked how WAA's tasks behave near the end of the trial).
+  rebuild with `task=build-image` before then (not checked how WAA's tasks behave near the end of the trial).
 - A failed or stopped build leaves nothing behind: `waa.sh cleanup` deletes `golden.new`, the ISO and the run copy.
 - During the build, `waa.sh` takes a screenshot of the Windows VM every 10 minutes (QEMU's `screendump`); a failed build
   uploads them as the artifact `waa-build-screens` (14 days; also when the job's time limit cancels it), with

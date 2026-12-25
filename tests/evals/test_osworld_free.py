@@ -402,6 +402,8 @@ def test_the_debian_job_loads_osworld_2_with_only_the_vms_packages() -> None:
     script = "\n".join(step.get("run", "") for step in job["steps"])
     assert script.index("infra/gcp/startup.sh") < script.index("libGL") < script.index("OSW2_PYTHON_ONLY=1")
     assert "infra/gcp/startup.sh" in doc[True]["pull_request"]["paths"]
+    # KAN-525: this job takes ffmpeg from the backup address, so each run proves it works; the VM's route is the usual one.
+    assert "OSW2_FFMPEG_BACKUP=1" in script and "OSW2_FFMPEG_BACKUP" not in yaml.safe_dump(doc["jobs"]["probe-v2"])
     startup = (WORKFLOW.parents[2] / "infra/gcp/startup.sh").read_text(encoding="utf-8")
     assert re.search(r"^PACKAGES=\(.+\)$", startup, re.MULTILINE)  # the line the job reads
 

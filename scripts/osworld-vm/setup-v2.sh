@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Install what an OSWorld 2.0 run (KAN-497) needs: on the OSWorld VM (operon-osworld, run by the
-# "Run OSWorld 2.0 test tasks (own VM)" workflow, osworld-v2-bench.yml, or "Run OSWorld test tasks (own VM)",
-# osworld-bench.yml) and on the free job's runner. Safe to repeat.
+# "Run OSWorld 2.0 test tasks (own VM)" workflow, osworld-v2-bench.yml) and on the free job's runner. Safe to repeat.
 #
 # Usage: setup-v2.sh REPO_DIR        (the Operon checkout to install)
 #   OSW2_PYTHON_ONLY=1   only install OSWorld 2.0's Python code and Operon and check that both load: needs no Docker
 #                        or /dev/kvm, and downloads no image (the free Debian job)
+#   OSW2_FFMPEG_BACKUP=1 take ffmpeg from the backup address from the first try, so a run proves that it works (the free
+#                        Debian job); without it the backup is added only after a failed try
 #
 # Layout under $HOME:
 #   OSWorld-V2/        OSWorld-V2 at the one commit evals/osworld_v2.py names
@@ -74,9 +75,47 @@ git -C "$CHECKOUT" reset -q --hard "$CODE_COMMIT"
 git -C "$CHECKOUT" clean -q -ffdx
 [ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$CODE_COMMIT" ] || fail "the OSWorld-V2 checkout is not at the pinned commit."
 
+# The same ffmpeg archive as OSWorld-V2's own, on Hugging Face at one commit (KAN-525). The sha256 is the one
+# OSWorld-V2's builds.json names, and its setup.py checks it whichever address answered.
+FFMPEG_BACKUP_URL=https://huggingface.co/espnet/ci_tools/resolve/28caafa16f031ab94bcef5fa2f842cf04d888891/ffmpeg-release-amd64-static.tar.xz
+FFMPEG_SHA256=abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67
+FFMPEG_BUILDS=packages/osworld-ffmpeg/builds.json
+
+# Makes the backup the main address in the checkout's builds.json: "keep" leaves the original behind it as the one
+# fallback, "only" drops it. First, because setup.py asks a fallback only after an error, not after a web page answered
+# 200. uv rebuilds the package when that file's time changes, so this runs only when the backup is needed. The run after
+# a rescued one downloads ffmpeg once more, because uv sees a changed file time.
+# If the backup itself answers 200 with other bytes, the sha256 check stops that try and the original is not asked.
+# Returns 1, and changes nothing, if builds.json cannot be read or no longer names the one archive the backup holds.
+use_ffmpeg_backup() {
+  python3 -I - "$CHECKOUT/$FFMPEG_BUILDS" "$FFMPEG_BACKUP_URL" "$FFMPEG_SHA256" "$1" <<'PY' ||
+import json, os, sys
+path, url, sha256, mode = sys.argv[1:]
+with open(path, encoding="utf-8") as source:
+    builds = json.load(source)
+artifacts = builds["linux-x86_64"]["artifacts"]
+if len(artifacts) != 1 or artifacts[0]["sha256"] != sha256:
+    sys.exit(1)
+if mode == "keep":
+    artifacts[0]["fallback_urls"] = [artifacts[0]["url"]]
+artifacts[0]["url"] = url
+with open(path + ".new", "w", encoding="utf-8") as out:
+    json.dump(builds, out, indent=2)
+    out.write("\n")
+os.replace(path + ".new", path)
+PY
+    return 1
+  builds_changed=1
+}
+
 # The checkout's own lock file, without extras; --locked stops if it no longer matches pyproject.toml.
 # The sync is tried again because building OSWorld-V2's osworld-ffmpeg package downloads ffmpeg from johnvansickle.com,
-# which now and then answers HTTP 415 (for example Actions run 51716030185).
+# which now and then answers HTTP 415 (for example Actions run 51716030185). After a failed try the backup address goes
+# first, and the file is put back once the sync works.
+NO_BACKUP="the ffmpeg backup address cannot be used: OSWorld-V2's builds.json could not be changed, or no longer names the one archive it holds."
+builds_changed=""
+[ "${OSW2_FFMPEG_BACKUP:-}" != 1 ] || use_ffmpeg_backup only || fail "$NO_BACKUP"
+backup_tried=$builds_changed
 SYNC_TRIES=4
 for ((try = 1; ; try++)); do
   if UV_PROJECT_ENVIRONMENT="$VENV" "$UV" sync -q --locked --no-dev --no-install-project --python 3.12 --project "$CHECKOUT" \
@@ -84,9 +123,14 @@ for ((try = 1; ; try++)); do
     break
   fi
   [ "$try" -lt "$SYNC_TRIES" ] || fail "OSWorld 2.0's Python packages did not install in $SYNC_TRIES tries (see the errors above)."
+  if [ -z "$backup_tried" ]; then
+    backup_tried=1
+    use_ffmpeg_backup keep || echo "::warning::$NO_BACKUP Trying again without it."
+  fi
   echo "Installing OSWorld 2.0's Python packages failed (try $try of $SYNC_TRIES); trying again in $((try * 20)) s."
   sleep $((try * 20))
 done
+[ -z "$builds_changed" ] || git -C "$CHECKOUT" checkout -q -- "$FFMPEG_BUILDS"
 # Without extras the lock brings opencv-python, which needs libGL, and nothing in the VM's package list
 # brings it. So we install the same version of the headless build instead. The headless package is in the lock's "full" extra only, which we never install; naming
 # both here is harmless. The uninstall also repairs a venv made before KAN-512.

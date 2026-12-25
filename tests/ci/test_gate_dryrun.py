@@ -191,29 +191,32 @@ def test_grounding_dry_run_stops_after_the_key_check() -> None:
     assert "evals." not in step["run"] and "uv " not in step["run"]
 
 
-def test_osworld_dry_run_never_signs_in_or_starts_the_vm() -> None:
+def test_osworld_dry_run_signs_in_and_reads_but_never_starts_the_vm() -> None:
     wf = _wf("osworld-bench.yml")
     assert _triggers(wf)["workflow_call"]["inputs"]["dry_run"] == {"type": "string", "default": "false"}
     assert _triggers(wf)["workflow_dispatch"]["inputs"]["dry_run"]["default"] == "false"
     jobs = wf["jobs"]
-    steps = jobs["start-vm"]["steps"]
+    # The free check runs in a dry run too and holds no secret; start and stop are shared and get the switch.
+    assert "secrets." not in json.dumps(jobs["check"]) and "dry_run" not in json.dumps(jobs["check"])
+    for job, file in (("start-vm", "osworld-vm-start.yml"), ("stop-vm", "osworld-vm-stop.yml")):
+        assert jobs[job]["uses"] == f"./.github/workflows/{file}"
+        assert jobs[job]["with"]["dry_run"] == "${{ inputs.dry_run }}"
+    steps = _wf("osworld-vm-start.yml")["jobs"]["start-vm"]["steps"]
     assert steps[0]["name"] == "Check the keys (and the runner token outside a dry run)" and "if" not in steps[0]  # runs in a dry run too
-    for step in steps[1:-1]:
-        assert "inputs.dry_run != 'true'" in step["if"], step.get("name") or step.get("uses")
     assert steps[-1]["if"] == "inputs.dry_run == 'true'"
-    # Whatever signs in to Google, starts the VM or mints a runner is guarded.
-    for step in steps:
-        text = json.dumps(step)
-        if "google-github-actions/auth" in text or "instances start" in text or "jit-runner.sh" in text:
-            assert "inputs.dry_run != 'true'" in step["if"]
-    for job in ("bench", "stop-vm"):
-        assert "inputs.dry_run != 'true'" in jobs[job]["if"], job
+    # Whatever starts or stops the VM, changes its metadata or mints a runner is guarded, in both shared files.
+    stop_steps = _wf("osworld-vm-stop.yml")["jobs"]["stop-vm"]["steps"]
+    changing = [s for s in [*steps, *stop_steps] if any(
+        word in s.get("run", "") for word in ("instances start", "instances stop", "remove-metadata", "jit-runner.sh"))]
+    assert len(changing) == 6
+    for step in changing:
+        assert "inputs.dry_run != 'true'" in step["if"], step["name"]
+    assert "inputs.dry_run != 'true'" in jobs["bench"]["if"]
     # publish-videos only follows a bench that ran.
     assert "needs.bench.result == 'success'" in jobs["publish-videos"]["if"]
 
 
-@pytest.mark.parametrize("file", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml",
-                                  "osworld-vm-start.yml"])
+@pytest.mark.parametrize("file", ["grounding.yml", "mind2web.yml", "webarena.yml", "sanity.yml", "osworld-vm-start.yml"])
 def test_the_dry_run_summary_never_prints_a_key(file: str) -> None:
     text = (WORKFLOWS / file).read_text(encoding="utf-8")
     line = next(ln for ln in text.splitlines() if "Dry run: " in ln and "GITHUB_STEP_SUMMARY" in ln)

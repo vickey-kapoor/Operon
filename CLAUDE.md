@@ -92,7 +92,7 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # Live smoke: a few real browser tasks against a running API (real GEMINI_API_KEY)
 .venv\Scripts\python -m evals.live_smoke
 
-# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), grounding and Windows Agent Arena (osworld-v2-bench.yml and waa-bench.yml, by hand; until infra/gcp is applied again, both start from osworld-bench.yml). Benchmarks, judge check, /bench PR-comment syntax, repo secrets and the eval dashboard:
+# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), grounding and Windows Agent Arena (osworld-v2-bench.yml and waa-bench.yml, by hand). Benchmarks, judge check, /bench PR-comment syntax, repo secrets and the eval dashboard:
 # see evals/CLAUDE.md. Benchmarks cost real credits: run only when asked, and name the run by cell
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
 # The one exception (Vickey, 2026-12-24, KAN-526): the sanity test, five tasks of our own on real models (sanity.yml, by

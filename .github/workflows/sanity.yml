@@ -63,7 +63,10 @@ jobs:
     needs: check-inputs
     if: ${{ inputs.dry_run != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Worst case, as bench_runner.job_minutes counts it: 30 min of setup, then 15 tasks (three models, five each) of
+    # 17 min: the 420 s task limit and 600 s for the reset, boot, desktop wait (150 s), ready wait (90 s), settles and
+    # check. 30 + 15 * 17 = 285, which is more than 180; 300 leaves a little room.
+    timeout-minutes: 300
     environment: paid-runs
     env:
       PYTHONUNBUFFERED: "1"
@@ -124,8 +127,9 @@ jobs:
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6.2-sol --osworld-repo OSWorld \
             --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
 
+      # always(), so a cancelled job or one at its time limit still says what it spent.
       - name: Results table
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ always() && steps.setup.outcome == 'success' }}
         run: |
           set -o pipefail
           models="$MODEL"
@@ -136,7 +140,7 @@ jobs:
       # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow does not
       # import these.
       - name: Upload the report
-        if: ${{ !cancelled() }}
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sanity-report

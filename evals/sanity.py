@@ -69,7 +69,9 @@ SETTLE_S = 5.0
 READY_TIMEOUT_S = 90.0
 READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
 # A task starts only while this much of the shared cap is left. A task is not stopped midway, so a run can end a
-# little over the cap, by at most one task. It is also what an earlier run with uncounted calls is charged extra.
+# little over the cap, by at most one task. It is also the charge for calls that may not be counted: once for each
+# task that was cut off (``cut_off``), at once, and once for a model's run that is incomplete, killed or has
+# uncounted steps (``spent_before``).
 # sanity.yml refuses a smaller cap before the Approve.
 RESERVE_USD = 0.25
 # Run states that are an ending; a run still "pending" or "running" was cut off, whatever cut it off.
@@ -403,15 +405,27 @@ class SanityEnv:
 # -- the run --------------------------------------------------------------------------------------
 
 
-def may_cost_more(report: dict[str, Any]) -> bool:
-    """Whether a report may miss model calls: the run is not complete, a step has no usage, or a task was cut off
-    (at the time limit, or with its run still going) with a model call in flight that leaves none."""
+def cut_off(row: dict[str, Any]) -> bool:
+    """A task stopped at the time limit, or with its run still going: its model call in flight leaves no usage."""
+    return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
+            or row.get("run_status") == "running" or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+
+
+def uncounted_calls(report: dict[str, Any]) -> bool:
+    """Whether the run is not complete or a step has no usage."""
     summary = report.get("summary") or {}
     return (report.get("complete") is not True
-            or bool(summary.get("steps_without_usage") or summary.get("unreadable_usage_files"))
-            or any(row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
-                   or row.get("run_status") == "running" or NO_RUN_BEFORE_LIMIT in str(row.get("error") or "")
-                   for row in report.get("results") or []))
+            or bool(summary.get("steps_without_usage") or summary.get("unreadable_usage_files")))
+
+
+def may_cost_more(report: dict[str, Any]) -> bool:
+    """Whether a report may miss model calls."""
+    return uncounted_calls(report) or any(cut_off(row) for row in report.get("results") or [])
+
+
+def counted_spend(results: list[dict[str, Any]]) -> float:
+    """What these tasks count against the cap: the recorded cost, and ``RESERVE_USD`` for each one cut off."""
+    return sum(row["cost_usd"] for row in results) + RESERVE_USD * sum(cut_off(row) for row in results)
 
 
 def killed_runs(folder: Path) -> set[Path]:
@@ -421,11 +435,12 @@ def killed_runs(folder: Path) -> set[Path]:
 
 
 def spent_before(folder: Path) -> float:
-    """What the reports already in ``folder`` spent. An unreadable one raises ValueError: it is not zero.
+    """What the reports already in ``folder`` count against the cap. An unreadable one raises ValueError: it is not zero.
 
-    A model folder with calls that may not be counted (``killed_runs``, ``may_cost_more``) is charged
-    ``RESERVE_USD`` more."""
+    ``RESERVE_USD`` is added for each task that was cut off, and once for each model folder that was killed
+    (``killed_runs``) or has a report with ``uncounted_calls``."""
     total = 0.0
+    cut = 0
     unsure = killed_runs(folder)
     for path in sorted(folder.rglob("sanity-*.json")):
         try:
@@ -437,9 +452,10 @@ def spent_before(folder: Path) -> float:
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
             raise ValueError(f"the cost in {path.name} is not a number")
         total += cost
-        if may_cost_more(report):
+        cut += sum(cut_off(row) for row in report.get("results") or [])
+        if uncounted_calls(report):
             unsure.add(path.parent)
-    return total + RESERVE_USD * len(unsure)
+    return total + RESERVE_USD * (cut + len(unsure))
 
 
 def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
@@ -511,8 +527,28 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             max_steps=args.max_steps, timeout_s=args.task_timeout, python=args.operon_python, runs_root=runs_root,
             settle_s=SETTLE_S, logs_dir=logs_dir, run=run)
 
+    # run_suite's cap counts recorded cost only, so a cut-off task's reserve is checked here before each later task.
+    results: list[dict[str, Any]] = []
+    stopped: dict[str, Any] | None = None
+
+    def stop_before(task: dict[str, str]) -> bool:
+        nonlocal stopped
+        counted = counted_spend(results)
+        if round(counted + RESERVE_USD, 6) <= args.max_cost_usd:
+            return False
+        print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
+        stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(counted, 6), "tasks_run": len(results),
+                   "tasks_planned": len(tasks)}
+        return True
+
+    def amend(report: dict[str, Any]) -> None:
+        results[:] = report["results"]  # every save, so also the one after each task
+        if stopped:
+            report["budget_stop"] = stopped
+
     return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
-                     run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True)
+                     run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True,
+                     stop_before=stop_before, amend=amend)
 
 
 # -- the table ------------------------------------------------------------------------------------

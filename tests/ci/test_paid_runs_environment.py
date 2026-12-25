@@ -528,7 +528,7 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
     assert "cap > 0 && cap <= 2" in check["steps"][0]["run"]
     run = jobs["run"]
-    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest" and run["timeout-minutes"] == 180
+    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest"
     assert "secrets." not in json.dumps(run["env"]) and "secrets." not in json.dumps(workflow.get("env") or {})
     steps = run["steps"]
     assert "secrets." in json.dumps(steps[0])
@@ -557,6 +557,17 @@ def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok
     script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
     done = _bash(script, {"MODEL": model, "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_fifteen_tasks() -> None:
+    from evals import bench_runner, sanity
+
+    run = _workflows()["sanity.yml"]["jobs"]["run"]
+    steps = {step.get("name"): step for step in run["steps"]}
+    assert steps["Results table"]["if"] == "${{ always() && steps.setup.outcome == 'success' }}"
+    assert steps["Upload the report"]["if"] == "always()"
+    worst = bench_runner.job_minutes(len(sanity.MODELS) * len(sanity.TASKS), sanity.TASK_TIMEOUT_S)
+    assert worst <= run["timeout-minutes"] <= 360
 
 
 def test_sanity_refuses_a_cap_below_the_runners_reserve() -> None:

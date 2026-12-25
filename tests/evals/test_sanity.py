@@ -489,6 +489,41 @@ def test_a_cut_off_task_is_charged_the_reserve_and_the_table_says_so(tmp_path: P
     assert "Total cost: $0.500\nA run or task was cut off" in capsys.readouterr().out
 
 
+def test_each_cut_off_task_is_charged_the_reserve(tmp_path: Path) -> None:
+    cut = [row(task_id, passed=False, **CUT_OFF[1]) for task_id in ("typing", "button")]
+    write_report(tmp_path / "gemini", "", cut)
+    assert s.spent_before(tmp_path) == pytest.approx(0.02 + 2 * 0.25)
+    # An incomplete run is still one reserve of its own.
+    write_report(tmp_path / "gemini", "", cut, complete=False)
+    assert s.spent_before(tmp_path) == pytest.approx(0.02 + 3 * 0.25)
+
+
+def test_each_cut_off_task_is_charged_at_once_and_stops_the_same_model(tmp_path: Path, quick: None,
+                                                                      monkeypatch: pytest.MonkeyPatch,
+                                                                      capsys) -> None:
+    stub, calls, _ = operon(costs=0.02)
+
+    def times_out(cmd, env=None, **kwargs):
+        done = stub(cmd, env=env, **kwargs)
+        if "-c" in cmd:
+            return done
+        raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout.encode())
+
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=times_out)
+    # Three cut-off tasks count 3 * 0.27: no room for a fourth, though only $0.06 is recorded.
+    assert len(calls) == 3
+    report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
+    assert report["complete"] is True
+    assert report["budget_stop"] == {"limit_usd": 1.0, "spent_usd": 0.81, "tasks_run": 3, "tasks_planned": 5}
+    assert s.spent_before(tmp_path / "out") == pytest.approx(0.81)
+    capsys.readouterr()
+    assert s.main(["table", str(tmp_path / "out"), "--models", "gemini"]) == 1
+    out = capsys.readouterr().out
+    assert "| scroll | skipped |" in out and "- gemini rename: not run: the cost cap was reached" in out
+    assert "Total cost: $0.060\nA run or task was cut off" in out
+
+
 @pytest.mark.parametrize("gap", ["not complete", "killed", "unreadable"])
 def test_the_table_says_the_cost_may_be_higher_after_a_gap(tmp_path: Path, gap: str, capsys) -> None:
     write_report(tmp_path / "gemini", "", [row("typing")], complete=gap != "not complete")

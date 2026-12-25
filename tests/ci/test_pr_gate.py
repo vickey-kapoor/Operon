@@ -3079,13 +3079,14 @@ def _entry_point_sources(root: Path = ROOT) -> list[Path]:
     """The files scanned for references to eval modules, besides the eval modules themselves.
 
     The non-offline workflows, .github/actions, evals/*.ps1, and every file under scripts/, docker/, infra/ and src/
-    except __pycache__.
+    except __pycache__. Files named exactly CLAUDE.md are skipped: they are lesson prose that nothing runs.
     """
     sources = [wf for wf in _workflow_files(root) if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (root / ".github" / "actions").rglob("*") if p.is_file()]
     sources += list((root / "evals").glob("*.ps1"))
     for folder in ("scripts", "docker", "infra", "src"):
-        sources += [p for p in (root / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        found = [p for p in (root / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        sources += [p for p in found if p.name != "CLAUDE.md"]
     return sources
 
 
@@ -3189,6 +3190,16 @@ def test_the_entry_point_sources_include_actions_scripts_docker_infra_and_src(tm
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
     assert {p.relative_to(tmp_path).as_posix() for p in _entry_point_sources(tmp_path)} == files
+
+
+def test_the_entry_point_sources_leave_out_folder_lesson_files(tmp_path: Path) -> None:
+    lessons = {"scripts/CLAUDE.md", "src/operon/agent/CLAUDE.md"}
+    listed = {"scripts/run.sh", "scripts/notes.md", "scripts/CLAUDE.md.sh", "src/operon/agent/x.py"}
+    for rel in lessons | listed:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    assert {p.relative_to(tmp_path).as_posix() for p in _entry_point_sources(tmp_path)} == listed
 
 
 def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:

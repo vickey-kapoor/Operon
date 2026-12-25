@@ -136,7 +136,8 @@ every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), 
 "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
-(`run_ids`) or reports committed at a git ref (`backfill_ref`).
+(`run_ids`; untick `screens` to leave their screenshots and traces out when the blob store is nearly full) or reports
+committed at a git ref (`backfill_ref`).
 
 From a terminal:
 
@@ -159,7 +160,7 @@ count as $0).
 
 `live_bench --keep-screens` (by hand) saves each task's graded screen and, for tasks
 that did not pass, the whole run folder. An import with `--blob`, which the **Save run
-results to dashboard** workflow uses, uploads to Vercel Blob (`BLOB_READ_WRITE_TOKEN`
+results to dashboard** workflow uses (unless started by hand with `screens` unticked), uploads to Vercel Blob (`BLOB_READ_WRITE_TOKEN`
 repository secret) the final screen of every task and, for those that did not pass, a zip of
 the run folder and step screens (the first 40 of a failed task, the last 10 of any other).
 Step screens and zips of runs older than 60 days can be cleaned up by `cleanup-blobs` (KAN-386). The links are stored in each task's result

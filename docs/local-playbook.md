@@ -93,7 +93,8 @@ another story, and say so. The daily 7 AM list flags it when she is over.
 Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
-the failing workflow on main to check it is still red; never re-run the old run. One fix try per break. Give up when the
+the failing workflow on main to check it is still red; never re-run the old run. A cancelled "Test (macOS, Python 3.14)" job
+whose note says it "was not acquired by Runner" is GitHub being short of Macs, not a break. On a PR, re-run that job. One fix try per break. Give up when the
 cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a Lessons line in the folder's `CLAUDE.md`.
 Open a `main-broken` issue only if one is not open already.
 

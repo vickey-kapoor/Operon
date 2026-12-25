@@ -11,7 +11,7 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Added
-- CI runs the offline tests on macOS on every pull request, as a required check.
+- CI runs the offline tests on macOS on every pull request, and the merge gate requires them.
 - Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Upload File" and "Work in
   Folder", the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
   files are left out of the cleaned run download. Off by default (KAN-397).

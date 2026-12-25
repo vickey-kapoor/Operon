@@ -424,6 +424,7 @@ def test_fetch_builds_the_folder_and_passes_no_key_to_npm(site_dir: Path, tmp_pa
     assert (target / "dist" / "index.html").read_text(encoding="utf-8") == "new page"
     assert w.load_site(target)["maze"] == WORD_B and (target / "LICENSE").is_file()
     assert ["npx", "--yes", "pnpm@10.28.0", "install", "--frozen-lockfile", "--ignore-scripts"] in [c for c, _ in calls]
+    assert all({"core.autocrlf=false", "core.eol=lf"} <= set(cmd) for cmd, _ in calls if "checkout" in cmd)
     for cmd, kwargs in calls:
         env = kwargs["env"]
         assert "fake-test-key" not in env.values() and kwargs["timeout"] > 0, cmd
@@ -450,11 +451,17 @@ def test_fetch_refuses(site_dir: Path, tmp_path: Path, monkeypatch, wrong) -> No
 
 
 def _fetching(answers: list, calls: list):
-    """git whose fetches give ``answers`` in turn: an error text, "stall", or "" for success."""
+    """git whose fetches give ``answers`` in turn: an error text, "stall", or "" for success. As the real git, one killed
+    halfway leaves ``shallow.lock`` behind, and a fetch that finds it fails."""
     def run(cmd, **kwargs):
+        if "fetch" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         calls.append(kwargs["timeout"])
-        answer = answers[len(calls) - 1]
+        answer, lock = answers[len(calls) - 1], Path(kwargs["cwd"]) / "shallow.lock"
+        if lock.exists():
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: Unable to create 'shallow.lock': File exists.")
         if answer == "stall":
+            lock.touch()
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
         return subprocess.CompletedProcess(cmd, 128 if answer else 0, "", answer)
 
@@ -466,13 +473,18 @@ BUSY = "fatal: unable to access 'https://github.com/x/': The requested URL retur
 
 @pytest.mark.parametrize("first", [
     BUSY, "stall", "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com",
-    "error: RPC failed; curl 56 Recv failure: Connection was reset", "fatal: early EOF"])
+    "error: RPC failed; curl 56 Recv failure: Connection was reset", "fatal: early EOF",
+    "GnuTLS recv error (-110): The TLS connection was non-properly terminated.",
+    "gnutls_handshake() failed: The TLS connection was non-properly terminated.",
+    "OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+    "curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)", "remote: Internal Server Error",
+    "error: RPC failed; curl 18 transfer closed with outstanding read data remaining"])
 def test_a_busy_or_dropped_source_download_is_tried_again(tmp_path: Path, monkeypatch, first) -> None:
     waits: list = []
     monkeypatch.setattr(w.shutil, "which", lambda name: name)
     monkeypatch.setattr(w.time, "sleep", waits.append)
     calls: list = []
-    w._fetch_source(tmp_path, _fetching([first, ""], calls))
+    assert w._fetch_source(tmp_path, _fetching([first, ""], calls)) == tmp_path / "try2"
     assert len(calls) == 2 and waits == [w.FETCH_WAITS[0]]
     assert all(0 < timeout <= w.FETCH_TRY_S for timeout in calls)
 
@@ -480,6 +492,9 @@ def test_a_busy_or_dropped_source_download_is_tried_again(tmp_path: Path, monkey
 @pytest.mark.parametrize("answer", [
     "fatal: remote error: upload-pack: not our ref 0c1", "remote: Repository not found.",
     "fatal: unable to access 'https://github.com/x/': The requested URL returned error: 403",
+    "The requested URL returned error: 403\nfatal: the remote end hung up unexpectedly",
+    "fatal: write error: No space left on device\nfatal: early EOF",
+    "server certificate verification failed. CAfile: none CRLfile: none",
     "fatal: unable to access 'https://github.com/x/': SSL certificate problem: unable to get local issuer certificate"])
 def test_a_refused_source_download_fails_at_once(tmp_path: Path, monkeypatch, answer) -> None:
     monkeypatch.setattr(w.shutil, "which", lambda name: name)
@@ -504,11 +519,13 @@ def test_a_source_download_that_stays_busy_ends_within_its_limits(tmp_path: Path
     stalled = _fetching(["stall"] * 9, calls)
 
     def run(cmd, **kwargs):
-        clock[0] += kwargs["timeout"]
+        clock[0] += kwargs["timeout"] if "fetch" in cmd else 0
         return stalled(cmd, **kwargs)
 
+    second = tmp_path / "second"
+    second.mkdir()
     with pytest.raises(w.WebGamesError, match="did not finish"):
-        w._fetch_source(tmp_path, run)
+        w._fetch_source(second, run)
     assert calls == [90.0, 5.0] and clock[0] <= 100.0
 
 

@@ -101,9 +101,13 @@ GIT_TIMEOUT_S = 300.0
 # of them together after GIT_TIMEOUT_S. (npm and pnpm retry their own downloads.)
 FETCH_WAITS = (5.0, 15.0)
 FETCH_TRY_S = 90.0
-FETCH_BUSY = re.compile(r"returned error: (?:429|5\d\d)|could not resolve host|failed to connect|couldn't connect|timed out|"
-                        r"connection (?:was |has been )?(?:reset|refused|closed|aborted)|recv failure|send failure|"
-                        r"early eof|unexpected disconnect|hung up unexpectedly|empty reply from server", re.IGNORECASE)
+FETCH_FINAL = re.compile(r"returned error: 4(?!29)\d\d|certificate|not our ref|repository not found|no space left",
+                         re.IGNORECASE)  # looked for first: git may add "hung up unexpectedly" to any of them
+FETCH_BUSY = re.compile(r"returned error: (?:429|5\d\d)|internal server error|could not resolve host|failed to connect|"
+                        r"couldn't connect|timed out|connection (?:was |has been )?(?:reset|refused|closed|aborted)|"
+                        r"recv failure|send failure|gnutls recv error|gnutls_handshake\(\) failed|ssl_error_syscall|"
+                        r"not closed cleanly|transfer closed|early eof|unexpected disconnect|hung up unexpectedly|"
+                        r"empty reply from server", re.IGNORECASE)
 INSTALL_TIMEOUT_S = 600.0
 BUILD_TIMEOUT_S = 600.0
 
@@ -183,21 +187,27 @@ def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subproce
     return done.stdout or ""
 
 
-def _fetch_source(source: Path, run: Callable[..., subprocess.CompletedProcess]) -> None:
-    """``git fetch`` of the pinned commit. A busy server, a dropped connection or a stalled try is tried again; a refusal,
-    a missing commit or a bad certificate fails at once."""
+def _fetch_source(folder: Path, run: Callable[..., subprocess.CompletedProcess]) -> Path:
+    """``git fetch`` of the pinned commit into a new folder below ``folder``. A busy server, a dropped connection or a
+    stalled try is tried again, each time in a fresh folder: git killed halfway leaves its ``shallow.lock`` behind. A
+    refusal, a missing commit or a bad certificate fails at once."""
     deadline = time.monotonic() + GIT_TIMEOUT_S
-    for wait in (*FETCH_WAITS, None):
+    for number, wait in enumerate((*FETCH_WAITS, None), 1):
+        source = folder / f"try{number}"
+        source.mkdir()
+        _call(["git", "init", "--quiet"], source, FETCH_TRY_S, run)
         try:
             _call(["git", "fetch", "--quiet", "--depth", "1", SOURCE_REPO, SOURCE_COMMIT], source,
-                  min(FETCH_TRY_S, deadline - time.monotonic()), run)
-            return
+                  max(1.0, min(FETCH_TRY_S, deadline - time.monotonic())), run)
+            return source
         except WebGamesError as error:
-            busy = isinstance(error.__cause__, subprocess.TimeoutExpired) or FETCH_BUSY.search(str(error))
+            stalled = isinstance(error.__cause__, subprocess.TimeoutExpired)
+            busy = stalled or (FETCH_BUSY.search(str(error)) and not FETCH_FINAL.search(str(error)))
             if wait is None or not busy or time.monotonic() + wait >= deadline:
                 raise
             print(f"{error}; trying again in {wait:.0f} s", file=sys.stderr)
             time.sleep(wait)
+    raise AssertionError("unreachable: the last try returns or raises")
 
 
 def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
@@ -210,10 +220,10 @@ def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] =
     site_dir.parent.mkdir(parents=True, exist_ok=True)
     pnpm = ["npx", "--yes", f"pnpm@{PNPM_VERSION}"]
     with tempfile.TemporaryDirectory(prefix="webgames-src-", ignore_cleanup_errors=True) as tmp:
-        source = Path(tmp)
-        _call(["git", "init", "--quiet"], source, GIT_TIMEOUT_S, run)
-        _fetch_source(source, run)
-        _call(["git", "checkout", "--quiet", "FETCH_HEAD"], source, GIT_TIMEOUT_S, run)
+        source = _fetch_source(Path(tmp), run)
+        # Git for Windows would rewrite the line endings, and the task file would miss its pinned sha256.
+        _call(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], source,
+              GIT_TIMEOUT_S, run)
         head = _call(["git", "rev-parse", "HEAD"], source, GIT_TIMEOUT_S, run).strip()
         if head != SOURCE_COMMIT:
             raise WebGamesError(f"checked out {head!r}, not the pinned commit {SOURCE_COMMIT}")

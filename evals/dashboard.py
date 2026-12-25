@@ -383,6 +383,21 @@ def osworld_outcome(result: dict) -> str:
     return "timeout" if status == "timed_out" else "error" if status == "error" else "failure"
 
 
+def _finished_summary(summary: dict, results: list[dict]) -> tuple[list[dict], dict]:
+    """The rows that finished, and the runner's summary with its task counts and means over those only. A task cut
+    off mid-run is in no count, rate or mean, also in a report whose runner still counted it; its spend stays."""
+    finished = [r for r in results if not r.get("cut_off")]
+    s = dict(summary)
+    mean = round(sum(r.get("seconds", 0) for r in finished) / len(finished), 2) if finished else 0.0
+    if len(finished) < len(results):
+        s.update(tasks=len(finished), errors=sum(r.get("status") == "error" for r in finished),
+                 timed_out=sum(r.get("status") == "timed_out" for r in finished), mean_seconds=mean)
+    elif s.get("mean_seconds") is None:  # reports from before the runner wrote it: the Leaderboard needs it
+        s["mean_seconds"] = mean
+    s["cost_per_task_usd"] = round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None
+    return finished, s
+
+
 def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     """An OSWorld report in the shape of a benchmark run (mode and suite ``osworld``).
 
@@ -400,16 +415,12 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         task = f"{result['domain']}/{result['id']}" if result.get("domain") else result["id"]
         results.append({**result, "task": task, "category": result.get("domain"), "outcome": osworld_outcome(result)})
     # The outcome chart and run summary read these counters (as live_bench writes them): one per outcome.
-    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is not one the rate divides by
+    finished, s = _finished_summary(s, results)
     counts = {o: sum(r["outcome"] == o for r in finished) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
     summary = {
         **s,
         **counts,
         "judge_cost_usd": 0.0,
-        # Reports from before osworld.py wrote mean_seconds: the Leaderboard's seconds per task needs it.
-        "mean_seconds": s["mean_seconds"] if s.get("mean_seconds") is not None else (
-            round(sum(r.get("seconds", 0) for r in report["results"]) / len(report["results"]), 2) if report["results"] else 0.0),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {
@@ -512,17 +523,12 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     s = report["summary"]
     results = [{**r, "task": r["task_id"], "category": r.get("level"),
                 "outcome": mind2web_outcome(r) if graded else "error"} for r in report["results"]]
-    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is not one the rate divides by
+    finished, s = _finished_summary(s, results)
     counts = {o: sum(r["outcome"] == o for r in finished) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
-    if len(finished) < len(results):
-        s = {**s, "tasks": len(finished)}
     summary = {
         **s,
         **counts,
         "judge_cost_usd": None,  # the official grader reports no usage: a gap, not $0 (KAN-177)
-        "mean_seconds": s["mean_seconds"] if s.get("mean_seconds") is not None else (
-            round(sum(r.get("seconds", 0) for r in report["results"]) / len(report["results"]), 2) if report["results"] else 0.0),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {
@@ -584,17 +590,12 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
         scored = graded and not r.get("ungraded") and r.get("status") != "site_error"
         results.append({**r, "task": r["task_id"], "category": r.get("task_type"),
                         "outcome": mind2web_outcome(r) if scored else "error"})
-    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is not one the rate divides by
+    finished, s = _finished_summary(s, results)
     counts = {o: sum(r["outcome"] == o for r in finished) for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
-    if len(finished) < len(results):
-        s = {**s, "tasks": len(finished)}
     summary = {
         **s,
         **counts,
         "judge_cost_usd": 0.0,  # the official checker calls no model
-        "mean_seconds": s["mean_seconds"] if s.get("mean_seconds") is not None else (
-            round(sum(r.get("seconds", 0) for r in report["results"]) / len(report["results"]), 2) if report["results"] else 0.0),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {

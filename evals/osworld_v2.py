@@ -891,7 +891,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
     n = len(finished)
     empty = None if rows else 0.0
     summary["mean_score"] = round(sum(r["score"] for r in finished) / n, 3) if n else empty
-    summary["cost_capped"] = sum(r["status"] == "cost_capped" for r in rows)
+    summary["cost_capped"] = sum(r["status"] == "cost_capped" for r in finished)
     summary["mean_steps"] = round(sum(r["steps"] for r in finished) / n, 1) if n else empty
     return {
         # A demo is not a result of the benchmark, so it does not carry the benchmark's name.

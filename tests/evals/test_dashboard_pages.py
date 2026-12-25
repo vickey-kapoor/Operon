@@ -239,8 +239,8 @@ def test_a_suite_with_no_colour_slot_is_still_coloured() -> None:
 def test_the_priciest_tasks_leave_a_cut_off_attempt_out_of_passed_but_keep_its_cost() -> None:
     body = _run("""
     const a = run("a", "20261201T000000Z", 1, 1, { flagged: "incomplete" }, { cost_usd: 4 }, "webarena");
-    state.tasks = [{ ...task("a", "t1", "success"), cost_usd: 1 }, { ...task("a", "t1", "error"), cost_usd: 3, cut_off: "true" },
-      { ...task("a", "t2", "error"), cost_usd: 1, cut_off: "true" }];
+    state.tasks = [{ ...task("a", "t1", "success"), cost_usd: 1 }, { ...task("a", "t1", "error"), cost_usd: 3, cut_off: true },
+      { ...task("a", "t2", "error"), cost_usd: 1, cut_off: true }];
     const table = new Node("table"); document.getElementById = () => table;
     renderTopTasks([a]);
     process.stdout.write(JSON.stringify(text(table)));""")

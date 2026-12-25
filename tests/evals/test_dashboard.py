@@ -1674,12 +1674,34 @@ def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_pat
     report.update(complete=False, tasks_planned=25, summary=w.summarize(report["results"]))
     assert (report["summary"]["passed"], report["summary"]["success_rate"], report["summary"]["ungraded"]) == (3, 1.0, [])
     assert report["summary"]["by_cause"] == {}  # the cut-off task is no failure of any cause
+    assert (report["summary"]["tasks"], report["summary"]["errors"]) == (3, 0)
 
     run, tasks = to_rows(prepare(report, {}))
     assert run["flagged"] == "incomplete: the run ended after 3 of 25 tasks (crashed, timed out or cancelled)"
     summary = run["summary"]
     assert (summary["tasks"], summary["success"], summary["error"], summary["success_rate"]) == (3, 3, 0, 1.0)
     assert summary["cost_usd"] == 0.8 and summary["incomplete"] is True and len(tasks) == 4
+
+
+@pytest.mark.parametrize("build", [_osworld_report, _mind2web_report, _webarena_report])
+@pytest.mark.parametrize("finished", [0, 2])
+def test_a_report_that_counted_a_cut_off_task_is_imported_without_it(build, finished) -> None:
+    report = build()
+    row = {**report["results"][0], "passed": True, "status": "ran", "seconds": 10, "cost_usd": 0.1}
+    ids = [key for key in ("id", "task_id") if key in row]
+    rows = [{**row, **{key: f"t{i}" for key in ids}} for i in range(finished)]
+    cut = {**row, **{key: "cut" for key in ids}, "passed": None, "status": "error", "seconds": 90, "cost_usd": 0.5,
+           "cut_off": True}
+    n = finished + 1
+    report.update(complete=False, results=[*rows, cut],
+                  summary={"tasks": n, "passed": finished, "errors": 1, "timed_out": 0, "mean_seconds": 50.0,
+                           "success_rate": 1.0 if finished else None, "cost_usd": round(0.1 * finished + 0.5, 4)})
+    summary = prepare(report, {})["summary"]
+    assert (summary["tasks"], summary["errors"], summary["error"]) == (finished, 0, 0)
+    assert summary["mean_seconds"] == (10.0 if finished else 0.0)
+    cost = round(0.1 * finished + 0.5, 4)
+    assert summary["cost_usd"] == cost
+    assert summary["cost_per_task_usd"] == (round(cost / finished, 4) if finished else None)
 
 
 def test_a_cut_off_task_is_left_out_of_the_stored_score_range() -> None:
@@ -1698,12 +1720,16 @@ def test_a_cut_off_task_is_left_out_of_the_stored_score_range() -> None:
 def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
     from evals import mind2web
 
-    done = [{"task_id": f"t{i}", "level": "easy", "status": "ran", "passed": True, "cost_usd": 0.1} for i in range(3)]
+    done = [{"task_id": f"t{i}", "level": "easy", "status": "ran", "passed": True, "cost_usd": 0.1, "seconds": 10}
+            for i in range(3)]
     cut = {**mind2web.stopped_result({"task_id": "t3", "level": "easy", "website": "w", "confirmed_task": "x"}, "r"),
-           "cut_off": True, "cost_usd": 0.5}
+           "cut_off": True, "cost_usd": 0.5, "seconds": 90}
     results = [*done, cut]
     summary = mind2web.summarize(results, graded=True)
     assert (summary["passed"], summary["success_rate"], summary["by_level"]["easy"]["tasks"]) == (3, 1.0, 3)
+    assert (summary["tasks"], summary["errors"], summary["mean_seconds"], summary["cost_usd"]) == (3, 0, 10.0, 0.8)
+    none_finished = mind2web.summarize([cut], graded=True)
+    assert (none_finished["tasks"], none_finished["success_rate"], none_finished["mean_seconds"]) == (0, None, 0.0)
     report = {"benchmark": mind2web.BENCHMARK, "graded": True, "started_at": "20261224T101500Z", "complete": False,
               "tasks_planned": 25, "suite_size": 25, "summary": summary, "results": results}
     run, tasks = to_rows(prepare(report, {}))

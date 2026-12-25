@@ -15,6 +15,7 @@
 # The third job, setup-v2-debian (KAN-512), runs the same setup script on a plain Debian 12 container with only the
 # package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries that
 # nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
+# It takes ffmpeg from the script's backup address (KAN-525), so every run of it proves that address works.
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -362,4 +363,4 @@ jobs:
 
       - name: Install OSWorld 2.0's Python code and Operon and load both (the paid VM's script)
         shell: bash
-        run: OSW2_PYTHON_ONLY=1 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
+        run: OSW2_PYTHON_ONLY=1 OSW2_FFMPEG_BACKUP=1 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"

@@ -1352,6 +1352,36 @@ def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, m
     assert "only a WebGames report" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("folder,kept", [
+    ("grounding-cell1", False), ("grounding-cell1/.var/bench", False), ("osworld-report-cell2/.var/bench", False),
+    ("mind2web-report/a/b", False), ("bench-1", False), ("webarena-report-cell3", False),
+    ("grounding-cell1/webgames-out/webgames-x", False),
+    ("webgames-report-cell3", True), ("webgames-report/webgames-out/webgames-x", True),
+    ("webgames-out/webgames-x", True)])
+@pytest.mark.parametrize("plain", [False, True])  # a plain report that only calls itself WebGames
+def test_a_webgames_report_is_not_imported_from_another_benchmarks_artifact(tmp_path, monkeypatch, capsys, folder,
+                                                                         kept, plain) -> None:
+    """A PR's code writes a grounding artifact, so a WebGames score in it is not the runner's."""
+    import evals.dashboard as dashboard
+
+    root = tmp_path / "bench-reports"  # the imported folder's own name says nothing
+    path = root / folder / "webgames-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    report = _webgames_report()
+    if plain:
+        report = {"suite": "webgames", "mode": "webgames", "started_at": report["started_at"],
+                  "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+    path.write_text(json.dumps(report), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    # A plain report in a webgames folder is refused by the older rule first: only a WebGames report comes from there.
+    older_rule = plain and "webgames-" in folder
+    assert import_reports([root], _NoConn(), {}) == (["key"] if kept and not older_rule else [])
+    err = capsys.readouterr().err
+    assert ("only a WebGames report" in err) is older_rule
+    assert ("another benchmark's artifact" in err) is (not kept and not older_rule)
+
+
 def _osworld_v2_report(tasks: int = 2, suite_size: int = 2, **top) -> dict:
     """The report the runner itself writes (evals.osworld_v2.public_report), not a hand-made shape."""
     numbers = [f"{i:03d}" for i in range(1, tasks + 1)]

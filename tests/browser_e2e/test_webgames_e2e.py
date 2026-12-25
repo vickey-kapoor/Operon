@@ -120,7 +120,7 @@ def test_the_script_that_holds_the_passwords_cannot_be_opened_as_a_page(built_si
             assert page.goto(bundle).status == 404  # also right after the page cached it
             assert page.goto(f"http://localhost:{server.port}/").status == 404
             page.goto(f"{server.url}/?showDownloads=true")
-            assert page.url == f"{server.url}/"
+            assert page.url.rstrip("?") == f"{server.url}/"  # redirected to an empty query
             assert page.get_by_text("JSONL").count() == 0
         finally:
             browser.close()

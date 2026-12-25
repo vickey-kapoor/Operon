@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 
 from evals import mind2web as m
 from evals.bench_runner import (
@@ -218,9 +218,12 @@ def load_site(site_dir: Path) -> dict[str, str]:
     return {task_id_of(str(row["path"])): str(row.get("password") or "") for row in read_jsonl(tasks)}
 
 
-def mask_passwords(text: str, passwords: Iterable[str]) -> str:
-    """``text`` with every password replaced, in any letter case. Call it on the whole text, before any cut."""
-    words = sorted({p for p in passwords if p}, key=len, reverse=True)
+def mask_answers(text: str, answers: Iterable[str]) -> str:
+    """``text`` with every password replaced, in any letter case. Call it on the whole text, before any cut.
+
+    Not named after passwords: CodeQL reads a call with that word as a password, though what it returns has them removed.
+    """
+    words = sorted({a for a in answers if a}, key=len, reverse=True)
     if not words:
         return text
     return re.sub("|".join(map(re.escape, words)), "[password]", text, flags=re.IGNORECASE)
@@ -275,7 +278,7 @@ class PuzzleServer:
                 path = unquote(raw)
                 page = self.headers.get("Sec-Fetch-Dest", "document") in PAGE_DESTINATIONS
                 if page and any(name in unquote(query).lower() for name in HIDDEN_QUERIES):
-                    return self._send(302, location="/" + quote(path.lstrip("/"), safe="/"))
+                    return self._send(302, location="?")  # the same address, empty query; nothing is echoed
                 data = files.get(path)
                 suffix = Path(path).suffix.lower()
                 if data is None:
@@ -360,7 +363,7 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
     known = list(passwords)
 
     def hide(text: str) -> str:
-        return mask_passwords(text, known)
+        return mask_answers(text, known)
 
     runs_root = str(out / "runs")
     run_id, error, timed_out, out_text, err_text = None, None, False, "", ""

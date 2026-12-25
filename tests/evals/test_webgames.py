@@ -6,7 +6,9 @@ import hashlib
 import http.client
 import json
 import subprocess
+import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -296,17 +298,27 @@ def test_the_server_serves_the_page_and_hides_the_script_as_a_page(site_dir: Pat
         assert _ask(server, "/", "document", host=f"localhost:{server.port}")[0] == 404
 
 
-@pytest.mark.parametrize(("path", "to"), [
-    ("/?showDownloads=true", "/"),
-    ("/one?x=1&SHOWDIFFICULTIES=true", "/one"),
-    ("/?show%44ownloads=true", "/"),
-    ("//evil.example/?showDownloads=true", "/evil.example/"),
-    ("/%5Cevil.example?showDownloads=true", "/%5Cevil.example"),
+@pytest.mark.parametrize("path", [
+    "/?showDownloads=true",
+    "/one?x=1&SHOWDIFFICULTIES=true",
+    "/?show%44ownloads=true",
+    "//evil.example/?showDownloads=true",
+    "/%5Cevil.example?showDownloads=true",
+    "/%0d%0aX-Injected:%201?showDownloads=true",
 ])
-def test_the_download_switches_are_redirected_away(site_dir: Path, path: str, to: str) -> None:
+def test_the_download_switches_are_redirected_away(site_dir: Path, path: str) -> None:
     with w.PuzzleServer(w.load_files(site_dir / "dist")) as server:
         status, headers, _ = _ask(server, path, "document")
-        assert (status, headers["Location"]) == (302, to)
+        assert (status, headers["Location"]) == (302, "?")  # nothing of the request is echoed
+        assert "X-Injected" not in headers
+        # A browser resolves "?" to the same address with an empty query (RFC 3986 5.3). Built by hand, because
+        # urljoin before Python 3.14 keeps the old query.
+        after = urlsplit(server.url + path)._replace(query="")
+        assert after.hostname == "127.0.0.1"
+        assert not any(name in after.geturl().lower() for name in w.HIDDEN_QUERIES)
+        for target in (after.path, after.path + "?"):  # an empty query is not redirected again
+            status, headers, _ = _ask(server, target, "document")
+            assert status != 302 and "Location" not in headers, target
 
 
 def test_the_server_records_completions(site_dir: Path) -> None:
@@ -361,6 +373,8 @@ def test_fetch_builds_the_folder_and_passes_no_key_to_npm(site_dir: Path, tmp_pa
         monkeypatch.setenv(name, "fake-test-key")
     for name in ("HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "npm_config_registry"):
         monkeypatch.setenv(name, "kept")
+    # Windows upper-cases the names in os.environ; npm reads them in any case.
+    registry = "NPM_CONFIG_REGISTRY" if sys.platform == "win32" else "npm_config_registry"
     calls: list = []
     target = tmp_path / "built"
     body = (site_dir / w.TASKS_NAME).read_bytes()
@@ -372,7 +386,7 @@ def test_fetch_builds_the_folder_and_passes_no_key_to_npm(site_dir: Path, tmp_pa
     for cmd, kwargs in calls:
         env = kwargs["env"]
         assert "fake-test-key" not in env.values() and kwargs["timeout"] > 0, cmd
-        assert env["HTTPS_PROXY"] == env["NODE_EXTRA_CA_CERTS"] == env["npm_config_registry"] == "kept"
+        assert env["HTTPS_PROXY"] == env["NODE_EXTRA_CA_CERTS"] == env[registry] == "kept"
         assert env["SSL_CERT_FILE"] == env["GIT_SSL_CAINFO"] == "kept"
     assert not list(tmp_path.glob(".webgames-new-*"))
 

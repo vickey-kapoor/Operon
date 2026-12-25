@@ -94,6 +94,8 @@ class DesktopEnv:
         print(task_config["instruction"])
         if self.behaviour().get("setup") == "error":
             raise RuntimeError(task_config["instruction"])
+        if self.behaviour().get("setup") == "odd":
+            raise type("Error" + task_config["instruction"].split("-")[0], (Exception,), {})("x")
         if self.behaviour().get("setup") == "crash":
             print(task_config["instruction"], flush=True)
             os._exit(7)
@@ -331,18 +333,21 @@ def test_a_run_reports_scores_and_keeps_everything_private(world: World, capfd: 
 
 
 @posix
-@pytest.mark.parametrize(("behaviour", "word"), [
-    ({"setup": "error"}, "setup error"),
-    ({"evaluate": "error"}, "evaluate error"),
+@pytest.mark.parametrize(("behaviour", "word", "kind"), [
+    ({"setup": "error"}, "setup error", "RuntimeError"),
+    ({"evaluate": "error"}, "evaluate error", "ValueError"),
+    ({"setup": "odd"}, "setup error", "other"),  # a type named after task content
 ])
 def test_a_failing_task_is_a_fixed_word(world: World, capfd: pytest.CaptureFixture[str], behaviour: dict[str, str],
-                                        word: str) -> None:
+                                        word: str, kind: str) -> None:
     world.behave(t001=behaviour)
-    assert world.run() == 0
-    world.said(capfd)
+    assert world.run() == 0  # the other task has a score
+    out = world.said(capfd)
+    assert f"task 001: error ({word}, {kind}), score 0.00" in out and "no score" not in out
     first, second = world.report()[0]["results"]
-    assert (first["status"], first["error"], first["score"], first["passed"]) == ("error", word, 0.0, False)
-    assert second["passed"] is True
+    assert (first["status"], first["error"], first["error_type"], first["score"], first["passed"]) == (
+        "error", word, kind, 0.0, False)
+    assert second["passed"] is True and second["error_type"] is None
 
 
 @posix
@@ -399,8 +404,9 @@ def test_an_odd_score_is_an_error_never_a_pass(tmp_path: Path, monkeypatch: pyte
     numbers = [f"{i:03d}" for i in range(1, len(odd) + 1)]
     world = World(tmp_path, monkeypatch, numbers)
     world.behave(**{f"t{n}": {"score": score} for n, score in zip(numbers, odd, strict=True)})
-    assert world.run("--max-cost-usd", "50") == 0
-    world.said(capfd)
+    assert world.run("--max-cost-usd", "50") == 1
+    assert "Every task ended in an error, so this run has no score." in world.said(capfd)
+    assert world.report()[0]["complete"] is True
     rows = world.report()[0]["results"]
     assert [(r["status"], r["error"], r["score"], r["passed"]) for r in rows] == [
         ("error", "bad score", 0.0, False)] * len(odd)
@@ -444,7 +450,7 @@ def test_a_task_timeout_leaves_no_process(world: World, capfd: pytest.CaptureFix
 def test_a_slow_setup_is_cut_off_even_inside_except_exception(world: World,
                                                               capfd: pytest.CaptureFixture[str]) -> None:
     world.behave(t001={"setup": "hang"})
-    assert world.run("--limit", "1", "--setup-timeout", "1") == 0
+    assert world.run("--limit", "1", "--setup-timeout", "1") == 1  # its one task ended in an error
     world.said(capfd)
     assert world.report()[0]["results"][0]["error"] == "setup timed out"
 
@@ -1046,10 +1052,17 @@ class Setup:
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         log = f'echo "$(basename "$0") $*" >> "{self.log}"\n'
+        python = tmp / "python"  # what the fake sync puts in the venv; a file "import_fails" breaks its import
+        python.write_text("#!/bin/sh\n" + log + f'[ ! -e "{tmp}/import_fails" ]\n', encoding="utf-8")
+        python.chmod(0o755)
         tools = {
             "docker": "exit 0\n",
             "sleep": "exit 0\n",
-            "uv": log + "exit 0\n",
+            "uv": log + f'''if [ "$1" = sync ]; then
+  mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"; cp "{python}" "$UV_PROJECT_ENVIRONMENT/bin/python"
+fi
+case "$*" in *" -r -") sed "s/^/uv stdin /" >> "{self.log}" ;; esac
+''',
             "curl": log + f'while [ "$1" != "-o" ]; do shift; done; cp "{self.zip}" "$2"\n',
             "git": log + f'''if [ "$1" = init ]; then mkdir -p "$3/.git"; exit 0; fi
 dir=$2; shift 2
@@ -1064,14 +1077,14 @@ esac
             (bin_dir / name).chmod(0o755)
         self.path = f"{bin_dir}:/usr/bin:/bin"
 
-    def run(self) -> subprocess.CompletedProcess[str]:
+    def run(self, **extra: str) -> subprocess.CompletedProcess[str]:
         repo = self.tmp / "repo"
         (repo / "evals").mkdir(parents=True, exist_ok=True)
         (repo / "evals/__init__.py").write_text("", encoding="utf-8")
         lines = "".join(f"print({f'{k}={v}'!r})\n" for k, v in self.pins.items())
         (repo / "evals/osworld_v2.py").write_text(lines, encoding="utf-8")
         env = {"PATH": self.path, "HOME": str(self.home), "OSW2_DATA_DIR": str(self.data),
-               "OSW2_KVM": str(self.tmp / "kvm"), "PYTHONDONTWRITEBYTECODE": "1"}
+               "OSW2_KVM": str(self.tmp / "kvm"), "PYTHONDONTWRITEBYTECODE": "1", **extra}
         return subprocess.run(["bash", str(SETUP_SCRIPT), str(repo)], env=env, capture_output=True, text=True,
                               timeout=60, check=False)
 
@@ -1090,12 +1103,50 @@ def test_setup_installs_the_pinned_things_and_is_safe_to_repeat(tmp_path: Path) 
     assert "--locked" in sync and "--no-dev" in sync and "--extra" not in sync and "--all-extras" not in sync
     assert f"--project {setup.home}/OSWorld-V2" in sync and "--python 3.12" in sync
     assert any(c.endswith(f"xlang-ai/OSWorld-V2 {SHA}") for c in setup.calls("git"))
+    opencv_then_load(setup)
 
+    setup.log.unlink()
+    assert setup.run().returncode == 0
+    opencv_then_load(setup)
     setup.log.unlink()
     assert setup.run().returncode == 0
     assert not setup.calls("curl")  # the image is kept
     git = " / ".join(setup.calls("git"))
     assert " fetch " not in git and f"reset -q --hard {SHA}" in git and "clean -q -ffdx" in git
+
+
+def opencv_then_load(setup: Setup) -> None:
+    """KAN-512: neither OpenCV package from the lock, then exactly the hash-pinned headless one, then the load."""
+    lines = setup.log.read_text(encoding="utf-8").splitlines()
+    (sync,) = [i for i, c in enumerate(lines) if " sync " in c]
+    for name in ("opencv-python", "opencv-python-headless"):
+        assert f"--no-install-package {name}" in lines[sync]
+    (gone,) = [i for i, c in enumerate(lines) if " pip uninstall " in c]
+    assert lines[gone].endswith("opencv-python opencv-python-headless")
+    (added,) = [i for i, c in enumerate(lines) if "--require-hashes" in c]
+    assert "--no-deps" in lines[added]
+    (pinned,) = [c for c in lines if c.startswith("uv stdin ")]
+    assert pinned.startswith("uv stdin opencv-python-headless==4.8.1.78 --hash=sha256:")
+    (load,) = [i for i, c in enumerate(lines) if c.startswith("python ")]
+    assert "import desktop_env.desktop_env" in lines[load] and "task_loader" in lines[load]
+    assert sync < gone < added < load
+    assert all(i > load for i, c in enumerate(lines) if c.startswith("curl "))
+
+
+def test_setup_stops_before_the_image_when_the_desktop_code_does_not_load(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    (tmp_path / "import_fails").write_text("", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode != 0 and "desktop code does not load" in done.stderr, done.stdout + done.stderr
+    assert not setup.calls("curl")
+
+
+def test_setup_python_only_needs_no_kvm_and_downloads_nothing(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_KVM=str(tmp_path / "no-kvm"))
+    assert done.returncode == 0 and "installed and loads" in done.stdout, done.stdout + done.stderr
+    assert setup.calls("python") and not setup.calls("curl") and not setup.data.exists()
+    assert not any("operon-venv" in c for c in setup.calls("uv"))
 
 
 @pytest.mark.parametrize(("pin", "value", "message"), [

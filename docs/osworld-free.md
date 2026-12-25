@@ -47,6 +47,11 @@ OSWorld-V2's `DesktopEnv` and evaluator and the Operon loop, with scripted answe
 demo's report is uploaded as `osworld-free-v2-demo`. A demo that does not pass fails the job and prints its log, which
 holds only our own task. The demo shows the pieces fit; it says nothing about how a model does on real tasks.
 
+A third job, `setup-v2-debian`, runs the same setup script on a plain Debian 12 container with only the packages the paid
+VM's startup script installs (`infra/gcp/startup.sh`), and stops after OSWorld 2.0's desktop code has loaded
+(`OSW2_PYTHON_ONLY=1`; KAN-512). It exists because GitHub's runner has a graphics library (`libGL.so.1`) that the VM
+lacks, so the job first fails if the container has it.
+
 ## What is pinned, and what is not
 
 - OSWorld's code is pinned to one commit (`OSWORLD_COMMIT` in the workflow).

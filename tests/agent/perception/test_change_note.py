@@ -108,6 +108,13 @@ def test_buffer_on_collects_and_pops_once(monkeypatch):
 def test_buffer_keeps_only_newest_notes(monkeypatch):
     monkeypatch.setattr("operon.agent.perception.change_note.get_settings", lambda: _settings(True))
     monkeypatch.setattr("operon.agent.perception.settle.get_settings", lambda: _settings(True))
+    now = [0.0]
+
+    async def fake_sleep(seconds: float) -> None:  # the six settle waits take no real time
+        now[0] += seconds
+
+    monkeypatch.setattr("operon.agent.perception.settle._sleep", fake_sleep)
+    monkeypatch.setattr("operon.agent.perception.settle._clock", lambda: now[0])
 
     async def many():
         buf = ChangeNoteBuffer()

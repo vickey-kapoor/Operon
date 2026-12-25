@@ -578,7 +578,7 @@ def test_a_tools_config_without_libreoffice_stops_before_the_build(tmp_path: Pat
 @pytest.mark.parametrize("exec_fails", [False, True])
 def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp_path: Path, exec_fails: bool) -> None:
     data = _with_iso(tmp_path)
-    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_UNTIL": '[["screenshot in operon-waa-build", 1]]', "SHOT_EVERY": "1"}
+    env = {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_UNTIL": '[["screenshot in operon-waa-build", 1]]', "SHOT_EVERY": "0.2"}
     if exec_fails:
         env["FAKE_EXEC_FAIL"] = "1"
     done = _waa_sh(tmp_path, "build-image", **env)
@@ -594,7 +594,7 @@ def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp
     text = (tmp_path / "docker.log").read_text(encoding="utf-8")
     assert first and "7200" in text and '"screendump"' in text and '"format": "png"' in text
     assert re.search(r" /shots/\d{6}$", text, re.M)  # the script adds .png (and .ppm on a retry)
-    time.sleep(2.5)  # the loop is gone: no further shots after the build returned
+    time.sleep(1.2)  # six times SHOT_EVERY. The loop is gone: no further shots after the build returned
     assert shots() == first
 
 
@@ -700,7 +700,7 @@ def test_a_snippet_that_cannot_reach_qmp_logs_the_error_and_exits_zero(tmp_path:
 def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_on(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
     done = _waa_sh(tmp_path, "build-image", FAKE_BUILD_STATUS="127", FAKE_BUILD_BOOT="1", FAKE_BUILD_UNTIL='[["screenshot in operon-waa-build", 2]]',
-                   SHOT_EVERY="1", FAKE_EXEC_FAIL="1")
+                   SHOT_EVERY="0.2", FAKE_EXEC_FAIL="1")
     assert done.returncode == 0, done.stdout + done.stderr
     lines = [line for line in (data / "build-shots" / "shots.log").read_text(encoding="utf-8").splitlines()
              if "screenshot in" in line]
@@ -709,7 +709,7 @@ def test_a_docker_exec_that_fails_leaves_a_line_in_shots_log_and_the_build_goes_
 
 def test_a_start_shot_that_fails_leaves_a_line_in_the_start_shots_log(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", FAKE_EXEC_FAIL="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", FAKE_EXEC_FAIL="1", START_WAIT="1", START_POLL="0.2", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
     assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr
     assert "screenshot in operon-waa: exit 1" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
 
@@ -781,7 +781,7 @@ def _start_setup(tmp: Path) -> Path:
 
 def test_a_start_whose_server_never_answers_keeps_a_screenshot_before_it_gives_up(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="1", START_POLL="0.2", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
     assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
     boot = next(line for line in log.splitlines() if line.startswith("run -d"))
@@ -892,7 +892,11 @@ def _run_type(tmp: Path, command: str, key_delay: str = "0") -> list[list[str]]:
     done = subprocess.run([sys.executable, "-c", _qmp_type_code(tmp, server.getsockname()[1]), command, key_delay, "7"],
                           capture_output=True, text=True, timeout=30, check=False)
     assert done.returncode == 0, done.stderr
-    thread.join(5)
+    # A snippet that typed nothing never connects, so accept() would block for its whole timeout: wake it with a
+    # connection that sends nothing. It queues behind the snippet's own, so it adds nothing to `seen`.
+    with socket.create_connection(server.getsockname(), 10) as wake:
+        wake.shutdown(socket.SHUT_WR)
+        thread.join(5)
     server.close()
     sent = [c for c in seen if c["execute"] == "send-key"]
     assert all(c["arguments"]["hold-time"] == 30 for c in sent)
@@ -1033,8 +1037,11 @@ def test_the_diag_receiver_stops_by_itself(tmp_path: Path) -> None:
 
 
 def _diag_env(until: list, **extra: str) -> dict[str, str]:
-    return {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_UNTIL": json.dumps(until), "SHOT_EVERY": "1",
-            "DIAG_AFTER": "1", "DIAG_SETTLE": "0", "DIAG_REPLY_WAIT": "0", "FAKE_PROBE_CODE": "000", "FAKE_PROBE_EXIT": "7",
+    # DIAG_AFTER=0: the diagnostics run after the first shot. GIVE_UP_AFTER_DIAG=0 (where a test sets it): the next shot
+    # gives up. waa.sh compares both with whole $SECONDS, so only SHOT_EVERY can be a fraction; its 30 shots still take
+    # at least 6 s, far longer than the 1 s the longest wait here needs.
+    return {"FAKE_BUILD_STATUS": "127", "FAKE_BUILD_BOOT": "1", "FAKE_BUILD_UNTIL": json.dumps(until), "SHOT_EVERY": "0.2",
+            "DIAG_AFTER": "0", "DIAG_SETTLE": "0", "DIAG_REPLY_WAIT": "0", "FAKE_PROBE_CODE": "000", "FAKE_PROBE_EXIT": "7",
             **extra}
 
 
@@ -1060,7 +1067,8 @@ def _assert_refused(done: subprocess.CompletedProcess[str], data: Path) -> None:
 
 def test_every_shot_logs_a_probe_line_and_the_wiring_is_logged_once(tmp_path: Path) -> None:
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2]], DIAG_AFTER="9999"))
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["probe 20.20.20.21:5000", 2]], DIAG_AFTER="9999",
+                                                    SHOT_EVERY="1"))  # 1 s: the loop is killed between pairs
     assert done.returncode == 0, done.stdout + done.stderr
     log = (data / "build-shots" / "shots.log").read_text(encoding="utf-8")
     probes = re.findall(r"^\S+ probe 20\.20\.20\.21:5000 from operon-waa-build: curl exit 7, http 000$", log, re.M)
@@ -1110,14 +1118,14 @@ def test_failing_docker_exec_calls_never_stop_the_shot_loop_or_the_build(tmp_pat
 
 def test_a_failed_start_probes_the_server_next_to_its_last_screenshot(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="1", START_POLL="0.2", DIAG_SETTLE="0", DIAG_REPLY_WAIT="0")
     assert done.returncode != 0
     assert "probe 20.20.20.21:5000 from operon-waa: curl exit 0, http none" in (data / "run-shots" / "shots.log").read_text(encoding="utf-8")
 
 
 def test_a_start_that_never_answers_runs_windows_diag_once_before_its_last_screenshot(tmp_path: Path) -> None:
     data = _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0",
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="1", START_POLL="0.2", DIAG_SETTLE="0",
                    DIAG_REPLY_WAIT="0")
     assert done.returncode != 0 and "did not answer within 1 minutes" in done.stdout + done.stderr  # same message
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
@@ -1240,7 +1248,7 @@ def test_the_diag_receiver_also_writes_the_server_log_task_log_and_python_paths(
 
 def test_windows_diag_types_all_three_commands_in_order(tmp_path: Path) -> None:
     _start_setup(tmp_path)
-    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="2", START_POLL="1", DIAG_SETTLE="0",
+    done = _waa_sh(tmp_path, "start", FAKE_CONTAINER_UP="1", START_WAIT="1", START_POLL="0.2", DIAG_SETTLE="0",
                    DIAG_REPLY_WAIT="0")
     assert done.returncode != 0
     docker = (tmp_path / "docker.log").read_text(encoding="utf-8")
@@ -1268,7 +1276,7 @@ def test_a_silent_server_after_the_diagnostics_ends_the_build_early(tmp_path: Pa
 def test_a_give_up_whose_container_cannot_be_removed_keeps_the_time_limit_message(tmp_path: Path) -> None:
     # The container stays up, so the build really ends at its time limit (124 here): the gave-up marker is taken back.
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env([["could not remove operon-waa-build", 1]], GIVE_UP_AFTER_DIAG="1",
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([["could not remove operon-waa-build", 1]], GIVE_UP_AFTER_DIAG="0",
                                                     REMOVE_RECHECK="0", FAKE_RM_FAILS="1", FAKE_INSPECT_EXISTS="99",
                                                     FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="0"))
     out = done.stdout + done.stderr
@@ -1282,7 +1290,7 @@ def test_a_container_that_cannot_be_removed_still_gets_screenshots_until_its_tim
     try to give up again."""
     data = _with_iso(tmp_path)
     done = _waa_sh(tmp_path, "build-image", **_diag_env([["could not remove operon-waa-build", 1],
-                                                     ["screenshot in operon-waa-build", 6]], GIVE_UP_AFTER_DIAG="1",
+                                                     ["screenshot in operon-waa-build", 6]], GIVE_UP_AFTER_DIAG="0",
                                                     REMOVE_RECHECK="0", FAKE_RM_FAILS="1", FAKE_INSPECT_EXISTS="99",
                                                     FAKE_BUILD_STATUS="124", FAKE_BUILD_BOOT="0"))
     assert done.returncode != 0 and "170-minute" in done.stdout + done.stderr
@@ -1313,7 +1321,7 @@ def test_a_give_up_whose_rm_fails_but_whose_container_goes_is_still_a_give_up(tm
                                                                                looks_before_gone: int) -> None:
     """rm can fail with "removal already in progress": the container being gone decides, at once or at the second look."""
     data = _with_iso(tmp_path)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", REMOVE_RECHECK="0",
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="0", REMOVE_RECHECK="0",
                                                     FAKE_BUILD_UNTIL_REMOVED="1", FAKE_RM_FAILS="1",
                                                     FAKE_INSPECT_EXISTS=str(looks_before_gone),
                                                     FAKE_BUILD_STATUS="137", FAKE_BUILD_BOOT="0"))
@@ -1327,7 +1335,7 @@ def test_a_give_up_whose_rm_fails_but_whose_container_goes_is_still_a_give_up(tm
 def test_a_build_that_finished_as_it_was_given_up_on_is_not_called_given_up(tmp_path: Path, status: str) -> None:
     data = _with_iso(tmp_path)
     _old_golden(data)
-    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="1", FAKE_BUILD_UNTIL_REMOVED="1",
+    done = _waa_sh(tmp_path, "build-image", **_diag_env([], GIVE_UP_AFTER_DIAG="0", FAKE_BUILD_UNTIL_REMOVED="1",
                                                     FAKE_BUILD_STATUS=status))
     assert (data / "build-shots" / "gave-up").exists()  # the give-up did race the finished build
     assert "::error::gave up" not in done.stdout + done.stderr

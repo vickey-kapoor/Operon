@@ -13,8 +13,8 @@
 # needs no gated file. It replays no recording. A desktop with only our task holds nothing secret, so the demo prints
 # its private log when it fails.
 # The third job, setup-v2-debian (KAN-512), runs the same setup script on a plain Debian 12 container with only the
-# package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries the VM
-# lacks. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
+# package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries that
+# nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -351,7 +351,7 @@ jobs:
           apt-get -o DPkg::Lock::Timeout=600 update -q
           apt-get -o DPkg::Lock::Timeout=600 install -y -q "${packages[@]}"
 
-      - name: Check that libGL is absent, as on the VM
+      - name: Check that the VM's package list brought no libGL
         shell: bash
         run: |
           libs=$(ldconfig -p)

@@ -75,10 +75,20 @@ git -C "$CHECKOUT" clean -q -ffdx
 [ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$CODE_COMMIT" ] || fail "the OSWorld-V2 checkout is not at the pinned commit."
 
 # The checkout's own lock file, without extras; --locked stops if it no longer matches pyproject.toml.
-UV_PROJECT_ENVIRONMENT="$VENV" "$UV" sync -q --locked --no-dev --no-install-project --python 3.12 --project "$CHECKOUT" \
-  --no-install-package opencv-python --no-install-package opencv-python-headless
-# Without extras the lock brings opencv-python, which needs libGL, and the VM lacks it. So we install the same version of
-# the headless build instead. The headless package is in the lock's "full" extra only, which we never install; naming
+# The sync is tried again because building OSWorld-V2's osworld-ffmpeg package downloads ffmpeg from johnvansickle.com,
+# which now and then answers HTTP 415 (for example Actions run 51716030185).
+SYNC_TRIES=4
+for ((try = 1; ; try++)); do
+  if UV_PROJECT_ENVIRONMENT="$VENV" "$UV" sync -q --locked --no-dev --no-install-project --python 3.12 --project "$CHECKOUT" \
+    --no-install-package opencv-python --no-install-package opencv-python-headless; then
+    break
+  fi
+  [ "$try" -lt "$SYNC_TRIES" ] || fail "OSWorld 2.0's Python packages did not install in $SYNC_TRIES tries (see the errors above)."
+  echo "Installing OSWorld 2.0's Python packages failed (try $try of $SYNC_TRIES); trying again in $((try * 20)) s."
+  sleep $((try * 20))
+done
+# Without extras the lock brings opencv-python, which needs libGL, and nothing in the VM's package list
+# brings it. So we install the same version of the headless build instead. The headless package is in the lock's "full" extra only, which we never install; naming
 # both here is harmless. The uninstall also repairs a venv made before KAN-512.
 "$UV" pip uninstall -q --python "$VENV/bin/python" opencv-python opencv-python-headless
 "$UV" pip install -q --python "$VENV/bin/python" --no-deps --require-hashes -r - <<<"opencv-python-headless==4.8.1.78 --hash=sha256:58e70d2f0915fe23e02c6e405588276c9397844a47d38b9c87fac5f7f9ba2dcc"

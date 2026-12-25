@@ -1088,8 +1088,13 @@ class Setup:
         python.chmod(0o755)
         tools = {
             "docker": "exit 0\n",
-            "sleep": "exit 0\n",
-            "uv": log + f'''if [ "$1" = sync ]; then
+            "sleep": log,
+            # A file "sync_failures" holds how many more syncs fail (KAN-512: the ffmpeg download's HTTP 415).
+            "uv": log + f'''if [ "$1" = sync ] && [ -e "{tmp}/sync_failures" ]; then
+  left=$(cat "{tmp}/sync_failures")
+  if [ "$left" -gt 0 ]; then echo $((left - 1)) > "{tmp}/sync_failures"; echo "HTTP Error 415" >&2; exit 1; fi
+fi
+if [ "$1" = sync ]; then
   mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"; cp "{python}" "$UV_PROJECT_ENVIRONMENT/bin/python"
 fi
 if [ "$1" = venv ]; then
@@ -1179,6 +1184,28 @@ def test_setup_stops_before_the_image_when_the_code_does_not_load(tmp_path: Path
     done = setup.run()
     assert done.returncode != 0 and message in done.stderr, done.stdout + done.stderr
     assert not setup.calls("curl")
+
+
+def test_setup_tries_a_failed_sync_again_and_goes_on(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    (tmp_path / "sync_failures").write_text("2", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len([c for c in setup.calls("uv") if " sync " in c]) == 3
+    assert setup.calls("sleep") == ["sleep 20", "sleep 40"]
+    assert done.stdout.count("trying again in") == 2
+    assert (setup.data / "image.qcow2").exists()
+
+
+def test_setup_gives_up_after_four_failed_syncs(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    (tmp_path / "sync_failures").write_text("99", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode != 0 and "did not install in 4 tries" in done.stderr, done.stdout + done.stderr
+    assert len([c for c in setup.calls("uv") if " sync " in c]) == 4
+    assert setup.calls("sleep") == ["sleep 20", "sleep 40", "sleep 60"]
+    assert not [c for c in setup.calls("uv") if " pip " in c or " venv " in c]
+    assert not setup.calls("python") and not setup.calls("curl")
 
 
 def test_setup_python_only_needs_no_kvm_and_downloads_nothing(tmp_path: Path) -> None:

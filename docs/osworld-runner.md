@@ -221,8 +221,9 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
-  before every run). OSWorld's lock, installed with no extras, brings
-  `opencv-python`, which needs a graphics library the VM lacks, so the script installs the same version of the headless
+  before every run). Installing that lock is tried up to 4 times, because a download in it now and then fails.
+  OSWorld's lock, installed with no extras, brings
+  `opencv-python`, which needs a graphics library that nothing in the VM's package list brings, so the script installs the same version of the headless
   build instead. It loads OSWorld 2.0's desktop code and Operon before the image, so a machine that cannot run them
   stops there. The download step
   holds `HF_TOKEN` and no model key. The run step holds the model keys and no `HF_TOKEN`. A last step deletes the task
@@ -246,7 +247,7 @@ Limits to know:
   finished scores and the spend, the running task's included as far as its usage files show it.
 - If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
 - The first run on the VM (Actions run 51616229675, 2026-12-24) ended in an error before any model call, most likely
-  because of that missing library (not confirmed on the VM), KAN-512. A run in which every task ends in an error is
+  because of that library (not confirmed on the VM), KAN-512. A run in which every task ends in an error is
   marked failed, and the dashboard flags it "no score", so it is never a result or a baseline.
 
 ## Windows Agent Arena on the same VM (KAN-184)

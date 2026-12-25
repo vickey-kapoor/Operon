@@ -50,8 +50,8 @@ holds only our own task. The demo shows the pieces fit; it says nothing about ho
 
 A third job, `setup-v2-debian`, runs the same setup script on a plain Debian 12 container with only the packages the paid
 VM's startup script installs (`infra/gcp/startup.sh`), and stops after OSWorld 2.0's desktop code and Operon have loaded
-(`OSW2_PYTHON_ONLY=1`; KAN-512). It exists because GitHub's runner has a graphics library (`libGL.so.1`) that the VM
-lacks, so the job first fails if the container has it.
+(`OSW2_PYTHON_ONLY=1`; KAN-512). It exists because GitHub's runner has a graphics library (`libGL.so.1`) that nothing
+in the VM's package list brings, so the job first fails if the container has it.
 
 ## What is pinned, and what is not
 

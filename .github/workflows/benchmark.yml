@@ -31,7 +31,9 @@ run-name: >-
 # model gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.6-flash; raise cap=, e.g. cap=6, for a
 # 25-task Claude/GPT cell, more for claude-fable-5-2 and gpt-6.3-astra),
 # donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
-# tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273) and
+# tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273),
+# running_plan (KAN-516: OPERON_RUNNING_PLAN on), planner=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2 (KAN-516:
+# a planner model over the screen model; spends Anthropic credits; not with running_plan) and
 # cap=<USD>. mind2web cells (KAN-263, Online-Mind2Web, 25 fixed tasks on live sites, graded by its official
 # grader, mind2web.yml) take limit=<0..25>, only=<task id prefix>, steps=<n>, model=<as osworld> and
 # cap=<USD> (default $4), and always run the default branch (pr= and ref= are refused); they run on hosted runners and need the OPENAI_API_KEY of the paid-runs
@@ -224,7 +226,8 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
   # OSWorld runs the default branch on its own VM, one cell at a time (max-parallel: 1);
-  # osworld-bench.yml starts the Google Cloud VM, runs, and stops it.
+  # osworld-bench.yml checks the cell's settings, then starts the Google Cloud VM, runs, and stops it (the start
+  # and stop are the shared osworld-vm-start.yml and osworld-vm-stop.yml).
   batch-osworld:
     name: ${{ matrix.label }}
     needs: plan
@@ -250,9 +253,11 @@ jobs:
       gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       done_check: ${{ matrix.done_check }}
       hybrid: ${{ matrix.hybrid }}
+      running_plan: ${{ matrix.running_plan }}
+      planner: ${{ matrix.planner }}
       publish_videos: "false"  # publish-videos below keeps every cell's videos in one release
     # Passed by name; the values come from the paid-runs environment of the called jobs (KAN-282). Only the called
-    # bench job decides which key reaches a cell (by its model).
+    # jobs decide which key reaches a cell (by its model and planner).
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
+import ssl
 import subprocess
 import sys
 import textwrap
 import time
+import urllib.error
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -232,8 +236,9 @@ def test_a_timeout_and_a_crash_are_recorded_and_the_run_goes_on(tmp_path: Path) 
 
     m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o")], run=fake)
     report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
-    assert [r["status"] for r in report["results"]] == ["timed_out", "error"]
-    assert report["results"][0]["failure_cause"] == "timeout" and "no python" in report["results"][1]["error"]
+    # The first one saved no run state: it hung before its first step.
+    assert [r["status"] for r in report["results"]] == ["error", "error"]
+    assert "did not start a run" in report["results"][0]["error"] and "no python" in report["results"][1]["error"]
 
 
 def test_bad_model_settings_are_refused_before_anything_runs(tmp_path: Path) -> None:
@@ -456,6 +461,157 @@ def test_fetch_downloads_then_verifies(tmp_path: Path, monkeypatch) -> None:
         m.fetch_grader(tmp_path / "bad", lambda url: b"tampered") or m.verify_grader(tmp_path / "bad")
 
 
+class _Reply:
+    """What the default opener gets from urlopen: a response whose body read returns bytes or raises."""
+
+    def __init__(self, body: bytes | Exception) -> None:
+        self.body = body
+
+    def __enter__(self) -> _Reply:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        if isinstance(self.body, Exception):
+            raise self.body
+        return self.body
+
+
+def one_grader_file(monkeypatch) -> list[float]:
+    """Pin one made-up grader file and record the waits instead of sleeping them."""
+    monkeypatch.setattr(m, "GRADER_SHA256", {"src/run.py": hashlib.sha256(b"grader").hexdigest()})
+    waits: list[float] = []
+    monkeypatch.setattr(m.time, "sleep", waits.append)
+    return waits
+
+
+def http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.invalid", code, "Backend.max_conn reached", Message(), None)
+
+
+def answering(*answers: bytes | Exception):
+    """An opener that gives these answers in turn, and the URLs it was asked for."""
+    calls: list[str] = []
+
+    def opener(url: str) -> bytes:
+        calls.append(url)
+        answer = answers[len(calls) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return opener, calls
+
+
+@pytest.mark.parametrize("error", [
+    http_error(503), http_error(500), http_error(429), urllib.error.URLError("no route"), TimeoutError("timed out"),
+    ConnectionResetError("reset"), http.client.RemoteDisconnected("closed"), http.client.IncompleteRead(b"gra"),
+    ssl.SSLEOFError("EOF occurred in violation of protocol"), ssl.SSLError("bad record mac"), http.client.BadStatusLine("junk"),
+], ids=["503", "500", "429", "urlerror", "timeout", "reset", "disconnected", "incomplete", "ssl-eof", "ssl", "status-line"])
+def test_a_busy_or_dropped_download_is_tried_again(tmp_path: Path, monkeypatch, capsys, error: Exception) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(error, b"grader")
+    m.fetch_grader(tmp_path, opener)
+    m.verify_grader(tmp_path)
+    assert len(calls) == 2 and waits == [2]
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "src/run.py" in lines[0] and str(error) in lines[0]
+
+
+def test_the_default_opener_tries_again_when_the_body_is_cut_off(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    replies = [_Reply(http.client.IncompleteRead(b"gra")), _Reply(b"grader")]
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda url, timeout: replies.pop(0))
+    m.fetch_grader(tmp_path)
+    m.verify_grader(tmp_path)
+    assert not replies and waits == [2]
+
+
+def test_a_download_that_stays_busy_raises_its_error_after_four_tries(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    errors = [http_error(503) for _ in range(5)]
+    opener, calls = answering(*errors)
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        m.fetch_grader(tmp_path, opener)
+    assert raised.value is errors[3] and len(calls) == 4 and waits == [2, 5, 10]
+
+
+@pytest.mark.parametrize("code", [403, 404])
+def test_a_refused_download_fails_at_once(tmp_path: Path, monkeypatch, code: int) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(http_error(code), b"grader")
+    with pytest.raises(urllib.error.HTTPError):
+        m.fetch_grader(tmp_path, opener)
+    assert len(calls) == 1 and waits == []
+
+
+def bad_certificate() -> ssl.SSLCertVerificationError:
+    """As a real handshake raises it: unlike one built in Python, it has a ``reason``, and that is a string."""
+    error = ssl.SSLCertVerificationError("certificate has expired")
+    error.reason = "CERTIFICATE_VERIFY_FAILED"
+    return error
+
+
+@pytest.mark.parametrize("error", [bad_certificate(), urllib.error.URLError(bad_certificate())], ids=["raw", "in-urlerror"])
+def test_a_bad_certificate_fails_at_once(tmp_path: Path, monkeypatch, error: Exception) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(error, b"grader")
+    with pytest.raises(type(error)):
+        m.fetch_grader(tmp_path, opener)
+    assert len(calls) == 1 and waits == []
+
+
+def slow_downloads(monkeypatch, *answers: tuple[float, bytes | Exception]):
+    """Two made-up grader files, a clock that only moves by a download's seconds or a wait, and the answers in turn."""
+    monkeypatch.setattr(m, "GRADER_SHA256", {rel: hashlib.sha256(b"grader").hexdigest() for rel in ("a.py", "b.py")})
+    now = [1000.0]
+    waits: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(m.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(m.time, "sleep", lambda s: (waits.append(s), now.__setitem__(0, now[0] + s)))
+
+    def opener(url: str) -> bytes:
+        seconds, answer = answers[len(calls)]
+        calls.append(url)
+        now[0] += seconds
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return opener, calls, waits
+
+
+@pytest.mark.parametrize(("seconds", "tries"), [(100, 2), (179, 1), (177, 2)])
+def test_no_retry_starts_after_the_overall_limit(tmp_path: Path, monkeypatch, seconds: int, tries: int) -> None:
+    errors = [http_error(503) for _ in range(4)]
+    opener, calls, waits = slow_downloads(monkeypatch, *[(seconds, e) for e in errors])
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        m.fetch_grader(tmp_path, opener)
+    assert raised.value is errors[tries - 1] and len(calls) == tries and waits == [2][: tries - 1]
+
+
+def test_the_limit_covers_all_files_and_still_gives_each_its_first_try(tmp_path: Path, monkeypatch) -> None:
+    opener, calls, waits = slow_downloads(monkeypatch, (200, b"grader"), (0, b"grader"))
+    m.fetch_grader(tmp_path / "ok", opener)
+    m.verify_grader(tmp_path / "ok")
+    assert len(calls) == 2 and waits == []
+    opener, calls, waits = slow_downloads(monkeypatch, (200, b"grader"), (0, http_error(503)), (0, b"grader"))
+    with pytest.raises(urllib.error.HTTPError):
+        m.fetch_grader(tmp_path / "late", opener)
+    assert len(calls) == 2 and waits == []
+
+
+def test_a_wrong_file_is_refused_and_not_downloaded_again(tmp_path: Path, monkeypatch) -> None:
+    waits = one_grader_file(monkeypatch)
+    opener, calls = answering(b"tampered", b"grader")
+    m.fetch_grader(tmp_path, opener)
+    with pytest.raises(m.GraderError, match="sha256"):
+        m.verify_grader(tmp_path)
+    assert len(calls) == 1 and waits == []
+
+
 def test_the_pinned_table_names_the_expected_files() -> None:
     assert m.GRADER_COMMIT == "1a8db93168d5d7870402b7f453160e1c557153c8"
     assert {"src/run.py", "src/utils.py", "src/methods/webjudge_online_mind2web.py", "requirements.txt", "LICENSE"} <= set(m.GRADER_SHA256)
@@ -617,7 +773,7 @@ def test_a_non_zero_exit_with_no_run_state_is_an_error_and_hides_keys(tmp_path: 
     result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path,
                        run=run_that_exits(2, "line one\nTraceback boom fake-test-key-value\nValueError: bad", False))
     assert result["status"] == "error" and result["failure_cause"] == "bench_error"
-    assert result["error"].startswith("operon run exited 2: ") and "ValueError: bad" in result["error"]
+    assert result["error"].startswith("operon run exited 2 before the run ended: ") and "ValueError: bad" in result["error"]
     assert "fake-test-key-value" not in result["error"]
 
 
@@ -1276,3 +1432,70 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path) -> None:
     assert [env["OPERON_BROWSER_MODEL"] for _, env in seen] == ["gemini-3.6-flash"]
     report = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · Mind2Web"
+
+
+# -- KAN-515: a run in which every task broke down has no score --------------------------------------------------
+
+
+def broken_key_operon(tmp_path: Path, seen: list):
+    """``operon run`` ran, and every task ended on the model API refusing the key."""
+    ran = fake_operon(tmp_path, seen)
+
+    def fake(cmd, env, **kw):
+        done = ran(cmd, env, **kw)
+        state = {"status": "failed", "failure_cause": "api_error", "failure_detail": "401 bad key"}
+        folder = Path(env["OPERON_RUNS_ROOT"]) / f"{len(seen):08x}-0000-0000-0000-000000000000"
+        (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        return done
+
+    return fake
+
+
+def test_kan_515_a_run_in_which_every_task_broke_down_fails(tmp_path: Path, capsys) -> None:
+    code = m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o"),
+                   "--max-cost-usd", "0"], run=broken_key_operon(tmp_path, []))
+    assert code == 1
+    assert "::error::Every task broke down" in capsys.readouterr().out
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert len(report["results"]) == 3 and report["complete"] is True
+
+
+def test_kan_515_grade_of_a_broken_run_calls_no_grader_and_needs_no_key(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    path, traj = report_for(tmp_path, ["pass1", "fail1"])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for row in data["results"]:
+        row.update(failure_cause="api_error", error="401 bad key", passed=True, score=1)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("no grader download or call for a run with no score")
+
+    monkeypatch.setattr(m, "prepare_grader", boom)
+    code = m.main(["grade", "--report", str(path), "--trajectories", str(traj), "--grader-dir", str(tmp_path / "g"),
+                   "--grader-python", sys.executable, "--fetch"], run=boom)
+    assert code == 1
+    assert "::error::Every task broke down" in capsys.readouterr().out
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["graded"] is False and saved["grader"] is None and len(saved["results"]) == 2
+    assert not any("passed" in row for row in saved["results"])
+
+
+@pytest.mark.parametrize(("saved", "how", "status"), [
+    ("pending", "exit", "error"),
+    ("running", "exit", "error"),
+    ("pending", "timeout", "error"),
+    ("running", "timeout", "timed_out"),
+])
+def test_kan_515_a_run_that_never_ended_broke_down(tmp_path: Path, saved: str, how: str, status: str) -> None:
+    def fake(cmd, env, **kw):
+        run_id = "00000001-0000-0000-0000-000000000000"
+        folder = Path(env["OPERON_RUNS_ROOT"]) / run_id
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(json.dumps({"status": saved}), encoding="utf-8")
+        if how == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 1, output=f"Run {run_id} started", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, f"Run {run_id} started", "boom")
+
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    assert m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=fake)["status"] == status

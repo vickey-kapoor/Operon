@@ -25,7 +25,12 @@ from evals.dashboard import (
     to_rows,
     trace_files,
 )
-from evals.leaderboard.changes import DROP_POINTS, cell_name, change_line
+from evals.leaderboard.changes import (
+    DROP_POINTS,
+    cell_name,
+    change_line,
+    change_markdown,
+)
 
 
 def _report(**top) -> dict:
@@ -256,7 +261,6 @@ def test_osworld_hybrid_runs_are_their_own_cell() -> None:
     assert (hybrid["harness_profile"], both["harness_profile"]) == ("thin-hybrid", "thin-hybrid-donecheck")
     assert hybrid["config"]["hybrid"] is True and plain["config"]["hybrid"] is False
     assert len({plain["key"], hybrid["key"], both["key"]}) == 3
-    assert '"thin-hybrid"' in (Path(__file__).parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
 
 
 def test_a_claude_osworld_run_keeps_its_model_profile() -> None:
@@ -1419,12 +1423,67 @@ def test_an_osworld_2_error_keeps_its_word_and_type() -> None:
     assert not run["flagged"]  # the other task has a score
 
 
+NO_SCORE = "no score: every task broke down before it could be scored"
+
+
 def test_a_run_in_which_every_task_errored_has_no_score() -> None:
     for report in (_osworld_report(), _osworld_v2_report(suite_size=5),  # both are also short of their suite
                    _webgames_report(), _webgames_report(tasks=5), _mind2web_report()):
         for row in report["results"]:
             row.update(status="error", passed=False, score=0.0)
-        assert to_rows(prepare(report, {}))[0]["flagged"] == "no score: every task ended in an error"
+        assert to_rows(prepare(report, {}))[0]["flagged"] == NO_SCORE
+
+
+def _all_broken(report: dict) -> dict:
+    """Every task ran and ended on the model API refusing the key; no verdict is true."""
+    for row in report["results"]:
+        row.update(status="ran" if "task_id" in row else "failed", passed=False, score=0.0, failure_cause="api_error",
+                   error="401 bad key")
+    return report
+
+
+@pytest.mark.parametrize("make", [
+    _full_osworld_report,
+    lambda: _osworld_v2_report(),
+    lambda: _mind2web_report(graded=True),
+    lambda: _mind2web_report(graded=False),
+    lambda: _webarena_report(graded=True),
+    lambda: _webarena_report(graded=False),
+    lambda: _webgames_report(),
+])
+def test_kan_515_an_all_broken_run_has_no_pass_rate_and_keeps_its_spend(make) -> None:
+    raw = _all_broken(make())
+    raw["budget_stop"] = {"limit_usd": 5.0, "spent_usd": 5.1, "tasks_run": 2, "tasks_planned": 25}
+    report = prepare(raw, {})
+    assert report["config"]["flagged"] == NO_SCORE
+    summary = report["summary"]
+    assert summary["passed"] is None and summary["success_rate"] is None and summary.get("mean_score") is None
+    assert summary["cost_usd"] == raw["summary"]["cost_usd"]
+    add_change(_CellConn(None, {}), report)
+    assert "score_range" not in report["summary"] and "change" not in report["summary"]
+    sent: list[str] = []
+    assert check_alerts(None, report, sent.append) and len(sent) == 1  # the cost cap stop still alerts
+    assert to_rows(report)[0]["flagged"] == NO_SCORE
+    comment = change_markdown([comment_row(report)])
+    assert f"| no score ⚠️ {NO_SCORE} |" in comment
+
+
+def test_kan_515_one_real_result_among_broken_tasks_keeps_the_score() -> None:
+    raw = _all_broken(_full_osworld_report())
+    raw["results"][0].update(failure_cause="wrong_result", error=None)
+    report = prepare(raw, {})
+    assert not report["config"].get("flagged") and report["summary"]["success_rate"] == 0.333
+
+
+@pytest.mark.parametrize(("error", "samples"), [(300, 300), (0, 0)])
+def test_kan_515_a_grounding_run_of_only_errors_has_no_score_and_keeps_its_spend(error: int, samples: int) -> None:
+    raw = _grounding_report()
+    raw["summary"].update(samples=samples, hit=0, miss=0, no_click=0, error=error, accuracy=0.0)
+    report = prepare(raw, {})
+    assert report["config"]["flagged"] == "no score: every sample broke down before it could be scored"
+    assert report["summary"]["success_rate"] is None and report["summary"]["cost_usd"] == 3.2
+    add_change(None, report)
+    assert "change" not in report["summary"]
 
 
 def _previous_osworld2(rows: list[tuple[str, str]]):
@@ -1508,6 +1567,55 @@ def test_the_page_names_the_limits_of_an_osworld_2_configuration() -> None:
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
                          stdin=subprocess.DEVNULL).stdout
     assert json.loads(out) == ["G \u00b7 thin, done check \u00b7 100 steps, $5 a task", "G \u00b7 thin"]
+
+
+def test_running_plan_and_planner_runs_are_their_own_cells() -> None:
+    """KAN-516: one cell per arm and per planner model; a report without the fields keeps today's cell."""
+    arms = [{}, {"running_plan": True, "planner": ""}, {"running_plan": False, "planner": "claude-opus-5-5"},
+            {"running_plan": False, "planner": "claude-sonnet-5-5"},
+            {"planner": "claude-opus-5-5", "hybrid": True, "done_check": True}]
+    rows = [to_rows(prepare(_full_osworld_report(**arm), {}))[0] for arm in arms]
+    assert [r["harness_profile"] for r in rows] == [
+        "thin", "thin-plan", "thin-planner-claude-opus-5-5", "thin-planner-claude-sonnet-5-5",
+        "thin-hybrid-planner-claude-opus-5-5-donecheck"]
+    assert len({r["key"] for r in rows}) == len(rows)
+    assert [(r["config"]["running_plan"], r["config"]["planner"]) for r in rows[:3]] == [
+        (False, ""), (True, ""), (False, "claude-opus-5-5")]
+
+
+def test_the_page_names_every_osworld_switch() -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node")
+    dashboard_dir = Path(__file__).resolve().parents[2] / "dashboard"
+    source = (dashboard_dir / "app.js").read_text(encoding="utf-8")
+    start = source.index("function harnessSuffix(")
+    fn = source[start:source.index("\n}\n", start) + 3]
+    cases = {
+        "thin": "G \u00b7 thin", "thin-own": "G \u00b7 thin, own done", "thin-donecheck": "G \u00b7 thin, done check",
+        "thin-hybrid": "G \u00b7 thin, with tools and structure",
+        "thin-hybrid-donecheck": "G \u00b7 thin, with tools and structure, done check",
+        "thin-plan": "G \u00b7 thin, running plan",
+        "thin-hybrid-plan-donecheck": "G \u00b7 thin, with tools and structure, running plan, done check",
+        "thin-planner-claude-opus-5-5": "G \u00b7 thin, planner Claude Opus 5.5",
+        "thin-hybrid-planner-claude-sonnet-5-5-donecheck":
+            "G \u00b7 thin, with tools and structure, planner Claude Sonnet 5.5, done check",
+        "thin-planner-claude-next": "G \u00b7 thin, planner claude-next",
+        "thin-planner-claude-opus-5-5-100steps-5usd":
+            "G \u00b7 thin, planner Claude Opus 5.5 \u00b7 100 steps, $5 a task",
+        "full": "G", "thin-other": "G",
+    }
+    names = (dashboard_dir / "models.js").read_text(encoding="utf-8")
+    ask = f'console.log(JSON.stringify({json.dumps(list(cases))}.map((h) => harnessSuffix("G", h))));'
+    out = subprocess.run([node, "-e", names + fn + ask], capture_output=True, text=True, encoding="utf-8", check=True,
+                         stdin=subprocess.DEVNULL).stdout
+    assert json.loads(out) == list(cases.values())
+    alone = subprocess.run([node, "-e", fn + 'console.log(harnessSuffix("G", "thin-planner-claude-opus-5-5"));'],
+                           capture_output=True, text=True, encoding="utf-8", check=True, stdin=subprocess.DEVNULL).stdout
+    assert alone.strip() == "G \u00b7 thin, planner claude-opus-5-5"
 
 
 def test_an_osworld_2_import_keeps_only_numbers_and_fixed_words() -> None:

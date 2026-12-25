@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run OSWorld test tasks
-# (own VM)" workflow calls it on the VM's one-job runner, as the runner user, with
-# benchmark=waa-image or waa; waa-bench.yml (KAN-511) does the same with task=build-image or run.
+# Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run Windows Agent Arena test
+# tasks (own VM)" workflow (waa-bench.yml, KAN-511) calls it on the VM's one-job runner, as the runner user, with
+# task=build-image or run.
 #
 #   waa.sh build-image   one-time: download Microsoft's Windows 11 Enterprise evaluation ISO (pinned URL, size and
 #                        sha256), then let WAA's own container install Windows and WAA's apps into a golden image
@@ -585,8 +585,7 @@ PY
   echo "Golden image ready in $DATA/golden"
 }
 
-# Both ways a run can start (KAN-511).
-HOW_TO_BUILD="waa-bench.yml task=build-image, or osworld-bench.yml benchmark=waa-image"
+HOW_TO_BUILD="waa-bench.yml task=build-image"
 
 start() {
   fresh_shots run-shots
@@ -643,7 +642,7 @@ run() {
     export UV_PYTHON_INSTALL_DIR=/opt/operon/python UV_CACHE_DIR=/opt/operon/cache
     PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv venv -q --allow-existing --python 3.14 /opt/operon/venv
     PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv pip install -q --python /opt/operon/venv/bin/python -e /operon
-    /opt/operon/venv/bin/python -c "import operon"'
+    /opt/operon/venv/bin/python -c "import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, operon.executor.tools"'
   # The checkout belongs to the runner user and the container runs as root, so git needs safe.directory to tell
   # evals.waa the commit (the report's git_sha).
   docker exec -w /operon -e GEMINI_API_KEY -e ANTHROPIC_API_KEY -e OPENAI_API_KEY -e OPERON_TEST_SAFE_MODE=false \

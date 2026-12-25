@@ -53,7 +53,7 @@ def tasks_file(tmp_path: Path) -> Path:
 
 
 def fake_operon(answers: list[str | None], *, status: str = "succeeded", seen: list | None = None,
-                cost: float = 0.0, exit_code: int = 0, detail: str | None = None):
+                cost: float = 0.0, exit_code: int = 0, detail: str | None = None, cause: str | None = None):
     """A stand-in for ``operon run``: saves one step per answer (None is a click), then the run's state."""
 
     def run(cmd, **kwargs):
@@ -67,20 +67,20 @@ def fake_operon(answers: list[str | None], *, status: str = "succeeded", seen: l
         (run_dir / "step_1").mkdir(parents=True, exist_ok=True)
         (run_dir / "step_1" / "policy_usage.json").write_text(json.dumps({"estimated_cost_usd": cost}), encoding="utf-8")
         (run_dir / "run.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
-        (run_dir / "state.json").write_text(json.dumps({"status": status, "failure_detail": detail}), encoding="utf-8")
+        (run_dir / "state.json").write_text(json.dumps({"status": status, "failure_detail": detail, "failure_cause": cause}), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, exit_code, f"Run {RUN_ID} started\n", "")
 
     return run
 
 
-def _run_cli(site_dir: Path, tasks_file: Path, out: Path, run, *extra: str) -> dict:
+def _run_cli(site_dir: Path, tasks_file: Path, out: Path, run, *extra: str, code: int = 0) -> dict:
     assert w.main(["run", "--site", str(site_dir), "--tasks-file", str(tasks_file), "--out-dir", str(out), *extra],
-                  run=run) == 0
+                  run=run) == code
     return json.loads(next(out.glob("webgames-*/webgames-*.json")).read_text(encoding="utf-8"))
 
 
-def _score(site_dir: Path, tasks_file: Path, tmp_path: Path, run) -> dict:
-    return _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--only", "one")["results"][0]
+def _score(site_dir: Path, tasks_file: Path, tmp_path: Path, run, *, code: int = 0) -> dict:
+    return _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--only", "one", code=code)["results"][0]
 
 
 # -- the list --------------------------------------------------------------------------------------
@@ -207,9 +207,43 @@ def test_a_crash_is_an_error_row_with_masked_words(site_dir: Path, tasks_file: P
             raise RuntimeError(f"boom {WORD_A}")
         return subprocess.CompletedProcess(cmd, 3, "", f"Traceback\nboom {WORD_A}\n")
 
-    row = _score(site_dir, tasks_file, tmp_path, run)
+    row = _score(site_dir, tasks_file, tmp_path, run, code=1)  # the one task broke down: no score
     assert (row["status"], row["failure_cause"], row["passed"]) == ("error", "bench_error", False)
     assert "boom [password]" in row["error"]
+
+
+@pytest.mark.parametrize(("status", "exit_code", "timed_out", "why"), [
+    ("running", 1, False, "operon run exited 1 before the run ended"),
+    ("pending", 0, True, "operon run did not start a run before the time limit"),
+])
+def test_kan_515_a_run_that_broke_off_is_an_error(site_dir: Path, tasks_file: Path, tmp_path: Path, status, exit_code,
+                                                  timed_out, why) -> None:
+    saved = fake_operon([None], status=status, exit_code=exit_code)
+
+    def run(cmd, **kwargs):
+        done = saved(cmd, **kwargs)
+        if timed_out:
+            raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout.encode())
+        return done
+
+    row = _score(site_dir, tasks_file, tmp_path, run, code=1)
+    assert row["status"] == "error" and row["error"].startswith(why)
+
+
+@pytest.mark.parametrize(("cause", "detail", "settled", "code"), [
+    ("api_error", "401 bad key", "api_error", 1),
+    ("perception_failed", "TargetClosedError: the browser died", "run_crashed", 1),
+    ("perception_failed", "ValueError: the reply was not JSON", "perception_failed", 0),  # the model's own failure
+    ("api_error", "candidate content was missing", "perception_failed", 0),  # so is an empty reply
+    ("max_steps", None, "max_steps", 0),
+])
+def test_kan_515_a_run_in_which_every_task_broke_down_exits_1_and_keeps_its_report(
+        site_dir: Path, tasks_file: Path, tmp_path: Path, capsys, cause, detail, settled, code) -> None:
+    run = fake_operon([None], status="failed", cause=cause, detail=detail, cost=0.25)
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, code=code)
+    assert [r["failure_cause"] for r in report["results"]] == [settled] * 2
+    assert report["complete"] is True and report["summary"]["cost_usd"] == 0.5
+    assert ("::error::Every task broke down" in capsys.readouterr().out) == bool(code)
 
 
 # -- the loop ----------------------------------------------------------------------------------------

@@ -52,7 +52,14 @@ from evals.bench_runner import (
     run_usage_gaps,
     write_task_log,
 )
-from evals.failure_cause import bench_cause, by_cause
+from evals.failure_cause import (
+    bench_cause,
+    broke_off,
+    by_cause,
+    judged_cause,
+    no_score,
+    no_score_line,
+)
 
 TASKS_FILE = Path(__file__).with_name("webgames_tasks.json")
 BENCHMARK = "webgames-base"
@@ -394,12 +401,14 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
     answer = None if timed_out else answer_of(steps)
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
-    if exit_code and not error and not run_status:  # a non-zero exit that no saved run state explains
-        error = f"operon run exited {exit_code}: {m.stderr_tail(err_text or out_text, hide=hide)}"
+    broke = broke_off(exit_code, timed_out, run_status)
+    if broke and not error:
+        error = f"{broke}: {m.stderr_tail(err_text or out_text, hide=hide)}" if exit_code else broke
     passed = (not error and not timed_out and run_status == "succeeded" and bool(password)
               and answer is not None and password in answer)
     cause = bench_cause(passed=passed, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
+    cause = judged_cause(cause, state_detail)  # "error" below is more than the saved detail, so the cause is settled here
     why = error
     if not passed and not why:
         if answer is None:
@@ -523,6 +532,9 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     finally:
         save(complete=finished)
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
+    if no_score(results):
+        print(f"::error::{no_score_line(results)}")
+        return 1
     return 0
 
 

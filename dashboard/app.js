@@ -364,7 +364,7 @@ function headlineOf(states) {
   return { title: first.says(first.score), sub: `${first.name}, ${longDateFmt.format(parseStamp(first.run.started_at))}. ${rest}` };
 }
 
-// The in-house tests: one row per other environment and suite, the newest first.
+// Everything that is no benchmark: one row per other environment and suite, the newest first.
 function olderSuites(runs) {
   const groups = new Map();
   for (const run of runs) {
@@ -390,7 +390,7 @@ function setupText(run) {
   const harness = c.harness_profile || "full";
   if (!harness.startsWith("thin")) return configLabel(run);
   const parts = [c.model && state.multiModel.has(baseLabel(run)) ? `${familyName(run)} (${c.model})` : familyName(run)];
-  if (run.mode === "osworld" || run.mode === "osworld2") parts.push(harness.includes("hybrid") ? "hybrid" : "pixels only");
+  if (["osworld", "osworld2", "osworldfull"].includes(run.mode)) parts.push(harness.includes("hybrid") ? "hybrid" : "pixels only");
   else if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
   const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
@@ -461,12 +461,17 @@ function resultsView() {
   if (state.runs === null) return [...head(state.runsError ? "Results could not be loaded" : "Loading…", state.runsError)];
   const states = benchmarkStates(state.runs);
   const h = headlineOf(states);
-  const older = olderSuites(state.runs);
+  const others = olderSuites(state.runs);
+  // Parts of OSWorld's full list (KAN-524) are no in-house test.
+  const older = others.filter((s) => s.runs[0].mode !== "osworldfull");
+  const parts = others.filter((s) => s.runs[0].mode === "osworldfull");
   return [
     ...head(h.title, h.sub),
     el("h2", {}, "Benchmarks"),
     ...states.map(summaryRow),
     older.length ? fold("older", `Older in-house tests (${older.length})`, (body) => body.append(...older.map(summaryRow))) : null,
+    parts.length ? fold("full-list", `OSWorld full list, in parts (${parts.reduce((n, s) => n + s.runs.length, 0)})`,
+      (body) => body.append(...parts.map(summaryRow))) : null,
     fold("compare", "Compare models", compareModels),
   ];
 }
@@ -1129,7 +1134,7 @@ function finerViews(item, runs) {
         renderMatrix(clean);
       }));
   }
-  if (!BENCHMARKS.some((b) => b.id === item.id)) {
+  if (!BENCHMARKS.some((b) => b.id === item.id) && item.id !== "osworldfull/osworldfull") {
     views.push(fold("judge", "Judge check", (body) => { body.append(el("div", { id: "judge" })); renderJudge(); }));
   }
   return views;

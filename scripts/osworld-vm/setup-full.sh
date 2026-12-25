@@ -2,7 +2,7 @@
 # Setup of the benchmark VM for the OSWorld full list (KAN-524): setup.sh, then an OSWorld checkout of its own at the
 # commit the list was made from. $HOME/OSWorld, which the 25-task run uses, is left as setup.sh leaves it. Safe to
 # repeat: a checkout at another commit or with changed files is put back. The "Run OSWorld full list, one part (own VM)"
-# workflow calls it before each run.
+# workflow calls it before each run. OSW_PYTHON_ONLY=1 (see setup.sh) works here too: the free Debian job.
 set -euo pipefail
 
 REPO_DIR="${1:-$PWD}"   # the Operon checkout to install
@@ -25,4 +25,12 @@ if [ "$head" != "$commit" ] || [ -n "$changed" ]; then
 fi
 
 "$HOME/osw-venv/bin/uv" pip install -q --python "$HOME/osw-venv/bin/python" -r "$full/requirements.txt"
+# setup.sh loaded $HOME/OSWorld; load this checkout's code the same way, with its requirements installed.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+(cd "$scratch" && PYTHONPATH="$full" "$HOME/osw-venv/bin/python" -B \
+  -c "import desktop_env.desktop_env, desktop_env.providers.docker.manager, desktop_env.providers.docker.provider") || {
+  echo "::error::The full list's OSWorld desktop code does not load on this machine (see the error above), so no task could start." >&2
+  exit 1
+}
 echo "OSWorld full list commit: $head"

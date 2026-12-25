@@ -26,10 +26,12 @@ from pathlib import Path
 from typing import Any
 
 from evals import bench_runner, osworld
+from evals.failure_cause import broke_down, judged_cause
 
 LIST_FILE = Path(__file__).with_name("osworld_full.json")
 # The report's file, runs and logs folders keep the "osworld" prefix, which save_task_videos reads.
-SPEC = dataclasses.replace(osworld.SPEC, benchmark="osworld-verified-full", title="OSWorld full", hybrid=False)
+SPEC = dataclasses.replace(osworld.SPEC, benchmark="osworld-verified-full", title="OSWorld full", hybrid=False,
+                           planning=False)
 MERGED_BENCHMARK = "osworld-verified-full-merged"
 LIST_SOURCE = "xlang-ai/OSWorld evaluation_examples/test_nogdrive.json"
 GROUPS = ("ordinary", "proxy", "infeasible", "thunderbird")
@@ -40,9 +42,6 @@ BALANCED_PARTS = 24
 SETUP_MARGIN_S = 600.0
 # A status that carries an evaluator's score; an "error" row has none.
 SCORED = ("passed", "failed", "timed_out")
-# failure_cause values that say the run died of something other than the model, so its zero is not a result: the
-# webarena NOT_THE_MODELS list, and bench_error.
-INFRA_CAUSES = ("api_error", "environment_error", "run_crashed", "bench_error", "cancelled", "interrupted")
 # Parts and resumed runs are joined only when all of these agree.
 IDENTITY = ("benchmark", "model", "model_id", "done_check", "max_steps", "task_timeout", "task_list_sha256",
             "osworld_commit")
@@ -182,9 +181,9 @@ def check_identity(report: dict[str, Any], wanted: dict[str, Any], path: str | P
 
 
 def is_score(row: dict[str, Any]) -> bool:
-    """True when the row is a real result, never to be paid for again. A pass always is; a zero is only when the run
-    did not die of an infrastructure cause (OSWorld's evaluator still judges the VM such a run left behind)."""
-    return row.get("status") in SCORED and (bool(row.get("passed")) or row.get("failure_cause") not in INFRA_CAUSES)
+    """True when the row is a real result, never to be paid for again: it has an evaluator's score and the task did
+    not break down (``evals.failure_cause``; OSWorld's evaluator still judges the VM such a run left behind)."""
+    return row.get("status") in SCORED and not broke_down(row)
 
 
 def read_resumed(paths: list[str], wanted: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -270,6 +269,8 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     def amend(report: dict[str, Any]) -> None:
         for row in report["results"]:
             row["group"] = groups[row["id"]]
+            # The workflow passes earlier rows on without their ``error``: this is the cause to judge them by then.
+            row["judged_cause"] = judged_cause(row.get("failure_cause"), row.get("error"))
         report["summary"]["by_group"] = by_group(report["results"])
         report.update({k: identity[k] for k in ("max_steps", "task_timeout", "task_list_sha256", "osworld_commit")},
                       part=part, time_stop=time_stop)
@@ -287,7 +288,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
 
     return bench_runner.run_suite(SPEC, args, chosen, suite_size=len(listed), model_id=model_id,
                                   env_factory=lambda: env_factory(repo), run_task=run_task, after_run=after_run,
-                                  stop_before=stop_before, amend=amend)
+                                  stop_before=stop_before, amend=amend, fail_without_score=True)
 
 
 def merge(paths: list[str]) -> dict[str, Any]:

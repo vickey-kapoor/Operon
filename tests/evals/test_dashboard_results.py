@@ -127,6 +127,43 @@ def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: 
 
 
 @needs_node
+def test_a_full_list_part_says_how_it_saw_the_screen_and_is_never_a_score() -> None:
+    part = ("run('osworldfull', '20261224T000000Z', 19, 25, { flagged: 'part 1 of 4: 90 of 360 tasks',"
+            " harness_profile: 'thin' })")
+    assert _run(f"pickRun([{part}])")["score"] is None
+    source = _function_source(APP_JS.read_text(encoding="utf-8"), "setupText")
+    script = ("const PROFILE_NAMES = {}, state = { multiModel: new Set() };\n"
+              "const familyName = () => 'M', baseLabel = () => 'M', configLabel = () => 'M';\n"
+              f"{source}\nprocess.stdout.write(setupText({{ mode: 'osworldfull', config: {{ harness_profile: 'thin' }} }}));")
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert done.stdout == "M, pixels only"
+
+
+@needs_node
+def test_full_list_parts_have_their_own_section_and_no_judge_check() -> None:
+    source = APP_JS.read_text(encoding="utf-8")
+    names = ("resultsView", "olderSuites", "finerViews")
+    script = "\n".join(_constant_source(source, name) for name in CONSTANTS)
+    script += "\n" + "\n".join(_function_source(source, name) for name in FUNCTIONS + names)
+    script += """
+const state = { tasks: [] };
+const el = (tag, attrs, ...children) => null, head = () => [], fold = (id, title) => [id, title];
+const summaryRow = () => null, compareModels = () => null, suiteLabel = (id) => id, setupText = () => "";
+const run = (mode, at, flagged) => ({ mode, suite: mode, started_at: at, config: { flagged },
+  summary: { success: 1, tasks: 1, error: 0 } });
+state.runs = [run("browser", "20261101T000000Z"), run("osworldfull", "20261223T000000Z", "part 1 of 4: 1 of 360 tasks"),
+  run("osworldfull", "20261224T000000Z", "part 2 of 4: 1 of 360 tasks")];
+const folds = resultsView().filter(Array.isArray);
+const judge = (id, mode) => finerViews({ id }, [run(mode, "20261224T000000Z")]).filter(Boolean).map((v) => v[0]);
+process.stdout.write(JSON.stringify([folds, judge("osworldfull/osworldfull", "osworldfull"), judge("browser/browser", "browser")]));
+"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    folds, full, in_house = json.loads(done.stdout)
+    assert folds[:2] == [["older", "Older in-house tests (1)"], ["full-list", "OSWorld full list, in parts (2)"]]
+    assert "judge" not in full and "judge" in in_house
+
+
+@needs_node
 def test_grounding_is_scored_on_the_screenspot_pro_set_only() -> None:
     assert _run("scoreOf(pro('20261027T000000Z', 41))") == {"hit": 41, "total": 100, "rate": 0.41}
 

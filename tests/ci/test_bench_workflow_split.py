@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import dashboard
+from evals import dashboard, osworld_full
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -631,6 +633,41 @@ def test_a_report_of_another_kind_of_run_stops_the_check(tmp_path: Path, change:
     assert left.returncode != 0 and next(iter(change)) in left.stderr, left.stdout + left.stderr
 
 
+def test_the_passed_on_rows_are_judged_as_the_full_report_is(tmp_path: Path) -> None:
+    # A dead browser and an unusable reply are both saved as perception_failed; only the error tells them apart.
+    rows = [{"id": FULL_LIST["tasks"][i]["id"], "status": "failed", "passed": False, "score": score,
+             "failure_cause": "perception_failed", "judged_cause": judged, "error": error}
+            for i, score, judged, error in (
+                (0, 0.0, "run_crashed", "TargetClosedError: page closed"),
+                (24, 0.0, "perception_failed", "ValueError: no action"),
+                (48, 0.5, "run_crashed", "TargetClosedError: page closed"))]
+    done, data = _fetch(tmp_path, _earlier(tmp_path, [], results=rows))
+    assert done.returncode == 0, done.stdout + done.stderr
+    left = _left(tmp_path, data)
+    assert left.returncode == 0, left.stdout + left.stderr
+    (report,) = (tmp_path / "check" / "resume").glob("*.json")
+    passed_on = json.loads(report.read_text(encoding="utf-8"))["results"]
+    assert not any("error" in row for row in passed_on)
+    assert [osworld_full.is_score(r) for r in passed_on] == [osworld_full.is_score(r) for r in rows] == [False, True, True]
+
+
+def test_four_reports_of_90_tasks_with_long_errors_fit_the_job_output(tmp_path: Path) -> None:
+    rng = random.Random(524)
+    artifact = _earlier(tmp_path, [])
+    bench = artifact / ".var" / "bench"
+    report = json.loads((bench / "osworld-20261225T000000.json").read_text(encoding="utf-8"))
+    for part in range(4):
+        rows = [{"id": task["id"], "status": "failed", "passed": False, "score": 0.0, "failure_cause": "api_error",
+                 "judged_cause": "api_error", "error": "".join(rng.choices(string.printable[:94], k=300)),
+                 "note": "n" * 300, "run_id": f"{rng.getrandbits(32):08x}"} for task in FULL_LIST["tasks"][part::4]]
+        assert len(rows) == 90
+        (bench / f"osworld-2026122{part}T000000.json").write_text(json.dumps({**report, "results": rows}),
+                                                                  encoding="utf-8")
+    (bench / "osworld-20261225T000000.json").unlink()
+    done, data = _fetch(tmp_path, artifact)
+    assert done.returncode == 0 and 0 < len(data) < 100_000, done.stdout + done.stderr
+
+
 def test_only_the_report_artifact_reaches_the_dashboard() -> None:
     names = [s["with"]["name"] for job in _wf(FULL)["jobs"].values() for s in job.get("steps", [])
              if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
@@ -663,6 +700,8 @@ def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Pat
     shutil.copy(ROOT / "scripts" / "osworld-vm" / "setup-full.sh", scripts)
     _script(scripts, "setup.sh", f'echo "setup $1" >> "{tmp_path}/calls"')
     _script(home / "osw-venv" / "bin", "uv", f'echo "uv $*" >> "{tmp_path}/calls"')
+    loads = home / "osw-venv" / "bin" / "python"
+    _script(loads.parent, loads.name, f'echo "load $PYTHONPATH $(ls -A | wc -l) $*" >> "{tmp_path}/calls"')
     (home / "OSWorld").mkdir()
     full = home / "OSWorld-full"
     setup = ("bash", str(scripts / "setup-full.sh"), str(repo))
@@ -671,6 +710,12 @@ def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Pat
     assert (full / "requirements.txt").read_text(encoding="utf-8") == "pinned"
     calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
     assert calls[0] == f"setup {repo}" and calls[1].endswith(f"-r {full}/requirements.txt")
+    # Loaded after the install, from this checkout, in an empty folder and writing no bytecode.
+    assert calls[2].startswith(f"load {full} 0 -B -c import desktop_env.desktop_env, ")
+    _script(loads.parent, loads.name, "exit 1")
+    broken = run(*setup, check=False)
+    assert broken.returncode != 0 and "::error::" in broken.stderr
+    _script(loads.parent, loads.name, "exit 0")
     run("git", "-C", str(full), "fetch", "-q", str(upstream), commits[1])
     run("git", "-C", str(full), "checkout", "-q", commits[1])
     (full / "requirements.txt").write_text("changed", encoding="utf-8")

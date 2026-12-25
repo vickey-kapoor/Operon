@@ -83,7 +83,8 @@ jobs:
     steps:
       # The reports are data from an earlier run: read by jq, never executed, and saved under names made here (the
       # artifact's file names are not used). A report that cannot be had stops the run here, since leaving it out would
-      # pay for its tasks again.
+      # pay for its tasks again. A row's `error` is left out to keep this small: the runner saved `judged_cause`, the
+      # cause to judge it by without one.
       - name: Get the reports of the earlier runs
         id: resume
         if: inputs.resume_run_ids != ''
@@ -109,7 +110,7 @@ jobs:
             found=0
             while IFS= read -r -d '' file; do
               n=$(( n + 1 ))
-              jq -c 'del(.summary) | .results |= map({id, status, passed, failure_cause})' "$file" > "$out/$id-$n.json"
+              jq -c 'del(.summary) | .results |= map({id, status, passed, score, failure_cause: (.judged_cause // .failure_cause)})' "$file" > "$out/$id-$n.json"
               found=1
             done < <(find "$dir" -type f -path '*/.var/bench/osworld-*.json' ! -path '*/.var/bench/osworld-*/*' -print0)
             if [ "$found" = 0 ]; then echo "::error::The artifact of run $id holds no report: take it out of resume_run_ids if it scored no task"; exit 1; fi

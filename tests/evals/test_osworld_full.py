@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from evals import bench_runner, dashboard, osworld, osworld_full
+from evals import bench_runner, dashboard, failure_cause, osworld, osworld_full
 from tests.evals.test_dashboard import _CellConn
 
 DATA = osworld_full.load_list()
@@ -62,9 +62,10 @@ class _Operon:
         run_id = f"{len(self.envs):08x}"
         run_dir = Path(env["OPERON_RUNS_ROOT"]) / run_id
         run_dir.mkdir(parents=True)
-        status, stop_reason, cause = self.state
+        status, stop_reason, cause, *detail = self.state
         (run_dir / "state.json").write_text(
-            json.dumps({"status": status, "stop_reason": stop_reason, "failure_cause": cause}), encoding="utf-8")
+            json.dumps({"status": status, "stop_reason": stop_reason, "failure_cause": cause,
+                        "failure_detail": detail[0] if detail else None}), encoding="utf-8")
         if self.timeout:
             raise subprocess.TimeoutExpired(cmd, 1, output=f"Run {run_id} started")
         return _Done(stdout=f"Run {run_id} started")
@@ -269,17 +270,20 @@ def test_resume_refuses_another_kind_of_run(repo, tmp_path, capsys, key: str, va
     assert not operon.envs
 
 
-INFRA = ["api_error", "environment_error", "run_crashed", "bench_error", "cancelled", "interrupted"]
+INFRA = list(failure_cause.NOT_THE_MODELS)
+# A cause the loop saves for a dead browser too, told apart by the saved detail.
+BROWSER = ("perception_failed", "TargetClosedError: page closed")
+OWN = ("perception_failed", "ValueError: the reply held no action")
 REAL = ["model_gave_up", "max_steps", "model_only_talked", "model_blocked", "perception_failed", "needs_user",
         "timeout", "wrong_result", "other", None]
 
 
-def _cause_rows(tmp_path: Path, name: str, rows: list[tuple[int, str, str | None]]) -> Path:
-    """``_write`` with a failure_cause on each row."""
-    path = _write(tmp_path, name, [(i, status) for i, status, _ in rows])
+def _cause_rows(tmp_path: Path, name: str, rows: list[tuple]) -> Path:
+    """``_write`` with a failure_cause, and optionally an error, on each row."""
+    path = _write(tmp_path, name, [(i, status) for i, status, *_ in rows])
     report = json.loads(path.read_text(encoding="utf-8"))
-    for row, (_, _, cause) in zip(report["results"], rows):
-        row["failure_cause"] = cause
+    for row, (_, _, cause, *error) in zip(report["results"], rows):
+        row.update(failure_cause=cause, error=error[0] if error else None)
     path.write_text(json.dumps(report), encoding="utf-8")
     return path
 
@@ -289,6 +293,46 @@ def test_a_zero_from_an_infrastructure_cause_is_run_again(repo, tmp_path, cause:
     done = _cause_rows(tmp_path, "a", [(0, "failed", cause), (90, "passed", cause), (180, "failed", "max_steps")])
     _run(repo, tmp_path / "out", "--part", "1/90", "--resume", str(done))
     assert [r["id"] for r in _report(tmp_path / "out")["results"]] == [TASKS[0]["id"], TASKS[270]["id"]]
+
+
+def test_list_resume_and_merge_agree_on_a_browser_error_and_the_models_own_failure(repo, tmp_path, capsys) -> None:
+    done = _cause_rows(tmp_path, "a", [(0, "failed", *BROWSER), (90, "failed", *OWN), (180, "error", "bench_error")])
+    left = [TASKS[0]["id"], TASKS[180]["id"], TASKS[270]["id"]]
+    assert _listed(capsys, "--resume", str(done)) == left
+    _run(repo, tmp_path / "out", "--part", "1/90", "--resume", str(done))
+    assert [r["id"] for r in _report(tmp_path / "out")["results"]] == left
+    again = _cause_rows(tmp_path, "b", [(0, "passed", None), (90, "passed", None)])
+    _refused(capsys, lambda: osworld_full.main(["merge", str(done), str(again)]), "2 scores", TASKS[90]["id"])
+    first = _cause_rows(tmp_path, "c", [(0, "passed", None)])
+    assert osworld_full.main(["merge", str(done), str(first)]) == 0
+    assert "PARTIAL: 2 of 360" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("detail, judged", [(BROWSER, "run_crashed"), (OWN, "perception_failed")])
+def test_each_row_keeps_the_cause_to_judge_it_by_without_its_error(repo, tmp_path, detail, judged: str) -> None:
+    state = ("failed", "pre_step_perception_failed", *detail)
+    _run(repo, tmp_path / "out", "--only", _one("infeasible"), operon=_Operon(state))
+    row = _report(tmp_path / "out")["results"][0]
+    assert (row["failure_cause"], row["judged_cause"]) == ("perception_failed", judged)
+    slim = {key: row[key] for key in ("status", "passed", "score")} | {"failure_cause": row["judged_cause"]}
+    slim.update(status="failed", passed=False, score=0.0)
+    assert osworld_full.is_score(slim) is (judged == "perception_failed")
+
+
+@pytest.mark.parametrize("flag", [["--running-plan", "on"], ["--planner", "claude-opus"]])
+@pytest.mark.parametrize("free", [[], ["--list"]])
+def test_the_plan_switches_are_refused(repo, tmp_path, capsys, flag: list[str], free: list[str]) -> None:
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", *free, *flag, operon=operon), "unrecognized", flag[0])
+    assert not operon.envs and not (tmp_path / "out").exists()
+
+
+def test_a_run_in_which_every_task_broke_down_fails_and_keeps_its_report(repo, tmp_path, capsys) -> None:
+    assert _run(repo, tmp_path / "out", "--limit", "2", operon=_Operon(started=False)) == 1
+    assert "::error::" in capsys.readouterr().out
+    report = _report(tmp_path / "out")
+    assert [r["status"] for r in report["results"]] == ["error", "error"]
+    assert dashboard.prepare(report, {})["config"]["flagged"] == failure_cause.no_score_flag()
 
 
 @pytest.mark.parametrize("cause", REAL)
@@ -314,7 +358,8 @@ def test_the_dashboard_counts_only_real_scores(repo, tmp_path, zeros: int) -> No
     for row in report["results"][:zeros]:
         row.update(status="failed", passed=False, score=0.0, failure_cause="api_error")
     flagged = dashboard.prepare(report, {})["config"]["flagged"]
-    assert flagged == f"part 2 of 4: {2 - zeros} of 360 tasks"
+    # With both rows broken down the run has no score at all (KAN-515).
+    assert flagged == ("part 2 of 4: 1 of 360 tasks" if zeros == 1 else failure_cause.no_score_flag())
 
 
 def test_max_minutes_starts_no_task_it_cannot_finish(repo, tmp_path, monkeypatch) -> None:

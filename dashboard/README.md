@@ -11,7 +11,8 @@ score. A row shows the newest run that has a score; on the same day a pixels-onl
 A run that is flagged, partial, ungraded or all errors is never shown as a score or compared, and a benchmark with
 nothing else says why. The same holds for a ScreenSpot-Pro run with fewer than 100 samples per set or with zoom on
 (its page still lists it, marked "small run" or "zoom"). ScreenSpot-Pro leaves errored samples out, as the official
-rate does. Below them, "Older in-house tests" has one row per other environment and suite, and "Compare
+rate does. Below them, "Older in-house tests" has one row per other environment and suite (parts of OSWorld's full
+list have their own section, "OSWorld full list, in parts", and no judge check), and "Compare
 models" has the thin-against-full run plan (score, 95% range and Improved / Regressed / No clear change against
 the previous run of that cell; choose a cell for the flipped tasks; `summary.score_range` and `summary.change`,
 KAN-60, docs/evaluation.md), pass rate by suite, totals per configuration and cost against success.

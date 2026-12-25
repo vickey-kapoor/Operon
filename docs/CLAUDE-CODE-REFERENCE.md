@@ -115,6 +115,13 @@ Approve), `~/.operon` and a local `.env`.
   on the leaderboard or compared with OSWorld numbers.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
+- Fixed days for paid runs from 2026-12-28 (Vickey, 2026-12-24: "fixing days for sanity testing and other paid runs and
+  spreading it over the week"). Monday: the five-task sanity test with Gemini, Claude and GPT (`sanity.yml`, KAN-526).
+  Wednesday: OSWorld, 25 tasks, one model, taking turns each week. Friday:
+  Online-Mind2Web and WebArena-Verified in turn, 5 tasks (ScreenSpot grounding takes one Friday a month). Sunday:
+  OSWorld 2.0, 1 task. No paid run on the other days. The days are only a calendar: nothing starts by itself, and each run
+  still needs her OK for that run and its cost, and her Approve. If a model fails Monday's sanity test, skip its benchmarks
+  that week until it is fixed; if nothing important changed in Operon since the last run, skip the day.
 - Never add a scheduled starter for paid runs.
 - $0 extra cost for CI and free automation: GitHub free runners only, no paid fallback (the benchmark VMs belong to an
   approved paid run). Free automation may break and be fixed forward; a paid run cannot be undone.

@@ -18,8 +18,10 @@ does not count. If the run, the job or the mergeable state cannot be read, the g
 still opens the link and checks that the run really shows the change. A branch that conflicts with main
 (`mergeable_state` dirty) is not merged either. A branch that is behind main (`mergeable_state` behind)
 is not merged either; the sweep asks GitHub to update it with the expected head SHA and leaves one note
-per head. The token that updates the branch does not start pull_request workflows, so the sweep starts
+per head. The pull_request runs of that token's update stop at `action_required`, so the sweep starts
 the free required workflows on the new head (`ci.yml` only unless a full run already covers that commit).
+It starts none of the three (`ci.yml`, `security.yml`, `red-test.yml`) when the head's own pull request run of
+`ci.yml` is queued, running or passed (a person's push).
 A head already replaced by a newer push is skipped. The updated head is a new commit and needs its own
 Real check, unless Codex's clean review carries over to it: when the later commits leave the pull request's own
 changes unchanged (for example a clean merge of main), that review and its Real check still count (KAN-338).

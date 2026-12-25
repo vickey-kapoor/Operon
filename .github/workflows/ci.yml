@@ -177,8 +177,6 @@ jobs:
     # Graded from the machine's own state; tests/desktop_e2e. Every run uploads its evidence
     # (screenshots, run.jsonl, state.json) as the desktop-e2e-evidence artifact, pass or fail.
     name: Desktop (Linux container)
-    # Run desktop E2E after merge, nightly or by dispatch.
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -244,7 +242,6 @@ jobs:
     # state (a file the typed command wrote); tests/desktop_e2e_windows_runner. Every run uploads
     # its evidence (screenshots, run.jsonl, state.json) as the desktop-windows-e2e-evidence artifact.
     name: Desktop (Windows runner)
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -416,7 +413,6 @@ jobs:
     # Every run uploads its evidence (screenshots, run.jsonl, state.json) as the
     # browser-e2e-evidence artifact, pass or fail.
     name: Browser end to end (Chromium)
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -467,7 +463,6 @@ jobs:
     # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
     # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py.
     name: Live server tests
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -524,7 +519,6 @@ jobs:
     # on a false success, a crash, or a miss that is not a labelled known issue (today one:
     # cu_relaunch_runaway, RFC 0003), and 0 otherwise.
     name: Scripted evals
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

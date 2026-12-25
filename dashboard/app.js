@@ -323,14 +323,14 @@ function passedText(run) {
 }
 
 // The run a row shows: the newest with a score. On its newest day a run with the default setup (pixels) comes
-// before a hybrid one. Without any score, `why` says what is wrong with the newest run.
+// before a hybrid one or one with a plan. Without any score, `why` says what is wrong with the newest run.
 function pickRun(runs) {
   const newest = [...runs].sort(byNewest);
   const scored = newest.filter(counts);
   if (scored.length) {
     const day = scored[0].started_at.slice(0, 8);
     const today = scored.filter((r) => r.started_at.slice(0, 8) === day);
-    const run = today.find((r) => !((r.config || {}).harness_profile || "").includes("hybrid")) || scored[0];
+    const run = today.find((r) => !/-(hybrid|plan)/.test((r.config || {}).harness_profile || "")) || scored[0];
     return { run, score: scoreOf(run), why: null };
   }
   const last = newest.length ? scoreOf(newest[0]) : null;
@@ -386,6 +386,9 @@ function setupText(run) {
   const parts = [c.model && state.multiModel.has(baseLabel(run)) ? `${familyName(run)} (${c.model})` : familyName(run)];
   if (run.mode === "osworld" || run.mode === "osworld2") parts.push(harness.includes("hybrid") ? "hybrid" : "pixels only");
   else if (harness.includes("hybrid")) parts.push("hybrid");
+  if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
+  const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
+  if (planner) parts.push(`planner ${Object.hasOwn(PROFILE_NAMES, planner[1]) ? PROFILE_NAMES[planner[1]] : planner[1]}`);
   if (harness.includes("donecheck")) parts.push("done check");
   const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);
   if (limits) parts.push(`${limits[1]} steps, $${limits[2]} a task`);

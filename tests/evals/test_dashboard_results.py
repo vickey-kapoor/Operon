@@ -88,6 +88,33 @@ def test_on_one_day_the_pixels_run_is_shown_before_the_hybrid_one() -> None:
 
 
 @needs_node
+@pytest.mark.parametrize("harness", ["thin-plan", "thin-planner-claude-opus", "thin-hybrid-plan"])
+def test_on_one_day_the_default_run_is_shown_before_one_with_a_plan(harness: str) -> None:
+    picked = _run(f"""pickRun([
+        run('osworld', '20261215T090000Z', 19, 25, {{ harness_profile: 'thin' }}),
+        run('osworld', '20261215T110000Z', 22, 25, {{ harness_profile: '{harness}' }})])""")
+    assert picked["score"]["hit"] == 19
+
+
+@needs_node
+@pytest.mark.parametrize(("harness", "text"), [
+    ("thin", "M, pixels only"),
+    ("thin-hybrid-plan", "M, hybrid, running plan"),
+    ("thin-planner-known-donecheck", "M, pixels only, planner Known model, done check"),
+    ("thin-plan-planner-other-40steps-2usd", "M, pixels only, running plan, planner other, 40 steps, $2 a task"),
+])
+def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: str) -> None:
+    source = _function_source(APP_JS.read_text(encoding="utf-8"), "setupText")
+    script = (
+        "const PROFILE_NAMES = { known: 'Known model' }, state = { multiModel: new Set() };\n"
+        "const familyName = () => 'M', baseLabel = () => 'M', configLabel = () => 'M';\n"
+        f"{source}\nprocess.stdout.write(setupText({{ mode: 'osworld', config: {{ harness_profile: {json.dumps(harness)} }} }}));"
+    )
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert done.stdout == text
+
+
+@needs_node
 def test_grounding_is_scored_on_the_screenspot_pro_set_only() -> None:
     assert _run("scoreOf(pro('20261027T000000Z', 41))") == {"hit": 41, "total": 100, "rate": 0.41}
 

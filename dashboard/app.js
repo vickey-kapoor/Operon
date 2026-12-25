@@ -48,6 +48,8 @@ const state = {
   tasks: null,
   free: null,
   judge: null,
+  bill: null,      // /api/bill; null until it answers
+  billMonth: null, // the month picked on the Monthly bill tab
   budget: null,
   trendMetric: "pass",
   lbCell: null, // the Leaderboard grid cell whose flipped tasks are listed (KAN-60)
@@ -1975,6 +1977,104 @@ function renderFree() {
   });
 }
 
+// ---------- monthly bill tab (KAN-514) ----------
+// What Operon is charged, as typed into the bill storage; nothing here comes from the benchmark runs.
+
+const BILL_GROUPS = ["Model APIs", "Cloud", "Other"];
+const BILL_BASES = { billed: "Billed", estimated: "Estimated", "from you": "From you", "free plan": "Free plan", unknown: "Unknown" };
+
+function fmtBill(v) {
+  const cents = Math.round(v * 100);
+  return `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+function billMonthName(key) {
+  return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(monthStart(key));
+}
+
+// Totals count only counted costs with an amount; every cost without one is named. A group total is null
+// when nothing in it can be added up and something is unknown, so it never reads as $0.
+function billTotals(month) {
+  const sum = (items) => Math.round(items.reduce((n, i) => n + i.usd, 0) * 100) / 100;
+  const counted = (items) => items.filter((i) => i.counted && i.usd !== null);
+  const unknown = (items) => items.filter((i) => i.usd === null).map((i) => i.item);
+  return {
+    total: sum(counted(month.items)),
+    unknown: unknown(month.items),
+    groups: BILL_GROUPS.map((name) => {
+      const items = month.items.filter((i) => i.group === name);
+      const missing = unknown(items);
+      return { name, listed: items.length, unknown: missing, total: missing.length && !counted(items).length ? null : sum(counted(items)) };
+    }),
+  };
+}
+
+function billGroupValue(group) {
+  if (!group.listed) return "–";
+  return group.total === null ? "Unknown" : fmtBill(group.total);
+}
+
+function billSentence(month, now = new Date()) {
+  const past = month.month < monthKey(now);
+  return `${past ? "" : "known so far "}for ${billMonthName(month.month)}, against the ${fmtBill(month.cap_usd)} a month cap`;
+}
+
+function renderBill() {
+  const bill = state.bill;
+  const months = (bill && bill.months) || [];
+  document.getElementById("bill-skipped").replaceChildren(...((bill && bill.skipped) || []).map((s) =>
+    el("p", { class: "warn-note" }, `${billMonthName(s.month)} is left out: ${s.reason}.`)));
+  document.getElementById("bill-empty").hidden = months.length > 0;
+  document.getElementById("bill-body").hidden = months.length === 0;
+  if (!months.length) {
+    const [title, note] = !bill ? ["Loading…", ""]
+      : bill.error ? ["Could not load the monthly bill", bill.error]
+      : !bill.configured ? ["No bill storage connected yet", "Connect a Global Config store to the Vercel project, so it sets GLOBAL_CONFIG, then redeploy."]
+      : ["No months saved yet", "Each month is one key in the bill storage, such as bill_2026-12."];
+    document.getElementById("bill-empty-title").textContent = title;
+    document.getElementById("bill-empty-note").textContent = note;
+    return;
+  }
+  const month = months.find((m) => m.month === state.billMonth) || months[0];
+  const select = document.getElementById("bill-month");
+  select.replaceChildren(...months.map((m) => el("option", { value: m.month }, billMonthName(m.month))));
+  select.value = month.month;
+
+  const totals = billTotals(month);
+  document.getElementById("bill-total").textContent = fmtBill(totals.total);
+  document.getElementById("bill-sentence").textContent = billSentence(month);
+  const meter = document.getElementById("bill-meter");
+  meter.classList.toggle("over", totals.total >= month.cap_usd);
+  meter.setAttribute("aria-label", `${fmtBill(totals.total)} of the ${fmtBill(month.cap_usd)} cap`);
+  meter.firstElementChild.style.width = `${Math.max(0, Math.min(1, totals.total / month.cap_usd)) * 100}%`;
+  const unknown = document.getElementById("bill-unknown");
+  unknown.hidden = !totals.unknown.length;
+  unknown.textContent = `Not known yet, so not in the total: ${totals.unknown.join(", ")}.`;
+  document.getElementById("bill-updated").textContent = `Updated ${timeFmt.format(new Date(month.updated_at))}`;
+  document.getElementById("bill-groups").replaceChildren(...totals.groups.map((g) => stat(g.name, billGroupValue(g),
+    !g.listed ? "nothing listed" : g.unknown.length ? `${g.unknown.join(", ")}: cost unknown` : "")));
+
+  document.getElementById("bill-items").replaceChildren(
+    el("thead", {}, el("tr", {}, el("th", {}, "Cost"), el("th", { class: "num" }, "This month"), el("th", {}, "How sure"),
+      el("th", { class: "bill-note" }, "What it is"))),
+    el("tbody", {}, month.items.map((i) => el("tr", { class: i.counted ? "" : "uncounted" },
+      el("td", { class: "bill-name" }, i.item,
+        i.counted ? null : el("span", { class: "bill-mark" }, "not in the total"),
+        i.note ? el("span", { class: "bill-note-under" }, i.note) : null),
+      el("td", { class: "num" }, i.usd === null ? "Unknown" : fmtBill(i.usd)),
+      el("td", {}, el("span", { class: `pill basis-${i.basis.replace(" ", "-")}` }, BILL_BASES[i.basis])),
+      el("td", { class: "bill-note" }, i.note)))));
+
+  document.getElementById("bill-months").replaceChildren(
+    el("thead", {}, el("tr", {}, ["Month", ...BILL_GROUPS, "Total"].map((h, i) => el("th", { class: i ? "num" : "" }, h)))),
+    el("tbody", {}, months.map((m) => {
+      const t = billTotals(m);
+      return el("tr", {}, el("td", {}, billMonthName(m.month)),
+        t.groups.map((g) => el("td", { class: "num" }, billGroupValue(g))),
+        el("td", { class: "num" }, fmtBill(t.total), t.unknown.length ? el("span", { class: "bill-mark" }, "+ unknown") : null));
+    })));
+}
+
 function render() {
   for (const [id, value] of [["f-mode", state.mode], ["f-suite", state.suite]]) {
     for (const b of document.getElementById(id).querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.v === value));
@@ -1983,6 +2083,7 @@ function render() {
   for (const b of document.querySelectorAll("nav.tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
   document.getElementById("tab-evals").hidden = state.tab !== "evals";
   document.getElementById("tab-cost").hidden = state.tab !== "cost";
+  document.getElementById("tab-bill").hidden = state.tab !== "bill";
   document.getElementById("tab-leaderboard").hidden = state.tab !== "leaderboard";
   document.getElementById("tab-free").hidden = state.tab !== "free";
   document.getElementById("filterbar").hidden = state.tab !== "evals";
@@ -1990,6 +2091,8 @@ function render() {
     renderLeaderboard();
   } else if (state.tab === "free") {
     renderFree();
+  } else if (state.tab === "bill") {
+    renderBill();
   } else if (state.tab === "evals") {
     const runs = filteredRuns();
     renderBrief(runs);
@@ -2056,6 +2159,10 @@ function bindControls() {
   for (const b of document.querySelectorAll("nav.tabs button")) {
     b.addEventListener("click", () => { state.tab = b.dataset.tab; store("operon-dash-tab", state.tab); render(); });
   }
+  document.getElementById("bill-month").addEventListener("change", (event) => {
+    state.billMonth = event.target.value;
+    render();
+  });
   const themes = ["auto", "light", "dark"];
   const themeBtn = document.getElementById("theme");
   let theme = store("operon-dash-theme") || "auto";
@@ -2098,6 +2205,11 @@ async function main() {
   bindControls();
   // Task results and judge checks feed extra cards; the page renders without them.
   const extras = Promise.all([
+    // The bill needs no benchmark data, so its tab is drawn as soon as it answers.
+    getJson("api/bill").catch((err) => ({ error: err.message })).then((d) => {
+      state.bill = d;
+      if (state.tab === "bill") render();
+    }),
     getJson("api/tasks").then((d) => { state.tasks = d.tasks || []; }).catch(() => { state.tasks = []; state.tasksFailed = true; }),
     getJson("api/freescore").then((d) => { state.free = d.rows || []; }).catch(() => { state.free = []; }),
     getJson("api/judge").then((d) => { state.judge = d.checks || []; }).catch(() => { state.judge = []; }),

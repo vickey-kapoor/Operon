@@ -25,6 +25,7 @@
     <nav class="tabs" role="tablist">
       <button role="tab" aria-selected="true" data-tab="evals">Evals</button>
       <button role="tab" aria-selected="false" data-tab="cost">Cost</button>
+      <button role="tab" aria-selected="false" data-tab="bill">Monthly bill</button>
       <button role="tab" aria-selected="false" data-tab="leaderboard">Leaderboard</button>
       <button role="tab" aria-selected="false" data-tab="free">Free score</button>
     </nav>
@@ -106,6 +107,7 @@
     </section>
 
     <section id="tab-cost" hidden>
+      <p class="note">This is what test runs spent, by our own count. The Monthly bill tab is what Operon is charged.</p>
       <div id="cost-empty" class="card empty-state" hidden>
         <div class="empty-icon" aria-hidden="true">$</div>
         <h2>No cost data yet</h2>
@@ -173,6 +175,35 @@
         </div>
         <p class="note" id="cost-scope">Counts what benchmark runs, grounding evals and judge checks spent on model calls, including earlier runs of other models.
           It leaves out spend outside them: local runs, the Azure desktop VM and GPU VM hours while idle. Each provider's billing page has the full bill.</p>
+      </div>
+    </section>
+
+    <section id="tab-bill" hidden>
+      <p class="note">This is what Operon is charged. The Cost tab is what test runs spent, by our own count. Monthly plans such as Claude or Grok are not included.</p>
+      <div id="bill-skipped"></div>
+      <div id="bill-empty" class="card empty-state">
+        <div class="empty-icon" aria-hidden="true">$</div>
+        <h2 id="bill-empty-title">Loading…</h2>
+        <p class="note" id="bill-empty-note"></p>
+      </div>
+      <div id="bill-body" hidden>
+        <div class="card hero">
+          <div class="bill-head"><div class="eyebrow">Monthly bill</div><select class="month-select" id="bill-month" aria-label="Month"></select></div>
+          <div class="burn-amount"><strong id="bill-total"></strong></div>
+          <p class="sub" id="bill-sentence"></p>
+          <div class="meter budget big" id="bill-meter" role="img"><span></span></div>
+          <p class="warn-note" id="bill-unknown" hidden></p>
+          <p class="sub bill-updated" id="bill-updated"></p>
+        </div>
+        <div class="overview" id="bill-groups"></div>
+        <div class="card">
+          <div class="card-head"><div><h2>Every cost</h2></div></div>
+          <div class="table-wrap"><table id="bill-items"></table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Month by month</h2></div></div>
+          <div class="table-wrap"><table id="bill-months"></table></div>
+        </div>
       </div>
     </section>
 

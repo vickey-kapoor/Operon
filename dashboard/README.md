@@ -133,7 +133,7 @@ Leaderboard leave them out.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)",
-"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"; a Windows Agent Arena report is
+"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`; untick `screens` to leave their screenshots and traces out when the blob store is nearly full) or reports

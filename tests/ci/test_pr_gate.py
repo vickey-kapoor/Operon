@@ -1615,6 +1615,7 @@ def test_dashboard_import_names_current_paid_workflows() -> None:
         "Run WebArena-Verified web tasks (engine)",
         "Run OSWorld 2.0 test tasks (own VM)",
         "Run Windows Agent Arena test tasks (own VM)",
+        "Run OSWorld full list, one part (own VM)",
     ):
         assert banned not in line, banned
 

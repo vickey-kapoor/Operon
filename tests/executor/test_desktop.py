@@ -945,6 +945,7 @@ async def test_drag_success() -> None:
         patch("operon.executor.desktop.pyautogui.mouseDown") as mock_down,
         patch("operon.executor.desktop.pyautogui.mouseUp") as mock_up,
         _mock_capture_after(executor),
+        patch.object(executor, "_region_has_content", return_value=(True, 100.0)),  # not the machine's screen
     ):
         result = await executor.execute(action)
 

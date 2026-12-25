@@ -1948,7 +1948,7 @@ exec "$REAL_PYTHON" "$@"
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
 @pytest.mark.parametrize(
     ("verdict", "pause_after_merge", "merged"),
     [("ready", False, 1), ("not-ready", False, 0), ("ready", True, 1)],
@@ -2255,7 +2255,7 @@ exec "$@"
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the sweep runs only on Ubuntu; needs GNU timeout and grep on PATH")
 @pytest.mark.parametrize(
     ("verdict", "merge_rc", "delete_rc", "failure", "deletes", "merged"),
     [

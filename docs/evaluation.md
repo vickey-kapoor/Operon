@@ -403,6 +403,7 @@ The three model keys, `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` are not repo secrets: 
 | `DATABASE_URL` | secret | Save run results to dashboard import (also set in the Vercel project) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |
+| `VERCEL_DEPLOY_HOOK_URL` | secret | Used by the "Publish the eval site (daily, midnight Chicago)" workflow (KAN-382) |
 | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | variables | No longer read by any workflow (KAN-287). Was: starting and stopping the Azure VM via OIDC (no stored secret) |
 | `AZURE_CREDENTIALS` | secret | No longer read by any workflow (KAN-287). Was: older fallback for the Azure VM while `AZURE_CLIENT_ID` is unset |
 | `AZURE_VM_RESOURCE_GROUP`, `AZURE_VM_NAME` | variables | No longer read by any workflow (KAN-287). Was: optional override the Azure resource group and VM names |

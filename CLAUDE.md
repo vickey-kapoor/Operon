@@ -240,7 +240,7 @@ Codex is the independent review for a low-risk or risky PR (Vickey, 2026-12-08).
 A story that fixes a failure found in a paid run adds a free check that fails without the fix: a scripted scenario in `evals/scenarios.py`, or, for an executor fix, the failing task's recording `evals/recordings/osw_*.json` with `expected_score`; the PR body names it on a "Free guard:" line (KAN-252). A PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
 (Codex coded from 2026-12-06 to 2026-12-08; Vickey, 2026-12-08: back to the Sonnet coder. Codex still reviews every PR.)
 The main session does not edit code, except under the light pipeline: a bug fix that changes one file (plus its test)
-may skip the scanners and coders, and the main session writes it (a Lessons line for it here does not count as a
+may skip the scanners and coders, and the main session writes it (a Lessons line for it does not count as a
 second file); the red test and the real $0 check still run
 (Vickey, 2026-11-30, to cut token use). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06). Each PR body names who did each step ("Who did what").
 Every claim to Vickey (chat, PR body, Jira comment, review verdict) names its source (link, command output, `file:line`, test run) or says "not checked" (KAN-334).

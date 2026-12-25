@@ -5,6 +5,7 @@
 # It needs uv on PATH. Under $RUNNER_TEMP it leaves:
 #   OSWorld/          OSWorld at the pinned commit
 #   osw-venv/         Python 3.11 with OSWorld's requirements (CPU-only torch), pinned by sanity-osworld.lock
+#                     and sanity-build.lock
 #   operon-venv/      Python 3.14 with Operon, the exact versions of uv.lock
 #   docker_vm_data/   OSWorld's desktop image (run evals from $RUNNER_TEMP to use it)
 set -euo pipefail
@@ -45,8 +46,12 @@ osw_python="$RUNNER_TEMP/osw-venv/bin/python"
 # no hash, because this index cannot be read where the lock is made.
 uv pip install --no-config --python "$osw_python" --no-deps --only-binary :all: \
   --index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu torchvision==0.20.1+cpu
-# Everything else: the exact files in the lock, from PyPI, checked by hash.
+# Everything else: the exact files in the lock, from PyPI, checked by hash. Wheels only, but for the packages below,
+# which ship source only; uv builds those with the build tools sanity-build.lock pins (its header says more).
+source_only=(alibabacloud-endpoint-util alibabacloud-tea alibabacloud-tea-openapi alibabacloud-tea-xml evdev fastdtw
+  func-timeout mouseinfo odfpy pyautogui pydrive pygetwindow pyrect pyscreeze python3-xlib pytweening)
 uv pip install --no-config --python "$osw_python" --require-hashes --no-deps \
+  --only-binary :all: "${source_only[@]/#/--no-binary=}" --build-constraints "$repo/scripts/sanity-build.lock" \
   --index-url https://pypi.org/simple -r "$repo/scripts/sanity-osworld.lock"
 # Nothing OSWorld's requirements.txt asks for may be missing or at another version. --offline asks no index. uv can
 # exit 0 when its cache could fill a gap, so what it says counts too.

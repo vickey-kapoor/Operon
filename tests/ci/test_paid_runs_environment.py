@@ -596,7 +596,10 @@ def test_the_paid_sanity_run_installs_uv_as_the_free_check_does() -> None:
 
     paid = install("sanity.yml", "run")
     assert paid == install("sanity-free.yml", "check")
-    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", paid["uses"]) and paid["with"] == {"enable-cache": False}
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", paid["uses"])
+    # An exact uv, not the newest: how uv treats --build-constraints and --only-binary was checked, not promised.
+    assert set(paid["with"]) == {"version", "enable-cache"} and paid["with"]["enable-cache"] is False
+    assert re.fullmatch(r"\d+\.\d+\.\d+", paid["with"]["version"])
 
 
 def test_sanity_refuses_a_cap_below_the_runners_reserve() -> None:
@@ -705,7 +708,57 @@ def test_the_sanity_setup_installs_from_one_index_each_and_the_lock_by_hash() ->
                                               "torch==2.5.1+cpu torchvision==0.20.1+cpu")
     assert "--require-hashes" in rest
     assert rest.split("--index-url ")[1] == 'https://pypi.org/simple -r "$repo/scripts/sanity-osworld.lock"'
+    assert ' --build-constraints "$repo/scripts/sanity-build.lock" ' in rest
     assert code.index("--dry-run") < code.index("docker pull")
+
+
+# The sanity lock's source-only packages at the locked version, each with what its build fetches: the "Installing build
+# requirement" lines of `uv pip install -v`. No sdist asks for more in a setup_requires (fastdtw's is empty here).
+SANITY_BUILDS = {
+    "alibabacloud-endpoint-util==0.0.4": {"setuptools"},
+    "alibabacloud-tea==0.4.3": {"setuptools"},
+    "alibabacloud-tea-openapi==0.3.16": {"setuptools"},
+    "alibabacloud-tea-xml==0.0.3": {"setuptools"},
+    "evdev==2.0.0": {"setuptools"},
+    "fastdtw==0.3.4": {"setuptools"},
+    "func-timeout==4.3.5": {"setuptools"},
+    "mouseinfo==0.1.3": {"setuptools"},
+    "odfpy==1.4.1": {"setuptools"},
+    "pyautogui==0.9.54": {"setuptools"},
+    "pydrive==1.3.1": {"setuptools"},
+    "pygetwindow==0.0.9": {"setuptools"},
+    "pyrect==0.2.0": {"setuptools"},
+    "pyscreeze==1.0.1": {"setuptools", "wheel", "packaging"},  # packaging for wheel
+    "python3-xlib==0.15": {"setuptools"},
+    "pytweening==1.2.0": {"setuptools"},
+}
+
+
+def _lock_entries(name: str) -> list[str]:
+    lock = (SCRIPTS / name).read_text(encoding="utf-8").replace("\\\n", " ")
+    return [e for e in lock.split("\n") if e and not e.startswith("#")]
+
+
+def test_the_sanity_setup_builds_only_the_listed_packages_from_source() -> None:
+    code = _setup_code()
+    names = re.search(r"^source_only=\(([^)]*)\)$", code, re.MULTILINE).group(1).split()
+    assert sorted(names) == sorted(entry.split("==")[0] for entry in SANITY_BUILDS)
+    assert ' --only-binary :all: "${source_only[@]/#/--no-binary=}" ' in code
+    assert code.count("--no-binary") == 1 and code.count("--only-binary") == 2  # this one and torch's
+    locked = {entry.split()[0] for entry in _lock_entries("sanity-osworld.lock")}
+    assert sorted(set(SANITY_BUILDS) - locked) == []  # a new version may build with something else: check it again
+
+
+def test_the_sanity_build_lock_pins_every_build_tool_exactly_and_by_hash() -> None:
+    # uv lets a build requirement that is missing from the constraints, has no hash or is a range in unchecked.
+    pinned = set()
+    for entry in _lock_entries("sanity-build.lock"):
+        match = re.fullmatch(r"([a-z0-9-]+)==[0-9][0-9.]*(\s+--hash=sha256:[0-9a-f]{64})+\s*", entry)
+        assert match, entry[:80]
+        pinned.add(match.group(1))
+    assert pinned == set().union(*SANITY_BUILDS.values())
+    workflow = _workflows()["sanity-free.yml"]
+    assert "scripts/sanity-build.lock" in workflow.get("on", workflow.get(True))["pull_request"]["paths"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the script's bash; bash on Windows may be WSL with no distro")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -36,6 +37,7 @@ _VERIFY_FALSE = "verify=" + "False"
 _BINARY_FILES = "Binary " + "files"
 _GIT_PATCH = "GIT binary " + "patch"
 _SLEEP_CAP_S = 4200
+_SLEEP_SLICE_S = 300  # look again this often while waiting: Codex may answer, or the pull request may close
 
 
 def review_due(now: datetime | None, first_run_at: datetime | None, *, after_s: int = BACKUP_AFTER_S) -> bool:
@@ -345,13 +347,18 @@ def _runs_for(repo: str, comments: list[Any], sha: str) -> dict[int, dict[str, A
     return found
 
 
-def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]:
+def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int], bool]:
+    """Reviews to post, seconds until others are due, and whether every read worked.
+
+    After a failed read an empty answer does not mean that there is nothing left to wait for.
+    """
     # Every page. `gh pr list --limit` stops at a maximum, so a 21st open pull request was never reviewed.
     listed_text = gate_common.gh_text(["api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100"])
     listed = open_pulls(listed_text, repo) if listed_text is not None else None
     if listed is None:
         print("backup review: could not list open pull requests", file=sys.stderr)
-        return [], []
+        return [], [], False
+    complete = True
     verdicts: list[dict[str, Any]] = []
     waits: list[int] = []
     for item in listed:
@@ -361,10 +368,12 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
         comments_text = gate_common.gh_text(["api", "--paginate", f"repos/{repo}/issues/{number}/comments"])
         comments = _json_arrays(comments_text) if comments_text is not None else None
         if not isinstance(comments, list):
+            complete = False
             continue
         backup_runs = _runs_for(repo, comments, sha)
         runs_payload = gate_common.gh_json(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
         if not isinstance(runs_payload, dict):
+            complete = False
             continue
         first = _earliest_created(runs_payload)
         if should_review(now, first, sha, comments, backup_runs=backup_runs):
@@ -372,10 +381,12 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
                 ["api", "-H", "Accept: application/vnd.github.diff", f"repos/{repo}/compare/{base}...{sha}"]
             )
             if diff is None:
+                complete = False
                 continue
             fresh = gate_common.gh_json(["pr", "view", number, "--repo", repo, "--json", "headRefOid"])
             fresh_sha = _sha40(fresh.get("headRefOid")) if isinstance(fresh, dict) else None
             if fresh_sha is None or not gate_common.sha_is(fresh_sha, sha):
+                complete = False  # unread, or the head moved: this list is out of date
                 continue
             findings = review_diff(diff)
             verdicts.append(
@@ -393,7 +404,31 @@ def _collect(repo: str, now: datetime) -> tuple[list[dict[str, Any]], list[int]]
             wait = wait_seconds(now, first)
             if wait is not None and wait > 0:
                 waits.append(wait)
-    return verdicts, waits
+    return verdicts, waits, complete
+
+
+def _wait_for_review(repo: str, wait: int) -> list[dict[str, Any]]:
+    """Wait in slices for a review ``wait`` seconds away, looking again after each.
+
+    The reviews to post, or none once nothing is left to wait for. Sleeping and reading together stop
+    at _SLEEP_CAP_S (plus the last read), and a wait that would end later than that is not started.
+    """
+    start = time.monotonic()
+    end = start + _SLEEP_CAP_S
+    due: float | None = start + wait
+    while due is not None and due <= end:
+        left = due - time.monotonic()
+        if left > 0:
+            time.sleep(min(math.ceil(left), _SLEEP_SLICE_S))
+        verdicts, waits, complete = _collect(repo, datetime.now(timezone.utc))
+        if verdicts:
+            return verdicts
+        now = time.monotonic()
+        dues = [now + seconds for seconds in waits if seconds > 0]
+        if not complete and due > now:
+            dues.append(due)  # a failed read does not drop the deadline already known
+        due = min(dues, default=None)
+    return []
 
 
 def _write_verdicts(items: list[dict[str, Any]]) -> None:
@@ -452,14 +487,11 @@ def cmd_run() -> int:
     if "GITHUB_REF" in os.environ and os.environ["GITHUB_REF"] != "refs/heads/main":
         return 0
     event = os.environ.get("EVENT_NAME", "")
-    verdicts, waits = _collect(repo, datetime.now(timezone.utc))
+    verdicts, waits, _complete = _collect(repo, datetime.now(timezone.utc))
     if event == "workflow_run" and not verdicts:
         positive = [wait for wait in waits if wait > 0]
         if positive:
-            smallest = min(positive)
-            if 1 <= smallest <= _SLEEP_CAP_S:
-                time.sleep(smallest)
-                verdicts, _ignored = _collect(repo, datetime.now(timezone.utc))
+            verdicts = _wait_for_review(repo, min(positive))
     _write_verdicts(verdicts)
     if not verdicts:
         return 0

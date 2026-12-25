@@ -273,7 +273,7 @@ def _run_with_collects(
     monkeypatch.setenv("GH_TOKEN", "t")
     monkeypatch.setenv("EVENT_NAME", event)
     monkeypatch.delenv("GITHUB_REF", raising=False)
-    monkeypatch.setattr(br, "_collect", lambda repo, now: next(calls))
+    monkeypatch.setattr(br, "_collect", lambda repo, now: (*next(calls), True))
     monkeypatch.setattr(br, "_write_verdicts", written.append)
     assert br.cmd_run() == 0
     return slept, written
@@ -457,7 +457,7 @@ def _collect_with(monkeypatch: pytest.MonkeyPatch, *pulls: list[dict[str, Any]])
 
     monkeypatch.setattr(br.gate_common, "gh_text", gh_text)
     monkeypatch.setattr(br.gate_common, "gh_json", gh_json)
-    return br._collect("o/r", NOW)
+    return br._collect("o/r", NOW)[:2]
 
 
 def test_no_wait_for_a_head_codex_already_reviewed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -477,3 +477,130 @@ def test_an_unreviewed_head_waits_out_the_rest_of_the_hour(
 
 def test_only_the_unreviewed_pull_request_adds_a_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _collect_with(monkeypatch, [_codex(HEAD)], []) == ([], [br.BACKUP_AFTER_S - 1200])
+
+
+# --- the wait is sliced, so it ends when Codex answers (KAN-528) ---------------------------------------------
+
+
+class _Clock:
+    """Stands in for ``time`` in the script: a sleep only moves the clock."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+DONE = [{"number": "1"}]
+
+
+def _wait_run(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> tuple[_Clock, list[tuple[float, list[dict[str, Any]]]]]:
+    """``cmd_run`` with ``answer(elapsed)`` as ``_collect``. Returns the clock and what was posted, and when."""
+    clock = _Clock()
+    posted: list[tuple[float, list[dict[str, Any]]]] = []
+    reads: list[float] = []
+
+    def collect(repo: str, now: datetime) -> Any:
+        reads.append(clock.now)
+        assert len(reads) < 100, "the wait never ends"
+        return answer(clock.now - 1000)
+
+    monkeypatch.setattr(br, "time", clock)
+    monkeypatch.setattr(br, "_collect", collect)
+    monkeypatch.setattr(br, "_write_verdicts", lambda items: items and posted.append((clock.now - 1000, items)))
+    monkeypatch.setattr(br, "_post", lambda repo, item, run_id: True)
+    monkeypatch.setenv("REPO", "o/r")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setenv("RUN_ID", "5")
+    monkeypatch.setenv("EVENT_NAME", "workflow_run")
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    assert br.cmd_run() == 0
+    return clock, posted
+
+
+def _due_at_the_hour(elapsed: float) -> Any:
+    return ([], [int(3600 - elapsed)], True) if elapsed < 3600 else (DONE, [], True)
+
+
+def test_the_wait_ends_in_the_slice_where_codex_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, posted = _wait_run(monkeypatch, lambda t: ([], [int(3600 - t)] if t < 700 else [], True))
+    assert clock.slept == [300, 300, 300] and posted == []
+
+
+def test_an_unanswered_head_is_still_reviewed_at_the_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, posted = _wait_run(monkeypatch, _due_at_the_hour)
+    assert posted == [(3600, DONE)] and sum(clock.slept) == 3600
+    assert max(clock.slept) == br._SLEEP_SLICE_S == 300
+
+
+def test_a_failed_read_during_the_wait_does_not_end_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    def answer(elapsed: float) -> Any:
+        if 300 <= elapsed <= 900:
+            return [], [], False
+        return _due_at_the_hour(elapsed)
+
+    _clock, posted = _wait_run(monkeypatch, answer)
+    assert posted == [(3600, DONE)]
+
+
+def test_a_failed_read_keeps_the_known_deadline_over_a_later_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The unreadable pull request is due first, and another one reads fine with a longer wait."""
+    def answer(elapsed: float) -> Any:
+        if elapsed == 0:
+            return [], [450, 3000], True
+        return (DONE, [], True) if elapsed >= 450 else ([], [int(3000 - elapsed)], False)
+
+    _clock, posted = _wait_run(monkeypatch, answer)
+    assert posted == [(450, DONE)]
+
+
+def test_reads_that_keep_failing_stop_at_the_known_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, posted = _wait_run(monkeypatch, lambda t: ([], [3600], True) if t == 0 else ([], [], False))
+    assert sum(clock.slept) == 3600 and posted == []
+
+
+def test_new_waits_never_carry_the_total_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new head keeps arriving, each with its own wait. Sleeping and reading together stay under the cap."""
+    clock = _Clock()
+    monkeypatch.setattr(br, "time", clock)
+
+    def collect(repo: str, now: datetime) -> Any:
+        clock.now += 100  # the reads themselves take time
+        assert clock.now < 100_000, "the wait never ends"
+        return [], [900], True
+
+    monkeypatch.setattr(br, "_collect", collect)
+    assert br._wait_for_review("o/r", 900) == []
+    assert clock.now - 1000 <= br._SLEEP_CAP_S + 100
+
+
+@pytest.mark.parametrize("broken", ["list", "comments", "runs", "diff", "head", "moved", None])
+def test_collect_says_when_a_read_failed(monkeypatch: pytest.MonkeyPatch, broken: str | None) -> None:
+    def gh_text(args: list[str]) -> str | None:
+        endpoint = args[-1]
+        if endpoint.endswith("/comments"):
+            return None if broken == "comments" else "[]"
+        if "/compare/" in endpoint:
+            return None if broken == "diff" else ""
+        return None if broken == "list" else json.dumps([_pull(1)])
+
+    def gh_json(args: list[str]) -> Any:
+        if args[0] == "pr":
+            return None if broken == "head" else {"headRefOid": OTHER if broken == "moved" else HEAD}
+        if broken == "runs":
+            return None
+        return {"workflow_runs": [{"created_at": DUE_AT.isoformat()}]}
+
+    monkeypatch.setattr(br.gate_common, "gh_text", gh_text)
+    monkeypatch.setattr(br.gate_common, "gh_json", gh_json)
+    verdicts, waits, complete = br._collect("o/r", NOW)
+    assert complete is (broken is None) and waits == []
+    assert bool(verdicts) is (broken is None)

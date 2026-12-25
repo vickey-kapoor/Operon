@@ -52,6 +52,8 @@ A third job, `setup-v2-debian`, runs the same setup script on a plain Debian 12 
 VM's startup script installs (`infra/gcp/startup.sh`), and stops after OSWorld 2.0's desktop code and Operon have loaded
 (`OSW2_PYTHON_ONLY=1`; KAN-512). It exists because GitHub's runner has a graphics library (`libGL.so.1`) that nothing
 in the VM's package list brings, so the job first fails if the container has it.
+It also sets `OSW2_FFMPEG_BACKUP=1`, so ffmpeg comes from the script's backup address and each run proves it works
+(KAN-525).
 
 ## What is pinned, and what is not
 

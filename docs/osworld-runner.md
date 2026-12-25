@@ -221,7 +221,10 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
-  before every run). Installing that lock is tried up to 4 times, because a download in it now and then fails.
+  before every run). Installing that lock is tried up to 4 times, because the ffmpeg download in it, from
+  johnvansickle.com, now and then fails. After a failed try the script puts a backup address (the same file on Hugging
+  Face, with the same checksum, KAN-525) ahead of that one and puts OSWorld-V2's file back once the install works.
+  The run after a rescued one downloads ffmpeg once more, because uv sees a changed file time.
   OSWorld's lock, installed with no extras, brings
   `opencv-python`, which needs a graphics library that nothing in the VM's package list brings, so the script installs the same version of the headless
   build instead. It loads OSWorld 2.0's desktop code and Operon before the image, so a machine that cannot run them

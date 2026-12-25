@@ -24,6 +24,8 @@ def give_up_instruction() -> str:
 
 
 def says_gave_up(text: str | None) -> bool:
-    """Whether a reply's words are a give-up that ends the run before any action: the flag is on and they start with
-    the exact opening. (After an action any words-only reply already ends the run.)"""
-    return get_settings().give_up_line and visible_words(text).startswith(GAVE_UP_PREFIX)
+    """Whether a reply's words are a give-up that ends the run before any action: they start with the exact opening,
+    and ``OPERON_GIVE_UP_LINE`` or ``OPERON_SUBTASK_PLANNER`` (whose notes name the same opening) is on. (After an
+    action any words-only reply already ends the run.)"""
+    settings = get_settings()
+    return (settings.give_up_line or settings.subtask_planner) and visible_words(text).startswith(GAVE_UP_PREFIX)

@@ -5,11 +5,13 @@ from __future__ import annotations
 import collections
 import json
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from evals import bench_runner, dashboard, osworld, osworld_full
+from tests.evals.test_dashboard import _CellConn
 
 DATA = osworld_full.load_list()
 TASKS = DATA["tasks"]
@@ -385,3 +387,17 @@ class _Conn:
     def commit(self) -> None: ...
 
     def rollback(self) -> None: ...
+
+
+@pytest.mark.parametrize("broke, flagged", [(17, False), (18, True)])
+def test_a_full_run_is_flagged_for_a_drop_of_five_points(repo, tmp_path, broke: int, flagged: bool) -> None:
+    part = _part_report(repo, tmp_path)
+    rows = [{**part["results"][0], "id": task["id"], "domain": task["domain"], "status": "passed" if i >= broke else "failed",
+             "passed": i >= broke} for i, task in enumerate(TASKS)]
+    summary = {**part["summary"], "tasks": len(rows)}
+    report = dashboard.prepare({**part, "part": None, "summary": summary, "results": rows}, {})
+    assert "flagged" not in report["config"]
+    previous = ("old-key", {"success": len(TASKS), "tasks": len(TASKS)}, "https://gh/run/1", datetime(2026, 12, 1, tzinfo=timezone.utc))
+    dashboard.add_change(_CellConn(previous, {"old-key": [(f"{task['domain']}/{task['id']}", "success") for task in TASKS]}), report)
+    assert len(report["summary"]["change"]["broke"]) == broke
+    assert ("drop" in report["summary"]) is flagged

@@ -156,6 +156,7 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 | Operon's own suites (`live_bench` and the desktop and hybrid benches) | $3 per backend | reads `MAX_RUN_COST_USD`; `0` = no cap; exits with code 3 when capped |
 | `evals.grounding` | $5 | reads `MAX_RUN_COST_USD`; `0` = no cap |
 | `evals.osworld`, `evals.waa` | $8 | |
+| `evals.osworld_full` | $8 | `0` is refused; each run or resumed run has its own cap |
 | `evals.osworld_v2` | $10 | `0` is refused |
 | `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
 

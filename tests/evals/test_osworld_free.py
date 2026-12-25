@@ -402,3 +402,28 @@ def test_the_debian_job_loads_osworld_2_with_only_the_vms_packages() -> None:
     assert "OSW2_FFMPEG_BACKUP=1" in script and "OSW2_FFMPEG_BACKUP" not in yaml.safe_dump(doc["jobs"]["probe-v2"])
     startup = (WORKFLOW.parents[2] / "infra/gcp/startup.sh").read_text(encoding="utf-8")
     assert re.search(r"^PACKAGES=\(.+\)$", startup, re.MULTILINE)  # the line the job reads
+
+
+def test_kan_515_the_debian_job_also_loads_the_first_osworld_with_only_the_vms_packages() -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job, v2 = doc["jobs"]["setup-debian"], doc["jobs"]["setup-v2-debian"]
+    assert "environment" not in job and "secrets." not in yaml.safe_dump(job)
+    assert job["permissions"] == {"contents": "read"}
+    assert job["if"] == v2["if"] and job["container"] == v2["container"]
+    assert job["steps"][:2] == v2["steps"][:2]  # the checkout and the VM's package list
+    assert job["env"] == {"UV_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu",
+                          "UV_INDEX_STRATEGY": "unsafe-best-match"}
+    assert job["steps"][-1]["run"] == 'OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"'
+    assert "scripts/osworld-vm/setup.sh" in doc[True]["pull_request"]["paths"]
+
+
+@pytest.mark.parametrize(("rows", "code"), [
+    ([{"error": "a"}, {"error": "b"}], 1),
+    ([{"error": "a"}, {}], 0),
+    ([], 0),
+])
+def test_kan_515_a_replay_in_which_every_task_errored_fails(tmp_path: Path, capsys, rows, code) -> None:
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    assert got == code
+    assert ("::error::" in capsys.readouterr().out) is (code == 1)

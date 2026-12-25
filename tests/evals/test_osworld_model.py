@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from evals import bench_runner, osworld
 
@@ -599,3 +600,39 @@ def test_kan_510_the_old_model_name_runs_and_is_labelled_as_3_6_flash(tmp_path, 
     assert code == 0 and ran_with and set(ran_with) == {("gemini-3.6-flash", "gemini-3.6-flash")}
     report = _read_report(tmp_path)
     assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · OSWorld"
+
+
+def test_kan_515_an_osworld_run_of_only_errors_exits_1_with_its_report_saved(tmp_path, monkeypatch, capsys) -> None:
+    _stub_task(monkeypatch)
+
+    def broken(*_: object) -> float:
+        raise RuntimeError("no VM")
+
+    monkeypatch.setattr(_FakeEnv, "evaluate", broken)
+    code = osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out")],
+                        env_factory=lambda repo: _FakeEnv(), run=lambda *a, **k: _Done())
+    assert code == 1 and _read_report(tmp_path)["results"][0]["status"] == "error"
+    assert "::error::Every task broke down" in capsys.readouterr().out
+
+
+def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> None:
+    """The OSWorld 2.0 child calls ``run_suite`` and must hand its report back with 0."""
+    args = argparse.Namespace(out=str(tmp_path), done_check="off", model="", gemini_model="", max_cost_usd=0.0,
+                              hybrid="off")
+
+    def run_task(env, task, **_):
+        return bench_runner.error_result(task, "setup error: x", "RuntimeError: x")
+
+    task = {"domain": "chrome", "id": "abcd1234"}
+    assert bench_runner.run_suite(osworld.SPEC, args, [task], suite_size=1, model_id=None, env_factory=object,
+                                  run_task=run_task) == 0
+    assert "::error::" not in capsys.readouterr().out
+
+
+def test_kan_515_the_workflow_step_fails_when_the_runner_does() -> None:
+    """GitHub's default shell has no pipefail, so ``| tee`` would hide the runner's exit 1."""
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/osworld-bench.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    piped = [step["run"] for job in jobs.values() for step in job.get("steps", [])
+             if "-m evals.osworld " in step.get("run", "") and "| tee" in step["run"]]
+    assert piped and all(script.index("set -o pipefail") < script.index("-m evals.osworld ") for script in piped)

@@ -54,7 +54,13 @@ from evals.bench_runner import (
     run_usage_gaps,
     write_task_log,
 )
-from evals.failure_cause import bench_cause, by_cause
+from evals.failure_cause import (
+    bench_cause,
+    broke_off,
+    by_cause,
+    no_score,
+    no_score_line,
+)
 from operon.core.urls import transport_host
 
 TASKS_FILE = Path(__file__).with_name("mind2web_tasks.json")
@@ -392,8 +398,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         error = error or f"trajectory: {type(exc).__name__}: {exc}"[:300]
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
-    if exit_code and not error and not run_status:  # a non-zero exit that no saved run state explains
-        error = f"operon run exited {exit_code}: {_stderr_tail(err_text or out_text)}"
+    why = broke_off(exit_code, timed_out, run_status)
+    if why and not error:
+        error = f"{why}: {_stderr_tail(err_text or out_text)}" if exit_code else why
     cause = bench_cause(passed=False, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
     gaps = run_usage_gaps(run_id, runs_root)
@@ -532,6 +539,9 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         if args.videos:
             save_task_videos(results, out, args.operon_python, videos_dir=base / "videos")  # where the workflow uploads from
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
+    if no_score(results):
+        print(f"::error::{no_score_line(results)}")
+        return 1
     return 0
 
 
@@ -849,6 +859,9 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         print(f"error: the run's report cannot be graded ({exc}); it was removed so none of it passes as graded",
               file=sys.stderr)
         return 2
+    if no_score(report["results"]):  # nothing to grade: the grader is not fetched or called
+        print(f"::error::{no_score_line(report['results'])}")
+        return 1
     api_key = os.environ.get("OPENAI_API_KEY", "")
     if not api_key:
         parser.error("grade needs OPENAI_API_KEY in the environment (the grader model's key). Nothing was graded.")

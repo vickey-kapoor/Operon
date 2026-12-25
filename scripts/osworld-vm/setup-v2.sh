@@ -21,6 +21,9 @@ DATA_DIR="${OSW2_DATA_DIR:-$HOME/osworld-v2-data}"
 CHECKOUT="$HOME/OSWorld-V2"
 VENV="$HOME/osw2-venv"
 UV_VERSION=0.11.32
+# The headless OpenCV installed below: the version of "opencv-python" in the checkout's uv.lock, and its wheel's hash.
+OPENCV_VERSION=4.8.1.78
+OPENCV_SHA256=58e70d2f0915fe23e02c6e405588276c9397844a47d38b9c87fac5f7f9ba2dcc
 
 fail() {
   echo "::error::$1" >&2
@@ -74,6 +77,10 @@ fi
 git -C "$CHECKOUT" reset -q --hard "$CODE_COMMIT"
 git -C "$CHECKOUT" clean -q -ffdx
 [ "$(git -C "$CHECKOUT" rev-parse HEAD)" = "$CODE_COMMIT" ] || fail "the OSWorld-V2 checkout is not at the pinned commit."
+locked=$(awk 'prev == "name = \"opencv-python\"" { print } { prev = $0 }' "$CHECKOUT/uv.lock" |
+  sed -n 's/^version = "\(.*\)"$/\1/p') || locked=""
+[ "$locked" = "$OPENCV_VERSION" ] ||
+  fail "uv.lock: opencv-python ${locked:-(none)}, not $OPENCV_VERSION. In $0 update OPENCV_VERSION and OPENCV_SHA256."
 
 # The same ffmpeg archive as OSWorld-V2's own, on Hugging Face at one commit (KAN-525). The sha256 is the one
 # OSWorld-V2's builds.json names, and its setup.py checks it whichever address answered.
@@ -131,11 +138,12 @@ for ((try = 1; ; try++)); do
   sleep $((try * 20))
 done
 [ -z "$builds_changed" ] || git -C "$CHECKOUT" checkout -q -- "$FFMPEG_BUILDS"
-# Without extras the lock brings opencv-python, which needs libGL, and nothing in the VM's package list
-# brings it. So we install the same version of the headless build instead. The headless package is in the lock's "full" extra only, which we never install; naming
-# both here is harmless. The uninstall also repairs a venv made before KAN-512.
+# Without extras the lock brings opencv-python, which needs libGL, and nothing in the VM's package list brings it.
+# So we install the same version of the headless build instead. The headless package is in the lock's "full" extra
+# only, which we never install, so naming both here is harmless. The uninstall also repairs a venv that has both.
 "$UV" pip uninstall -q --python "$VENV/bin/python" opencv-python opencv-python-headless
-"$UV" pip install -q --python "$VENV/bin/python" --no-deps --require-hashes -r - <<<"opencv-python-headless==4.8.1.78 --hash=sha256:58e70d2f0915fe23e02c6e405588276c9397844a47d38b9c87fac5f7f9ba2dcc"
+"$UV" pip install -q --python "$VENV/bin/python" --no-deps --require-hashes -r - \
+  <<<"opencv-python-headless==$OPENCV_VERSION --hash=sha256:$OPENCV_SHA256"
 # Load the desktop code once now, so a machine that cannot run it stops here and not in a paid task.
 (cd "$CHECKOUT" && "$VENV/bin/python" -B -c "import desktop_env.desktop_env, desktop_env.providers.docker.manager, desktop_env.providers.docker.provider, task_loader") ||
   fail "OSWorld 2.0's desktop code does not load on this machine (see the error above), so no task could start."

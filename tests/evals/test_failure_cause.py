@@ -8,8 +8,9 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
-from evals import bench_runner, live_bench, osworld
+from evals import bench_runner, failure_cause, live_bench, osworld
 from evals.failure_cause import (
     bench_cause,
     by_cause,
@@ -171,3 +172,74 @@ def test_model_only_talked_is_its_own_cause() -> None:
     assert state_cause_value("failed", "model_only_talked") == "model_only_talked"
     kw = {"passed": False, "bench_error": False, "run_status": "failed", "stop_reason": "model_only_talked"}
     assert bench_cause(**kw) == "model_only_talked"
+
+
+# -- KAN-515: a run in which every task broke down has no score --------------------------------------------------
+
+
+@pytest.mark.parametrize("result", [
+    {"status": "error", "passed": False},
+    {"status": "site_error", "passed": None},
+    {"status": "ran", "passed": None, "failure_cause": "api_error", "error": "401 bad key"},
+    {"status": "failed", "passed": False, "failure_cause": "environment_error"},
+    {"status": "ran", "failure_cause": "run_crashed"},
+    {"status": "ran", "failure_cause": "perception_failed", "error": "Error: BrowserType.launch: no chrome"},
+    "not a row",
+])
+def test_a_task_that_broke_down(result) -> None:
+    assert failure_cause.broke_down(result)
+
+
+@pytest.mark.parametrize("result", [
+    {"status": "error", "passed": True},
+    {"status": "failed", "passed": False, "failure_cause": "wrong_result"},
+    {"status": "timed_out", "passed": False, "failure_cause": "timeout"},
+    {"status": "ran", "failure_cause": "model_gave_up"},
+    {"status": "cost_capped", "passed": False, "failure_cause": "other"},
+    {"status": "ran", "failure_cause": "perception_failed", "error": "ValueError: odd reply"},
+    {"status": "ran", "failure_cause": "perception_failed", "error": "RuntimeError: no open page left"},
+    {"status": "ran", "failure_cause": "api_error", "error": "Gemini response candidate content was missing."},
+    {"status": ["odd"], "failure_cause": {"odd": 1}, "error": 7},
+    {},
+])
+def test_a_real_result(result) -> None:
+    assert not failure_cause.broke_down(result)
+
+
+def test_no_score_and_its_words() -> None:
+    broke, real = {"status": "error"}, {"status": "failed", "failure_cause": "wrong_result"}
+    assert failure_cause.no_score([]) and failure_cause.no_score([broke, broke])
+    assert not failure_cause.no_score([broke, real])
+    assert failure_cause.no_score_line([]) == "The run gave no results, so it has no score."
+    assert failure_cause.no_score_line([broke]) == (
+        "Every task broke down before it could be scored, so this run has no score.")
+    assert failure_cause.no_score_line([broke], "sample").startswith("Every sample broke down")
+
+
+@pytest.mark.parametrize(("exit_code", "timed_out", "status", "words"), [
+    (1, False, None, "exited 1 before the run ended"),
+    (-9, False, "pending", "exited -9 before the run ended"),
+    (1, False, "running", "exited 1 before the run ended"),
+    (1, False, "failed", None),
+    (1, False, "waiting_for_user", None),
+    (0, False, None, None),
+    (None, True, None, "did not start a run before the time limit"),
+    (None, True, "pending", "did not start a run before the time limit"),
+    (None, True, "running", None),
+    (None, False, None, None),
+])
+def test_kan_515_an_operon_run_that_broke_off(exit_code, timed_out, status, words) -> None:
+    got = failure_cause.broke_off(exit_code, timed_out, status)
+    assert got is None if words is None else got == f"operon run {words}"
+
+
+@pytest.mark.parametrize(("cause", "detail", "judged"), [
+    ("perception_failed", "TargetClosedError: gone", "run_crashed"),
+    ("perception_failed", "ValueError: bad reply", "perception_failed"),
+    ("api_error", "RuntimeError: candidate content was missing", "perception_failed"),
+    ("api_error", "401 bad key", "api_error"),
+    ("max_steps", None, "max_steps"),
+    (None, None, None),
+])
+def test_kan_515_the_cause_a_row_without_its_detail_keeps(cause, detail, judged) -> None:
+    assert failure_cause.judged_cause(cause, detail) == judged

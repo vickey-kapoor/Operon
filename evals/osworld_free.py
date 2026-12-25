@@ -328,6 +328,10 @@ def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any
         target = Path(args.out or f"osworld-free-{time.strftime('%Y%m%dT%H%M%S')}.json")
         report = replay_fn(Path(args.osworld_repo), target, args.operon_python, budget_s=args.budget_minutes * 60)
         print(json.dumps(report["summary"]))
+        rows = report["rows"]  # empty while there are no recordings: that is not a failure
+        if rows and all("error" in row for row in rows):
+            print("::error::Every recorded task ended in an error, so nothing was replayed.")
+            return 1
         return 0
     args.out = args.out or PROBE_FILE
     extra: dict[str, Any] = {}

@@ -642,7 +642,7 @@ run() {
     export UV_PYTHON_INSTALL_DIR=/opt/operon/python UV_CACHE_DIR=/opt/operon/cache
     PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv venv -q --allow-existing --python 3.14 /opt/operon/venv
     PYTHONPATH=/opt/operon/uv /opt/operon/uv/bin/uv pip install -q --python /opt/operon/venv/bin/python -e /operon
-    /opt/operon/venv/bin/python -c "import operon"'
+    /opt/operon/venv/bin/python -c "import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, operon.executor.tools"'
   # The checkout belongs to the runner user and the container runs as root, so git needs safe.directory to tell
   # evals.waa the commit (the report's git_sha).
   docker exec -w /operon -e GEMINI_API_KEY -e ANTHROPIC_API_KEY -e OPENAI_API_KEY -e OPERON_TEST_SAFE_MODE=false \

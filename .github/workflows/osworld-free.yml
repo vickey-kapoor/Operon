@@ -16,6 +16,7 @@
 # package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries that
 # nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 # It takes ffmpeg from the script's backup address (KAN-525), so every run of it proves that address works.
+# The fourth job, setup-debian, does the same for the first OSWorld's setup script (scripts/osworld-vm/setup.sh).
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -35,6 +36,7 @@ on:
       - 'evals/osworld_v2_demo_task.py'
       - 'evals/osworld_v2_demo_recording.json'
       - 'scripts/osworld-vm/setup-v2.sh'
+      - 'scripts/osworld-vm/setup.sh'
       - 'infra/gcp/startup.sh'
 
 permissions: {}
@@ -364,3 +366,34 @@ jobs:
       - name: Install OSWorld 2.0's Python code and Operon and load both (the paid VM's script)
         shell: bash
         run: OSW2_PYTHON_ONLY=1 OSW2_FFMPEG_BACKUP=1 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
+
+  setup-debian:
+    name: Check that OSWorld loads on a plain Debian 12, like our VM
+    if: github.event_name == 'pull_request' || inputs.probe_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # The CPU-only torch wheels: the default ones pull several GB of CUDA.
+      UV_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
+      UV_INDEX_STRATEGY: unsafe-best-match
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the paid VM's packages (the list in infra/gcp/startup.sh)
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          read -ra packages <<<"$(sed -n 's/^PACKAGES=(\(.*\))$/\1/p' infra/gcp/startup.sh)"
+          [ "${#packages[@]}" -gt 0 ] || { echo "::error::no PACKAGES=(...) line in infra/gcp/startup.sh"; exit 1; }
+          apt-get -o DPkg::Lock::Timeout=600 update -q
+          apt-get -o DPkg::Lock::Timeout=600 install -y -q "${packages[@]}"
+
+      - name: Install OSWorld's Python code and Operon and load both (the paid VM's script)
+        shell: bash
+        run: OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"

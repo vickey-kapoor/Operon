@@ -98,7 +98,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # Gemini runs only (Claude/GPT refused); hybrid replays via the desktop path. Scripted desktop/hybrid recordings ($0, KAN-178): python -m evals.scripted_recordings [--check]
 # Model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the runner token `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only; it removes leftover runners and mints the one-job runner, KAN-289) are secrets of the `paid-runs` GitHub Environment (every job
 # using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
-# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by osworld-v2-tasks.yml, which costs $0 but also waits for Approve, and by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL,
+# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by osworld-v2-tasks.yml, which costs $0 but also waits for Approve, and by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL, VERCEL_DEPLOY_HOOK_URL (daily site publish, KAN-382),
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287). Keep Vercel Authentication (All Deployments) on for the dashboard.
 

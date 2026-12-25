@@ -4,8 +4,8 @@ name: Publish the eval site (daily, midnight Chicago)
 # deployments a day. dashboard/vercel.json now turns those builds off, and this workflow publishes main once a day.
 # The "Run workflow" button publishes now (from main only; on another branch it does nothing).
 # scripts/publish_eval_site.py calls a Vercel deploy hook and waits for the "Vercel" commit status: up to 3 attempts
-# (2 retries, a minute apart) when the call or the build fails. A call that got no answer may still have started a
-# build, so it is not repeated. With no verdict after 10 minutes it stops without a retry, since the build may still be
+# (2 retries, a minute apart) when the call or the build fails. A call that got no answer, or a gateway's 502 or 504,
+# may still have started a build, so it is not repeated. With no verdict after 10 minutes it stops without a retry, since the build may still be
 # running. It calls no model and starts no paid run.
 #
 # One-time setup: in the Vercel project, Settings > Git > Deploy Hooks, create a hook for branch main, then save its

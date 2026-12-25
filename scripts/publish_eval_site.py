@@ -3,8 +3,8 @@
 Run by .github/workflows/publish-eval-site.yml. Vercel reports the build as a ``Vercel`` commit status on the commit it
 built. A failed build or hook call is retried (3 attempts in all); a build with no final status is not, because it may
 still be running and another hook call would cancel it or use up another build. For the same reason a hook call that got
-no HTTP answer (timeout, dropped connection) is not repeated: Vercel may have started the build, so its status is waited
-for instead. Only a call that surely never arrived (DNS, connection refused) counts as failed. Stdlib only. The hook URL
+no HTTP answer (timeout, dropped connection), or a gateway's 502 or 504, is not repeated: Vercel may have started the
+build, so its status is waited for instead. Only a call that surely never arrived (DNS, connection refused) counts as failed. Stdlib only. The hook URL
 is a secret and is never printed.
 
 Env: ``VERCEL_DEPLOY_HOOK_URL``, ``GITHUB_TOKEN``, ``GITHUB_REPOSITORY``; ``GITHUB_STEP_SUMMARY`` is optional.
@@ -63,6 +63,7 @@ class Publisher:
         self.http = http
         self.sleep = sleep
         self.clock = clock
+        self.seen = 0  # highest Vercel status id read so far, in any attempt
 
     def say(self, message: str, *, summary: bool = False) -> None:
         if self.hook:
@@ -96,7 +97,9 @@ class Publisher:
 
     def vercel_statuses(self, sha: str) -> list[dict[str, Any]]:
         statuses = self.github(f"commits/{sha}/statuses?per_page=100")
-        return [s for s in statuses if s.get("context") == VERCEL_CONTEXT]
+        found = [s for s in statuses if s.get("context") == VERCEL_CONTEXT]
+        self.seen = max([self.seen, *(int(s["id"]) for s in found)])
+        return found
 
     def call_hook(self) -> None:
         try:
@@ -112,25 +115,31 @@ class Publisher:
                 "called again; waiting for its status."
             )
             return
+        if status in (502, 504):
+            self.say(
+                f"The deploy hook gave no answer (a gateway's HTTP {status}). Vercel may have started the build, so "
+                "the hook is not called again; waiting for its status."
+            )
+            return
         if not 200 <= status < 300:
             raise PublishError(f"the deploy hook answered HTTP {status}")
 
     def wait_for_verdict(self, sha: str, baseline: int) -> tuple[str, dict[str, Any]] | None:
         """The commit and its newest Vercel status above ``baseline`` once that is final; None after ``WAIT_S``.
 
-        Main can move between reading its head and Vercel starting, so the head is read again after the hook call and
-        both commits are watched. Status ids only increase, so one baseline serves both.
+        Main can move between reading its head and Vercel starting, and GitHub can first return an old head, so the head
+        is read on every poll and every head seen is watched. Status ids only increase, so one baseline serves them all.
         """
         shas = [sha]
-        head_reread = False
         deadline = self.clock() + WAIT_S
         while True:
             try:
-                if not head_reread:
-                    head = self.main_head()
-                    head_reread = True
-                    if head != sha:
-                        shas.append(head)
+                head = self.main_head()
+                if head not in shas:
+                    shas.append(head)
+            except PublishError as exc:
+                self.say(f"{exc}; still waiting")
+            try:
                 new = [(int(s["id"]), one, s) for one in shas for s in self.vercel_statuses(one) if int(s["id"]) > baseline]
                 if new:
                     _, built, newest = max(new, key=lambda item: item[0])
@@ -156,7 +165,8 @@ class Publisher:
             self.say(f"Attempt {attempt} of {ATTEMPTS}")
             try:
                 sha = self.main_head()
-                baseline = max((int(s["id"]) for s in self.vercel_statuses(sha)), default=0)
+                self.vercel_statuses(sha)
+                baseline = self.seen  # fixed for this attempt: an earlier attempt's status is never its verdict
                 self.call_hook()
             except PublishError as exc:
                 self.say(f"Attempt {attempt} failed: {exc}")

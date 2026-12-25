@@ -38,6 +38,7 @@ class Fake:
         self.now = 0.0
         self.sleeps: list[float] = []
         self.read_errors: list[Any] = []
+        self.head_reads: list[Any] = []  # answers for the next reads of main: an old sha, or an exception to raise
         for state in old or []:
             self.post_status(SHA_A, state)
 
@@ -63,7 +64,10 @@ class Fake:
         assert headers["Authorization"] == "Bearer fake-token"
         path = url.removeprefix("https://api.github.com/repos/o/r/")
         if path == "commits/main":
-            return 200, json.dumps({"sha": self.head}).encode()
+            answer = self.head_reads.pop(0) if self.head_reads else self.head
+            if isinstance(answer, BaseException):
+                raise answer
+            return 200, json.dumps({"sha": answer}).encode()
         sha = path.removeprefix("commits/").removesuffix("/statuses?per_page=100")
         if self.hook_calls and self.read_errors:
             error = self.read_errors.pop(0)
@@ -149,6 +153,56 @@ def test_main_moving_after_the_call_watches_the_new_head_too(tmp_path: Path, cap
     assert SHA_B in capsys.readouterr().out
 
 
+def test_an_earlier_attempts_failure_is_not_the_next_ones_verdict(tmp_path: Path) -> None:
+    fake = Fake(["failure"], [], ["success"])
+    assert fake.run(tmp_path) == 1
+    assert fake.hook_calls == 2
+    assert "Result unknown" in _summary(tmp_path)
+
+
+def test_an_old_head_at_the_start_of_a_retry_does_not_reuse_the_last_failure(tmp_path: Path) -> None:
+    fake = Fake(["failure"], [], ["success"], moves_to=SHA_B)
+    real = fake.sleep
+
+    def sleep(seconds: float) -> None:
+        if seconds == publish.RETRY_GAP_S:
+            fake.head_reads = [SHA_A]  # GitHub first returns the head from before the move
+        real(seconds)
+
+    fake.sleep = sleep
+    assert fake.run(tmp_path) == 1
+    assert fake.hook_calls == 2
+    assert "Result unknown" in _summary(tmp_path)
+
+
+def test_main_moving_during_the_wait_watches_the_new_head_too(tmp_path: Path) -> None:
+    fake = Fake([])
+    real = fake.sleep
+
+    def sleep(seconds: float) -> None:
+        fake.head, fake.queue = SHA_B, ["success"]
+        real(seconds)
+
+    fake.sleep = sleep
+    assert fake.run(tmp_path) == 0
+    assert fake.hook_calls == 1
+    assert SHA_B in _summary(tmp_path)
+
+
+def test_a_failed_read_of_main_does_not_stop_the_status_reads(tmp_path: Path) -> None:
+    fake = Fake(["success"])
+    real = fake.http
+
+    def http(method: str, url: str, headers: dict[str, str]) -> tuple[int, bytes]:
+        if url.endswith("/commits/main") and fake.hook_calls:
+            raise OSError("network down")
+        return real(method, url, headers)
+
+    fake.http = http
+    assert fake.run(tmp_path) == 0
+    assert fake.hook_calls == 1
+
+
 def test_no_answer_is_not_retried(tmp_path: Path) -> None:
     fake = Fake(["pending"], ["success"])
     assert fake.run(tmp_path) == 1
@@ -176,10 +230,10 @@ NEVER_SENT = [
 ]
 
 
-@pytest.mark.parametrize("error", NO_ANSWER, ids=["timeout", "dropped", "send-timeout"])
+@pytest.mark.parametrize("error", [*NO_ANSWER, 502, 504], ids=["timeout", "dropped", "send-timeout", "502", "504"])
 @pytest.mark.parametrize("states, code", [(["success"], 0), ([], 1)], ids=["built", "no-status"])
 def test_a_hook_call_with_no_answer_is_not_repeated(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], error: Exception, states: list[str], code: int
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], error: Any, states: list[str], code: int
 ) -> None:
     fake = Fake(["success"])
     real = fake.http
@@ -188,6 +242,8 @@ def test_a_hook_call_with_no_answer_is_not_repeated(
         if method == "POST":  # the hook got the call, but its answer is lost
             fake.hook_calls += 1
             fake.queue = list(states)
+            if isinstance(error, int):
+                return error, b""
             raise error
         return real(method, url, headers)
 

@@ -258,8 +258,9 @@ def _writes_to_issues(calls: list[str]) -> list[str]:
 @needs_bash
 @needs_jq
 @pytest.mark.parametrize("attempt", ["1", "2", "3"])
-def test_a_dropped_mac_job_only_warns_while_it_will_be_re_run(tmp_path: Path, attempt: str) -> None:
-    calls = _mac_report(tmp_path, attempt=attempt, open_issues="7\n")
+@pytest.mark.parametrize("result", ["abandoned", "cancelled"])  # GitHub gives needs.*.result "abandoned" for a drop
+def test_a_dropped_mac_job_only_warns_while_it_will_be_re_run(tmp_path: Path, attempt: str, result: str) -> None:
+    calls = _mac_report(tmp_path, f"success {result} skipped", attempt=attempt, open_issues="7\n", MAC_RESULT=result)
     assert _writes_to_issues(calls) == []
     out = (tmp_path / "stdout.txt").read_text(encoding="utf-8")
     assert f"::warning::No Mac was available for the Mac tests (attempt {attempt} of 4)" in out
@@ -284,6 +285,7 @@ def test_the_last_attempt_opens_the_no_mac_issue_or_comments_on_the_open_one(tmp
     "case",
     [
         {"results": "failure cancelled", "extra": {}},  # a drop and a real failure
+        {"results": "failure abandoned", "extra": {"MAC_RESULT": "abandoned"}},
         {"job": {"conclusion": "failure", "runner_id": 9, "steps": [{}]}, "extra": {"MAC_RESULT": "failure"},
          "results": "success failure"},  # a real Mac failure
         {"extra": {"STUB_NOTES": "Canceling since a higher priority waiting request exists"}},

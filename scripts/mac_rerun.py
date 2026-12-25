@@ -134,9 +134,14 @@ def group_of(run: dict[str, Any]) -> tuple[str, ...] | None:
     return None
 
 
-def superseded(run: dict[str, Any], runs: list[dict[str, Any]]) -> bool:
-    group = group_of(run)
-    return any(group_of(other) == group and other["run_number"] > run["run_number"] for other in runs)
+def superseded(run: dict[str, Any], runs: list[dict[str, Any]]) -> str | None:
+    """Why re-running ``run`` could cancel another run of its concurrency group, or None when it cannot."""
+    others = [other for other in runs if other["id"] != run["id"] and group_of(other) == group_of(run)]
+    if any(other["run_number"] > run["run_number"] for other in others):
+        return "a newer run is in its group"
+    if any(other.get("status") != "completed" for other in others):  # an older run that was re-run by hand
+        return "another run in its group is not finished"
+    return None
 
 
 def stale_head(repo: str, run: dict[str, Any]) -> str | None:
@@ -196,8 +201,9 @@ def consider(repo: str, run: dict[str, Any], runs: list[dict[str, Any]]) -> tupl
         return None, "it comes from a fork"
     if group_of(run) is None:
         return None, "its concurrency group is unknown"
-    if superseded(run, runs):
-        return None, "a newer run is in its group"
+    why_not = superseded(run, runs)
+    if why_not:
+        return None, why_not
     attempt = gate_common.positive_id(run.get("run_attempt"))
     if attempt is None:
         raise Unreadable("the run has no attempt number")
@@ -218,9 +224,7 @@ def still_current(repo: str, run: dict[str, Any], now: datetime) -> str | None:
     fresh = next((other for other in runs if other["id"] == run["id"]), None)
     if fresh is None or fresh.get("status") != "completed" or fresh.get("run_attempt") != run.get("run_attempt"):
         return "the run changed while it was being checked"
-    if superseded(run, runs):
-        return "a newer run is in its group"
-    return stale_head(repo, run)
+    return superseded(run, runs) or stale_head(repo, run)
 
 
 def sweep(repo: str, now: datetime, dry_run: bool, in_flight: Collection[int] = (),

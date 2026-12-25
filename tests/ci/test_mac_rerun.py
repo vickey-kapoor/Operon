@@ -177,6 +177,14 @@ def test_a_superseded_run_is_never_re_run(monkeypatch: pytest.MonkeyPatch, older
         assert _sweep(monkeypatch, github) == [] and github.posts == []
 
 
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+def test_an_older_run_someone_re_ran_by_hand_is_not_cancelled(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str,
+) -> None:
+    github = GitHub(_run(2), _run(1, attempt=2, status=status, conclusion=None))
+    _leave(monkeypatch, capsys, github, "another run in its group is not finished")
+
+
 def test_a_run_in_another_group_does_not_supersede(monkeypatch: pytest.MonkeyPatch) -> None:
     github = GitHub(_run(2, event="schedule", branch="main", conclusion="success"),
                     _run(1, event="push", branch="main"),

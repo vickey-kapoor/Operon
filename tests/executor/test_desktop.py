@@ -1097,7 +1097,7 @@ def test_a_mac_sideways_scroll_goes_the_right_way_by_the_right_amount(
     monkeypatch: pytest.MonkeyPatch, pixels: int, wheel: list[int]
 ) -> None:
     """Quartz scrolls left for a positive horizontal wheel, and takes at most 10 lines an event. pyautogui's own macOS
-    hscroll sends a positive remainder both ways, so it is not used."""
+    hscroll sends a positive remainder both ways, so it is not used (KAN-529)."""
     from operon.executor import desktop
 
     moves, posted = _mac_wheel(monkeypatch, pointer=(500, 400))

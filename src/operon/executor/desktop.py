@@ -188,7 +188,7 @@ _MAC_WHEEL_MAX = 10
 
 def _turn_mac_wheel_sideways(clicks: int) -> None:
     """Turn the macOS wheel sideways where the pointer is; positive = right. Quartz counts the other way (a positive
-    second wheel scrolls left), so the sign is flipped here."""
+    second wheel scrolls left, measured in KAN-529), so the sign is flipped here."""
     import Quartz  # comes with pyautogui, on macOS only
 
     left = -clicks

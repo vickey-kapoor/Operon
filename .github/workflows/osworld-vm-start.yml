@@ -1,12 +1,12 @@
 # The start of the benchmark VM, operon-osworld on Google Cloud (KAN-224), shared by the benchmarks' own workflows
-# (KAN-511): osworld-v2-bench.yml and waa-bench.yml call it. It is only ever called, never started by itself.
-# osworld-bench.yml still holds its own copy of these steps; tests/ci/test_bench_workflow_split.py keeps them the same.
+# (KAN-511): osworld-bench.yml, osworld-v2-bench.yml and waa-bench.yml call it. It is only ever called, never started
+# by itself.
 #
 # It checks the model keys and tokens, picks a label for this run, signs in to Google Cloud, starts the VM and puts a
 # one-job (JIT) runner on it (KAN-195). The job waits for Vickey's Approve in the `paid-runs` environment (KAN-282),
 # because the VM bills from here on (about $0.20 an hour). osworld-vm-stop.yml stops it.
 #
-# Google's sign-in trusts only this file, osworld-vm-stop.yml and osworld-bench.yml on main (infra/gcp/variables.tf):
+# Google's sign-in trusts only this file and osworld-vm-stop.yml on main (infra/gcp/variables.tf):
 # a job's identity is the file the job is written in, so the callers need no entry there.
 name: Start the benchmark VM (shared part)
 
@@ -97,7 +97,7 @@ jobs:
         run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
       # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
       # start, stop and hand a runner script to this one VM, and Google gives it only to jobs of the files listed in
-      # infra/gcp/variables.tf on main: this one, osworld-vm-stop.yml and osworld-bench.yml. Also in a dry run, so
+      # infra/gcp/variables.tf on main: this one and osworld-vm-stop.yml. Also in a dry run, so
       # the next step proves for $0 that Google trusts this file.
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:

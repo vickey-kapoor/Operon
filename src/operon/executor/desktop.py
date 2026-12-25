@@ -182,16 +182,35 @@ def _turn_wheel(turn: Callable[..., None], clicks: int, x: int, y: int) -> None:
         turn(1 if clicks > 0 else -1, x=x, y=y)
 
 
+# The most lines one macOS wheel event may carry: Apple advises -10 to +10, and pyautogui keeps to it as well.
+_MAC_WHEEL_MAX = 10
+
+
+def _turn_mac_wheel_sideways(clicks: int) -> None:
+    """Turn the macOS wheel sideways where the pointer is; positive = right. Quartz counts the other way (a positive
+    second wheel scrolls left), so the sign is flipped here."""
+    import Quartz  # comes with pyautogui, on macOS only
+
+    left = -clicks
+    while left:
+        step = max(-_MAC_WHEEL_MAX, min(_MAC_WHEEL_MAX, left))
+        event = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, 0, step)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+        left -= step
+
+
 def _hscroll(pixels: int, x: int, y: int) -> None:
     """Scroll sideways at (x, y) by a pixel amount (100 a notch); positive = right.
-    pyautogui's hscroll scrolls vertically on Windows, so send a horizontal wheel
-    event there. On Linux each click moves the pointer itself: a move first would trip pyautogui's
+    pyautogui's hscroll scrolls vertically on Windows and gets the direction and the amount wrong on macOS, so send
+    a horizontal wheel event there; the move before it is what pyautogui's emergency stop checks. On Linux each click moves the pointer itself: a move first would trip pyautogui's
     emergency stop on the first click of a scroll in a screen corner (KAN-475)."""
     clicks = wheel_clicks(pixels)
     if not sys.platform.startswith("linux"):
         pyautogui.moveTo(x, y)
     if sys.platform == "win32":
         ctypes.windll.user32.mouse_event(_MOUSEEVENTF_HWHEEL, 0, 0, clicks * WIN_WHEEL_DELTA, 0)
+    elif sys.platform == "darwin":
+        _turn_mac_wheel_sideways(clicks)
     else:
         _turn_wheel(pyautogui.hscroll, clicks, x, y)
 

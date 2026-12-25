@@ -816,7 +816,8 @@ def test_a_webgames_cell_and_its_defaults() -> None:
     assert cell.label == "Gemini · WebGames · 52 tasks"
     assert parse_line("webgames limit=5 steps=40 cap=1", 1).label == "Gemini · WebGames · 5 tasks · 40 steps"
     assert parse_line("webgames limit=0", 1).limit == 52
-    assert parse_line("webgames only=Tic-Tac-Toe limit=5", 1).label == "Gemini · WebGames · task tic-tac-toe"
+    assert parse_line("webgames only=Right-Click limit=5", 1).label == "Gemini · WebGames · task right-click"
+    assert parse_line("webgames only=calen", 1).only == "calen"  # the start of two puzzles' ids is enough
     assert parse_line("webgames model=claude-sonnet-5-5", 1).model == "claude-sonnet-5-5"
     assert parse_line("webgames model=gemini-3.8-flash", 1).gemini_model == "gemini-3.8-flash"
 
@@ -830,6 +831,8 @@ def test_a_webgames_cell_and_its_defaults() -> None:
     ("webgames per_set=5", "unknown word"),
     ("webgames only=a_b", r"WebGames task id \(letters, digits and dashes\)"),
     ("webgames only=" + "a" * 41, "WebGames task id"),
+    ("webgames only=tic-tac-toe", r"starts no WebGames task id in evals/webgames_tasks\.json"),
+    ("webgames only=ight-click", r"starts no WebGames task id in evals/webgames_tasks\.json"),
     ("webgames limit=53", "from 0 to 52"),
     ("webgames steps=0", "steps= needs"),
     ("webgames mind2web", "name one kind"),

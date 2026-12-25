@@ -22,7 +22,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
     webarena limit=5
     webarena only=344 cap=1
     webgames limit=5
-    webgames only=tic-tac-toe model=claude-sonnet-5-5 cap=1
+    webgames only=maze model=claude-sonnet-5-5 cap=1
 
 ``grounding`` words: ``zoom|zoom=dense|zoom=always`` (KAN-82: OPERON_ZOOM), ``per_set=<1..500>``
 (samples per set, default 100), ``pr=<number>`` (that PR's head) or ``ref=<branch, tag or commit>``
@@ -51,7 +51,7 @@ all 25), ``only=<task number>`` (one of the 25 frozen in ``evals/webarena_tasks.
 
 ``webgames`` words (KAN-483: 52 fixed browser puzzles built from upstream WebGames, each passed only by naming the
 password it shows when solved): ``limit=<0..52>`` (the first N tasks; 0 or leaving it out runs all 52),
-``only=<task id prefix>`` (letters, digits and dashes), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as
+``only=<task id prefix>`` (the start of an id in ``evals/webgames_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as
 osworld), ``cap=<USD>`` (default 2). WebGames runs the default branch only, so ``pr=`` and ``ref=`` are refused, as are
 ``donecheck`` and ``hybrid``.
 
@@ -122,17 +122,26 @@ _CAP = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,2})?$")
 _NUMBER = re.compile(r"^[0-9]{1,4}$")
 _TASK_PREFIX = re.compile(r"^[0-9a-f][0-9a-f-]{0,35}$")
 _WEBGAMES_PREFIX = re.compile(r"^[a-z0-9-]{1,40}$")
-# The frozen WebArena list. Read here, not from evals.webarena, which needs Operon installed.
+# The frozen task lists. Read here, not from the runners, which need Operon installed.
 _WEBARENA_TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
+_WEBGAMES_TASKS_FILE = Path(__file__).with_name("webgames_tasks.json")
 
 
 class BatchError(ValueError):
     """A batch line that can't run; the message names the line."""
 
 
-def webarena_task_ids() -> set[str]:
-    document = json.loads(_WEBARENA_TASKS_FILE.read_text(encoding="utf-8"))
+def _frozen_task_ids(path: Path) -> set[str]:
+    document = json.loads(path.read_text(encoding="utf-8"))
     return {str(task["task_id"]) for task in document["tasks"]}
+
+
+def webarena_task_ids() -> set[str]:
+    return _frozen_task_ids(_WEBARENA_TASKS_FILE)
+
+
+def webgames_task_ids() -> set[str]:
+    return _frozen_task_ids(_WEBGAMES_TASKS_FILE)
 
 
 @dataclass
@@ -255,6 +264,8 @@ def parse_line(line: str, number: int) -> Cell | None:
             cell.only = word.removeprefix("only=")
             if not _WEBGAMES_PREFIX.match(cell.only):
                 raise BatchError(f"{where}: only= needs the start of a WebGames task id (letters, digits and dashes).")
+            if not any(task_id.startswith(cell.only) for task_id in webgames_task_ids()):
+                raise BatchError(f"{where}: only= starts no WebGames task id in evals/webgames_tasks.json, such as maze.")
         elif cell.kind in ("osworld", "mind2web") and word.startswith("only="):
             cell.only = word.removeprefix("only=")
             if not _TASK_PREFIX.match(cell.only):

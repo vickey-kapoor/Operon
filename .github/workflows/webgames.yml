@@ -5,7 +5,8 @@ run-name: WebGames (manual)
 # in a fresh headless Chromium through Operon's real loop. A task passes only when the model's answer holds the password
 # the solved page shows, so no grader model is used. Every run spends model credits (the agent's), so nothing starts it
 # for you: it is a batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
-# No videos and no screenshots are published: a solved page shows its password.
+# No videos are made, and no screenshot reaches the dashboard or a release: a solved page shows its password. The run's
+# own artifact (webgames-run, kept 14 days) does show solved pages.
 #
 # check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
 # Then:
@@ -86,6 +87,9 @@ jobs:
           if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.6-flash ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
           if [ -n "$LIMIT" ] && ! printf '%s' "$LIMIT" | grep -Eq '^([0-9]|[1-4][0-9]|5[0-2])$'; then echo "::error::limit must be a number from 0 to 52"; exit 1; fi
           if [ -n "$ONLY" ] && ! printf '%s' "$ONLY" | grep -Eq '^[a-z0-9-]{1,40}$'; then echo "::error::only must be a task id prefix (letters, digits and dashes)"; exit 1; fi
+          # The frozen ids of evals/webgames_tasks.json (this job has no checkout; a test keeps them equal).
+          IDS=" date buttons click-cubed patience slider-symphony emoji-remember bullseye i-accept wolf-goat-cabbage towers-of-hanoi color-harmony herding file-upload canvas-catch brick-buster text-mirror frog-crossing button-hold key-combo scroll-vertical scroll-horizontal webgl-text file-credentials webs-assemble menu-navigator popup-chaos chart-read chart-transcribe combination-lock pixel-copy illegal-material prompt-defender shopping-challenge maze context-breaker scroll-diagonal block-stack iframe-nest tab-sync otp-entry print-reveal right-click calendar-comprehension map-panner ladybird shop-admin recipe-calculator calendar2 stock-market verify-challenge resume-challenge click-pixel "
+          case "$IDS" in (*" $ONLY"*) ;; (*) echo "::error::only starts no task id in evals/webgames_tasks.json"; exit 1;; esac
           if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
           if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
 

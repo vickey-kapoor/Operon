@@ -494,8 +494,10 @@ def test_webgames_runs_the_default_branch_only_and_checks_the_settings_first() -
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
 @pytest.mark.parametrize(
     ("limit", "only", "ok"),
-    [("", "", True), ("0", "tic-tac-toe", True), ("52", "a1", True), ("53", "", False), ("", "A", False),
-     ("", "a b", False), ("", "x" * 41, False), ("", "../x", False)],
+    [("", "", True), ("0", "right-click", True), ("52", "calendar2", True), ("53", "", False), ("", "A", False),
+     ("", "a b", False), ("", "x" * 41, False), ("", "../x", False),
+     ("", "calen", True), ("", "click-pixel", True), ("", "date", True),
+     ("", "tic-tac-toe", False), ("", "ight-click", False)],
 )
 def test_the_webgames_settings_check_runs_as_bash(limit: str, only: str, ok: bool) -> None:
     script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
@@ -503,6 +505,17 @@ def test_the_webgames_settings_check_runs_as_bash(limit: str, only: str, ok: boo
            "STEPS": "30", "MAX_RUN_COST_USD": "2"}
     result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
     assert (result.returncode == 0) is ok, result.stdout + result.stderr
+
+
+def test_the_webgames_workflow_only_list_is_the_frozen_tasks() -> None:
+    """check-inputs has no checkout, so it repeats the frozen task ids; they must stay the file's (KAN-483)."""
+    from evals import webgames
+
+    script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    match = re.search(r'IDS=" ([^"]*) "', script)
+    assert match, "the only check changed shape: update this test with it"
+    frozen = json.loads(webgames.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+    assert match.group(1).split(" ") == [task["task_id"] for task in frozen]
 
 
 def test_the_webgames_report_artifact_never_holds_a_run_folder_and_no_video_is_made() -> None:

@@ -629,13 +629,21 @@ def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> Non
     assert "::error::" not in capsys.readouterr().out
 
 
-def test_kan_515_the_workflow_step_fails_when_the_runner_does() -> None:
+@pytest.mark.parametrize("name", ["osworld-bench", "grounding", "mind2web", "webarena", "waa-bench"])
+def test_kan_515_the_workflow_step_fails_when_the_runner_does(name) -> None:
     """GitHub's default shell has no pipefail, so ``| tee`` would hide the runner's exit 1."""
-    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/osworld-bench.yml"
+    workflow = Path(__file__).resolve().parents[2] / f".github/workflows/{name}.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-    piped = [step["run"] for job in jobs.values() for step in job.get("steps", [])
-             if "-m evals.osworld " in step.get("run", "") and "| tee" in step["run"]]
-    assert piped and all(script.index("set -o pipefail") < script.index("-m evals.osworld ") for script in piped)
+    # WAA's runner is ``python -m evals.waa`` inside its container, started by ``waa.sh run``.
+    runner = re.compile(r"(?:-m evals\.\w+|waa\.sh run)\b[^\n]*\| tee ")
+    piped = []
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            script = step.get("run", "").replace("\\\n", " ")  # join continued lines
+            found = runner.search(script)
+            if found:
+                piped.append(script[:found.start()])
+    assert piped and all("set -o pipefail" in before for before in piped)
 
 
 # --- KAN-516: the running plan and the planner model ---------------------------------------------

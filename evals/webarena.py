@@ -56,7 +56,6 @@ from evals.bench_runner import (
     write_task_log,
 )
 from evals.failure_cause import (
-    EMPTY_REPLIES,
     NOT_THE_MODELS,
     bench_cause,
     broke_off,
@@ -65,6 +64,7 @@ from evals.failure_cause import (
     no_score_line,
     not_the_models_cause,
     run_cause,
+    unusable_reply_cause,
 )
 from operon.core.launch_env import launch_env
 
@@ -499,8 +499,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_id = run_id or find_run_since(runs_root, wall)
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
-        if state_cause == "api_error" and any(words in (state_detail or "") for words in EMPTY_REPLIES):
-            state_cause = "perception_failed"  # as for any other unusable reply of the model
+        state_cause = unusable_reply_cause(state_cause, state_detail)
         why = broke_off(exit_code, timed_out, run_status)
         if why and not error:
             error = f"{why}: {scrub(m._stderr_tail(err_text or out_text))}" if exit_code else why

@@ -1337,7 +1337,8 @@ def test_kan_515_an_all_broken_run_has_no_pass_rate_and_keeps_its_spend(make) ->
     sent: list[str] = []
     assert check_alerts(None, report, sent.append) and len(sent) == 1  # the cost cap stop still alerts
     assert to_rows(report)[0]["flagged"] == NO_SCORE
-    assert NO_SCORE in change_markdown([comment_row(report)])
+    comment = change_markdown([comment_row(report)])
+    assert f"| no score ⚠️ {NO_SCORE} |" in comment
 
 
 def test_kan_515_one_real_result_among_broken_tasks_keeps_the_score() -> None:

@@ -137,10 +137,18 @@ def not_the_models_cause(cause: str | None, detail: str | None) -> str | None:
     return cause if cause in NOT_THE_MODELS else None
 
 
+def unusable_reply_cause(cause: str | None, detail: str | None) -> str | None:
+    """``cause``, except that an empty reply saved as api_error counts as any other unusable reply of the model."""
+    if cause == "api_error" and any(words in (detail or "") for words in EMPTY_REPLIES):
+        return "perception_failed"
+    return cause
+
+
 def judged_cause(cause: str | None, detail: str | None) -> str | None:
     """The cause to keep on a result whose detail is dropped, so ``broke_down`` judges it as it would with it."""
-    if cause == "api_error" and any(words in (detail or "") for words in EMPTY_REPLIES):
-        return "perception_failed"  # as for any other unusable reply of the model
+    read = unusable_reply_cause(cause, detail)
+    if read != cause:
+        return read
     return not_the_models_cause(cause, detail) or cause
 
 

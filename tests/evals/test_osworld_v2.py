@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -96,6 +97,8 @@ class DesktopEnv:
             raise RuntimeError(task_config["instruction"])
         if self.behaviour().get("setup") == "odd":
             raise type("Error" + task_config["instruction"].split("-")[0], (Exception,), {})("x")
+        if self.behaviour().get("setup") == "named":
+            raise type("EnvironmentSetupError", (Exception,), {})(task_config["instruction"])
         if self.behaviour().get("setup") == "crash":
             print(task_config["instruction"], flush=True)
             os._exit(7)
@@ -362,6 +365,7 @@ def test_text_outside_the_lists_never_passes_a_public_row(error: Any, kind: Any,
     ({"setup": "error"}, "setup error", "RuntimeError"),
     ({"evaluate": "error"}, "evaluate error", "ValueError"),
     ({"setup": "odd"}, "setup error", "other"),  # a type named after task content
+    ({"setup": "named"}, "setup error", "EnvironmentSetupError"),  # OSWorld's own fixed name
 ])
 def test_a_failing_task_is_a_fixed_word(world: World, capfd: pytest.CaptureFixture[str], behaviour: dict[str, str],
                                         word: str, kind: str) -> None:
@@ -1159,7 +1163,8 @@ def opencv_then_load(setup: Setup) -> None:
     assert pinned.startswith("uv stdin opencv-python-headless==4.8.1.78 --hash=sha256:")
     load, operon = [i for i, c in enumerate(lines) if c.startswith("python ")]
     assert "import desktop_env.desktop_env" in lines[load] and "task_loader" in lines[load]
-    assert lines[operon] == "python -c import operon.cli"
+    assert lines[operon].startswith("python -c import operon.cli, operon.api.frontdoor, ")
+    assert "operon.environments.osworld" in lines[operon]
     assert sync < gone < added < load < operon
     assert all(i > load for i, c in enumerate(lines) if c.startswith("curl "))
 
@@ -1179,9 +1184,20 @@ def test_setup_stops_before_the_image_when_the_code_does_not_load(tmp_path: Path
 def test_setup_python_only_needs_no_kvm_and_downloads_nothing(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
     done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_KVM=str(tmp_path / "no-kvm"))
-    assert done.returncode == 0 and "installed and loads" in done.stdout, done.stdout + done.stderr
-    assert setup.calls("python") and not setup.calls("curl") and not setup.data.exists()
-    assert not any("operon-venv" in c for c in setup.calls("uv"))
+    assert done.returncode == 0 and "Operon are installed and load:" in done.stdout, done.stdout + done.stderr
+    assert not setup.calls("curl") and not setup.data.exists()
+    assert any("operon-venv" in c for c in setup.calls("uv"))
+    assert any(c.startswith("python -c import operon.cli") for c in setup.calls("python"))
+
+
+def test_the_setup_scripts_operon_load_line_imports_in_this_checkout(tmp_path: Path) -> None:
+    """The fake python above runs nothing, so run the script's real line: with no key, from an empty folder."""
+    (line,) = re.findall(r'-c "(import operon\.cli[^"]*)"', SETUP_SCRIPT.read_text(encoding="utf-8"))
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+    env["PYTHONPATH"] = str(SETUP_SCRIPT.parents[2] / "src")
+    done = subprocess.run([sys.executable, "-B", "-c", line], env=env, cwd=tmp_path, capture_output=True, text=True,
+                          timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
 
 
 @pytest.mark.parametrize(("pin", "value", "message"), [
@@ -1215,6 +1231,16 @@ def test_setup_checks_the_free_space_when_the_image_is_already_there(tmp_path: P
 def test_the_run_needs_room_for_the_assets_and_a_task_machine() -> None:
     assert runner.MIN_RUN_FREE_GB * 1_000_000_000 > runner.ASSET_LIMIT_BYTES
     assert f"MIN_RUN_FREE_GB={runner.MIN_RUN_FREE_GB}" in runner.pins()
+
+
+@posix
+def test_a_run_with_no_results_fails_and_says_so(world: World, capfd: pytest.CaptureFixture[str],
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "run_child", lambda *_: 0)  # a child that ends well and wrote nothing
+    assert world.run() == 1
+    out = world.said(capfd)
+    assert "The run gave no results, so it has no score." in out and "Every task ended" not in out
+    assert world.report()[0]["results"] == []
 
 
 @posix

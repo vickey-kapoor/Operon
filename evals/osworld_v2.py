@@ -134,7 +134,9 @@ ERROR_TYPES = frozenset(
     {name for name, value in vars(builtins).items() if isinstance(value, type) and issubclass(value, BaseException)}
     | {c.__name__ for c in (SetupTimeout, EvaluateTimeout, BadScore)}
     | {"TimeoutExpired", "CalledProcessError", "JSONDecodeError", "HTTPError", "ConnectTimeout", "ReadTimeout",
-       "ReadError", "ConnectError", "APIError", "ImageNotFound", "NotFound", "DockerException"})
+       "ReadError", "ConnectError", "APIError", "ImageNotFound", "NotFound", "DockerException"}
+    # OSWorld's own public class names.
+    | {"EnvironmentSetupError", "EvaluationInfrastructureError", "PortAllocationError"})
 
 
 # Every value of a public row's "error": what _error_word returns, and the two words set outside it.
@@ -1214,7 +1216,8 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
             print_demo_log(private)
             return 1
         if code == 0 and not stopped and all(row["status"] == "error" for row in report["results"]):
-            print("Every task ended in an error, so this run has no score.")
+            print("Every task ended in an error, so this run has no score." if report["results"]
+                  else "The run gave no results, so it has no score.")
             return 1
         return 130 if stopped else 0 if code == 0 else 1
     except KeyboardInterrupt:

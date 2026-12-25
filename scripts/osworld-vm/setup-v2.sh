@@ -4,8 +4,8 @@
 # osworld-bench.yml) and on the free job's runner. Safe to repeat.
 #
 # Usage: setup-v2.sh REPO_DIR        (the Operon checkout to install)
-#   OSW2_PYTHON_ONLY=1   only install OSWorld 2.0's Python code and check that it loads: needs no Docker or
-#                        /dev/kvm, and installs no Operon and no image (the free Debian job)
+#   OSW2_PYTHON_ONLY=1   only install OSWorld 2.0's Python code and Operon and check that both load: needs no Docker
+#                        or /dev/kvm, and downloads no image (the free Debian job)
 #
 # Layout under $HOME:
 #   OSWorld-V2/        OSWorld-V2 at the one commit evals/osworld_v2.py names
@@ -77,24 +77,27 @@ git -C "$CHECKOUT" clean -q -ffdx
 # The checkout's own lock file, without extras; --locked stops if it no longer matches pyproject.toml.
 UV_PROJECT_ENVIRONMENT="$VENV" "$UV" sync -q --locked --no-dev --no-install-project --python 3.12 --project "$CHECKOUT" \
   --no-install-package opencv-python --no-install-package opencv-python-headless
-# The lock has both OpenCV packages; they write the same cv2/ folder and opencv-python's needs libGL, which the VM
-# lacks. So only the headless one is installed. The uninstall also repairs a venv made before KAN-512.
+# Without extras the lock brings opencv-python, which needs libGL, and the VM lacks it. So we install the same version of
+# the headless build instead. The headless package is in the lock's "full" extra only, which we never install; naming
+# both here is harmless. The uninstall also repairs a venv made before KAN-512.
 "$UV" pip uninstall -q --python "$VENV/bin/python" opencv-python opencv-python-headless
 "$UV" pip install -q --python "$VENV/bin/python" --no-deps --require-hashes -r - <<<"opencv-python-headless==4.8.1.78 --hash=sha256:58e70d2f0915fe23e02c6e405588276c9397844a47d38b9c87fac5f7f9ba2dcc"
 # Load the desktop code once now, so a machine that cannot run it stops here and not in a paid task.
 (cd "$CHECKOUT" && "$VENV/bin/python" -B -c "import desktop_env.desktop_env, desktop_env.providers.docker.manager, desktop_env.providers.docker.provider, task_loader") ||
   fail "OSWorld 2.0's desktop code does not load on this machine (see the error above), so no task could start."
 git -C "$CHECKOUT" clean -q -ffdx
-if [ "${OSW2_PYTHON_ONLY:-}" = 1 ]; then
-  echo "OSWorld 2.0's Python code is installed and loads: code $CODE_COMMIT (no Operon and no image: OSW2_PYTHON_ONLY=1)"
-  exit 0
-fi
 
 [ -x "$HOME/operon-venv/bin/python" ] || "$UV" venv -q --python 3.14 "$HOME/operon-venv"
 "$UV" pip install -q --python "$HOME/operon-venv/bin/python" -e "$REPO_DIR"
-# Each task runs "operon run" from this venv, so load it once too.
-"$HOME/operon-venv/bin/python" -c "import operon.cli" ||
+# Each task runs "operon run --desktop --env osworld" from this venv, so load once what that command imports only when
+# it runs: the front door (with the loop, the backends and the model clients), the OSWorld executor and the run's cost
+# summary. Nothing is started and no key is needed.
+"$HOME/operon-venv/bin/python" -c "import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, operon.executor.tools" ||
   fail "Operon does not load on this machine (see the error above), so no task could start."
+if [ "${OSW2_PYTHON_ONLY:-}" = 1 ]; then
+  echo "OSWorld 2.0's Python code and Operon are installed and load: code $CODE_COMMIT (no image: OSW2_PYTHON_ONLY=1)"
+  exit 0
+fi
 
 # The image is mounted read-only by OSWorld's provider, so one download serves every run.
 mkdir -p "$DATA_DIR"

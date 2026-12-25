@@ -381,7 +381,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         config["flagged"] = "no score: every task ended in an error"
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
-    # prepare() turns budget_stop and complete=False into their own flags and Slack alerts.
+    # For a run not flagged here, prepare() flags a budget_stop or complete=False; alert_critical sends the Slack
+    # message for a budget_stop either way, so an all-error run cut at its cap keeps "no score" and still alerts.
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
             "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}

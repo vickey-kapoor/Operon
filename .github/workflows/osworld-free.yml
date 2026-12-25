@@ -14,7 +14,7 @@
 # its private log when it fails.
 # The third job, setup-v2-debian (KAN-512), runs the same setup script on a plain Debian 12 container with only the
 # package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries the VM
-# lacks. It stops after OSWorld 2.0's desktop code has loaded: no image, no Docker, no key.
+# lacks. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -360,6 +360,6 @@ jobs:
             exit 1
           fi
 
-      - name: Install OSWorld 2.0's Python code and load it (the paid VM's script)
+      - name: Install OSWorld 2.0's Python code and Operon and load both (the paid VM's script)
         shell: bash
         run: OSW2_PYTHON_ONLY=1 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"

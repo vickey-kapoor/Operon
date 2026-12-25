@@ -221,9 +221,10 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
-  before every run). It installs one OpenCV package, the headless one, in place of the two in OSWorld's lock (one of them
-  needs a graphics library the VM lacks), and loads OSWorld 2.0's desktop code before the image, so a machine that
-  cannot run it stops there. The download step
+  before every run). OSWorld's lock, installed with no extras, brings
+  `opencv-python`, which needs a graphics library the VM lacks, so the script installs the same version of the headless
+  build instead. It loads OSWorld 2.0's desktop code and Operon before the image, so a machine that cannot run them
+  stops there. The download step
   holds `HF_TOKEN` and no model key. The run step holds the model keys and no `HF_TOKEN`. A last step deletes the task
   files, stops a run process still alive and removes the desktop containers with the volumes attached to them, also after
   a failure or a cancel. While it runs, the runner also removes the unused, unnamed volumes that a task's desktop left

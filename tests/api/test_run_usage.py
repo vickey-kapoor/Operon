@@ -265,3 +265,19 @@ def test_validate_run_id_refuses_a_trailing_newline() -> None:
         validate_run_id("abc\n")
     assert err.value.status_code == 404
     validate_run_id("run-1_A")
+
+
+def test_run_usage_adds_every_request_a_step_record_holds(monkeypatch, tmp_path) -> None:
+    """KAN-521: a zoomed or retried step is one file holding several requests."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    monkeypatch.setattr(run_usage, "load_run_replay", lambda run_id, root_dir: [])
+    step_dir = tmp_path / "run-1" / "step_1"
+    step_dir.mkdir(parents=True)
+    usage = _usage("gemini", "gemini-test", "computer_use", total_tokens=100, estimated_cost_usd=0.01)
+    merged = usage.model_copy(update={"request_count": 3})
+    (step_dir / "computer_use_usage.json").write_text(merged.model_dump_json(), encoding="utf-8")
+
+    aggregate = run_usage.summarize_run_usage("run-1")
+
+    assert aggregate.request_count == 3 and aggregate.by_model["gemini-test"].request_count == 3
+    assert aggregate.estimated_cost_usd == 0.01

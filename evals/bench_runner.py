@@ -193,11 +193,13 @@ def run_cost(run_id: str | None, runs_root: str | Path | None = None) -> float:
 # ``output_tokens`` excludes thinking: ``thoughts_tokens`` is kept apart (the dashboard's output columns add them).
 # ``input_tokens`` is as the provider reports it (Gemini and OpenAI count cache reads in it, Anthropic does not).
 # A token field that no call reported is None, never 0; such a call is counted in ``calls_without_tokens``.
+# ``calls`` counts billed requests: a usage file's ``request_count``. A file without one (an older Operon) may hold
+# several, so it counts as 1 and once in ``calls_without_count``: ``calls`` is then at least that many.
 USAGE_KINDS = ("acting", "done_check", "intent_check", "planner", "other")
 USAGE_TOKEN_SOURCES = {"input_tokens": "input_tokens", "output_tokens": "output_tokens",
                        "thoughts_tokens": "thoughts_tokens", "cache_read_tokens": "cache_read_input_tokens",
                        "cache_write_tokens": "cache_creation_input_tokens"}
-USAGE_COUNTS = ("calls", "unpriced_calls", "calls_without_tokens")
+USAGE_COUNTS = ("calls", "unpriced_calls", "calls_without_tokens", "calls_without_count")
 _ACTING_FILES = ("computer_use_usage.json", "model_usage.json", "combined_usage.json", "perception_usage.json",
                  "policy_usage.json")
 PRICE_FIELDS = ("input", "output", "cache_read", "cache_write")
@@ -220,7 +222,7 @@ def _model_key(name: Any) -> str:
 
 def _empty_bucket() -> dict[str, Any]:
     return {"calls": 0, **dict.fromkeys(USAGE_TOKEN_SOURCES), "cost_usd": None, "unpriced_calls": 0,
-            "calls_without_tokens": 0}
+            "calls_without_tokens": 0, "calls_without_count": 0}
 
 
 def _add_bucket(into: dict[str, Any], bucket: dict[str, Any]) -> None:
@@ -304,7 +306,7 @@ def usage_kind(filename: str) -> str:
 
 def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
     """(model, bucket) of one usage file's content; None for one ``run_cost`` cannot read either. A call with no
-    estimated cost has an unknown one (None), not $0."""
+    estimated cost has an unknown one (None), not $0. The file's requests share its cost and token state."""
     try:
         raw_cost = payload.get("estimated_cost_usd")
         cost = None if raw_cost is None else float(raw_cost or 0.0)
@@ -314,9 +316,13 @@ def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
     for field, source in USAGE_TOKEN_SOURCES.items():
         number = _amount(payload.get(source))
         tokens[field] = None if number is None else int(number)
-    bucket = {"calls": 1, **tokens, "cost_usd": cost,
-              "unpriced_calls": int(raw_cost is None and any(tokens.values())),
-              "calls_without_tokens": int(all(v is None for v in tokens.values()))}
+    count = _amount(payload.get("request_count"))
+    requests = int(count) if count is not None and count >= 1 else None
+    calls = requests or 1
+    bucket = {"calls": calls, **tokens, "cost_usd": cost,
+              "unpriced_calls": calls if raw_cost is None and any(tokens.values()) else 0,
+              "calls_without_tokens": calls if all(v is None for v in tokens.values()) else 0,
+              "calls_without_count": int(requests is None)}
     return _model_key(payload.get("model")), bucket
 
 
@@ -330,10 +336,10 @@ def _add_call(usage: dict[str, Any], kind: str, payload: Any) -> None:
 
 
 def call_usage(record: Any) -> dict[str, Any]:
-    """The ``usage`` of one acting call from the client's usage record, for a runner with no run folder (grounding).
-    A call with no record counts, with its tokens and cost unknown."""
+    """The ``usage`` of one acting step from its usage record, for a runner with no run folder (grounding).
+    A step with no record counts as one call, with its tokens, cost and request count unknown."""
     usage = _new_usage()
-    fields = ("model", "estimated_cost_usd", *USAGE_TOKEN_SOURCES.values())
+    fields = ("model", "estimated_cost_usd", "request_count", *USAGE_TOKEN_SOURCES.values())
     _add_call(usage, "acting", {k: getattr(record, k, None) for k in fields})
     return _rounded(usage)
 

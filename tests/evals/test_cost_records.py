@@ -16,6 +16,7 @@ import yaml
 from evals import bench_runner as br
 from evals import osworld, osworld_v2
 from evals.dashboard import (
+    add_usage,
     import_run_cost,
     prepare,
     to_rows,
@@ -645,3 +646,30 @@ def test_a_cut_off_task_gets_no_recording_and_its_video_is_not_a_fail(tmp_path) 
     assert osworld.save_task_videos([cut], tmp_path, "py", run=run) == 1
     [cmd] = calls
     assert cmd[cmd.index("--verdict") + 1] == "cut-off" and cmd[cmd.index("--out") + 1].endswith("abcd1234-cut-off.mp4")
+
+
+def test_a_merged_usage_files_requests_are_all_counted(tmp_path) -> None:
+    """From the step file to the dashboard's summary: a file holding a zoom or a retry is several calls. A file
+    without ``request_count`` (an older Operon) is at least one, and says its count is not known."""
+    run = tmp_path / "abc12345"
+    _usage_file(run / "step_1" / "computer_use_usage.json", request_count=3, input_tokens=10, estimated_cost_usd=0.5)
+    _usage_file(run / "step_2" / "computer_use_usage.json", request_count=2, input_tokens=10, estimated_cost_usd=None)
+    _usage_file(run / "step_3" / "computer_use_usage.json", input_tokens=10, estimated_cost_usd=0.25)
+    usage = br.run_usage("abc12345", tmp_path)
+
+    assert (usage["calls"], usage["unpriced_calls"], usage["calls_without_count"]) == (6, 2, 1)
+    assert (usage["input_tokens"], usage["cost_usd"]) == (30, 0.75)
+    assert usage["by_model"]["gemini-3.6-flash"]["calls"] == usage["by_kind"]["acting"]["calls"] == 6
+    assert br.clean_usage(usage) == usage
+
+    report = {"summary": {}, "results": [{"usage": usage}]}
+    add_usage(report, None)
+    assert (report["summary"]["calls"], report["summary"]["calls_without_count"]) == (6, 1)
+    assert report["summary"]["by_model"]["gemini-3.6-flash"]["requests"] == 6
+
+
+def test_a_grounding_records_requests_are_all_counted() -> None:
+    record = types.SimpleNamespace(model="gemini-3.6-flash", request_count=2, input_tokens=10, estimated_cost_usd=0.1)
+    usage = br.call_usage(record)
+    assert (usage["calls"], usage["calls_without_count"]) == (2, 0)
+    assert (br.call_usage(None)["calls"], br.call_usage(None)["calls_without_count"]) == (1, 1)

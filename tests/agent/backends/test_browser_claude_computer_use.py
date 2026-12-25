@@ -23,6 +23,7 @@ from operon.models.common import RunStatus
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
+from operon.models.usage import ModelUsage
 
 
 def _call(name: str, call_id: str, **tool_input) -> dict:
@@ -1147,3 +1148,19 @@ async def test_no_action_before_acting_has_an_empty_rationale_never_a_stand_in(t
     decision = await backend.choose_action(state, await backend.perceive(_frame(tmp_path), state))
     assert decision.action.action_type is ActionType.WAIT
     assert decision.rationale == ""
+
+
+async def test_a_zoomed_claude_steps_usage_counts_both_requests(tmp_path: Path) -> None:
+    """KAN-521: a zoom turn and the turn after it are two billed requests in one usage record."""
+    client = _zoom_client(
+        [_reply(_call("zoom", "z1", region=[0, 0, 640, 360])), _reply(_call("left_click", "t1", coordinate=[1, 1]))]
+    )
+    client.latest_usage = lambda: ModelUsage(
+        provider="anthropic", model="claude-opus-5-5", request_kind="computer_use", input_tokens=10
+    )
+    backend = _backend(client)
+
+    await backend.perceive(_frame(tmp_path), _state())
+
+    usage = backend.latest_debug_artifacts().usage
+    assert (usage.request_count, usage.input_tokens) == (2, 20)

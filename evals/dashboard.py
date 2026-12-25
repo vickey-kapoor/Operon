@@ -387,7 +387,8 @@ def _finished_summary(summary: dict, results: list[dict]) -> tuple[list[dict], d
     """The rows that finished (not cut off mid-run), and a copy of the runner's summary. In a report with a cut-off
     row, ``tasks``, ``errors``, ``timed_out`` and ``mean_seconds`` are redone over the finished rows; with none
     finished the mean is unknown (None). ``mean_seconds`` is also filled in for a report without it, and cost per task
-    is all the spend over ``tasks``. Rates, ``passed`` and the ``by_*`` counts stay as the runner wrote them."""
+    is all the spend over ``tasks``. Rates, ``passed`` and the ``by_*`` counts stay as the runner wrote them.
+    The callers rebuild the outcome counts, and an ungraded run's ``ungraded`` list, from the finished rows."""
     finished = [r for r in results if not r.get("cut_off")]
     s = dict(summary)
 
@@ -653,7 +654,7 @@ def _usage_row(bucket: dict) -> dict:
     """A bucket in the shape of a summary's ``by_model`` entries (``requests``, as live_bench writes them)."""
     return {"requests": bucket["calls"], "output_tokens": _billed_output(bucket),
             **{k: bucket[k] for k in ("input_tokens", "thoughts_tokens", "cache_read_tokens", "cache_write_tokens",
-                                      "cost_usd", "unpriced_calls", "calls_without_tokens")}}
+                                      "cost_usd", "unpriced_calls", "calls_without_tokens", "calls_without_count")}}
 
 
 def _usage_summary(total: dict | None, prices: object) -> dict:
@@ -661,7 +662,8 @@ def _usage_summary(total: dict | None, prices: object) -> dict:
     row = _usage_row(total) if total else {}
     return {
         **{k: row.get(k) for k in ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens",
-                                   "cache_write_tokens", "unpriced_calls", "calls_without_tokens")},
+                                   "cache_write_tokens", "unpriced_calls", "calls_without_tokens",
+                                   "calls_without_count")},
         "calls": row.get("requests"),
         "unpriced_models": sorted(m for m, b in total["by_model"].items() if b["unpriced_calls"]) if total else None,
         **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None

@@ -23,8 +23,13 @@ from evals.bench_runner import MODEL_LABELS
 CONTENTS = s.ORIGINAL
 
 
+WINDOWS = ["notes.txt - gedit", "Sanity button - Google Chrome", "sheet.ods - LibreOffice Calc",
+           "Sanity page - Google Chrome", "sanity"]
+
+
 def state(server: bool = False, **files: bytes) -> dict:
-    return {"files": {name.replace("__", "-").replace("_", "."): data for name, data in files.items()}, "server": server}
+    return {"files": {name.replace("__", "-").replace("_", "."): data for name, data in files.items()},
+            "server": server, "windows": WINDOWS}
 
 
 def ods(rows: str) -> bytes:
@@ -145,9 +150,63 @@ def reply(**body) -> httpx.MockTransport:
 
 
 def test_the_probe_reads_the_files_and_the_server() -> None:
-    output = json.dumps({"files": {"notes.txt": base64.b64encode(b"hello").decode()}, "server": False})
+    output = json.dumps({"files": {"notes.txt": base64.b64encode(b"hello").decode()}, "server": False,
+                         "windows": ["notes.txt - gedit"], "windows_error": None})
     got = s.probe_vm("http://vm", transport=reply(status="success", output=output, returncode=0))
-    assert got == {"files": {"notes.txt": b"hello"}, "server": False}
+    assert got == {"files": {"notes.txt": b"hello"}, "server": False, "windows": ["notes.txt - gedit"]}
+
+
+@pytest.mark.parametrize(("done", "titles", "error"), [
+    (SimpleNamespace(returncode=0, stdout="0x01  0 vm notes.txt (~/sanity) - gedit\n0x02 -1 vm Desktop\n", stderr=""),
+     ["notes.txt (~/sanity) - gedit", "Desktop"], None),
+    (SimpleNamespace(returncode=1, stdout="", stderr="Cannot open display.\n"), [], "Cannot open display"),
+    (FileNotFoundError("wmctrl"), [], "FileNotFoundError"),
+])
+def test_the_probe_lists_the_windows(done, titles: list, error: str | None, monkeypatch: pytest.MonkeyPatch,
+                                     capsys) -> None:
+    def fake(cmd, env=None, **kwargs):
+        assert cmd == ["wmctrl", "-l"] and env["DISPLAY"] == ":0"
+        if isinstance(done, Exception):
+            raise done
+        return done
+
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.setattr(subprocess, "run", fake)
+    exec(compile(s.PROBE_SCRIPT, "probe", "exec"), {})
+    output = capsys.readouterr().out
+    transport = reply(status="success", output=output, returncode=0)
+    if error:
+        with pytest.raises(RuntimeError, match=f"wmctrl -l.*{error}"):
+            s.probe_vm("http://vm", transport=transport)
+    else:
+        assert s.probe_vm("http://vm", transport=transport)["windows"] == titles
+
+
+@pytest.mark.parametrize(("task_id", "title"), [
+    ("typing", "notes.txt (~/sanity) - gedit"), ("button", "Sanity button - Google Chrome"),
+    ("cell", "sheet.ods - LibreOffice Calc"), ("scroll", "Sanity page - Google Chrome"), ("rename", "sanity"),
+])
+def test_ready_needs_the_window(task_id: str, title: str) -> None:
+    there = state(notes_txt=b"", server_py=b"x", sheet_ods=b"x", old_name_txt=b"x", server=True)
+    there["files"]["old-name.txt"] = b"x"
+    assert not s.ready(task_id, {**there, "windows": ["Desktop"]})
+    assert s.ready(task_id, {**there, "windows": ["Desktop", title]})
+
+
+def test_a_window_that_never_comes_names_the_ones_seen() -> None:
+    env = wrapped([{**state(notes_txt=b""), "windows": ["Untitled Document 1"]}])
+    with pytest.raises(RuntimeError, match="not set up within 90 s; windows seen: .*Untitled Document 1"):
+        env.reset({"id": "typing"})
+
+
+def test_the_app_gets_a_moment_after_its_window_opens_and_no_fixed_wait_before() -> None:
+    slept: list[float] = []
+    env = wrapped([state(notes_txt=b"")])
+    env.sleep = slept.append
+    env.reset({"id": "typing"})
+    assert slept == [3.0]
+    for task in s.TASKS:
+        assert s.osworld_config(task["id"], "violin")["config"][-1]["type"] == "launch"
 
 
 def test_a_probe_the_vm_cannot_answer_raises() -> None:
@@ -244,13 +303,14 @@ def test_the_scroll_answer_is_read_from_the_run_folder(tmp_path: Path, rows: lis
 
 def write_report(folder: Path, model: str, results: list[dict], stamp: str = "20270101T000000", **extra) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    report = {"model": model, "results": results, "summary": bench_runner.summarize(results), **extra}
+    report = {"model": model, "results": results, "summary": bench_runner.summarize(results), "complete": True,
+              **extra}
     (folder / f"sanity-{stamp}.json").write_text(json.dumps(report), encoding="utf-8")
 
 
 def row(task_id: str, **extra) -> dict:
     return {"domain": "sanity", "id": task_id, "passed": True, "status": "passed", "cost_usd": 0.01, "seconds": 30,
-            "failure_cause": None, "error": None, **extra}
+            "failure_cause": None, "error": None, "run_id": "abcdef12", "run_status": "succeeded", **extra}
 
 
 def failed(task_id: str, status: str = "failed", cause: str = "wrong_result", error: str | None = None) -> dict:
@@ -272,6 +332,10 @@ def failed(task_id: str, status: str = "failed", cause: str = "wrong_result", er
     (failed("typing", cause="max_steps"), "model"),
     (failed("typing"), "model"),
     (failed("typing", cause="model_gave_up"), "model"),
+    ({**failed("typing", cause="other"), "run_id": None, "run_status": None}, "setup"),
+    ({**failed("typing", cause="other"), "run_status": "running"}, "setup"),
+    ({**failed("typing", cause="other"), "run_status": "pending"}, "setup"),
+    ({**failed("typing", status="timed_out", cause="timeout"), "run_status": "running"}, "not clear"),
 ])
 def test_why_a_task_failed(result: dict, verdict: str) -> None:
     assert s.classify(result) == verdict
@@ -282,6 +346,7 @@ def test_a_table_of_passes_exits_zero(tmp_path: Path, capsys) -> None:
     assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 0
     out = capsys.readouterr().out
     assert "| typing | pass $0.010 30s |" in out and "Total cost: $0.050" in out and "could not be counted" not in out
+    assert "may be higher" not in out
 
 
 def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,6 +371,30 @@ def test_a_model_with_no_report_and_an_unreadable_report_fail(tmp_path: Path, ca
     (tmp_path / "gemini" / "sanity-20270102T000000.json").write_text("{", encoding="utf-8")
     assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 1
     assert "unreadable report" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("seconds_limit", [False, True])
+def test_an_operon_run_that_makes_no_run_is_the_setup(tmp_path: Path, seconds_limit: bool, quick: None,
+                                                      monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    code = "import sys; print('Error: GEMINI_API_KEY is not set sk-' + 'x' * 20, file=sys.stderr); sys.exit(1)"
+    real = subprocess.run
+
+    def exits_1(cmd, **kwargs):
+        if seconds_limit and "-c" not in cmd:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return real([sys.executable, "-c", code], **kwargs)
+
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 0.0)
+    s.main(run_args(tmp_path, "--only", "typing"), env_factory=lambda repo: FakeDesktop(), run=exits_1)
+    capsys.readouterr()
+    assert s.main(["table", str(tmp_path / "out"), "--models", "gemini"]) == 1
+    out = capsys.readouterr().out
+    if seconds_limit:
+        assert "- gemini typing: not clear" in out
+    else:
+        assert ("- gemini typing: looks like the setup: operon exit 1: Error: GEMINI_API_KEY is not set [key]"
+                in out)
 
 
 # -- the run and the shared cap ---------------------------------------------------------------------
@@ -365,9 +454,53 @@ def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypat
     monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 1.0)
     write_report(tmp_path / "out" / "claude", "claude-sonnet-5-5", [row("typing", cost_usd=0.5)])
     s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=run)
-    # 0.5 of 1 is spent: a task of 0.4 starts, then the 0.1 reserve no longer fits after the second.
-    assert len(calls) == 2
-    assert s.spent_before(tmp_path / "out") == pytest.approx(1.3)
+    # 0.5 of 1 is spent: a task of 0.4 starts, then the 0.25 reserve no longer fits.
+    assert len(calls) == 1
+    assert s.spent_before(tmp_path / "out") == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize("gap", [{"complete": False}, {"gap": "steps_without_usage"},
+                                 {"gap": "unreadable_usage_files"}, None])
+def test_an_earlier_run_with_uncounted_calls_is_charged_the_reserve(tmp_path: Path, gap: dict | None) -> None:
+    folder = tmp_path / "claude"
+    if gap is None:  # killed before its first report
+        (folder / "sanity-runs").mkdir(parents=True)
+        assert s.spent_before(tmp_path) == pytest.approx(0.25)
+        return
+    extra = {gap["gap"]: 1} if "gap" in gap else {}
+    write_report(folder, "claude-sonnet-5-5", [row("typing", cost_usd=0.5, **extra)],
+                 complete=gap.get("complete", True))
+    assert s.spent_before(tmp_path) == pytest.approx(0.75)
+
+
+CUT_OFF = [{"status": "timed_out", "failure_cause": "timeout", "run_status": "running"},
+           {"status": "timed_out", "failure_cause": "timeout"},
+           {"status": "error", "failure_cause": "bench_error", "run_status": "running"}]
+
+
+@pytest.mark.parametrize("cut", CUT_OFF)
+def test_a_cut_off_task_is_charged_the_reserve_and_the_table_says_so(tmp_path: Path, cut: dict, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row("typing", cost_usd=0.5, passed=False, **cut)])
+    assert s.spent_before(tmp_path) == pytest.approx(0.75)
+    s.main(["table", str(tmp_path), "--models", "gemini"])
+    assert "Total cost: $0.500\nA run or task was cut off" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("gap", ["not complete", "killed", "unreadable"])
+def test_the_table_says_the_cost_may_be_higher_after_a_gap(tmp_path: Path, gap: str, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row("typing")], complete=gap != "not complete")
+    if gap == "killed":
+        (tmp_path / "claude" / "sanity-runs").mkdir(parents=True)
+    if gap == "unreadable":
+        (tmp_path / "gemini" / "sanity-2.json").write_text("{", encoding="utf-8")
+    s.main(["table", str(tmp_path), "--models", "gemini"])
+    assert "the real cost may be higher" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prefix", ["sk-", "AIza", "AQ."])
+def test_the_table_hides_a_key_it_only_knows_by_shape(prefix: str) -> None:
+    fake = prefix + "Ab8" + "x_y-" * 8
+    assert s._clean(f"401 key {fake} denied") == "401 key [key] denied"
 
 
 @pytest.mark.parametrize("spent", [1.0, 0.95, 3.0])
@@ -397,6 +530,7 @@ def test_an_unreadable_earlier_report_is_refused_not_counted_as_zero(tmp_path: P
 @pytest.mark.parametrize("argv", [
     ["--total-cost-usd", "0"], ["--total-cost-usd", "-1"], ["--total-cost-usd", "nan"], [],
     ["--total-cost-usd", "1", "--model", "claude-opus-5-5"],
+    ["--total-cost-usd", "1", "--done-check", "on"],
     ["--total-cost-usd", "1", "--gemini-model", "gemini-4-carbon"],
     ["--total-cost-usd", "1", "--gemini-base-url", "https://example.com"],
     ["--total-cost-usd", "1", "--gemini-base-url", "http://127.0.0.1.example.com:80"],

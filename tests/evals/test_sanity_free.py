@@ -79,6 +79,7 @@ def test_the_time_budget_stops_starting_cases(no_keys: None, capsys, tmp_path: P
     (WRONG, {"status": "timed_out", "failure_cause": "timeout"}, False),
 ])
 def test_how_a_case_is_judged(case: f.Case, result: dict, ok: bool) -> None:
+    result = {"run_id": "abcdef12", "run_status": "succeeded", **result}
     if ok:
         f.check_case(case, result)
     else:

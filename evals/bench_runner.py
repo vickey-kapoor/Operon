@@ -596,7 +596,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
-    ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497)."""
+    ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497)."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
     env = env_factory()

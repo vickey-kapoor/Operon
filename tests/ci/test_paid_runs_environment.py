@@ -5,6 +5,7 @@ Offline: the workflow files are parsed as YAML; nothing calls GitHub.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -523,12 +525,42 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
 @pytest.mark.parametrize(("model", "cap", "ok"), [
     ("all", "1", True), ("gpt", "2", True), ("gemini", "0.5", True), ("all", "0", False), ("all", "2.01", False),
-    ("all", "-1", False), ("all", "", False), ("all", "1\nx", False), ("claude-opus-5-5", "1", False),
+    ("all", "-1", False), ("all", "", False),
+    ("all", "0.2", False), ("all", "0.249", False), ("all", "0.25", True), ("all", "1\nx", False), ("claude-opus-5-5", "1", False),
 ])
 def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok: bool) -> None:
     script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
     done = _bash(script, {"MODEL": model, "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+def test_sanity_refuses_a_cap_below_the_runners_reserve() -> None:
+    from evals import sanity
+
+    script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    assert f"cap >= {sanity.RESERVE_USD}" in script and f"at least {sanity.RESERVE_USD}:" in script
+
+
+def test_the_free_sanity_check_runs_when_a_module_it_imports_changes() -> None:
+    root = WORKFLOWS.parents[1]
+    seen: set[str] = set()
+    todo = ["evals/sanity.py", "evals/sanity_free.py"]
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse((root / path).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module == "evals":
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("evals."):
+                names = [str(node.module).split(".", 1)[1].replace(".", "/")]
+            else:
+                continue
+            todo += [f"evals/{name}.py" for name in names]
+    workflow = _workflows()["sanity-free.yml"]
+    paths = workflow.get("on", workflow.get(True))["pull_request"]["paths"]
+    assert sorted(p for p in seen if not any(fnmatch(p, pattern) for pattern in paths)) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")

@@ -19,7 +19,7 @@ on:
         options: ["all", "gemini", "claude", "gpt"]
         default: "all"
       max_cost_usd:
-        description: "The cap for the whole run, all models together, in USD (above 0, at most 2)"
+        description: "The cap for the whole run, all models together, in USD (0.25 to 2); a run can end a little over, by at most one task"
         default: "1"
       dry_run:
         description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
@@ -52,6 +52,10 @@ jobs:
           # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
           if ! [[ "$MAX_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap > 0 && cap <= 2) }'; then
             echo "::error::max_cost_usd must be a number above 0 and at most 2"; exit 1
+          fi
+          # RESERVE_USD in evals/sanity.py: below it no task starts, and the Approve would be spent for nothing.
+          if ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.25) }'; then
+            echo "::error::max_cost_usd must be at least 0.25: no task starts with less, so nothing would run"; exit 1
           fi
 
   run:

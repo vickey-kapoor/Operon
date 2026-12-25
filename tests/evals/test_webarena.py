@@ -396,6 +396,14 @@ def test_an_unusable_model_reply_is_the_models_failure(tmp_path: Path, private_t
     assert report["graded"] is True and report["summary"]["success_rate"] == 0.0
 
 
+def test_kan_515_a_task_that_stopped_for_a_person_is_failed_as_the_models(tmp_path: Path, private_tmp: Path) -> None:
+    state = {"status": "cancelled", "stop_reason": "waiting_for_user"}
+    code, report, _ = run_main(tmp_path, FakeRun(answer=None, state=state, exit_code=1))
+    row = report["results"][0]
+    assert code == 0 and row["passed"] is False and row["ungraded"] is False and row["failure_cause"] == "needs_user"
+    assert report["graded"] is True and report["summary"]["success_rate"] == 0.0
+
+
 def test_an_answered_task_with_no_network_log_is_left_ungraded(tmp_path: Path, private_tmp: Path, capsys) -> None:
     fake = FakeRun(har=False)
     _, report, _ = run_main(tmp_path, fake)
@@ -420,7 +428,7 @@ NO_BROWSER = perception_failed("Error: BrowserType.launch: Executable doesn't ex
 
 
 @pytest.mark.parametrize("options,cause,note", [
-    ({"start_error": "crash"}, "bench_error", "operon run exited 1: ImportError"),
+    ({"start_error": "crash"}, "bench_error", "operon run exited 1 before the run ended: ImportError"),
     ({"start_error": "os"}, "bench_error", "OSError: cannot start python"),
     ({"start_error": "hang"}, "bench_error", "did not start a run before the time limit"),
     ({"state": {"status": "running"}, "exit_code": 1, "answer": None}, "bench_error", "operon run exited 1"),
@@ -441,13 +449,14 @@ NO_BROWSER = perception_failed("Error: BrowserType.launch: Executable doesn't ex
 def test_a_failure_that_is_not_the_models_leaves_the_task_ungraded(tmp_path: Path, private_tmp: Path,
                                                                 options: dict, cause: str, note: str) -> None:
     fake = FakeRun(**options)
-    _, report, _ = run_main(tmp_path, fake)
+    code, report, _ = run_main(tmp_path, fake)
     row = report["results"][0]
+    assert code == 1  # one task is enough: nothing was graded
     assert row["passed"] is None and row["score"] is None and row["ungraded"] is True
     assert row["failure_cause"] == cause and note in row["grade_note"] and w.DEMO_PASSWORD not in row["grade_note"]
     assert report["summary"]["success_rate"] is None and report["summary"]["by_cause"] == {cause: 1} and not fake.graded_answers
     run = dashboard.prepare(report, {})
-    assert run["config"]["flagged"].startswith("ungraded") and run["summary"]["success_rate"] is None
+    assert run["config"]["flagged"].startswith("no score") and run["summary"]["success_rate"] is None
     assert_nothing_left(tmp_path, private_tmp)
 
 
@@ -629,3 +638,22 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path, private_tm
     assert code == 0 and fake.operon_env["OPERON_BROWSER_MODEL"] == "gemini-3.6-flash"
     assert report["model_id"] == "gemini-3.6-flash"
     assert report["label"] == "Gemini · WebArena-Verified (shop admin)"
+
+
+@pytest.mark.parametrize(("fake", "words"), [
+    (FakeRun(state=API_ERROR, exit_code=1, answer=None), "Every task broke down"),
+    (FakeRun(checker="crash"), "No task got a verdict, so this run has no score."),
+    (FakeRun(har=False), "No task got a verdict, so this run has no score."),
+])
+def test_kan_515_a_run_with_no_verdict_at_all_fails(tmp_path: Path, private_tmp: Path, capsys, fake: FakeRun,
+                                                    words: str) -> None:
+    code, report, _ = run_main(tmp_path, fake)
+    assert code == 1 and len(report["results"]) == 1 and report["graded"] is False
+    said = capsys.readouterr().out
+    assert f"::error::{words}" in said and ("Every task broke down" in said) is words.startswith("Every")
+
+
+def test_kan_515_one_verdict_among_broken_tasks_is_a_score(tmp_path: Path, private_tmp: Path, capsys) -> None:
+    code, report, _ = run_main(tmp_path, FakeRun(), FakeSite(["no"]), "--limit", "2")
+    assert code == 0 and report["graded"] is True
+    assert "::error::" not in capsys.readouterr().out

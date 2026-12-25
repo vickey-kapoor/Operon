@@ -27,6 +27,8 @@ Outcomes per sample: ``hit``, ``miss`` (clicked outside the box), ``no_click``
 (the first turn proposed no click) and ``error``. The report (``.var/bench/grounding-<stamp>.json``)
 gives accuracy per set and target type, and the cost. Spend is capped like the
 live benchmark (``--max-cost-usd`` / ``MAX_RUN_COST_USD``, default $5).
+
+Exit code: 1 when every sample errored or none ran (no score), 3 when the cost cap stopped the run, else 0.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from evals.bench_runner import (
     checkout_version,
     current_gemini_model,
 )
+from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -613,6 +616,9 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         if stopped:
             print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples.")
         print(f"\nsaved {path}")
+    if all(r.outcome == "error" for r in results):  # also when no sample ran
+        print(f"::error::{no_score_line(results, 'sample')}", file=sys.stderr)  # stderr: stdout may be the JSON
+        return 1
     return BUDGET_EXIT_CODE if stopped else 0
 
 

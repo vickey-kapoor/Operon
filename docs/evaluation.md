@@ -208,7 +208,7 @@ osworld only=2c1ebcd7 cap=1
 
 `grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
-(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck` and `hybrid`, plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.6-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
+(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck`, `hybrid` and `running_plan`, `planner=<claude id>` (KAN-516: a planner model, one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`; spends Anthropic credits, needs Vickey's cost OK; not with `running_plan`), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.6-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
 Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
@@ -226,7 +226,7 @@ is then imported for its cost only; two site, crash, API or machine failures in 
 
 Claude, GPT and the first cross-model adapter were removed on 2026-11-11 and came back through the model
 adapter (KAN-168, KAN-361). To add a model, edit `src/operon/agent/backends/model_adapter/models.yaml` and
-run `python -m operon.models.catalog --write` (KAN-377). The Evals and Leaderboard tabs show Gemini and the
+run `python -m operon.models.catalog --write` (KAN-377). The dashboard's Results tab shows Gemini and the
 listed model profiles, and the Cost tab counts every run's spend.
 
 ## Leaderboard machinery
@@ -262,7 +262,7 @@ After an Operon change, is a grid cell (model · category · harness, for exampl
   range excludes zero, otherwise No clear change; "First run" when there is nothing before),
   and the tasks that flipped (`fixed`: fail to pass, `broke`: pass to fail). Runs imported
   before this existed get theirs on the next import.
-- **Where it shows.** The dashboard's Leaderboard grid shows each cell's score, range and a
+- **Where it shows.** The dashboard's run plan (Results > Compare models) shows each cell's score, range and a
   coloured badge; clicking a cell lists its flipped tasks. For a `/bench` run, the workflow
   also comments the same table (score with range, change, flipped tasks) on the pull request.
 
@@ -379,10 +379,10 @@ cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), comments that t
 for a `/bench` run, and posts a Slack alert only for critical problems: a run that hit its
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
-Run the workflow by hand to import older runs. The Cost tab shows this month's spend against
-the `MONTHLY_BUDGET_USD` budget (Vercel env) and spend by month (UTC), counting every
-benchmark run (incomplete and partial ones too), grounding evals and judge checks. The Monthly
-bill tab shows what Operon is charged each month, typed into the bill storage (KAN-514). See
+Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
+month, typed into the bill storage (KAN-514), and below it what test runs used by month (UTC) by our own count:
+every benchmark run (incomplete and partial ones too), grounding evals and judge checks, with this month's pace
+against the `MONTHLY_BUDGET_USD` budget (Vercel env). See
 [dashboard/README.md](../dashboard/README.md).
 
 ## Azure desktop runner

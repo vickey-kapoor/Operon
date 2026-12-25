@@ -66,7 +66,12 @@ from evals.bench_runner import (
     run_suite,
     run_usage_gaps,
 )
-from evals.failure_cause import _CAUSE_BY_STOP_REASON
+from evals.failure_cause import (
+    _CAUSE_BY_STOP_REASON,
+    judged_cause,
+    no_score,
+    no_score_line,
+)
 from evals.osworld_free import IMAGE
 
 SUBSET_FILE = Path(__file__).with_name("osworld_v2_subset.json")
@@ -438,7 +443,8 @@ def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict
         SPEC, env, {**task, "instruction": str(config["instruction"])}, config,
         url=lambda: f"http://{env.vm_ip}:{env.server_port}", task_env=task_env, max_steps=cfg["max_steps"],
         timeout_s=cfg["task_timeout"], python=cfg["operon_python"], runs_root=str(task_runs),
-        settle_s=cfg["settle_s"], logs_dir=logs_dir, run=run)
+        settle_s=cfg["settle_s"], logs_dir=logs_dir, run=run, needs_state=not cfg["demo_recording"],
+        we_stopped=lambda: bool(capped))
     result["cost_usd"] = round(task_spend(task_runs), 4)
     result["steps"] = count_steps(task_runs) or _replayed_steps(replayed)
     for folder in task_runs.iterdir():
@@ -810,6 +816,10 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
             error_type = _word(row["error_type"], (*ERROR_TYPES, "other"), "other")
         else:
             error, error_type = _error_word(row), _error_type(row)
+    # The public row drops the run's failure detail (it may hold task text), so the cause is judged while it is here.
+    cause, detail = row.get("failure_cause"), row.get("error")
+    if isinstance(cause, str):
+        cause = judged_cause(cause, detail if isinstance(detail, str) else None)
     return {
         "domain": DOMAIN, "id": numbers[numbers.index(row["id"])], "score": score, "passed": passed, "status": status,
         "cost_usd": round(float(_number(row.get("cost_usd"))), 4), "seconds": int(_number(row.get("seconds"))),
@@ -818,7 +828,7 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         "unreadable_usage_files": int(_number(row.get("unreadable_usage_files"))),
         "run_status": _word(row.get("run_status"), RUN_STATUSES),
         "stop_reason": _word(row.get("stop_reason"), STOP_REASONS),
-        "failure_cause": None if passed else _word(row.get("failure_cause"), CAUSES, "other"),
+        "failure_cause": None if passed else _word(cause, CAUSES, "other"),
         "error": error,
         "error_type": error_type,
     }
@@ -1215,9 +1225,8 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
             print("The demo did not pass.")
             print_demo_log(private)
             return 1
-        if code == 0 and not stopped and all(row["status"] == "error" for row in report["results"]):
-            print("Every task ended in an error, so this run has no score." if report["results"]
-                  else "The run gave no results, so it has no score.")
+        if code == 0 and not stopped and no_score(report["results"]):
+            print(f"::error::{no_score_line(report['results'])}")
             return 1
         return 130 if stopped else 0 if code == 0 else 1
     except KeyboardInterrupt:

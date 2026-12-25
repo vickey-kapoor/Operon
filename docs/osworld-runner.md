@@ -77,6 +77,21 @@ It needs KAN-273 merged: without the OSWorld tool runner every task would fail O
 the workflow, both refusals come before the Google Cloud VM starts; the import check on the VM runs again after.
 A hybrid run is its own cell and label (`· hybrid`).
 
+Running plan and planner model (KAN-516): two more switches, both off by default. Both work with Gemini or `--model`,
+and with hybrid and the done check.
+
+- `--running-plan on` (workflow input `running_plan`, batch word `running_plan`) sets `OPERON_RUNNING_PLAN=on`: the
+  screen model keeps its own plan. Cell and label: `· running plan`.
+- `--planner <Claude model>` (workflow input `planner`, batch word `planner=<id>`) sets `OPERON_SUBTASK_PLANNER=on`
+  and `OPERON_SUBTASK_PLANNER_MODEL`: a planner model gives the screen model one subtask at a time. The ids are
+  `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2`. Cell and label: `· planner Claude Opus 5.5`.
+
+The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
+`ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic
+credits on top of the screen model, so it needs Vickey's OK for that cost. No cost has been measured. Its calls count
+toward the cost cap, which is checked between tasks. A run with either switch saves no replay recordings. A planner call
+can take up to 90 s and counts in the task's 25 minute limit, so compare `timed_out` per arm.
+
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
 both run the same commit; a repeated cell is refused, so each pair is its own batch and that day's one paid run. The
 pair's caps add up to $16, above the $10 default batch cap that `/bench batch` uses, so start it by hand with the
@@ -242,7 +257,10 @@ spends model credits, so it needs Vickey's OK for that run and its cost. It runs
   pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
-  before every run). Installing that lock is tried up to 4 times, because a download in it now and then fails.
+  before every run). Installing that lock is tried up to 4 times, because the ffmpeg download in it, from
+  johnvansickle.com, now and then fails. After a failed try the script puts a backup address (the same file on Hugging
+  Face, with the same checksum, KAN-525) ahead of that one and puts OSWorld-V2's file back once the install works.
+  The run after a rescued one downloads ffmpeg once more, because uv sees a changed file time.
   OSWorld's lock, installed with no extras, brings
   `opencv-python`, which needs a graphics library that nothing in the VM's package list brings, so the script installs the same version of the headless
   build instead. It loads OSWorld 2.0's desktop code and Operon before the image, so a machine that cannot run them
@@ -268,8 +286,9 @@ Limits to know:
   finished scores and the spend, the running task's included as far as its usage files show it.
 - If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
 - The first run on the VM (Actions run 51616229675, 2026-12-24) ended in an error before any model call, most likely
-  because of that library (not confirmed on the VM), KAN-512. A run in which every task ends in an error is
-  marked failed, and the dashboard flags it "no score", so it is never a result or a baseline.
+  because of that library (not confirmed on the VM), KAN-512. A run in which every task broke down (an
+  error, or a reason that is not the model's, such as a refused API key) is marked failed, and the dashboard flags it
+  "no score", so it is never a result or a baseline.
 
 ## Windows Agent Arena on the same VM (KAN-184)
 

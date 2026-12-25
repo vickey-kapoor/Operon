@@ -197,7 +197,10 @@ def change_markdown(rows: Iterable[Mapping], dashboard_url: str | None = None) -
         change = s.get("change")
         flips = fmt_flips(change)
         drop = s.get("drop")
-        passed = f"{s.get('success')}/{s.get('tasks')}" + (f" ⚠️ {row['flagged']}" if row.get("flagged") else "")
+        flagged = row.get("flagged")
+        unscored = str(flagged or "").startswith("no score:")  # its count would read as a pass rate
+        passed = "no score" if unscored else f"{s.get('success')}/{s.get('tasks')}"
+        passed += f" ⚠️ {flagged}" if flagged else ""
         lines.append(f"| {cell} | {passed} | {fmt_range(s.get('score_range'))} | {fmt_change(change)} | {flips} |")
         if drop:
             lines.append(f"| ⚠️ drop | down {drop['points']:g} points (flag at {drop['threshold']:g}) | | {change_line(change)} | |")

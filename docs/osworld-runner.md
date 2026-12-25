@@ -212,7 +212,7 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   tasks that can run on our setup (Actions run 51591832900, 2026-12-24), picked by the written rule. An empty list
   (or an `only` that matches nothing) stops the run before the VM starts.
 - **Approve.** Two clicks, as for OSWorld: the VM start, then the task job. The VM bills between them.
-- **Inputs.** `limit`, `only` (a task number), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
+- **Inputs.** `limit`, `only` (a task number, or the start of one), `model` / `gemini_model`, `done_check`, `max_cost_usd`, `max_task_cost_usd`
   (default 2) and `max_steps` (150; OSWorld and WAA keep 50). Vision only: there is no hybrid. In this workflow and in
   `waa-bench.yml`, `model` is `gemini` for Gemini (the default); in `osworld-bench.yml` it is empty.
 - **Cost.** Each task's Operon is stopped at `max_task_cost_usd`, and a task starts only while `max_cost_usd` can still
@@ -221,13 +221,17 @@ removes it, **Run OSWorld test tasks (own VM)** with `benchmark=osworld-v2` is t
   pass, its failure cause reads "other" on the dashboard's cause chart. The VM time comes on top: the job allows about 130 minutes a task.
 - **What happens on the VM.** `scripts/osworld-vm/setup-v2.sh` installs OSWorld-V2 at the pinned commit with its locked
   dependencies, Operon, and the public VM image (about 15 GB to download once; it needs about 60 GB free, and 30 GB free
-  before every run). The download step
+  before every run). Installing that lock is tried up to 4 times, because a download in it now and then fails.
+  OSWorld's lock, installed with no extras, brings
+  `opencv-python`, which needs a graphics library that nothing in the VM's package list brings, so the script installs the same version of the headless
+  build instead. It loads OSWorld 2.0's desktop code and Operon before the image, so a machine that cannot run them
+  stops there. The download step
   holds `HF_TOKEN` and no model key. The run step holds the model keys and no `HF_TOKEN`. A last step deletes the task
   files, stops a run process still alive and removes the desktop containers with the volumes attached to them, also after
   a failure or a cancel. While it runs, the runner also removes the unused, unnamed volumes that a task's desktop left
   behind (OSWorld drops a container without its volumes after a failed start or a setup retry).
 - **What leaves the VM.** The report `osworld-report-v2`: task numbers, scores, costs, step counts, seconds and fixed
-  words. No task text, screenshot, log, trajectory or video. So a failed task cannot be looked into from the run alone.
+  words, including the type of an error (such as `ImportError`; an unknown type reads `other`). No task text, screenshot, log, trajectory or video. So a failed task cannot be looked into from the run alone.
 - **Dashboard.** `dashboard-data.yml` imports it as its own "OSWorld 2.0" environment, separate from OSWorld-Verified. Such
   a report is refused in another benchmark's artifact, and the `osworld-report-v2` artifact gives no other report.
 
@@ -242,7 +246,9 @@ Limits to know:
 - The public report is rewritten while the run goes on (`complete: false` until the end), so a cancelled run keeps the
   finished scores and the spend, the running task's included as far as its usage files show it.
 - If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
-- The demo on the free runner is the only run of this path so far; no run on the VM has been made.
+- The first run on the VM (Actions run 51616229675, 2026-12-24) ended in an error before any model call, most likely
+  because of that library (not confirmed on the VM), KAN-512. A run in which every task ends in an error is
+  marked failed, and the dashboard flags it "no score", so it is never a result or a baseline.
 
 ## Windows Agent Arena on the same VM (KAN-184)
 

@@ -225,7 +225,7 @@ releases). They remain in the git history.
 
 ```bash
 pip install -e ".[dev]"                                   # editable install with test tools
-GEMINI_API_KEY=fake-test-key python -m pytest tests -q   # offline, no browser, under a minute
+GEMINI_API_KEY=fake-test-key python -m pytest tests -n auto -q   # offline, no browser, a few minutes
 ruff check src tests evals --select E,F,W,I --ignore E501
 ```
 

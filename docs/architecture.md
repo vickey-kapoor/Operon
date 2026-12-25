@@ -501,22 +501,24 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 |---|---|---|
 | Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80` and on Windows (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
 | Static invariants | `tests/test_invariants.py`, `tests/test_env_example_contract.py` | Free; part of the suite |
-| Scripted evals | `python -m evals` (`evals/harness.py`, `evals/scenarios.py`): the real loop with a scripted model and world | Free; CI after merge and nightly, not on every PR |
+| Scripted evals | `python -m evals` (`evals/harness.py`, `evals/scenarios.py`): the real loop with a scripted model and world | Free; CI job "Scripted evals" on every PR |
 | Replay recordings | `evals/replay.py`, `evals/recordings/*.json`, `tests/evals/test_replay.py` | Free; thin-harness runs only; checks the action sequence |
-| Real Chromium | `tests/browser/test_real_browser*.py`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" after merge and nightly |
-| Browser end to end | `tests/browser_e2e/`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" after merge and nightly |
-| Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" after merge and nightly |
-| Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" after merge and nightly (KAN-285) |
-| Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it after merge and nightly (KAN-286); deselected by `addopts` |
+| Real Chromium | `tests/browser/test_real_browser*.py`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" on every PR |
+| Browser end to end | `tests/browser_e2e/`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" on every PR |
+| Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" on every PR |
+| Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" on every PR (KAN-285) |
+| Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it on every PR (KAN-286); deselected by `addopts` |
 | WebArena site check | `python -m evals.webarena_free --checker-python PY` (`evals/webarena_free.py`) | Free; needs Docker and Playwright's Chromium; workflow "Check WebArena on the real site (free)" (KAN-496) |
 | Paid benchmarks | `evals/osworld.py`, `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml` (all three OSWorld-VM ones share `osworld-vm-start.yml` and `osworld-vm-stop.yml`), `mind2web.yml`, `webarena.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
 Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so
-Windows-specific tooling regressions may first surface on the next full run.
+Windows-specific tooling regressions may first surface on the next full run. Every other job except "Nightly report" runs
+on PRs, browser and desktop end to end, live server tests and scripted evals included; Terraform may skip steps (below).
 Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
-Pushes to main, nightly runs and manual dispatches run both full suites and all five deferred jobs,
-including the dashboard Node tests in Scripted evals. Dispatch CI on the PR branch for pre-merge E2E evidence.
+Pushes to main, nightly runs and manual dispatches also run the full Windows suite. The PR's own run is the
+pre-merge E2E evidence, so there is no need to dispatch CI on a PR branch. The dashboard Node tests are part of
+Scripted evals.
 
 Chromium and Linux desktop E2E each use two pytest workers on one runner. Each browser worker
 owns its fixture server, and all five repetitions of a reliability scenario run together. Linux desktop
@@ -529,9 +531,10 @@ input. An unavailable diff runs the check. Pushes, scheduled runs and dispatches
 npm audit and pip-audit run on every PR, because their results also depend on the advisory database,
 not only on our files.
 
-The gate reuses queued, active or successful full CI for the same branch and commit. A PR-only run
-cannot supply full E2E evidence. Main pushes and dispatches supersede one another, while nightly
-runs stay independent. An explicit manual run remains available for retesting. If a reused
+The gate reuses queued, active or successful full CI for the same branch and commit. When it updates a PR
+branch, the pull request runs on the new head stop at `action_required`, so it dispatches CI there. It skips
+that when the head's own pull request run is queued, running or successful (a person's push). Main pushes and
+dispatches supersede one another, while nightly runs stay independent. An explicit manual run remains available for retesting. If a reused
 in-progress run on main is later cancelled or fails for infrastructure reasons, the nightly run is
 what covers that commit.
 

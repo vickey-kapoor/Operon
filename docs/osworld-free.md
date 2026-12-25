@@ -25,7 +25,8 @@ and that variable is no longer read). Start a replay by hand with `probe_only` o
 A pull request that touches the workflow, `evals/osworld_free.py`, `evals/bench_runner.py`, the OSWorld 2.0 files
 (`evals/osworld_v2*`), `scripts/osworld-vm/setup.sh` or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the
 desktop and report. A manual run with `probe_only` off replays. The job has no secrets and no `environment:`, so it
-never waits for an Approve. Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting
+never waits for an Approve. A pull request runs only the jobs its files can affect (the workflow's first job holds the
+map; all of them run when it cannot tell). Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting
 tasks after that), plus one worst-case task of 68 minutes: 30 + 135 + 68 = 233, within 240.
 
 ## What the probe found (run 49661745015)
@@ -36,7 +37,7 @@ OSWorld docker desktop answers its screenshot endpoint 32 seconds after start, a
 
 ## The OSWorld 2.1 probe (KAN-497)
 
-A second job, `probe-v2`, runs on the same pull requests and on a manual run with `probe_only` on. It downloads the
+A second job, `probe-v2`, runs on pull requests that can affect it and on a manual run with `probe_only` on. It downloads the
 OSWorld 2.1 desktop image (pinned to a dataset commit, size and sha256), boots it in the same pinned container and
 uploads `osworld-free-probe-v2`; `--probe --qcow2 PATH` is the switch that boots an image already on disk. Its makers
 had not booted this image under Docker; it does boot on GitHub's free machine: the desktop was ready in 28.5 seconds
@@ -73,5 +74,5 @@ CPU-only torch wheels.
 ## Where recordings come from
 
 Only from paid Gemini OSWorld runs (`osworld-bench.yml` uploads them as `.var/bench/recordings/` in the `osworld-report`
-artifact; hybrid and `--model` runs are not recorded yet). There are none yet: copy a recording into `evals/recordings/`
+artifact; hybrid, `--model`, `--running-plan` and `--planner` runs are not recorded yet). There are none yet: copy a recording into `evals/recordings/`
 as `osw_<first 8 characters of the task id>.json` after a paid run Vickey approved.

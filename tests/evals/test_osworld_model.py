@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evals import bench_runner, osworld
+from evals import bench_runner, osworld, osworld_v2, waa
 
 
 def test_a_gemini_run_does_not_inherit_the_runners_backend(monkeypatch) -> None:
@@ -618,7 +618,7 @@ def test_kan_515_an_osworld_run_of_only_errors_exits_1_with_its_report_saved(tmp
 def test_kan_515_run_suite_still_returns_0_unless_asked(tmp_path, capsys) -> None:
     """The OSWorld 2.0 child calls ``run_suite`` and must hand its report back with 0."""
     args = argparse.Namespace(out=str(tmp_path), done_check="off", model="", gemini_model="", max_cost_usd=0.0,
-                              hybrid="off")
+                              hybrid="off", running_plan="off", planner="")
 
     def run_task(env, task, **_):
         return bench_runner.error_result(task, "setup error: x", "RuntimeError: x")
@@ -636,3 +636,144 @@ def test_kan_515_the_workflow_step_fails_when_the_runner_does() -> None:
     piped = [step["run"] for job in jobs.values() for step in job.get("steps", [])
              if "-m evals.osworld " in step.get("run", "") and "| tee" in step["run"]]
     assert piped and all(script.index("set -o pipefail") < script.index("-m evals.osworld ") for script in piped)
+
+
+# --- KAN-516: the running plan and the planner model ---------------------------------------------
+
+_PLANNING_VARS = ("OPERON_RUNNING_PLAN", "OPERON_SUBTASK_PLANNER", "OPERON_PLANNER")
+
+
+def _planning(env: dict[str, str]) -> tuple[str, ...]:
+    return tuple(env[name] for name in _PLANNING_VARS)
+
+
+def test_the_running_plan_and_both_planners_are_off_whatever_the_shell_holds(monkeypatch) -> None:
+    for name in _PLANNING_VARS:
+        monkeypatch.setenv(name, "on")
+    envs = [osworld.operon_env("http://vm:5000", "/runs"),
+            bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000"), bench_runner.desktop_env(waa.SPEC, "http://vm:5000"),
+            bench_runner.benchmark_env("browser", extra={}, runs_root=None, model="", gemini_model="", done_check=False)]
+    assert [_planning(env) for env in envs] == [("off", "off", "off")] * 4
+    assert not (osworld_v2.SPEC.planning or waa.SPEC.planning)
+
+
+@pytest.mark.parametrize(("kwargs", "expected"), [
+    ({"running_plan": True}, ("on", "off", "off")),
+    ({"planner": "claude-sonnet-5-5"}, ("off", "on", "off")),
+    ({"running_plan": True, "hybrid": True}, ("on", "off", "off")),
+    ({"planner": "claude-sonnet-5-5", "hybrid": True}, ("off", "on", "off")),
+])
+def test_each_switch_sets_only_its_own_settings_and_operon_reads_them(monkeypatch, kwargs, expected) -> None:
+    from operon.core.settings import Settings
+
+    plain = osworld.operon_env("http://vm:5000", "/runs", hybrid=kwargs.get("hybrid", False))
+    env = osworld.operon_env("http://vm:5000", "/runs", **kwargs)
+    changed = {name for name in env if env[name] != plain.get(name)}
+    assert changed <= {"OPERON_RUNNING_PLAN", "OPERON_SUBTASK_PLANNER", "OPERON_SUBTASK_PLANNER_MODEL"}
+    assert _planning(env) == expected
+    settings = Settings.from_env({k: v for k, v in env.items() if k.startswith("OPERON_")})
+    assert (settings.running_plan, settings.subtask_planner) == (expected[0] == "on", expected[1] == "on")
+    if "planner" in kwargs:
+        assert settings.subtask_planner_model == kwargs["planner"]
+    if kwargs.get("hybrid"):
+        assert (env["OPERON_TOOLS"], env["OPERON_STRUCTURE"]) == ("all", "on") and env["OPERON_ALLOWED_FILE_ROOTS"]
+
+
+@pytest.mark.parametrize("planner", list(bench_runner.PLANNER_MODELS))
+def test_operon_accepts_every_planner_model_the_runner_offers(planner) -> None:
+    from operon.agent.subtask_planner import check_planner_config
+    from operon.core.settings import Settings
+
+    env = osworld.operon_env("http://vm:5000", "/runs", planner=planner)
+    check_planner_config(Settings.from_env({**env, "ANTHROPIC_API_KEY": "fake-anthropic"}))
+
+
+@pytest.mark.parametrize(("argv", "expected", "fields", "label"), [
+    ([], ("off", "off", "off"), (False, ""), "Gemini · OSWorld"),
+    (["--running-plan", "on", "--done-check", "on"], ("on", "off", "off"), (True, ""),
+     "Gemini · OSWorld · running plan · done check"),
+    (["--planner", "claude-fable-5-2"], ("off", "on", "off"), (False, "claude-fable-5-2"),
+     "Gemini · OSWorld · planner Claude Fable 5.2"),
+    (["--planner", "claude-opus-5-5", "--hybrid", "on", "--done-check", "on"], ("off", "on", "off"),
+     (False, "claude-opus-5-5"), "Gemini · OSWorld · hybrid · planner Claude Opus 5.5 · done check"),
+])
+def test_main_gives_the_task_the_switches_labels_them_and_records_only_plain_runs(tmp_path, monkeypatch, argv, expected,
+                                                                                  fields, label) -> None:
+    for name in _PLANNING_VARS:
+        monkeypatch.setenv(name, "on")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic")
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
+    recorded = []
+    monkeypatch.setattr(osworld, "save_recordings", lambda *a, **kw: recorded.append(kw) or 0)
+    probes, seen = [], {}
+    real = osworld.operon_env
+
+    def spy(*a, **kw):
+        probes.append(real(*a, **kw))
+        return probes[-1]
+
+    monkeypatch.setattr(osworld, "operon_env", spy)
+    code, seen = _hybrid_main(tmp_path, monkeypatch, argv, seen=seen)
+    assert code == 0 and len(seen["envs"]) == 1 and len(probes) == 2  # the model id probe, then the task
+    assert [_planning(env) for env in (*probes, *seen["envs"])] == [expected] * 3
+    report = _read_report(tmp_path)
+    assert (report["running_plan"], report["planner"]) == fields and report["label"] == label
+    assert bool(recorded) is (not argv)
+
+
+@pytest.mark.parametrize(("argv", "key", "message"), [
+    (["--planner", "gpt-6.2-sol"], "fake-anthropic", "--planner must be one of"),
+    (["--planner", "claude-haiku-5-5"], "fake-anthropic", "--planner must be one of"),
+    (["--planner", "claude-opus-5-5", "--running-plan", "on"], "fake-anthropic", "cannot run together"),
+    (["--planner", "claude-opus-5-5"], "", "--planner needs ANTHROPIC_API_KEY"),
+])
+def test_a_wrong_planner_choice_is_refused_before_anything_runs(tmp_path, monkeypatch, capsys, argv, key, message) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+    with pytest.raises(SystemExit):
+        osworld.main(["--osworld-repo", str(tmp_path), *argv], env_factory=lambda r: pytest.fail("a VM was started"),
+                     run=lambda *a, **kw: pytest.fail("a subprocess ran"))
+    err = capsys.readouterr().err
+    assert message in err and "Nothing ran." in err
+
+
+@pytest.mark.parametrize("flag", ["--list", "--job-minutes"])
+def test_free_commands_stay_free_with_a_planner_and_no_key(monkeypatch, flag) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert osworld.main([flag, "--planner", "claude-opus-5-5", "--running-plan", "on"], env_factory=lambda r: None) == 0
+
+
+def _planner_call(run_dir: Path, step: int, cost: float | None) -> None:
+    folder = run_dir / f"step_{step}"
+    folder.mkdir(parents=True)
+    (folder / "subtask_planner_1_raw.txt").write_text("{}", encoding="utf-8")
+    if cost is not None:
+        (folder / "subtask_planner_1_usage.json").write_text(json.dumps({"estimated_cost_usd": cost}), encoding="utf-8")
+
+
+def test_planner_calls_count_in_the_run_cost_and_a_call_without_usage_is_a_gap(tmp_path) -> None:
+    _planner_call(tmp_path / "r1", 1, 0.75)
+    _planner_call(tmp_path / "r1", 2, None)
+    assert bench_runner.run_cost("r1", tmp_path) == 0.75
+    assert bench_runner.run_usage_gaps("r1", tmp_path) == {"steps_without_usage": 1, "unreadable_usage_files": 0}
+
+
+def test_planner_spend_stops_the_next_task_at_the_cost_cap(tmp_path, monkeypatch) -> None:
+    tasks = [{"domain": "chrome", "id": f"abcd000{i}", "instruction": "x"} for i in range(2)]
+    _stub_task(monkeypatch)
+    monkeypatch.setattr(osworld, "load_subset", lambda *a: tasks)
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda: "f" * 40)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic")
+    run_id = "0123abcd"
+    ran = []
+
+    def fake_run(cmd, env=None, **kw):
+        if "-c" in cmd:
+            return _Done(stdout="m\n")
+        ran.append(cmd)
+        _planner_call(Path(env["OPERON_RUNS_ROOT"]) / run_id, 1, 2.0)
+        return _Done(stdout=f"Run {run_id} started\n")
+
+    assert osworld.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "out"), "--planner",
+                         "claude-opus-5-5", "--max-cost-usd", "1"], env_factory=lambda repo: _FakeEnv(), run=fake_run) == 0
+    report = _read_report(tmp_path)
+    assert len(ran) == 1 and report["budget_stop"]["spent_usd"] == 2.0

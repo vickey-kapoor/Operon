@@ -30,7 +30,7 @@ from evals import osworld_v2_tasks as tool
 from evals.failure_cause import bench_cause, no_score
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 
-posix = pytest.mark.skipif(sys.platform == "win32", reason="the runner needs Linux; process groups are POSIX")
+posix = pytest.mark.skipif(sys.platform != "linux", reason="the runner needs Linux (/proc, process groups)")
 
 MARKER = "ZZMARKER"
 TOKEN = "hf_made_up_value_for_tests"

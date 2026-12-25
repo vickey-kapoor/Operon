@@ -75,6 +75,21 @@ It needs KAN-273 merged: without the OSWorld tool runner every task would fail O
 the workflow, both refusals come before the Google Cloud VM starts; the import check on the VM runs again after.
 A hybrid run is its own cell and label (`· hybrid`).
 
+Running plan and planner model (KAN-516): two more switches, both off by default. Both work with Gemini or `--model`,
+and with hybrid and the done check.
+
+- `--running-plan on` (workflow input `running_plan`, batch word `running_plan`) sets `OPERON_RUNNING_PLAN=on`: the
+  screen model keeps its own plan. Cell and label: `· running plan`.
+- `--planner <Claude model>` (workflow input `planner`, batch word `planner=<id>`) sets `OPERON_SUBTASK_PLANNER=on`
+  and `OPERON_SUBTASK_PLANNER_MODEL`: a planner model gives the screen model one subtask at a time. The ids are
+  `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2`. Cell and label: `· planner Claude Opus 5.5`.
+
+The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
+`ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic
+credits on top of the screen model, so it needs Vickey's OK for that cost. No cost has been measured. Its calls count
+toward the cost cap, which is checked between tasks. A run with either switch saves no replay recordings. A planner call
+can take up to 90 s and counts in the task's 25 minute limit, so compare `timed_out` per arm.
+
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
 both run the same commit; a repeated cell is refused, so each pair is its own batch and that day's one paid run. The
 pair's caps add up to $16, above the $10 default batch cap that `/bench batch` uses, so start it by hand with the

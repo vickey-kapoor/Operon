@@ -42,8 +42,9 @@ DOCS_ROW = (
 
 needs_bash = pytest.mark.skipif(
     # Windows: "bash" can resolve to WSL's launcher with no distro installed.
-    os.name == "nt" or shutil.which("bash") is None or shutil.which("jq") is None,
-    reason="needs a Linux bash and jq",
+    # The step runs only on GitHub's Ubuntu runner and uses GNU `date -d`.
+    sys.platform != "linux" or shutil.which("bash") is None or shutil.which("jq") is None,
+    reason="needs a Linux bash, GNU date and jq",
 )
 
 _FAKE_CURL = """

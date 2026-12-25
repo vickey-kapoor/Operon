@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,9 +45,9 @@ def test_fork_pr_guard_workflow_is_gone() -> None:
 
 
 needs_bash = pytest.mark.skipif(
-    # Windows: "bash" can resolve to WSL's launcher with no distro installed; these scripts only run on
-    # GitHub's Linux runners anyway.
-    os.name == "nt" or shutil.which("bash") is None or shutil.which("jq") is None,
+    # These scripts only run on GitHub's Linux runners. (macOS's bash 3.2 also exits 0 on some refusals, and
+    # Windows "bash" can be WSL's launcher with no distro installed.)
+    sys.platform != "linux" or shutil.which("bash") is None or shutil.which("jq") is None,
     reason="needs a Linux bash and jq"
 )
 

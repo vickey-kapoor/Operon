@@ -17,6 +17,9 @@
 # nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 # It takes ffmpeg from the script's backup address (KAN-525), so every run of it proves that address works.
 # The fourth job, setup-debian, does the same for the first OSWorld's setup script (scripts/osworld-vm/setup.sh).
+# A pull request runs only the jobs its changed files can affect (KAN-528): the first job, `changes`, maps each path below
+# to jobs. When it cannot tell (no list, no known path, or it failed) all four run. Add a new path to `paths` and to its
+# map together. A manual run skips `changes`.
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -47,8 +50,56 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Choose which checks this change needs
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      probe: ${{ steps.choose.outputs.probe }}
+      probe_v2: ${{ steps.choose.outputs.probe_v2 }}
+      setup_v2_debian: ${{ steps.choose.outputs.setup_v2_debian }}
+      setup_debian: ${{ steps.choose.outputs.setup_debian }}
+    steps:
+      - name: Choose from the changed files
+        id: choose
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          probe=false probe_v2=false v2_debian=false debian=false known=false
+          # The files API stops at 3000 files, so a list that long may be cut short and is not trusted.
+          if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
+              && [ "$CHANGED_FILES" -lt 3000 ]; then
+            while IFS= read -r file; do
+              case "$file" in
+                .github/workflows/osworld-free.yml | evals/osworld_free.py | evals/bench_runner.py)
+                  probe=true probe_v2=true v2_debian=true debian=true known=true ;;
+                evals/osworld_v2.py | evals/osworld_v2_tasks.py | scripts/osworld-vm/setup-v2.sh)
+                  probe_v2=true v2_debian=true known=true ;;
+                evals/osworld_v2_demo_task.py | evals/osworld_v2_demo_recording.json) probe_v2=true known=true ;;
+                scripts/osworld-vm/setup.sh) debian=true known=true ;;
+                infra/gcp/startup.sh) v2_debian=true debian=true known=true ;;
+              esac
+            done <<<"$files"
+          fi
+          if [ "$known" = false ]; then
+            echo "::notice::cannot tell what this change affects, so every check runs"
+            probe=true probe_v2=true v2_debian=true debian=true
+          fi
+          printf 'probe=%s\nprobe_v2=%s\nsetup_v2_debian=%s\nsetup_debian=%s\n' \
+            "$probe" "$probe_v2" "$v2_debian" "$debian" | tee -a "$GITHUB_OUTPUT"
+
   probe:
     name: Probe whether OSWorld boots here, and replay recordings
+    needs: changes
+    # `!= 'false'`: a `changes` job that failed or was skipped (a manual run) leaves no output, and this one still runs.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.probe != 'false') }}
     runs-on: ubuntu-latest
     # Fixed cap: about 30 minutes of setup + the replay's 135-minute budget (it stops starting tasks then) + one worst-case task
     # (68 minutes: two attempts of reset 300 s, boot wait 150 s, replay 1500 s, settle 20 s, evaluator 60 s) = 233, under 240.
@@ -205,7 +256,8 @@ jobs:
 
   probe-v2:
     name: Probe whether the OSWorld 2.1 desktop boots here, and run the demo task
-    if: github.event_name == 'pull_request' || inputs.probe_only
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.probe_v2 != 'false' || inputs.probe_only) }}
     runs-on: ubuntu-latest
     # The image download and unpack, the probe (20 minutes at most), the installs and one demo task.
     timeout-minutes: 90
@@ -333,7 +385,8 @@ jobs:
 
   setup-v2-debian:
     name: Check that OSWorld 2.0 loads on a plain Debian 12, like our VM
-    if: github.event_name == 'pull_request' || inputs.probe_only
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.setup_v2_debian != 'false' || inputs.probe_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -369,7 +422,8 @@ jobs:
 
   setup-debian:
     name: Check that OSWorld loads on a plain Debian 12, like our VM
-    if: github.event_name == 'pull_request' || inputs.probe_only
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.setup_debian != 'false' || inputs.probe_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

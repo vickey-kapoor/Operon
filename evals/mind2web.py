@@ -18,15 +18,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zlib
@@ -559,16 +562,42 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+GRADER_RETRY_WAITS = (2, 5, 10)  # seconds before the second, third and fourth try of one download
+GRADER_RETRY_LIMIT_S = 180  # no retry starts this long after fetch_grader began; every file still gets its first try
+
+
+def _worth_retrying(error: Exception) -> bool:
+    """GitHub busy (5xx, 429), a dropped connection or a timeout; other HTTP answers (404) and bad certificates are final."""
+    if isinstance(error, urllib.error.HTTPError):  # first: it is also a URLError
+        return error.code == 429 or 500 <= error.code < 600
+    # urlopen wraps a certificate failure in a URLError; one while reading the reply arrives as it is.
+    if any(isinstance(e, ssl.SSLCertVerificationError) for e in (error, getattr(error, "reason", None))):
+        return False
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError,
+                              http.client.IncompleteRead, http.client.BadStatusLine))
+
+
 def fetch_grader(grader_dir: Path, opener: Callable[[str], bytes] | None = None) -> None:
     """Download the pinned grader files (raw.githubusercontent.com at one commit) into ``grader_dir``."""
     def get(url: str) -> bytes:
         with urllib.request.urlopen(url, timeout=60) as response:
             return response.read()
     fetch = opener or get
+    deadline = time.monotonic() + GRADER_RETRY_LIMIT_S
     for rel in GRADER_SHA256:
         dest = grader_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(fetch(FETCH_URL.format(commit=GRADER_COMMIT, path=rel)))
+        url = FETCH_URL.format(commit=GRADER_COMMIT, path=rel)
+        for wait in (*GRADER_RETRY_WAITS, None):
+            try:
+                data = fetch(url)
+                break
+            except (OSError, http.client.IncompleteRead, http.client.BadStatusLine) as error:  # URLError is an OSError
+                if wait is None or not _worth_retrying(error) or time.monotonic() + wait >= deadline:
+                    raise
+                print(f"grader download of {rel} failed ({error}); retrying in {wait}s", file=sys.stderr)
+                time.sleep(wait)
+        dest.write_bytes(data)
 
 
 def verify_grader(grader_dir: Path) -> None:

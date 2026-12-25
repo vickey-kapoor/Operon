@@ -261,7 +261,6 @@ def test_osworld_hybrid_runs_are_their_own_cell() -> None:
     assert (hybrid["harness_profile"], both["harness_profile"]) == ("thin-hybrid", "thin-hybrid-donecheck")
     assert hybrid["config"]["hybrid"] is True and plain["config"]["hybrid"] is False
     assert len({plain["key"], hybrid["key"], both["key"]}) == 3
-    assert '"thin-hybrid"' in (Path(__file__).parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
 
 
 def test_a_claude_osworld_run_keeps_its_model_profile() -> None:
@@ -1440,6 +1439,55 @@ def test_the_page_names_the_limits_of_an_osworld_2_configuration() -> None:
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
                          stdin=subprocess.DEVNULL).stdout
     assert json.loads(out) == ["G \u00b7 thin, done check \u00b7 100 steps, $5 a task", "G \u00b7 thin"]
+
+
+def test_running_plan_and_planner_runs_are_their_own_cells() -> None:
+    """KAN-516: one cell per arm and per planner model; a report without the fields keeps today's cell."""
+    arms = [{}, {"running_plan": True, "planner": ""}, {"running_plan": False, "planner": "claude-opus-5-5"},
+            {"running_plan": False, "planner": "claude-sonnet-5-5"},
+            {"planner": "claude-opus-5-5", "hybrid": True, "done_check": True}]
+    rows = [to_rows(prepare(_full_osworld_report(**arm), {}))[0] for arm in arms]
+    assert [r["harness_profile"] for r in rows] == [
+        "thin", "thin-plan", "thin-planner-claude-opus-5-5", "thin-planner-claude-sonnet-5-5",
+        "thin-hybrid-planner-claude-opus-5-5-donecheck"]
+    assert len({r["key"] for r in rows}) == len(rows)
+    assert [(r["config"]["running_plan"], r["config"]["planner"]) for r in rows[:3]] == [
+        (False, ""), (True, ""), (False, "claude-opus-5-5")]
+
+
+def test_the_page_names_every_osworld_switch() -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node")
+    dashboard_dir = Path(__file__).resolve().parents[2] / "dashboard"
+    source = (dashboard_dir / "app.js").read_text(encoding="utf-8")
+    start = source.index("function harnessSuffix(")
+    fn = source[start:source.index("\n}\n", start) + 3]
+    cases = {
+        "thin": "G \u00b7 thin", "thin-own": "G \u00b7 thin, own done", "thin-donecheck": "G \u00b7 thin, done check",
+        "thin-hybrid": "G \u00b7 thin, with tools and structure",
+        "thin-hybrid-donecheck": "G \u00b7 thin, with tools and structure, done check",
+        "thin-plan": "G \u00b7 thin, running plan",
+        "thin-hybrid-plan-donecheck": "G \u00b7 thin, with tools and structure, running plan, done check",
+        "thin-planner-claude-opus-5-5": "G \u00b7 thin, planner Claude Opus 5.5",
+        "thin-hybrid-planner-claude-sonnet-5-5-donecheck":
+            "G \u00b7 thin, with tools and structure, planner Claude Sonnet 5.5, done check",
+        "thin-planner-claude-next": "G \u00b7 thin, planner claude-next",
+        "thin-planner-claude-opus-5-5-100steps-5usd":
+            "G \u00b7 thin, planner Claude Opus 5.5 \u00b7 100 steps, $5 a task",
+        "full": "G", "thin-other": "G",
+    }
+    names = (dashboard_dir / "models.js").read_text(encoding="utf-8")
+    ask = f'console.log(JSON.stringify({json.dumps(list(cases))}.map((h) => harnessSuffix("G", h))));'
+    out = subprocess.run([node, "-e", names + fn + ask], capture_output=True, text=True, encoding="utf-8", check=True,
+                         stdin=subprocess.DEVNULL).stdout
+    assert json.loads(out) == list(cases.values())
+    alone = subprocess.run([node, "-e", fn + 'console.log(harnessSuffix("G", "thin-planner-claude-opus-5-5"));'],
+                           capture_output=True, text=True, encoding="utf-8", check=True, stdin=subprocess.DEVNULL).stdout
+    assert alone.strip() == "G \u00b7 thin, planner claude-opus-5-5"
 
 
 def test_an_osworld_2_import_keeps_only_numbers_and_fixed_words() -> None:

@@ -80,9 +80,11 @@ def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> No
     allowed = re.search(r'case "\$MODEL" in \(([^)]*)\)', check["osworld"])
     assert allowed and f'case "$MODEL" in ({allowed.group(1)})' in check["waa"]
     mapped = "inputs.model != 'gemini' && inputs.model || ''"  # waa-bench.yml says "gemini" for Gemini
+    claude = "startsWith(inputs.model, 'claude')"
+    planner = f"({claude} || inputs.planner != '')"
     for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         assert own["waa"]["env"][key].replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model") \
-            == osworld["bench"]["env"][key]
+            == osworld["bench"]["env"][key].replace(planner, claude)  # WAA has no planner (KAN-516)
 
 
 def test_the_image_build_gets_no_model_key() -> None:
@@ -120,7 +122,7 @@ def _check(file: str, only: str) -> subprocess.CompletedProcess[str]:
     """The free check job's "Check the inputs" step, which gates the VM start."""
     env = {"LIMIT": "5", "ONLY": only, "MAX_COST": "2", "MAX_STEPS": "50", "DONE_CHECK": "off", "MODEL": "",
            "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash"}
-    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off"})
+    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": ""})
     return _step("check", "Check the inputs", file, **env)
 
 
@@ -166,7 +168,7 @@ def test_a_finished_image_build_accepts_entry_sh_wait_n_status() -> None:
 def test_the_script_passes_shellcheck() -> None:
     shellcheck = shutil.which("shellcheck")
     if not shellcheck:
-        if os.environ.get("CI") == "true" and sys.platform != "win32":
+        if os.environ.get("CI") == "true" and sys.platform == "linux":
             pytest.fail("shellcheck is missing on CI's Linux runner, so waa.sh would go unlinted")  # Fable on #541
         pytest.skip("shellcheck is not installed")
     done = subprocess.run([shellcheck, str(SCRIPT)], capture_output=True, text=True, timeout=60, check=False)
@@ -310,8 +312,8 @@ ARCHIVE_URL = "https://downloadarchive.documentfoundation.org/libreoffice/old/24
 
 
 def _waa_sh(tmp: Path, command: str, **env: str) -> subprocess.CompletedProcess[str]:
-    if sys.platform == "win32" or not shutil.which("bash"):
-        pytest.skip("needs bash")
+    if sys.platform != "linux" or not shutil.which("bash"):
+        pytest.skip("waa.sh runs only on our Ubuntu VM; needs Linux bash 4+ and GNU tools")
     home = tmp / "home"
     (home / "WindowsAgentArena" / ".git").mkdir(parents=True, exist_ok=True)
     kvm = tmp / "kvm"
@@ -909,6 +911,8 @@ def test_qmp_type_sends_no_key_at_all_when_one_character_has_no_key(tmp_path: Pa
 
 
 def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
+    if sys.platform == "darwin":
+        pytest.skip("the diag receiver runs only in the Linux build container; it did not start in time on macOS")
     import socket
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))

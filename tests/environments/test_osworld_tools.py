@@ -162,6 +162,7 @@ def test_http_get_uses_the_hosts_guarded_fetch(vm, monkeypatch):
     assert out.ok and seen == [{"url": "http://example.com"}] and vm.commands == []
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the kill script reads /proc; it only runs inside the Linux VM")
 def test_stop_kills_the_vm_command(vm):
     async def scenario():
         task = asyncio.create_task(vm.runner.run("run_shell", {"command": "sleep 20", "timeout_seconds": 30}, "r1"))

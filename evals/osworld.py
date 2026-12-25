@@ -9,6 +9,9 @@ then OSWorld's own evaluator scores the end state. Operon's done-check is not th
 ``--hybrid on`` (KAN-276, off by default, Gemini only for now) also gives the model screen structure, file
 and shell tools on the task VM and ``http_get`` from the runner; it needs the OSWorld tool runner from KAN-273
 and stops before any task VM boots without it.
+Two more switches, off by default (KAN-516): ``--running-plan on`` has the screen model keep its own plan, and
+``--planner <Claude model>`` puts a planner model over the screen model (it spends Anthropic credits and needs
+``ANTHROPIC_API_KEY``). Not both.
 The task list is fixed in ``evals/osworld_subset.json`` (chosen before any run).
 Costs real credits: it is started by hand and needs Vickey's OK.
 """
@@ -33,6 +36,7 @@ from evals.bench_runner import (
     check_model_flags,
     desktop_env,
     pick_tasks,
+    planning_settings,
     read_model_id,
     run_suite,
 )
@@ -43,7 +47,7 @@ SUBSET_FILE = Path(__file__).with_name("osworld_subset.json")
 EVALUATE_SETTLE_S = 20.0
 SPEC = BenchSpec(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
-                 hybrid=True, none_reset_is_error=False)
+                 hybrid=True, none_reset_is_error=False, planning=True)
 # KAN-276: the file guard judges a file tool's path on the runner and, for a path the task does not name, waits for a
 # person, which auto mode never answers, so the first file call would end the task. The files are the task VM's, so a
 # hybrid run allows the home folders and /tmp as the VM spells them, and "~", which the guard reads a relative path
@@ -64,22 +68,28 @@ def task_config(repo: Path, task: dict[str, str]) -> dict[str, Any]:
 
 
 def operon_env(server_url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
-               hybrid: bool = False, gemini_model: str = "") -> dict[str, str]:
+               hybrid: bool = False, gemini_model: str = "", running_plan: bool = False,
+               planner: str = "") -> dict[str, str]:
     """The environment of one ``operon run`` (``bench_runner.benchmark_env``). ``hybrid`` turns on the structure
-    tools and the file and shell tools (KAN-276)."""
-    extra = {"OPERON_TOOLS": "all", "OPERON_STRUCTURE": "on",
-             "OPERON_ALLOWED_FILE_ROOTS": ",".join(HYBRID_FILE_ROOTS)} if hybrid else None
+    tools and the file and shell tools (KAN-276); ``running_plan`` the screen model's own plan, and ``planner`` (a
+    Claude model id) the planner model over it (KAN-516)."""
+    extra: dict[str, str] = {}
+    if hybrid:
+        extra |= {"OPERON_TOOLS": "all", "OPERON_STRUCTURE": "on",
+                  "OPERON_ALLOWED_FILE_ROOTS": ",".join(HYBRID_FILE_ROOTS)}
+    extra |= planning_settings(running_plan, planner)
     return desktop_env(SPEC, server_url, runs_root, model, done_check, gemini_model, extra)
 
 
 def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps: int, timeout_s: float,
             python: str | None = None, runs_root: str | None = None, settle_s: float = EVALUATE_SETTLE_S,
             logs_dir: str | None = None, model: str = "", done_check: bool = False, hybrid: bool = False,
-            gemini_model: str = "", run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
+            gemini_model: str = "", running_plan: bool = False, planner: str = "",
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
     """One task (``bench_runner.run_one``); the VM's address is known after the reset."""
     return bench_runner.run_one(
         SPEC, env, task, config, url=lambda: f"http://{env.vm_ip}:{env.server_port}",
-        task_env=lambda url: operon_env(url, runs_root, model, done_check, hybrid, gemini_model),
+        task_env=lambda url: operon_env(url, runs_root, model, done_check, hybrid, gemini_model, running_plan, planner),
         max_steps=max_steps, timeout_s=timeout_s, python=python, runs_root=runs_root, settle_s=settle_s,
         logs_dir=logs_dir, run=run)
 
@@ -198,6 +208,9 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         # The model adapter (KAN-168) sends no tool or structure declarations, so hybrid would run vision-only.
         parser.error("--hybrid on is Gemini only for now (KAN-276): the model adapter does not give "
                      f"{args.model} the tools or screen structure. Drop --model or --hybrid. Nothing ran.")
+    running_plan, planner = args.running_plan == "on", args.planner
+    if planner and not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        parser.error("--planner needs ANTHROPIC_API_KEY: without it Operon refuses every task at its start. Nothing ran.")
     if not args.osworld_repo:
         parser.error("--osworld-repo (or $OSWORLD_REPO) is required to run")
     repo = Path(args.osworld_repo).expanduser()
@@ -207,20 +220,23 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                      "and osworld_structure); without it every task would fail Operon's environment check, so "
                      "this stops before any task VM boots. Nothing ran.")
     model_id = read_model_id(
-        args, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid, args.gemini_model), run,
+        args, operon_env("http://127.0.0.1", None, args.model, done_check, hybrid, args.gemini_model, running_plan,
+                         planner), run,
         "OSWorld model id")
 
     def run_task(env: Any, task: dict[str, str], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
         return run_one(env, task, task_config(repo, task), max_steps=args.max_steps, timeout_s=args.task_timeout,
                        python=args.operon_python, runs_root=runs_root, logs_dir=logs_dir, model=args.model,
-                       done_check=done_check, hybrid=hybrid, gemini_model=args.gemini_model, run=run)
+                       done_check=done_check, hybrid=hybrid, gemini_model=args.gemini_model,
+                       running_plan=running_plan, planner=planner, run=run)
 
     def after_run(results: list[dict[str, Any]], out: Path, git_sha: str | None) -> None:
         if args.videos:
             save_task_videos(results, out, args.operon_python)
         # Recordings feed the free replay, whose expected_score baseline is the default Gemini model (KAN-249, KAN-361):
-        # a model profile, a hybrid run or another Gemini model saves none.
-        if not args.model and not hybrid and args.gemini_model in ('', DEFAULT_GEMINI_MODEL):
+        # a model profile, a hybrid run, another Gemini model, a running plan or a planner model saves none.
+        if (not args.model and not hybrid and not running_plan and not planner
+                and args.gemini_model in ('', DEFAULT_GEMINI_MODEL)):
             save_recordings(results, out, args.operon_python, git_sha=git_sha, done_check=done_check)
 
     return run_suite(SPEC, args, tasks, suite_size=len(subset), model_id=model_id,

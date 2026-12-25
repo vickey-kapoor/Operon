@@ -36,6 +36,7 @@ on:
       - 'evals/osworld_v2.py'
       - 'evals/osworld_v2_tasks.py'
       - 'evals/bench_runner.py'
+      - 'evals/failure_cause.py'
       - 'evals/osworld_v2_demo_task.py'
       - 'evals/osworld_v2_demo_recording.json'
       - 'scripts/osworld-vm/setup-v2.sh'
@@ -78,7 +79,7 @@ jobs:
               && [ "$CHANGED_FILES" -lt 3000 ]; then
             while IFS= read -r file; do
               case "$file" in
-                .github/workflows/osworld-free.yml | evals/osworld_free.py | evals/bench_runner.py)
+                .github/workflows/osworld-free.yml | evals/osworld_free.py | evals/bench_runner.py | evals/failure_cause.py)
                   probe=true probe_v2=true v2_debian=true debian=true known=true ;;
                 evals/osworld_v2.py | evals/osworld_v2_tasks.py | scripts/osworld-vm/setup-v2.sh)
                   probe_v2=true v2_debian=true known=true ;;

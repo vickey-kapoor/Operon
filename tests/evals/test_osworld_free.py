@@ -440,6 +440,7 @@ TABLE = {
     ".github/workflows/osworld-free.yml": (True, True, True, True),
     "evals/osworld_free.py": (True, True, True, True),
     "evals/bench_runner.py": (True, True, True, True),
+    "evals/failure_cause.py": (True, True, True, True),
     "evals/osworld_v2.py": (False, True, True, False),
     "evals/osworld_v2_tasks.py": (False, True, True, False),
     "evals/osworld_v2_demo_task.py": (False, True, False, False),

@@ -10,13 +10,13 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## Coding sessions (Claude Code in the cloud, Vickey, 2026-12-18)
 - Coding runs in Claude Code in the cloud (claude.ai/code), not on her PC. Read `docs/local-playbook.md` first: session limits, the Real check
-  by dispatching free CI on the pushed branch (`gh workflow run ci.yml --ref <branch>`), gate gotchas, Jira rules.
+  from the draft PR's own `ci.yml` run (no extra dispatch), gate gotchas, Jira rules.
 - Step 6's Fable review uses the `reviewer` agent (`.claude/agents/reviewer.md`). The planning project's memory
   and run-time log do not apply; PR attribution lines follow what the session itself is told.
 
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes
-  the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in `CLAUDE.md` for that fix does
+  the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in a `CLAUDE.md` for that fix does
   not count as a second file.
 - Step 3's test rule still applies: the test must fail without the fix (or the `no-red-test` label rules apply).
 - Steps 1, 4 and 5 still apply: the real $0 check always runs. Codex is the independent review for a low-risk or
@@ -53,7 +53,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Merge the coders' commits onto the story branch. Run lint, type check and the tests (commands in `CLAUDE.md`) on the
   combined result. The main session does not fix code itself: it sends any breakage back to a coder. It may only
   resolve merge conflicts. Under the light pipeline there is no coder, so the main session fixes it itself. Never open a
-  PR with failing tests. For a story that fixes a failure found in a paid run, check the PR body has its "Free guard:" line and that the named
+  PR with failing tests (the tests run in the session; open the draft right after the push). For a story that fixes a failure found in a paid run, check the PR body has its "Free guard:" line and that the named
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 4b. Look-alike check (every PR)

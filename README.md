@@ -195,8 +195,8 @@ before the Full harness was removed, so the grid has Thin and Full columns), and
 What stays: the engine, the environments, the run API and live view, the safety gates (trust
 gate, approvals, takeover, secrets vault), evals, replay, the dashboard and CI.
 
-Checks on every pull request: tests, lint, type check, security scans, workflow lint and a
-"red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
+Checks on every pull request: tests, browser and desktop end-to-end tests, live server tests,
+scripted evals, lint, type check, security scans, workflow lint and a "red test" check (the PR's new tests must fail without its fix). A PR gate labels each PR by
 risk and merges low-risk and risky PRs once checks and reviews pass; it never merges PRs that touch the paid-run machinery, which are merged by hand after two more reviews, and every paid run waits for the owner's approval.
 
 Removed on 2026-11-18: parts built for an earlier product direction (the Python SDK, YAML

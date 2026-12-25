@@ -162,7 +162,7 @@ merge, then step 7.
      workflow again by hand. Do not use "Re-run" on the old run: its approvals history keeps the old Reject (and an
      old Approve), so it stays red or can show a stale approval.
    - A red `not-passed` (a key arrived although it was not passed) means GitHub behaves differently from the KAN-282
-     lesson in CLAUDE.md, not that the Approve gate failed; tell Claude.
+     lesson in `.github/CLAUDE.md`, not that the Approve gate failed; tell Claude.
    - After the check, keep or delete the two test environments as you like. If you delete them and start the workflow
      again by hand, GitHub recreates them unprotected and the report goes red.
    - After the merge and step 7: start "Check the paid-run Approve gate" by hand with target `real`, from main, and Approve the

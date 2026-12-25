@@ -3081,13 +3081,14 @@ def _entry_point_sources(root: Path = ROOT) -> list[Path]:
     """The files scanned for references to eval modules, besides the eval modules themselves.
 
     The non-offline workflows, .github/actions, evals/*.ps1, and every file under scripts/, docker/, infra/ and src/
-    except __pycache__.
+    except __pycache__. Files named exactly CLAUDE.md are skipped: they are lesson prose that nothing runs.
     """
     sources = [wf for wf in _workflow_files(root) if wf.name not in OFFLINE_WORKFLOWS]
     sources += [p for p in (root / ".github" / "actions").rglob("*") if p.is_file()]
     sources += list((root / "evals").glob("*.ps1"))
     for folder in ("scripts", "docker", "infra", "src"):
-        sources += [p for p in (root / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        found = [p for p in (root / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        sources += [p for p in found if p.name != "CLAUDE.md"]
     return sources
 
 
@@ -3191,6 +3192,16 @@ def test_the_entry_point_sources_include_actions_scripts_docker_infra_and_src(tm
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
     assert {p.relative_to(tmp_path).as_posix() for p in _entry_point_sources(tmp_path)} == files
+
+
+def test_the_entry_point_sources_leave_out_folder_lesson_files(tmp_path: Path) -> None:
+    lessons = {"scripts/CLAUDE.md", "src/operon/agent/CLAUDE.md"}
+    listed = {"scripts/run.sh", "scripts/notes.md", "scripts/CLAUDE.md.sh", "src/operon/agent/x.py"}
+    for rel in lessons | listed:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    assert {p.relative_to(tmp_path).as_posix() for p in _entry_point_sources(tmp_path)} == listed
 
 
 def test_no_free_eval_module_is_imported_by_a_paid_entry_point() -> None:
@@ -3546,7 +3557,7 @@ def _pr_job_names() -> tuple[set[str], set[str]]:
             langs = (job.get("strategy") or {}).get("matrix", {}).get("language")
             names = {name.replace("${{ matrix.language }}", lang) for lang in langs} if langs else {name}
             allnames |= names
-            if "if" not in job:  # Only the explicitly deferred jobs and main report may have conditions.
+            if "if" not in job:  # Only the main report may have a condition.
                 on_pr |= names
     return allnames, on_pr
 
@@ -3564,28 +3575,34 @@ def test_every_pr_job_in_ci_and_security_is_a_required_check() -> None:
 
 
 def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
-    """PR-required jobs always run; only named post-merge suites may be deferred from PRs."""
-    deferred = {
-        "Desktop (Linux container)",
-        "Desktop (Windows runner)",
-        "Browser end to end (Chromium)",
-        "Live server tests",
-        "Scripted evals",
-    }
+    """PR-required jobs always run: only the nightly report may have a condition."""
     for wf in ("ci.yml", "security.yml", "red-test.yml"):
         doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8"))
         for trigger in ("pull_request",):
             assert "paths" not in doc[True][trigger] and "paths-ignore" not in doc[True][trigger], wf
         for job in doc["jobs"].values():
-            if wf == "ci.yml" and job["name"] in deferred:
-                deferred.remove(job["name"])
-                assert job.get("if") == (
-                    "github.event_name == 'push' || github.event_name == 'schedule' "
-                    "|| github.event_name == 'workflow_dispatch'"
-                ), (wf, job["name"])
-            elif job["name"] != "Nightly report":
+            if job["name"] != "Nightly report":
                 assert "if" not in job, (wf, job["name"])
-    assert not deferred, deferred
+
+
+def test_the_end_to_end_jobs_run_on_the_pr_and_are_required() -> None:
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    jobs = {job["name"]: job for job in doc["jobs"].values()}
+    for name in (
+        "Desktop (Linux container)",
+        "Desktop (Windows runner)",
+        "Browser end to end (Chromium)",
+        "Live server tests",
+        "Scripted evals",
+    ):
+        assert name in gate.REQUIRED_CHECKS, name
+        assert "if" not in jobs[name], name
+
+
+def test_the_playbook_and_pipeline_skill_do_not_dispatch_ci_on_a_pr_branch() -> None:
+    """The PR's own run is complete, so a dispatch of the branch only repeats it."""
+    for doc in ("docs/local-playbook.md", ".claude/skills/pipeline/SKILL.md"):
+        assert "gh workflow run ci.yml --ref <branch>" not in (ROOT / doc).read_text(encoding="utf-8"), doc
 
 
 # The write grants these workflows already had when KAN-319 made their edits risky: any other write fails the drift test.
@@ -5399,6 +5416,7 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
       case "$*" in
         "api "*"/actions/"*)
           # The server filters by the query, so a lookup that drops a filter finds nothing here.
+          if [ "${2#*\?}" = "$PR_QUERY" ]; then echo "$PR_RUNS"; [ "$FAIL" != pr ]; return; fi
           [ "${2#*\?}" = "$QUERY" ] || { echo "unexpected lookup: $2" >&2; return 2; }
           echo "$RUNS"; [ "$FAIL" != runs ] ;;
         "api "*) echo "$TIP"; [ "$FAIL" != sha ] ;;
@@ -5408,11 +5426,14 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
     }
     """
 
-    def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail=""):
+    def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail="", pr=None):
         run = dict(head_sha=sha, head_branch=ref, event=event, status=status, conclusion=conclusion)
         runs = json.dumps({"workflow_runs": [] if empty else [run]})
+        pr_run = dict(head_sha=HEAD, head_branch=branch, event="pull_request", status="completed", conclusion="success")
+        pr_runs = json.dumps({"workflow_runs": [] if pr is None else [{**pr_run, **pr}]})
         query = f"branch=main&head_sha={tip}" if branch == "main" else f"event=workflow_dispatch&head_sha={HEAD}"
         env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=runs, FAIL=fail, QUERY=query)
+        env.update(PR_RUNS=pr_runs, PR_QUERY=f"event=pull_request&head_sha={HEAD}")
         return subprocess.check_output(["bash", "-ec", fake + script], env=env, text=True).splitlines()
 
     assert "ci.yml" not in dispatch()
@@ -5432,3 +5453,18 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
         assert dispatch() == ["security.yml", "red-test.yml"]
         assert dispatch(tip=OLD) == [f"Skipping superseded head {HEAD}"]
         assert dispatch(tip=OLD, fail="sha") == ["security.yml", "red-test.yml"]
+        # A person's push has its own PR runs: none of the three workflows is dispatched.
+        every = ["ci.yml", "security.yml", "red-test.yml"]
+        covered = [f"PR checks already cover {HEAD}"]
+        for running in ({}, {"status": "queued", "conclusion": None}, {"status": "in_progress", "conclusion": None}):
+            assert dispatch(empty=True, pr=running) == covered, running
+        for other in (
+            {"conclusion": "action_required"},
+            {"conclusion": "cancelled"},
+            {"conclusion": "failure"},
+            {"head_sha": OLD},
+            {"head_branch": "another"},
+            {"event": "workflow_dispatch"},
+        ):
+            assert dispatch(empty=True, pr=other) == every, other
+        assert dispatch(empty=True, pr={}, fail="pr") == every  # the fake prints a matching run, then exits non-zero

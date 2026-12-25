@@ -58,20 +58,21 @@ def test_the_settings_guard_sees_the_usual_ways_to_write_one() -> None:
     assert not _settings_set_in(ast.parse('x = env.get("GEMINI_MODEL")'), MODEL_SETTINGS)
 
 
-def _three_envs() -> dict[str, dict[str, str]]:
-    from evals import mind2web, osworld, waa, webarena
+def _runner_envs() -> dict[str, dict[str, str]]:
+    from evals import mind2web, osworld, waa, webarena, webgames
 
     return {"osworld": osworld.operon_env("http://vm:5000", "/runs"),
             "waa": waa.waa_env("http://vm:5000", "/runs"),
             "mind2web": mind2web.operon_env("/runs"),
-            "webarena": webarena.task_env("/runs", Path("har"))}
+            "webarena": webarena.task_env("/runs", Path("har")),
+            "webgames": webgames.operon_env("/runs")}
 
 
 def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     from evals import bench_runner
 
     monkeypatch.setitem(bench_runner.SHARED_SETTINGS, "OPERON_KAN_403_SENTINEL", "set")
-    for name, env in _three_envs().items():
+    for name, env in _runner_envs().items():
         assert env.get("OPERON_KAN_403_SENTINEL") == "set", name
 
 
@@ -83,7 +84,7 @@ def test_no_shared_setting_is_taken_from_the_shell(monkeypatch: pytest.MonkeyPat
     names = SHARED_NAMES | MODEL_SETTINGS | {"OPERON_DONE_CHECK"}
     for name in names:
         monkeypatch.setenv(name, junk)
-    for runner, env in _three_envs().items():
+    for runner, env in _runner_envs().items():
         assert {name for name in names if env.get(name, junk) == junk} == set(), runner
 
 

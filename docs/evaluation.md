@@ -157,6 +157,7 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 | `evals.grounding` | $5 | reads `MAX_RUN_COST_USD`; `0` = no cap |
 | `evals.osworld`, `evals.waa` | $8 | |
 | `evals.osworld_v2` | $10 | `0` is refused |
+| `evals.webgames` | $2 | reads `MAX_RUN_COST_USD`; `0` = no cap |
 | `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
 
  Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).

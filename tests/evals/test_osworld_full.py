@@ -505,3 +505,53 @@ def test_a_full_run_is_flagged_for_a_drop_of_five_points(repo, tmp_path, broke: 
     dashboard.add_change(_CellConn(previous, {"old-key": [(f"{task['domain']}/{task['id']}", "success") for task in TASKS]}), report)
     assert len(report["summary"]["change"]["broke"]) == broke
     assert ("drop" in report["summary"]) is flagged
+
+
+def _as_main_wrote(tmp_path: Path) -> Path:
+    """A part report in the shape main d96e020c writes (KAN-524): no ``usage``, ``prices`` or ``cut_off``. The keys and
+    values were taken from a run of that commit with these fakes; the money is made up."""
+    def row(i: int, status: str, cause: str | None) -> dict:
+        passed = status == "passed"
+        return {"domain": TASKS[i]["domain"], "id": TASKS[i]["id"], "score": float(passed), "passed": passed,
+                "run_id": f"{i:08x}", "cost_usd": 0.25, "seconds": 0, "note": "operon exit 0", "log": "x.log",
+                "status": status, "stop_reason": None, "run_status": "succeeded" if passed else "failed",
+                "error": None, "failure_cause": cause, "steps_without_usage": 0, "unreadable_usage_files": 0,
+                "done_checks": {}, "loop_flag": None, "gave_up": False, "group": TASKS[i]["group"],
+                "judged_cause": cause}
+
+    report = {"benchmark": "osworld-verified-full", "harness": "thin", "auto_confirm": True,
+              "started_at": "20261201T101500Z", "git_sha": "b" * 40, "version": "0.2.0", "model": "",
+              "model_id": "gemini-3.6-flash", "done_check": False, "label": "Gemini · OSWorld full",
+              "summary": {"tasks": 2, "passed": 1, "errors": 0, "timed_out": 0, "by_cause": {"api_error": 1},
+                          "success_rate": 0.5, "mean_seconds": 0.0, "cost_usd": 0.5, "steps_without_usage": 0,
+                          "unreadable_usage_files": 0, "by_domain": {}, "by_group": {}},
+              "results": [row(0, "passed", None), row(90, "failed", "api_error")], "tasks_planned": 2,
+              "suite_size": 360, "complete": True, "budget_stop": None, "max_steps": 50, "task_timeout": 1500.0,
+              "task_list_sha256": "e6263178958a38a003170add657f992af033a602417b7949baa036043f9f4af2",
+              "osworld_commit": "61d031b59b60e8fa350181fbcb522d116552a789", "part": "1/90", "time_stop": None}
+    path = tmp_path / "from-main.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def test_a_part_report_written_before_the_cost_record_still_resumes_merges_and_imports(repo, tmp_path,
+                                                                                       capsys) -> None:
+    old = _as_main_wrote(tmp_path)
+    slim = tmp_path / "slim.json"  # what the workflow's jq passes on
+    report = json.loads(old.read_text(encoding="utf-8"))
+    del report["summary"]
+    report["results"] = [{k: r[k] for k in ("id", "status", "passed", "score")}
+                         | {"failure_cause": r["judged_cause"]} for r in report["results"]]
+    slim.write_text(json.dumps(report), encoding="utf-8")
+    left = [TASKS[i]["id"] for i in (90, 180, 270)]
+    assert _listed(capsys, "--resume", str(slim), "--gemini-model", "gemini-3.6-flash") == left
+    _run(repo, tmp_path / "out", "--part", "1/90", "--resume", str(old))
+    assert [r["id"] for r in _report(tmp_path / "out")["results"]] == left
+    (new,) = (tmp_path / "out").glob("osworld-*.json")
+    out = tmp_path / "merged.json"
+    assert osworld_full.main(["merge", str(old), str(new), "--out", str(out)]) == 0
+    totals = json.loads(out.read_text(encoding="utf-8"))["totals"]
+    assert (totals["scored"], totals["passed"]) == (4, 4)
+    run = dashboard.prepare(json.loads(old.read_text(encoding="utf-8")), {})
+    assert run["summary"]["cost_usd"] == 0.5 and run["summary"]["tasks"] == 2
+    assert len(dashboard.to_rows(run)[1]) == 2

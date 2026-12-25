@@ -842,6 +842,8 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         "error": error,
         "error_type": error_type,
     }
+    if row.get("cut_off") is True:  # KAN-521: never finished, so in neither side of a rate
+        safe["cut_off"] = True
     if "usage" in row:  # KAN-521: known keys, numbers, plain model ids and fixed kinds only
         safe["usage"] = clean_usage(row["usage"])
     return safe
@@ -868,7 +870,7 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
         gaps = [run_usage_gaps(p.name, root) for p in root.iterdir() if p.is_dir()]
         row = public_row({"id": number, "status": "error", "score": 0.0, "cost_usd": task_spend(root),
                           "usage": task_usage(root),
-                          "steps": count_steps(root), "failure_cause": "bench_error",
+                          "steps": count_steps(root), "failure_cause": "bench_error", "cut_off": True,
                           **{k: sum(g[k] for g in gaps) for k in (gaps[0] if gaps else {})}}, numbers)
         assert row is not None
         rows.append({**row, "error": "run ended early", "error_type": None})
@@ -885,9 +887,12 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
     name = "Demo" if args.demo else MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
     done_check = args.done_check == "on"
     summary = bench_runner.summarize(rows)
-    summary["mean_score"] = round(sum(r["score"] for r in rows) / len(rows), 3) if rows else 0.0
+    finished = [r for r in rows if not r.get("cut_off")]  # as summarize: a cut-off task is in no mean
+    n = len(finished)
+    empty = None if rows else 0.0
+    summary["mean_score"] = round(sum(r["score"] for r in finished) / n, 3) if n else empty
     summary["cost_capped"] = sum(r["status"] == "cost_capped" for r in rows)
-    summary["mean_steps"] = round(sum(r["steps"] for r in rows) / len(rows), 1) if rows else 0.0
+    summary["mean_steps"] = round(sum(r["steps"] for r in finished) / n, 1) if n else empty
     return {
         # A demo is not a result of the benchmark, so it does not carry the benchmark's name.
         "benchmark": "osworld-v2.1-demo" if args.demo else SPEC.benchmark, "harness": "thin", "auto_confirm": True,
@@ -1228,7 +1233,8 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         if report["budget_stop"]:
             print("The run cost cap cannot cover another task; no more tasks were started.")
         total = report["summary"]
-        print(f"{total['passed']}/{total['tasks']} passed, mean score {total['mean_score']:.3f}, "
+        mean = "none" if total["mean_score"] is None else f"{total['mean_score']:.3f}"
+        print(f"{total['passed']}/{total['tasks']} passed, mean score {mean}, "
               f"${total['cost_usd']:.3f}, report: {target}")
         if total["steps_without_usage"] or total["unreadable_usage_files"]:
             print(f"Cost is incomplete: {total['steps_without_usage']} steps without usage, "

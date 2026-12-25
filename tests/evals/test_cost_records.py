@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from evals import bench_runner as br
-from evals import osworld_v2
+from evals import osworld, osworld_v2
 from evals.dashboard import (
     import_run_cost,
     prepare,
@@ -587,3 +587,38 @@ def test_an_osworld_task_cut_off_mid_run_is_not_counted_in_the_rate(finished, sh
     assert (stored["passed"], stored["tasks"], stored["success_rate"]) == shown
     assert stored["error"] == 0 and stored["cost_usd"] == 0.005 * len(rows)  # the spend still counts
     assert report["config"]["flagged"].startswith("incomplete" if finished else "no score")
+
+
+@pytest.mark.parametrize("finished, means", [(0, (None, None, None)), (1, (1.0, 1.0, 6.0))])
+def test_a_cut_off_osworld_2_task_is_marked_and_left_out_of_every_mean(tmp_path, finished, means) -> None:
+    numbers = ["001", "002"]
+    # OSWorld 2.0's own layout: the runs sit one level deeper, in a folder per task.
+    _run_folder(tmp_path / "raw" / f"{osworld_v2.SPEC.prog}-runs" / "002")
+    done = [osworld_v2.public_row({"id": "001", "status": "passed", "score": 1.0, "steps": 6, "cost_usd": 0.5},
+                                  numbers)] * finished
+    [cut] = osworld_v2.unfinished_rows(tmp_path, numbers, done)  # 001 never started: no row for it
+    assert cut["id"] == "002" and cut["cut_off"] is True and cut["cost_usd"] == 0.0023
+    assert osworld_v2.public_row(cut, numbers) == cut
+    assert "cut_off" not in osworld_v2.public_row({**cut, "cut_off": "yes"}, numbers)
+    report = osworld_v2.public_report({}, done + [cut], osworld_v2.build_parser().parse_args([]), planned=2,
+                                      suite_size=2, complete=False, started_at="20261201T101500Z")
+    summary = report["summary"]
+    assert (summary["success_rate"], summary["mean_score"], summary["mean_steps"]) == means
+    assert summary["cost_usd"] == round(0.0023 + 0.5 * finished, 4)
+    run = prepare(report, {})
+    assert run["summary"]["tasks"] == run["summary"]["success"] == finished and run["summary"]["error"] == 0
+
+
+def test_a_cut_off_task_gets_no_recording_and_its_video_is_not_a_fail(tmp_path) -> None:
+    (tmp_path / "osworld-runs" / "r1").mkdir(parents=True)
+    cut = {"domain": "d", "id": "abcd1234-ffff", "run_id": "r1", "passed": False, "score": 0.0, "cut_off": True}
+    calls: list[list[str]] = []
+
+    def run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+    assert osworld.save_recordings([cut], tmp_path, "py", run=run) == 0 and calls == []
+    assert osworld.save_task_videos([cut], tmp_path, "py", run=run) == 1
+    [cmd] = calls
+    assert cmd[cmd.index("--verdict") + 1] == "cut-off" and cmd[cmd.index("--out") + 1].endswith("abcd1234-cut-off.mp4")

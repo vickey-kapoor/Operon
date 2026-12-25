@@ -13,7 +13,8 @@ and the task audit (``evals.osworld_v2_tasks``). The run is a second command, wh
 set, checks the files again, deletes the folder when it ends and needs no Hugging Face. The run is two processes: the
 **parent** starts a **child** (``--worker``) whose stdout and stderr go to a file in the private folder. Task code only ever runs in the child, which holds no key or token in its
 environment: model keys arrive on stdin and are given only to the ``operon run`` subprocess. The parent prints and
-writes only what it rebuilds through an allow-list: task numbers, scores, costs, step counts, seconds and fixed words.
+writes only what it rebuilds through an allow-list: task numbers, scores, costs, step counts, seconds, fixed words and,
+for an error, its exception type from a fixed list.
 
 A demo that does not pass exits non-zero and prints its private log: the demo task and its data are ours and public.
 ``--max-task-cost-usd`` is checked while a task runs (operon is stopped and
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import contextlib
 import hashlib
 import http.client
@@ -125,6 +127,21 @@ class EvaluateTimeout(RuntimeError):
 
 class BadScore(ValueError):
     pass
+
+
+# The exception names the public report may hold. Any other is "other": task code could name one after its content.
+ERROR_TYPES = frozenset(
+    {name for name, value in vars(builtins).items() if isinstance(value, type) and issubclass(value, BaseException)}
+    | {c.__name__ for c in (SetupTimeout, EvaluateTimeout, BadScore)}
+    | {"TimeoutExpired", "CalledProcessError", "JSONDecodeError", "HTTPError", "ConnectTimeout", "ReadTimeout",
+       "ReadError", "ConnectError", "APIError", "ImageNotFound", "NotFound", "DockerException"}
+    # OSWorld's own public class names.
+    | {"EnvironmentSetupError", "EvaluationInfrastructureError", "PortAllocationError"})
+
+
+# Every value of a public row's "error": what _error_word returns, and the two words set outside it.
+ERROR_WORDS = ("setup timed out", "evaluate timed out", "bad score", "setup error", "operon error", "evaluate error",
+               "error", "run ended early")
 
 
 class _Alarm(BaseException):
@@ -765,8 +782,14 @@ def _error_word(row: dict[str, Any]) -> str:
     return "error"
 
 
+def _error_type(row: dict[str, Any]) -> str | None:
+    """The exception's type name from the raw "TypeName: message"; None when the row has no error."""
+    name = str(row.get("error") or "").split(":", 1)[0]
+    return (name if name in ERROR_TYPES else "other") if name else None
+
+
 def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
-    """One raw result rebuilt from the allow-list; None when it is not one of our tasks."""
+    """One result rebuilt from the allow-list; None when it is not one of our tasks. A public row stays the same."""
     if not isinstance(row, dict) or row.get("id") not in numbers:
         return None
     status = _word(row.get("status"), STATUSES, "error") or "error"
@@ -778,6 +801,15 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
     if status == "error":
         score = 0.0
     passed = score >= 1.0 and status != "error"
+    error = error_type = None
+    if status == "error":
+        if bad:
+            error = "bad score"
+        elif "error_type" in row and row.get("error") in ERROR_WORDS:  # already public (the dashboard's second pass)
+            error = row["error"]
+            error_type = _word(row["error_type"], (*ERROR_TYPES, "other"), "other")
+        else:
+            error, error_type = _error_word(row), _error_type(row)
     return {
         "domain": DOMAIN, "id": numbers[numbers.index(row["id"])], "score": score, "passed": passed, "status": status,
         "cost_usd": round(float(_number(row.get("cost_usd"))), 4), "seconds": int(_number(row.get("seconds"))),
@@ -787,7 +819,8 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         "run_status": _word(row.get("run_status"), RUN_STATUSES),
         "stop_reason": _word(row.get("stop_reason"), STOP_REASONS),
         "failure_cause": None if passed else _word(row.get("failure_cause"), CAUSES, "other"),
-        "error": ("bad score" if bad else _error_word(row)) if status == "error" else None,
+        "error": error,
+        "error_type": error_type,
     }
 
 
@@ -814,7 +847,7 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
                           "steps": count_steps(root), "failure_cause": "bench_error",
                           **{k: sum(g[k] for g in gaps) for k in (gaps[0] if gaps else {})}}, numbers)
         assert row is not None
-        rows.append({**row, "error": "run ended early"})
+        rows.append({**row, "error": "run ended early", "error_type": None})
     return rows
 
 
@@ -877,7 +910,8 @@ class PublicReport:
 
 
 def task_line(row: dict[str, Any]) -> str:
-    return (f"task {row['id']}: {row['status']}, score {row['score']:.2f}, ${row['cost_usd']:.3f}, "
+    error = f" ({', '.join(filter(None, (row['error'], row['error_type'])))})" if row["status"] == "error" else ""
+    return (f"task {row['id']}: {row['status']}{error}, score {row['score']:.2f}, ${row['cost_usd']:.3f}, "
             f"{row['steps']} steps, {row['seconds']} s")
 
 
@@ -1180,6 +1214,10 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         if args.demo and not stopped and not (code == 0 and total["passed"] == total["tasks"] == len(numbers)):
             print("The demo did not pass.")
             print_demo_log(private)
+            return 1
+        if code == 0 and not stopped and all(row["status"] == "error" for row in report["results"]):
+            print("Every task ended in an error, so this run has no score." if report["results"]
+                  else "The run gave no results, so it has no score.")
             return 1
         return 130 if stopped else 0 if code == 0 else 1
     except KeyboardInterrupt:

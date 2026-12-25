@@ -1285,6 +1285,22 @@ def test_an_osworld_2_report_is_a_run_of_its_own_with_partial_scores(tmp_path) -
     assert DROP_POINTS["osworld2"] == DROP_POINTS["osworld"]
 
 
+def test_an_osworld_2_error_keeps_its_word_and_type() -> None:
+    report = _osworld_v2_report()
+    report["results"][1] = osworld_v2.public_row(
+        {"id": "002", "status": "error", "score": 0.0, "note": "setup error: x", "error": "ImportError: x"}, ["002"])
+    run, tasks = to_rows(prepare(report, {}))
+    assert (tasks[1]["result"]["error"], tasks[1]["result"]["error_type"]) == ("setup error", "ImportError")
+    assert not run["flagged"]  # the other task has a score
+
+
+def test_a_run_in_which_every_task_errored_has_no_score() -> None:
+    for report in (_osworld_report(), _osworld_v2_report(suite_size=5)):  # both are also short of their suite
+        for row in report["results"]:
+            row.update(status="error", passed=False, score=0.0)
+        assert to_rows(prepare(report, {}))[0]["flagged"] == "no score: every task ended in an error"
+
+
 def _previous_osworld2(rows: list[tuple[str, str]]):
     previous = ("old-key", {"success": 0, "tasks": len(rows)}, "https://gh/run/1",
                 datetime(2026, 12, 1, tzinfo=timezone.utc))

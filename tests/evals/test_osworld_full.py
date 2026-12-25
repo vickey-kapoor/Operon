@@ -1,0 +1,339 @@
+"""evals/osworld_full.py (KAN-524): the full OSWorld list in parts. Fake task VM and Operon, no network."""
+
+from __future__ import annotations
+
+import collections
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from evals import bench_runner, dashboard, osworld, osworld_full
+
+DATA = osworld_full.load_list()
+TASKS = DATA["tasks"]
+SHA = DATA["osworld_commit"]
+GIVE_UP = ("failed", "completion_unverified", "model_gave_up")
+
+
+class _Done:
+    def __init__(self, returncode=0, stdout=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, ""
+
+
+class _Env:
+    """OSWorld's DesktopEnv as far as the runner uses it, with its "FAIL" rule for infeasible tasks."""
+
+    vm_ip, server_port = "1.2.3.4", 5000
+
+    def __init__(self):
+        self.action_history: list[str] = []
+        self.histories: list[list[str]] = []
+        self.infeasible = False
+
+    def reset(self, task_config):
+        self.action_history.clear()
+        self.infeasible = task_config.get("evaluator", {}).get("func") == "infeasible"
+
+    def evaluate(self):
+        self.histories.append(list(self.action_history))
+        failed = self.action_history[-1:] == ["FAIL"]
+        return float(failed if self.infeasible else not failed)
+
+
+class _Operon:
+    """``subprocess.run`` for git, the model id question and ``operon run`` (which saves state.json)."""
+
+    def __init__(self, state=("succeeded", "task_completed", None), head=SHA, timeout=False, started=True):
+        self.state, self.head, self.timeout, self.started = state, head, timeout, started
+        self.envs: list[dict[str, str]] = []
+
+    def __call__(self, cmd, env=None, **kw):
+        if cmd[0] == "git":
+            return _Done(stdout=self.head + "\n")
+        if "-c" in cmd:
+            return _Done(stdout="gemini-3.6-flash\n")
+        self.envs.append(env)
+        if not self.started:
+            return _Done(returncode=1)
+        run_id = f"{len(self.envs):08x}"
+        run_dir = Path(env["OPERON_RUNS_ROOT"]) / run_id
+        run_dir.mkdir(parents=True)
+        status, stop_reason, cause = self.state
+        (run_dir / "state.json").write_text(
+            json.dumps({"status": status, "stop_reason": stop_reason, "failure_cause": cause}), encoding="utf-8")
+        if self.timeout:
+            raise subprocess.TimeoutExpired(cmd, 1, output=f"Run {run_id} started")
+        return _Done(stdout=f"Run {run_id} started")
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bench_runner, "checkout_commit", lambda *a: "a" * 40)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    for task in TASKS:
+        path = tmp_path / "osw" / "evaluation_examples" / "examples" / task["domain"] / f"{task['id']}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        func = "infeasible" if task["group"] == "infeasible" else "exact_match"
+        path.write_text(json.dumps({"evaluator": {"func": func}}), encoding="utf-8")
+    return tmp_path / "osw"
+
+
+def _run(repo: Path, out: Path, *extra: str, operon: _Operon | None = None, env: _Env | None = None) -> int:
+    env = env or _Env()
+    return osworld_full.main(["run", "--osworld-repo", str(repo), "--out", str(out), *extra],
+                             env_factory=lambda _: env, run=operon or _Operon())
+
+
+def _report(out: Path) -> dict:
+    (path,) = out.glob("osworld-*.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _refused(capsys, call, *words: str) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        call()
+    assert exit_.value.code == 2
+    said = capsys.readouterr().err
+    assert all(word in said for word in words), said
+
+
+def test_the_list_holds_the_360_tasks_in_their_groups() -> None:
+    assert len(TASKS) == 360 == len({t["id"] for t in TASKS})
+    assert collections.Counter(t["group"] for t in TASKS) == {
+        "ordinary": 270, "proxy": 49, "infeasible": 26, "thunderbird": 15}
+    assert len(SHA) == 40 and all(t["instruction"] and t["domain"] for t in TASKS)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 6, 8, 12, 24])
+def test_parts_cover_every_task_once_and_each_is_a_fair_sample(n: int) -> None:
+    parts = [TASKS[k - 1::n] for k in range(1, n + 1)]
+    assert sorted(t["id"] for p in parts for t in p) == sorted(t["id"] for t in TASKS)
+    for key in ("group", "domain"):
+        for value, total in collections.Counter(t[key] for t in TASKS).items():
+            # One task per stratum at most; a group or domain spans several strata.
+            assert all(abs(sum(t[key] == value for t in p) - total / n) < 2.5 for p in parts), (key, value)
+
+
+def test_make_list_groups_each_task_and_is_stable(tmp_path: Path) -> None:
+    examples = tmp_path / "evaluation_examples"
+    listed = {"chrome": ["c1", "c2", "c3"], "thunderbird": ["t1"]}
+    configs = {"c1": {"proxy": True}, "c2": {"evaluator": {"func": "infeasible"}}, "c3": {}, "t1": {}}
+    for domain, ids in listed.items():
+        (examples / "examples" / domain).mkdir(parents=True)
+        for task_id in ids:
+            config = {"instruction": f"do {task_id}", "evaluator": {"func": "x"}, **configs[task_id]}
+            (examples / "examples" / domain / f"{task_id}.json").write_text(json.dumps(config), encoding="utf-8")
+    (examples / "test_nogdrive.json").write_text(json.dumps(listed), encoding="utf-8")
+    made = osworld_full.make_list(tmp_path, _Operon())
+    assert made == osworld_full.make_list(tmp_path, _Operon()) and made["osworld_commit"] == SHA
+    assert {t["id"]: t["group"] for t in made["tasks"]} == {
+        "c1": "proxy", "c2": "infeasible", "c3": "ordinary", "t1": "thunderbird"}
+    both = {"instruction": "x", "proxy": True, "evaluator": {"func": "infeasible"}}
+    (examples / "examples" / "chrome" / "c1.json").write_text(json.dumps(both), encoding="utf-8")
+    with pytest.raises(osworld_full.Refused, match="more than one group"):
+        osworld_full.make_list(tmp_path, _Operon())
+
+
+def test_another_osworld_commit_is_refused_before_any_vm(repo, tmp_path, capsys) -> None:
+    operon = _Operon(head="b" * 40)
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", operon=operon), "b" * 40, SHA, "Nothing ran")
+    assert not operon.envs and not (tmp_path / "out").exists()
+
+
+def test_a_missing_task_file_is_refused(repo, tmp_path, capsys) -> None:
+    (repo / "evaluation_examples" / "examples" / TASKS[0]["domain"] / f"{TASKS[0]['id']}.json").unlink()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out"), "missing", TASKS[0]["id"])
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("cap", ["0", "-1", "nan", "inf"])
+def test_a_full_run_always_has_a_cost_cap(repo, tmp_path, capsys, cap: str) -> None:
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", "--max-cost-usd", cap), "--max-cost-usd")
+
+
+def _one(task_group: str) -> str:
+    return next(t["id"] for t in TASKS if t["group"] == task_group)
+
+
+def test_a_give_up_tells_osworld_fail_and_the_line_is_on(repo, tmp_path) -> None:
+    env, operon = _Env(), _Operon(GIVE_UP)
+    _run(repo, tmp_path / "out", "--only", _one("infeasible"), env=env, operon=operon)
+    report = _report(tmp_path / "out")
+    row = report["results"][0]
+    assert env.histories == [["FAIL"]] and row["gave_up"] and row["passed"] and row["group"] == "infeasible"
+    assert operon.envs[0]["OPERON_GIVE_UP_LINE"] == "on"
+    assert report["benchmark"] == "osworld-verified-full" and report["max_steps"] == 50
+    assert report["summary"]["by_group"] == {"infeasible": "1/1"} and report["suite_size"] == 360
+
+
+@pytest.mark.parametrize("state, timeout", [
+    (("succeeded", "task_completed", None), False),
+    (("failed", "max_step_limit_reached", "max_steps"), False),
+    (("failed", "model_only_talked", "model_only_talked"), False),
+    (("failed", "completion_unverified", "run_crashed"), False),
+    (("cancelled", None, None), False),
+    (("waiting_for_user", "waiting_for_user", None), False),
+    (GIVE_UP, True),
+])
+def test_nothing_but_the_models_own_give_up_says_fail(repo, tmp_path, state, timeout) -> None:
+    env = _Env()
+    _run(repo, tmp_path / "out", "--only", _one("infeasible"), env=env, operon=_Operon(state, timeout=timeout))
+    assert env.histories == [[]] and not _report(tmp_path / "out")["results"][0]["gave_up"]
+
+
+def test_a_task_operon_never_started_has_no_score(repo, tmp_path) -> None:
+    _run(repo, tmp_path / "out", "--only", _one("ordinary"), operon=_Operon(started=False))
+    row = _report(tmp_path / "out")["results"][0]
+    assert (row["status"], row["passed"], row["score"]) == ("error", False, 0.0)
+
+
+def test_the_25_task_runner_is_unchanged(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("OPERON_GIVE_UP_LINE", raising=False)
+    monkeypatch.setattr(osworld, "task_config", lambda repo, task: {})
+    env, operon = _Env(), _Operon(GIVE_UP)
+    assert osworld.main(["--osworld-repo", str(tmp_path), "--limit", "1", "--out", str(tmp_path / "out")],
+                        env_factory=lambda _: env, run=operon) == 0
+    report = _report(tmp_path / "out")
+    assert env.histories == [[]] and "OPERON_GIVE_UP_LINE" not in operon.envs[0]
+    assert report["benchmark"] == "osworld-verified-subset"
+    assert not {"part", "osworld_commit", "time_stop"} & set(report) and "by_group" not in report["summary"]
+
+
+def _write(tmp_path: Path, name: str, rows: list[tuple[int, str]], **changes) -> Path:
+    """A report over TASKS[i] with the given statuses, from a run with this identity."""
+    results = [{"id": TASKS[i]["id"], "domain": TASKS[i]["domain"], "status": status, "passed": status == "passed",
+                "score": float(status == "passed"), "run_id": f"{name}{i}", "cost_usd": 0.5} for i, status in rows]
+    report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.6-flash", "done_check": False,
+              "max_steps": 50, "task_timeout": 1500.0, "task_list_sha256": osworld_full.list_hash(TASKS),
+              "osworld_commit": SHA, "git_sha": "a" * 40, "results": results, "summary": {}, **changes}
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def test_resume_skips_only_scored_tasks(repo, tmp_path, capsys) -> None:
+    # Part 1 of 90 is TASKS[0], [90], [180], [270].
+    done = _write(tmp_path, "a", [(0, "passed"), (90, "failed"), (180, "error")], git_sha="c" * 40)
+    more = _write(tmp_path, "b", [(270, "timed_out")])
+    env = _Env()
+    _run(repo, tmp_path / "out", "--part", "1/90", "--resume", str(done), "--resume", str(more), env=env)
+    report = _report(tmp_path / "out")
+    assert [r["id"] for r in report["results"]] == [TASKS[180]["id"]]
+    assert report["part"] == "1/90" and report["tasks_planned"] == 1
+    assert "c" * 40 in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("key, value", [
+    ("benchmark", "osworld-verified-subset"), ("model", "gpt-6.2-sol"), ("model_id", "gemini-3.8-flash"),
+    ("done_check", True), ("max_steps", 100), ("task_timeout", 60.0), ("task_list_sha256", "0" * 64),
+    ("osworld_commit", "d" * 40),
+])
+def test_resume_refuses_another_kind_of_run(repo, tmp_path, capsys, key: str, value) -> None:
+    other = _write(tmp_path, "a", [(0, "passed")], **{key: value})
+    operon = _Operon()
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", "--resume", str(other), operon=operon), key, "Nothing ran")
+    assert not operon.envs
+
+
+def test_max_minutes_starts_no_task_it_cannot_finish(repo, tmp_path, monkeypatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(osworld_full.time, "monotonic", lambda: clock[0])
+
+    class Slow(_Env):
+        def evaluate(self):
+            clock[0] += 1200.0
+            return super().evaluate()
+
+    # A task may take 25 + 10 minutes: at 0 and 20 minutes one still fits in 60, at 40 it does not.
+    _run(repo, tmp_path / "out", "--max-minutes", "60", "--limit", "5", env=Slow())
+    report = _report(tmp_path / "out")
+    assert len(report["results"]) == 2 and report["tasks_planned"] == 5 and report["time_stop"]["max_minutes"] == 60
+
+
+def test_max_minutes_under_one_task_is_refused(repo, tmp_path, capsys) -> None:
+    _refused(capsys, lambda: _run(repo, tmp_path / "out", "--max-minutes", "20"), "--max-minutes")
+
+
+def test_merge_counts_a_task_once_and_all_the_money(tmp_path, capsys) -> None:
+    a = _write(tmp_path, "a", [(0, "passed"), (1, "error"), (2, "error")])
+    b = _write(tmp_path, "b", [(1, "failed")], git_sha="c" * 40)
+    out = tmp_path / "merged.json"
+    assert osworld_full.main(["merge", str(a), str(b), str(a), "--out", str(out)]) == 0
+    said = capsys.readouterr().out
+    assert "PARTIAL: 2 of 360: passed 1 / 360" in said and "$2.00" in said and "::warning::" in said
+    merged = json.loads(out.read_text(encoding="utf-8"))
+    ids = {r["id"]: r["status"] for r in merged["rows"]}
+    assert ids == {TASKS[0]["id"]: "passed", TASKS[1]["id"]: "failed", TASKS[2]["id"]: "error"}
+    assert not dashboard.is_report(merged)
+    assert dashboard.find_reports([out]) == []
+
+
+def test_merge_of_every_task_is_a_full_score(tmp_path, capsys) -> None:
+    a = _write(tmp_path, "a", [(i, "passed") for i in range(0, 360, 2)])
+    b = _write(tmp_path, "b", [(i, "failed") for i in range(1, 360, 2)])
+    assert osworld_full.main(["merge", str(a), str(b)]) == 0
+    said = capsys.readouterr().out
+    assert "Full score: passed 180 / 360" in said and "PARTIAL" not in said
+
+
+def test_merge_refuses_two_scores_and_mixed_runs(tmp_path, capsys) -> None:
+    a = _write(tmp_path, "a", [(0, "passed")])
+    b = _write(tmp_path, "b", [(0, "failed")])
+    _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(b)]), "2 scores", TASKS[0]["id"])
+    c = _write(tmp_path, "c", [(1, "failed")], max_steps=100)
+    _refused(capsys, lambda: osworld_full.main(["merge", str(a), str(c)]), "max_steps")
+
+
+def _part_report(repo: Path, tmp_path: Path) -> dict:
+    _run(repo, tmp_path / "out", "--part", "2/4", "--limit", "2")
+    return _report(tmp_path / "out")
+
+
+def test_the_dashboard_keeps_a_part_apart_and_out_of_trends(repo, tmp_path) -> None:
+    report = _part_report(repo, tmp_path)
+    run = dashboard.prepare(report, {})
+    assert (run["mode"], run["suite"]) == ("osworldfull", "osworldfull")
+    assert run["config"]["flagged"] == "part 2 of 4: 2 of 360 tasks"
+    assert run["config"]["git_sha"] == "a" * 40 and "-2of4-" in dashboard.run_key(run)
+    other = dashboard.prepare({**report, "part": "3/4"}, {})
+    assert dashboard.run_key(other) != dashboard.run_key(run)
+
+
+@pytest.mark.parametrize("folder, kept", [
+    ("osworld-report-full", True), ("osworld-report", False), ("osworld-report-v2", False),
+    ("bench-x", False), ("mind2web-report", False), ("webarena-report", False),
+])
+def test_a_full_report_is_imported_only_from_its_own_artifact(repo, tmp_path, monkeypatch, folder: str,
+                                                              kept: bool) -> None:
+    report = _part_report(repo, tmp_path)
+    root = tmp_path / "artifacts"
+    (root / folder / ".var" / "bench").mkdir(parents=True)
+    (root / folder / ".var" / "bench" / "osworld-20261225T000000.json").write_text(json.dumps(report), encoding="utf-8")
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "fill_changes", lambda conn: 0)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, run: written.append(run) or "key")
+    dashboard.import_reports([root], _Conn(), {})
+    assert [run["mode"] for run in written] == (["osworldfull"] if kept else [])
+
+
+def test_the_full_lists_artifact_gives_no_other_report(tmp_path) -> None:
+    path = tmp_path / "osworld-report-full" / "osworld-1.json"
+    assert dashboard.crosses_the_osworld_full_artifact(path, [tmp_path], False)
+    assert not dashboard.crosses_the_osworld_full_artifact(path, [tmp_path], True)
+
+
+class _Conn:
+    def execute(self, *args):
+        return self
+
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...

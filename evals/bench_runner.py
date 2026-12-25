@@ -131,9 +131,11 @@ def operon_command(spec: BenchSpec, instruction: str, max_steps: int, python: st
 
 
 def desktop_env(spec: BenchSpec, url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
-                gemini_model: str = "", extra: dict[str, str] | None = None) -> dict[str, str]:
+                gemini_model: str = "", extra: dict[str, str] | None = None,
+                gemini_base_url: str = "") -> dict[str, str]:
     """``benchmark_env`` for a desktop benchmark on the task VM at ``url``."""
     return benchmark_env("desktop", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=done_check,
+                         gemini_base_url=gemini_base_url,
                          extra={"OPERON_ENVIRONMENT": spec.environment, spec.url_var: url,
                                 "OPERON_DESKTOP_PLATFORM": spec.platform, **(extra or {})})
 
@@ -476,6 +478,42 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
             "loop_flag": run_loop_flag(run_id, runs_root)}
+
+
+def read_steps(run_dir: Path) -> list[dict[str, Any]]:
+    """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
+    try:
+        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and not row.get("record_type") and row.get("executed_action"):
+            rows.append(row)
+    return rows
+
+
+def final_answer(row: dict[str, Any], shown: Callable[[str], str] = str) -> str | None:
+    """The model's answer on a STOP step: the action's text, else the model's own completion words. The Gemini browser
+    backend turns a text-only completion into a STOP without text and keeps the words as the decision's rationale.
+    ``shown`` blanks a saved stand-in rationale of an older run (``shown_rationale``, KAN-346, which needs Operon; a
+    run made by this checkout saves none)."""
+    action = (row.get("executed_action") or {}).get("action") or {}
+    stack = [action]
+    while stack:
+        item = stack.pop()
+        if item.get("action_type") == "stop":
+            if item.get("text"):
+                return str(item["text"])
+            rationale = (row.get("policy_decision") or {}).get("rationale")
+            return (shown(rationale).strip() or None) if isinstance(rationale, str) else None
+        stack.extend(item.get("actions") or [])
+    return None
 
 
 def add_list_flag(parser: argparse.ArgumentParser) -> None:

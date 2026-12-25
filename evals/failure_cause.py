@@ -44,6 +44,11 @@ def state_cause_value(status: object, stop_reason: object, failure_cause: object
         return None
     return _CAUSE_BY_STOP_REASON.get(reason or "", "other")
 
+# Saved run causes that are not the model's doing (webarena leaves such a task ungraded; the sanity test calls it the
+# setup). Every other cause (max steps, gave up, only talked, blocked, unusable reply, waiting for a person) is the
+# model's failure.
+NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
+
 _STEP_DIR = re.compile(r"^step_(\d+)$")
 
 

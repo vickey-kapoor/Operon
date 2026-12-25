@@ -56,7 +56,7 @@ from evals.bench_runner import (
     run_usage_gaps,
     write_task_log,
 )
-from evals.failure_cause import bench_cause, by_cause, state_cause_value
+from evals.failure_cause import NOT_THE_MODELS, bench_cause, by_cause, state_cause_value
 from operon.core.launch_env import launch_env
 
 TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
@@ -94,9 +94,6 @@ DEMO_LOGIN = "admin:" + DEMO_PASSWORD
 EXTRA_HEADERS = json.dumps({"X-M2-Admin-Auto-Login": DEMO_LOGIN})
 TASK_TIMEOUT_S = 480.0
 INFRA_FAILURES_TO_STOP = 2
-# Saved run causes that are not the model's doing: such a task is left ungraded. Every other cause (max steps, gave up,
-# only talked, blocked, unusable reply, waiting for a person) is the model's failure.
-NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
 # The loop saves any error while it reads the screen as perception_failed: an unusable or badly formed model reply, but
 # also a browser that did not start or died. The saved detail starts with the error's type. Only these types are the
 # browser's or the machine's: Playwright's own, the browser executor's RuntimeError, Python's own OSError types, and

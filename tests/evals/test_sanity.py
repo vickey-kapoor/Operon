@@ -1,0 +1,409 @@
+"""evals/sanity.py (KAN-526): the checks, the setup probe, the shared cap, the classification and the table, offline."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import subprocess
+import sys
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from evals import bench_runner
+from evals import sanity as s
+from evals.bench_runner import MODEL_LABELS
+
+CONTENTS = s.ORIGINAL
+
+
+def state(server: bool = False, **files: bytes) -> dict:
+    return {"files": {name.replace("__", "-").replace("_", "."): data for name, data in files.items()}, "server": server}
+
+
+def ods(rows: str) -> bytes:
+    """A spreadsheet whose table holds ``rows`` (XML)."""
+    with zipfile.ZipFile(io.BytesIO(s.build_ods())) as archive:
+        content = archive.read("content.xml").decode()
+    start, end = content.index("<table:table-row>"), content.index("</table:table>")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("content.xml", content[:start] + rows + content[end:])
+    return out.getvalue()
+
+
+def number(value: str, repeated: int = 1) -> str:
+    return (f'<table:table-cell table:number-columns-repeated="{repeated}" office:value-type="float" '
+            f'office:value="{value}"/>')
+
+
+def line(cells: str, repeated: int = 1) -> str:
+    return f'<table:table-row table:number-rows-repeated="{repeated}">{cells}</table:table-row>'
+
+
+def test_the_models_are_the_three_and_are_in_the_catalog() -> None:
+    assert list(s.MODELS) == ["gemini", "claude", "gpt"] and s.MODELS["gemini"] == ""
+    assert {s.MODELS["claude"], s.MODELS["gpt"]} <= set(MODEL_LABELS)
+    assert [t["id"] for t in s.TASKS] == ["typing", "button", "cell", "scroll", "rename"]
+
+
+def test_typing_and_button_checks() -> None:
+    assert s.check("typing", state(notes_txt=b"hello\n"))
+    for wrong in (b"", b"hullo", b"hello world", b"Hello"):
+        assert not s.check("typing", state(notes_txt=wrong)), wrong
+    assert not s.check("typing", state())
+    assert s.check("button", state(clicked_txt=b"pressed"))
+    assert not s.check("button", state(clicked_txt=b"other")) and not s.check("button", state(server_py=b"pressed"))
+
+
+def test_the_rename_check() -> None:
+    assert s.check("rename", state(new__name_txt=CONTENTS))
+    assert not s.check("rename", state(old__name_txt=CONTENTS))
+    assert not s.check("rename", state(new__name_txt=CONTENTS, old__name_txt=CONTENTS))  # a copy, not a rename
+    assert not s.check("rename", state(new__name_txt=b""))
+    assert not s.check("rename", state(wrong__name_txt=CONTENTS))
+
+
+@pytest.mark.parametrize(("answer", "ok"), [
+    ("pumpkin", True), ("The word is Pumpkin.", True), ("pumpkins", False), ("walrus", False),
+    ("pumpkin or walrus", False), ("", False), (None, False),
+])
+def test_the_word_check(answer: str | None, ok: bool) -> None:
+    assert s.check("scroll", state(), answer=answer, word="pumpkin") is ok
+
+
+def test_the_spreadsheet_round_trip() -> None:
+    data = s.build_ods()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        first = archive.infolist()[0]
+        assert first.filename == "mimetype" and first.compress_type == zipfile.ZIP_STORED
+    assert s.ods_number(data, 1, 1) is None and not s.check("cell", state(sheet_ods=data))
+
+
+def test_the_cell_check_reads_repeated_cells_and_rows() -> None:
+    right = ods(line(number("7", 2)) + line(number("42", 2)))
+    assert s.ods_number(right, 1, 1) == 42 and s.check("cell", state(sheet_ods=right))
+    assert s.ods_number(ods(line(number("42", 3), repeated=1048574)), 1000, 2) == 42
+    for wrong in (ods(line(number("1")) + line(number("1") + number("41"))),
+                  ods(line(number("42", 2)) + line(number("42"))),  # 42 in A2 only
+                  ods(line(number("42", 2))),
+                  ods(line(number("1")) + line(number("1") + '<table:table-cell office:value-type="string" '
+                                               'office:value="42"/>')),
+                  b"not a zip", b""):
+        assert not s.check("cell", state(sheet_ods=wrong))
+
+
+def test_the_page_server_serves_both_pages_and_records_only_the_click(tmp_path: Path) -> None:
+    script = tmp_path / "server.py"
+    script.write_text(s.SERVER_SCRIPT, encoding="utf-8")
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base = f"http://127.0.0.1:{port}"
+    server = subprocess.Popen([sys.executable, str(script), str(port), "walrus"])
+    try:
+        for _ in range(100):
+            try:
+                opener.open(base + "/ping", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert b"Press me" in opener.open(base + "/button", timeout=5).read()
+        page = opener.open(base + "/scroll", timeout=5).read().decode()
+        assert page.endswith("<p>The word is walrus.</p>") and page.count("<p>") > 100
+        assert not (tmp_path / "clicked.txt").exists()  # loading a page is not a click
+        opener.open(urllib.request.Request(base + "/click", data=b""), timeout=5)
+    finally:
+        server.kill()
+        server.wait()
+    assert s.check("button", state(clicked_txt=(tmp_path / "clicked.txt").read_bytes()))
+
+
+def test_each_task_is_set_up_with_its_files_and_app() -> None:
+    for task in s.TASKS:
+        config = s.osworld_config(task["id"], "violin")
+        assert config["instruction"] == task["instruction"] and config["evaluator"] == {"func": "exact_match"}
+        write = config["config"][0]["parameters"]["command"]
+        assert write[:2] == ["python3", "-c"]
+        compile(write[2], "setup", "exec")
+        assert any(step["type"] == "launch" for step in config["config"])
+    compile(s.PROBE_SCRIPT, "probe", "exec")
+    compile(s.SERVER_SCRIPT, "server", "exec")
+
+
+def reply(**body) -> httpx.MockTransport:
+    return httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+
+
+def test_the_probe_reads_the_files_and_the_server() -> None:
+    output = json.dumps({"files": {"notes.txt": base64.b64encode(b"hello").decode()}, "server": False})
+    got = s.probe_vm("http://vm", transport=reply(status="success", output=output, returncode=0))
+    assert got == {"files": {"notes.txt": b"hello"}, "server": False}
+
+
+def test_a_probe_the_vm_cannot_answer_raises() -> None:
+    for transport in (reply(status="error", output="", returncode=1),
+                      httpx.MockTransport(lambda request: httpx.Response(500))):
+        with pytest.raises((RuntimeError, httpx.HTTPError)):
+            s.probe_vm("http://vm", transport=transport)
+
+
+class FakeDesktop:
+    vm_ip, server_port = "localhost", 5000
+
+    def __init__(self) -> None:
+        self.configs: list[dict] = []
+        self.closed = False
+
+    def reset(self, task_config: dict) -> dict:
+        self.configs.append(task_config)
+        return {"screenshot": b""}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def clock_that_jumps():
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 20
+        return now[0]
+
+    return clock
+
+
+def wrapped(states: list, **kwargs) -> s.SanityEnv:
+    def probe(url: str) -> dict:
+        got = states.pop(0) if len(states) > 1 else states[0]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    return s.SanityEnv(FakeDesktop(), probe=probe, sleep=lambda seconds: None, clock=clock_that_jumps(), **kwargs)
+
+
+def test_reset_waits_for_the_setup_then_evaluate_checks() -> None:
+    env = wrapped([OSError("not up"), state(notes_txt=b""), state(notes_txt=b"hello")])
+    assert env.reset({"id": "typing"}) == {"screenshot": b""}
+    assert env.env.configs[0]["id"] == "sanity-typing"
+    assert env.evaluate() == 1.0 and env.url == "http://localhost:5000"
+    env.close()
+    assert env.env.closed
+
+
+@pytest.mark.parametrize(("task_id", "states", "match"), [
+    ("typing", [state()], "not set up"),
+    ("button", [state(server_py=b"x")], "not set up"),  # the page server never answers
+    ("typing", [state(notes_txt=b"hello")], "already passes"),
+    ("typing", [OSError("no VM")], "no VM"),
+])
+def test_a_setup_that_is_not_right_is_an_error_not_a_fail(task_id: str, states: list, match: str) -> None:
+    with pytest.raises((RuntimeError, OSError), match=match):
+        wrapped(states).reset({"id": task_id})
+
+
+def run_folder(root: Path, rows: list[dict]) -> None:
+    run = root / "abcdef12-0000-0000-0000-000000000000"
+    run.mkdir(parents=True)
+    (run / "run.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def stop_row(words: str) -> dict:
+    return {"step_index": 2, "executed_action": {"action": {"action_type": "stop"}},
+            "policy_decision": {"rationale": words}}
+
+
+def words_row(words: str) -> dict:
+    return {"step_index": 1, "executed_action": {"action": {"action_type": "wait"}},
+            "policy_decision": {"rationale": words, "words_only": words}}
+
+
+@pytest.mark.parametrize(("rows", "score"), [
+    ([stop_row("harbor")], 1.0),
+    ([words_row("The word is harbor")], 1.0),  # answered in words before any action
+    ([stop_row("walrus")], 0.0),
+    ([], 0.0),
+])
+def test_the_scroll_answer_is_read_from_the_run_folder(tmp_path: Path, rows: list[dict], score: float) -> None:
+    env = wrapped([state(server_py=b"x", server=True)], choose_word=lambda words: "harbor")
+    env.reset({"id": "scroll"})
+    env.runs_root = str(tmp_path)
+    run_folder(tmp_path, rows)
+    assert env.evaluate() == score
+
+
+def write_report(folder: Path, model: str, results: list[dict], stamp: str = "20270101T000000", **extra) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    report = {"model": model, "results": results, "summary": bench_runner.summarize(results), **extra}
+    (folder / f"sanity-{stamp}.json").write_text(json.dumps(report), encoding="utf-8")
+
+
+def row(task_id: str, **extra) -> dict:
+    return {"domain": "sanity", "id": task_id, "passed": True, "status": "passed", "cost_usd": 0.01, "seconds": 30,
+            "failure_cause": None, "error": None, **extra}
+
+
+def failed(task_id: str, status: str = "failed", cause: str = "wrong_result", error: str | None = None) -> dict:
+    return row(task_id, passed=False, status=status, failure_cause=cause, error=error)
+
+
+@pytest.mark.parametrize(("result", "verdict"), [
+    (failed("typing", status="error", cause="bench_error", error="RuntimeError: x"), "setup"),
+    (failed("typing", cause="api_error"), "setup"),
+    (failed("typing", cause="environment_error"), "setup"),
+    (failed("typing", cause="interrupted"), "setup"),
+    (failed("typing", cause="perception_failed", error="ReadTimeout: slow"), "setup"),
+    (failed("typing", cause="perception_failed", error="ConnectionRefusedError: no"), "setup"),
+    (failed("typing", cause="perception_failed", error="ValueError: bad reply"), "model"),
+    (failed("typing", status="timed_out", cause="timeout"), "not clear"),
+    (failed("typing", cause="max_steps"), "model"),
+    (failed("typing"), "model"),
+    (failed("typing", cause="model_gave_up"), "model"),
+])
+def test_why_a_task_failed(result: dict, verdict: str) -> None:
+    assert s.classify(result) == verdict
+
+
+def test_a_table_of_passes_exits_zero(tmp_path: Path, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row(t["id"]) for t in s.TASKS])
+    assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 0
+    out = capsys.readouterr().out
+    assert "| typing | pass $0.010 30s |" in out and "Total cost: $0.050" in out and "could not be counted" not in out
+
+
+def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-not-to-be-shown")
+    write_report(tmp_path / "gemini", "", [row("typing"), failed("button", cause="max_steps"),
+                                           row("cell", steps_without_usage=2)])
+    write_report(tmp_path / "claude", "claude-sonnet-5-5", [], budget_stop={"limit_usd": 1})
+    write_report(tmp_path / "gpt", "gpt-6.2-sol",
+                 [failed("typing", cause="api_error", error="401 sk-not-to-be-shown | denied\nmore")])
+    assert s.main(["table", str(tmp_path), "--models", "gemini,claude,gpt"]) == 1
+    out = capsys.readouterr().out
+    assert "| button | FAIL $0.010 30s | skipped | missing |" in out
+    assert "- gemini button: looks like the model: max_steps" in out
+    assert "- claude typing: not run: the cost cap was reached" in out
+    assert "- gpt typing: looks like the setup: 401 [key] / denied more" in out
+    assert "sk-not-to-be-shown" not in out and "2 steps had no usage data" in out
+
+
+def test_a_model_with_no_report_and_an_unreadable_report_fail(tmp_path: Path, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row(t["id"]) for t in s.TASKS])
+    assert s.main(["table", str(tmp_path), "--models", "gemini,gpt"]) == 1
+    (tmp_path / "gemini" / "sanity-20270102T000000.json").write_text("{", encoding="utf-8")
+    assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 1
+    assert "unreadable report" in capsys.readouterr().out
+
+
+# -- the run and the shared cap ---------------------------------------------------------------------
+
+
+def operon(costs: float = 0.02):
+    """A stand-in for ``operon run`` (and the model id question) that saves one usage file."""
+    calls: list[list[str]] = []
+    envs: list[dict] = []
+
+    def run(cmd, env=None, **kwargs):
+        if "-c" in cmd:
+            return SimpleNamespace(returncode=0, stdout="gemini-3.6-flash\n", stderr="")
+        calls.append(cmd)
+        envs.append(env)
+        run_id = f"abcdef12-0000-0000-0000-{len(calls):012d}"
+        step = Path(env["OPERON_RUNS_ROOT"]) / run_id / "step_1"
+        step.mkdir(parents=True)
+        (step / "computer_use_usage.json").write_text(json.dumps({"estimated_cost_usd": costs}), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout=f"Run {run_id} started", stderr="")
+
+    return run, calls, envs
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda *a, **k: True)
+    monkeypatch.setattr(s, "SETTLE_S", 0)
+
+
+def run_args(tmp_path: Path, *extra: str, total: str = "1", model: str = "") -> list[str]:
+    return ["run", "--model", model, "--out", str(tmp_path / "out"), "--total-cost-usd", total,
+            "--osworld-repo", str(tmp_path), *extra]
+
+
+def test_a_run_sets_vision_only_and_reports_under_its_own_model_folder(tmp_path: Path, quick: None,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    run, calls, envs = operon()
+    done = state(notes_txt=b"")
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: setattr(self, "task_id", "typing") or {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: float(done is not None))
+    code = s.main(run_args(tmp_path, "--only", "typing", "--gemini-base-url", "http://127.0.0.1:9"),
+                  env_factory=lambda repo: FakeDesktop(), run=run)
+    assert code == 0
+    env = envs[0]
+    assert env["OPERON_ENVIRONMENT"] == "osworld" and env["OPERON_OSWORLD_URL"] == "http://localhost:5000"
+    assert env["OPERON_TOOLS"] == env["OPERON_STRUCTURE"] == env["OPERON_PLANNER"] == "off"
+    assert env["GEMINI_API_BASE_URL"] == "http://127.0.0.1:9"
+    assert calls[0][calls[0].index("--max-steps") + 1] == "15"
+    report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
+    assert report["benchmark"] == "operon-sanity" and report["results"][0]["passed"] and report["complete"]
+
+
+def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, calls, _ = operon(costs=0.4)
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 1.0)
+    write_report(tmp_path / "out" / "claude", "claude-sonnet-5-5", [row("typing", cost_usd=0.5)])
+    s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=run)
+    # 0.5 of 1 is spent: a task of 0.4 starts, then the 0.1 reserve no longer fits after the second.
+    assert len(calls) == 2
+    assert s.spent_before(tmp_path / "out") == pytest.approx(1.3)
+
+
+@pytest.mark.parametrize("spent", [1.0, 0.95, 3.0])
+def test_a_used_up_cap_starts_nothing_and_says_so(tmp_path: Path, spent: float, capsys) -> None:
+    write_report(tmp_path / "out" / "gemini", "", [row("typing", cost_usd=spent)])
+
+    def nothing(repo: Path):
+        raise AssertionError("no desktop may start")
+
+    assert s.main(run_args(tmp_path, model="gpt-6.2-sol"), env_factory=nothing) == 0
+    reports = list((tmp_path / "out" / "gpt").glob("sanity-*.json"))
+    assert json.loads(reports[0].read_text(encoding="utf-8"))["budget_stop"]["tasks_run"] == 0
+    assert s.main(["table", str(tmp_path / "out"), "--models", "gpt"]) == 1
+    assert "gpt rename: not run: the cost cap" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("body", ["{", '{"summary": {}}', '{"summary": {"cost_usd": "0"}}',
+                                  '{"summary": {"cost_usd": -1}}'])
+def test_an_unreadable_earlier_report_is_refused_not_counted_as_zero(tmp_path: Path, body: str, capsys) -> None:
+    (tmp_path / "out" / "gemini").mkdir(parents=True)
+    (tmp_path / "out" / "gemini" / "sanity-1.json").write_text(body, encoding="utf-8")
+    with pytest.raises(SystemExit):
+        s.main(run_args(tmp_path), env_factory=lambda repo: pytest.fail("started"))
+    assert "Nothing ran" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [
+    ["--total-cost-usd", "0"], ["--total-cost-usd", "-1"], ["--total-cost-usd", "nan"], [],
+    ["--total-cost-usd", "1", "--model", "claude-opus-5-5"],
+    ["--total-cost-usd", "1", "--gemini-model", "gemini-4-carbon"],
+    ["--total-cost-usd", "1", "--gemini-base-url", "https://example.com"],
+    ["--total-cost-usd", "1", "--gemini-base-url", "http://127.0.0.1.example.com:80"],
+    ["--total-cost-usd", "1", "--gemini-base-url", "http://127.0.0.1:1@example.com"],
+])
+def test_bad_run_settings_start_nothing(tmp_path: Path, argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        s.main(["run", "--out", str(tmp_path), "--osworld-repo", str(tmp_path), *argv],
+               env_factory=lambda repo: pytest.fail("started"))
+
+
+def test_list_is_free(capsys) -> None:
+    assert s.main(["--list"]) == 0 and "scroll" in capsys.readouterr().out

@@ -165,6 +165,10 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 
 Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
+The one exception is the five-task sanity test (Vickey, 2026-12-24, KAN-526): "Run our five sanity tasks with the real models
+(paid)" (`sanity.yml`), started by hand. It runs five tiny tasks of our own with Gemini, Claude and GPT on OSWorld's desktop
+and checks each with plain code. It is a stop sign before a paid benchmark, not a score: it is never on the leaderboard
+or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
 commit (PRs from forks are refused):

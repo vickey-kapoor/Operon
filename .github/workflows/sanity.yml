@@ -1,0 +1,167 @@
+name: Run our five sanity tasks with the real models (paid)
+run-name: Sanity test (manual)
+
+# Five tiny tasks of our own (evals/sanity.py, KAN-526; Vickey, 2026-12-24) on the OSWorld docker desktop of a free
+# GitHub runner, run by the real `operon run` with the real models (Gemini, claude-sonnet-5-5, gpt-6.2-sol) and checked
+# by plain code. A stop sign before a paid benchmark, not a score: it is never imported to the dashboard. Every run
+# spends model credits, so nothing starts it for you: it is started by hand. The three models share max_cost_usd.
+#
+# check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
+# Then one job waits for Vickey's Approve in the paid-runs environment (KAN-282). It checks out the default branch
+# only, and each model's step holds only that model's key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Which models to run"
+        type: choice
+        options: ["all", "gemini", "claude", "gpt"]
+        default: "all"
+      max_cost_usd:
+        description: "The cap for the whole run, all models together, in USD (above 0, at most 2)"
+        default: "1"
+      dry_run:
+        description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+
+permissions:
+  contents: read
+
+# Two runs never overlap; a running one is never cancelled.
+concurrency:
+  group: sanity-paid
+  cancel-in-progress: false
+
+jobs:
+  check-inputs:
+    name: Check the run settings
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      MODEL: ${{ inputs.model }}
+      MAX_COST_USD: ${{ inputs.max_cost_usd }}
+    steps:
+      - name: Check the run settings
+        run: |
+          case "$MODEL" in (all | gemini | claude | gpt) ;; (*) echo "::error::model must be all, gemini, claude or gpt"; exit 1;; esac
+          # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+          if ! [[ "$MAX_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap > 0 && cap <= 2) }'; then
+            echo "::error::max_cost_usd must be a number above 0 and at most 2"; exit 1
+          fi
+
+  run:
+    name: Run the sanity tasks
+    needs: check-inputs
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: paid-runs
+    env:
+      PYTHONUNBUFFERED: "1"
+      MODEL: ${{ inputs.model }}
+      MAX_COST_USD: ${{ inputs.max_cost_usd }}
+    steps:
+      - name: Check the keys of the chosen models before anything is installed
+        env:
+          GEMINI_API_KEY: ${{ (inputs.model == 'all' || inputs.model == 'gemini') && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (inputs.model == 'all' || inputs.model == 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (inputs.model == 'all' || inputs.model == 'gpt') && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          missing=""
+          if { [ "$MODEL" = all ] || [ "$MODEL" = gemini ]; } && [ -z "$GEMINI_API_KEY" ]; then missing="$missing GEMINI_API_KEY"; fi
+          if { [ "$MODEL" = all ] || [ "$MODEL" = claude ]; } && [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi
+          if { [ "$MODEL" = all ] || [ "$MODEL" = gpt ]; } && [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi
+          if [ -n "$missing" ]; then echo "::error::Missing from the paid-runs environment:$missing"; exit 1; fi
+
+      # Always the default branch: a PR's code never runs with a key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      # Everything is installed and pulled here, with no key.
+      - name: Set up OSWorld, Operon and the desktop image
+        id: setup
+        run: scripts/sanity-setup.sh
+
+      # A failing model never stops the next one; the table step decides the job.
+      - name: Run Gemini
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (inputs.model == 'all' || inputs.model == 'gemini') }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model "" --osworld-repo OSWorld \
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: Run Claude
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (inputs.model == 'all' || inputs.model == 'claude') }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model claude-sonnet-5-5 --osworld-repo OSWorld \
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: Run GPT
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (inputs.model == 'all' || inputs.model == 'gpt') }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6.2-sol --osworld-repo OSWorld \
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: Results table
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          models="$MODEL"
+          if [ "$MODEL" = all ]; then models="gemini,claude,gpt"; fi
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-out --models "$models" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow does not
+      # import these.
+      - name: Upload the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sanity-report
+          path: |
+            ${{ runner.temp }}/sanity-out/**/sanity-*.json
+            ${{ runner.temp }}/sanity-out/**/sanity-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Remove the desktop containers
+        if: always()
+        run: docker ps -aq | xargs -r docker rm -f -v || true
+
+  # The gate check: waits for Approve on paid-runs, checks the keys arrived, and stops. It checks out nothing, installs
+  # nothing and calls no model; it prints no value.
+  dry-run:
+    name: Dry run, check the keys only
+    if: ${{ inputs.dry_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - name: Check the keys and stop
+        run: |
+          if [ -z "$GEMINI_API_KEY" ] || [ -z "$ANTHROPIC_API_KEY" ] || [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY is missing from the paid-runs environment."; exit 1
+          fi
+          echo "Dry run: keys present, nothing run" >> "$GITHUB_STEP_SUMMARY"

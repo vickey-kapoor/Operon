@@ -4,6 +4,10 @@ Benchmarks cost real credits: run only when asked. Paid runs are public benchmar
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
 all four on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). Until `infra/gcp` is applied again (`infra/gcp/README.md`, "After KAN-511"), both still start only from `osworld-bench.yml` (`benchmark=osworld-v2` or `waa`); OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
+The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526): five tiny tasks of our
+own (`evals/sanity.py`), run with Gemini, claude-sonnet-5-5 and gpt-6.2-sol on a free GitHub runner and checked by plain
+code. It is a stop sign before a paid benchmark, not a score: never on the dashboard or leaderboard, never compared with
+OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 
 ```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
@@ -26,6 +30,13 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 # container (4 cores, 8 GB) and runs evals.waa inside it, with Operon installed there by uv. Every run needs Vickey's OK.
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
+
+# Sanity test (KAN-526; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1, at most 2, shared
+# by the three models). Name it "Gemini, Claude and GPT · sanity · 5 tasks · once, about $X". Tasks: typing, button, cell,
+# scroll, rename. The table says for each failure: looks like the setup, looks like the model, or not clear.
+.venv\Scripts\python -m evals.sanity --list    # free
+# Its free check (ten scripted cases on the real desktop; workflow sanity-free.yml, needs KVM and Docker):
+#   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]
 
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
 .venv\Scripts\python -m evals.webarena run --list    # free

@@ -377,6 +377,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("mind2web.yml", "dry-run"),
         ("webarena.yml", "run"),
         ("webarena.yml", "dry-run"),
+        ("sanity.yml", "run"),
+        ("sanity.yml", "dry-run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
@@ -483,6 +485,95 @@ def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() ->
                                             "run-videos-webarena${{ inputs.artifact_suffix }}"]
     assert uploads[0]["path"].split() == ["webarena.txt", "webarena-out/**/webarena-*.json"]
     assert uploads[1]["path"] == "webarena-out/videos/*.mp4"
+
+
+SANITY_STEPS = {"Run Gemini": "GEMINI_API_KEY", "Run Claude": "ANTHROPIC_API_KEY", "Run GPT": "OPENAI_API_KEY"}
+
+
+def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> None:
+    # KAN-526: three models share one job, so no step may hold another's key.
+    workflow = _workflows()["sanity.yml"]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    on = workflow.get("on", workflow.get(True))
+    assert set(on) == {"workflow_dispatch"}  # no schedule, no pull request, no caller
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    assert "cap > 0 && cap <= 2" in check["steps"][0]["run"]
+    run = jobs["run"]
+    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest" and run["timeout-minutes"] == 180
+    assert "secrets." not in json.dumps(run["env"]) and "secrets." not in json.dumps(workflow.get("env") or {})
+    steps = run["steps"]
+    assert "secrets." in json.dumps(steps[0])
+    keyed = [s for s in steps if "secrets." in json.dumps(s)]
+    assert [s["name"] for s in keyed[1:]] == list(SANITY_STEPS)
+    for step in keyed[1:]:
+        key = SANITY_STEPS[step["name"]]
+        assert step["env"] == {key: "${{ secrets." + key + " }}"}
+        assert step["if"].startswith("${{ !cancelled() && steps.setup.outcome == 'success' && ")
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    setup = next(i for i, s in enumerate(steps) if s.get("id") == "setup")
+    assert steps[setup]["run"] == "scripts/sanity-setup.sh" and setup < steps.index(keyed[1])
+    upload = next(s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    assert upload["name"] == "sanity-report"
+    assert all(line.endswith(("sanity-*.json", "sanity-logs/*.log")) for line in upload["path"].split("\n") if line)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("model", "cap", "ok"), [
+    ("all", "1", True), ("gpt", "2", True), ("gemini", "0.5", True), ("all", "0", False), ("all", "2.01", False),
+    ("all", "-1", False), ("all", "", False), ("all", "1\nx", False), ("claude-opus-5-5", "1", False),
+])
+def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok: bool) -> None:
+    script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    done = _bash(script, {"MODEL": model, "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("model", "present", "missing"), [
+    ("claude", "ANTHROPIC_API_KEY", []), ("gpt", "GEMINI_API_KEY", ["OPENAI_API_KEY"]),
+    ("all", "GEMINI_API_KEY", ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]),
+])
+def test_sanity_key_check_names_only_the_chosen_models_missing_key(model: str, present: str, missing: list[str]) -> None:
+    script = _workflows()["sanity.yml"]["jobs"]["run"]["steps"][0]["run"]
+    env = {"MODEL": model, "GEMINI_API_KEY": "", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", present: "x",
+           "PATH": "/usr/bin:/bin"}
+    done = _bash(script, env)
+    assert done.returncode == (1 if missing else 0), done.stdout + done.stderr
+    assert [k for k in KEYS if k in done.stdout] == [k for k in KEYS if k in missing]
+
+
+def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
+    from evals import sanity
+
+    values = {"$MAX_COST_USD": "1", "$models": "gemini,claude,gpt"}
+
+    def parse(line: str):
+        words = shlex.split(line.split("-m evals.sanity ", 1)[1].split("|")[0])
+        return sanity.build_parser().parse_args([values.get(word, word) for word in words])
+
+    for file in ("sanity.yml", "sanity-free.yml"):
+        for job in _workflows()[file]["jobs"].values():
+            for step in job["steps"]:
+                script = step.get("run", "").replace("\\\n", " ")
+                for line in script.splitlines():
+                    if "-m evals.sanity " not in line:
+                        continue
+                    args = parse(line)
+                    assert args.command in ("run", "table")
+                    if args.command == "run":
+                        assert args.model in sanity.MODELS.values()
+    steps = _workflows()["sanity.yml"]["jobs"]["run"]["steps"]
+    models = [parse(s["run"].replace("\\\n", " ")).model for s in steps if s.get("name") in SANITY_STEPS]
+    assert models == list(sanity.MODELS.values())
+
+
+def test_the_sanity_setup_pins_the_free_probes_osworld_commit() -> None:
+    script = (WORKFLOWS.parents[1] / "scripts" / "sanity-setup.sh").read_text(encoding="utf-8")
+    commit = _workflows()["osworld-free.yml"]["jobs"]["probe"]["env"]["OSWORLD_COMMIT"]
+    assert f"osworld_commit={commit}\n" in script
 
 
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:

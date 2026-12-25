@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from evals import bench_runner
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_LABELS,
@@ -48,6 +49,7 @@ from evals.bench_runner import (
     find_run_since,
     new_run_folder,
     parse_run_id,
+    read_steps,
     run_cost,
     run_failure,
     run_state,
@@ -278,40 +280,10 @@ def step_actions(row: dict[str, Any]) -> list[str]:
 
 
 def final_answer(row: dict[str, Any]) -> str | None:
-    """The model's answer on a STOP step: the action's text, else the model's own completion words. The Gemini browser
-    backend turns a text-only completion into a STOP without text and keeps the words as the decision's rationale; a
-    saved stand-in rationale is not the model's words (``shown_rationale``, KAN-346)."""
-    action = (row.get("executed_action") or {}).get("action") or {}
-    stack = [action]
-    while stack:
-        item = stack.pop()
-        if item.get("action_type") == "stop":
-            if item.get("text"):
-                return str(item["text"])
-            from operon.api.legacy_rationale import shown_rationale
+    """``bench_runner.final_answer``, with older runs' stand-in rationales blanked."""
+    from operon.api.legacy_rationale import shown_rationale
 
-            rationale = (row.get("policy_decision") or {}).get("rationale")
-            return (shown_rationale(rationale).strip() or None) if isinstance(rationale, str) else None
-        stack.extend(item.get("actions") or [])
-    return None
-
-
-def read_steps(run_dir: Path) -> list[dict[str, Any]]:
-    """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
-    try:
-        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
-        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
-    except OSError:
-        return []
-    rows = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and not row.get("record_type") and row.get("executed_action"):
-            rows.append(row)
-    return rows
+    return bench_runner.final_answer(row, shown_rationale)
 
 
 def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> dict[str, Any]:

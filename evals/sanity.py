@@ -1,0 +1,584 @@
+"""Five tiny tasks of our own on the OSWorld docker desktop, with the real models (KAN-526; Vickey, 2026-12-24).
+
+    python -m evals.sanity --list
+    python -m evals.sanity run [--model PROFILE] --out DIR --total-cost-usd 1 --osworld-repo ~/OSWorld
+    python -m evals.sanity table DIR --models gemini,claude,gpt
+
+A stop sign before a paid benchmark, not a score: never on the dashboard or a leaderboard, never compared with
+OSWorld numbers. The real ``operon run --desktop --env osworld`` drives the desktop and plain code checks the end
+state, never a model. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
+Python, so it imports no ``operon`` and nothing third-party at module level. Paid: it needs Vickey's OK.
+``python -m evals.sanity_free`` is the $0 check of the same path with scripted answers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import builtins
+import io
+import json
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+import zipfile
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree
+
+from evals import bench_runner
+from evals.bench_runner import (
+    DEFAULT_GEMINI_MODEL,
+    BenchSpec,
+    add_list_flag,
+    add_run_flags,
+    check_model_flags,
+    desktop_env,
+    pick_tasks,
+    read_model_id,
+    run_suite,
+)
+from evals.failure_cause import NOT_THE_MODELS
+from evals.osworld import make_env
+
+SPEC = BenchSpec(prog="sanity", benchmark="operon-sanity", title="Sanity test", environment="osworld",
+                 url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
+                 hybrid=False, none_reset_is_error=True)
+# The three models, in the order they run; "" is Gemini (the catalog's default, DEFAULT_GEMINI_MODEL).
+MODELS: dict[str, str] = {
+    "gemini": "",
+    "claude": "claude-sonnet-5-5",
+    "gpt": "gpt-6.2-sol",
+}
+MAX_STEPS = 15
+TASK_TIMEOUT_S = 420.0
+SETTLE_S = 5.0
+READY_TIMEOUT_S = 60.0
+# A task starts only while this much of the shared cap is left, so one more task cannot run far past it.
+RESERVE_USD = 0.10
+KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+LOOPBACK_URL_RE = re.compile(r"http://(127\.0\.0\.1|localhost):\d{1,5}")
+# Error types at the start of a perception_failed detail that are the desktop's or the network's, not the model's.
+TRANSPORT_ERRORS = frozenset({
+    "ConnectError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout", "ReadError", "WriteError",
+    "RemoteProtocolError", "NetworkError", "HTTPStatusError", "EnvironmentUnavailableError", "UnidentifiedImageError",
+}) | {item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError)}
+
+# -- the tasks ------------------------------------------------------------------------------------
+
+VM_DIR = "/home/user/sanity"
+SERVER_PORT = 8765
+WORDS = ("harbor", "violin", "pumpkin", "glacier", "lantern", "walrus")
+ORIGINAL = b"Sanity test: keep these contents.\n"
+CLICKED = "pressed"
+
+TASKS: list[dict[str, str]] = [{"id": task_id, "domain": "sanity", "instruction": instruction} for task_id, instruction in (
+    ("typing", "A text editor is open on the empty file notes.txt. Type hello in it and save the file."),
+    ("button", "A web page is open in Chrome. Press the button labelled Press me, once."),
+    ("cell", "Put the number 42 in cell B2 of the open spreadsheet (sheet.ods) and save the file, keeping its format."),
+    ("scroll", "Scroll to the bottom of the open page and tell me the word at the end. Answer with only that word."),
+    ("rename", "In the open Files window, rename the file old-name.txt to new-name.txt."),
+)]
+
+# The page server on the VM (standard library only). It keeps its files next to itself; only a POST writes.
+SERVER_SCRIPT = """\
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PORT, WORD = int(sys.argv[1]), sys.argv[2]
+STYLE = ("<style>html,body{margin:0;height:100%;font-family:sans-serif}"
+         "body{display:flex;align-items:center;justify-content:center}"
+         "form{width:70%;height:60%}button{width:100%;height:100%;font-size:80px}</style>")
+BUTTON = ("<!doctype html><title>Sanity button</title>" + STYLE +
+          '<form method="post" action="/click"><button type="submit">Press me</button></form>')
+LONG = ("<!doctype html><title>Sanity page</title><body style='font-size:24px'>"
+        + "".join(f"<p>Line {n} of a long page.</p>" for n in range(1, 151))
+        + f"<p>The word is {WORD}.</p>")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def page(self, text, status=200):
+        data = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        pages = {"/ping": "ok", "/button": BUTTON, "/scroll": LONG}
+        self.page(pages.get(self.path, "not found"), 200 if self.path in pages else 404)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path != "/click":
+            return self.page("not found", 404)
+        (ROOT / "clicked.txt").write_text(\"""" + CLICKED + """\", encoding="utf-8")
+        self.page("<!doctype html><title>Done</title><p>Pressed. Thank you.</p>")
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+"""
+
+_TABLE = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+_ODS_TYPE = "application/vnd.oasis.opendocument.spreadsheet"
+
+
+def build_ods() -> bytes:
+    """A small spreadsheet with a header row and an empty B2, made with the standard library."""
+    def cell(text: str) -> str:
+        return f'<table:table-cell office:value-type="string"><text:p>{text}</text:p></table:table-cell>'
+
+    content = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="{_OFFICE}" '
+               f'xmlns:table="{_TABLE}" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+               'office:version="1.2"><office:body><office:spreadsheet><table:table table:name="Sheet1">'
+               '<table:table-column table:number-columns-repeated="2"/>'
+               f'<table:table-row>{cell("Item")}{cell("Count")}</table:table-row>'
+               f'<table:table-row>{cell("Apples")}<table:table-cell/></table:table-row>'
+               '</table:table></office:spreadsheet></office:body></office:document-content>')
+    manifest = ('<?xml version="1.0" encoding="UTF-8"?><manifest:manifest '
+                'xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
+                f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{_ODS_TYPE}"/>'
+                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+                '</manifest:manifest>')
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", _ODS_TYPE, compress_type=zipfile.ZIP_STORED)  # first and stored, as ODF asks
+        archive.writestr("META-INF/manifest.xml", manifest)
+        archive.writestr("content.xml", content)
+    return out.getvalue()
+
+
+def ods_number(data: bytes, row: int, column: int) -> float | None:
+    """The numeric value of one cell of the first sheet (0-based); None when it is not a number or cannot be read."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            root = ElementTree.fromstring(archive.read("content.xml"))
+        table = next(root.iter(f"{{{_TABLE}}}table"))
+        row_end = 0
+        for line in table.iter(f"{{{_TABLE}}}table-row"):
+            row_end += int(line.get(f"{{{_TABLE}}}number-rows-repeated", "1"))
+            if row >= row_end:
+                continue
+            column_end = 0
+            for cell in line:
+                if cell.tag not in (f"{{{_TABLE}}}table-cell", f"{{{_TABLE}}}covered-table-cell"):
+                    continue
+                column_end += int(cell.get(f"{{{_TABLE}}}number-columns-repeated", "1"))
+                if column >= column_end:
+                    continue
+                if cell.get(f"{{{_OFFICE}}}value-type") != "float":
+                    return None
+                return float(cell.get(f"{{{_OFFICE}}}value", ""))
+            return None
+    except (OSError, KeyError, ValueError, StopIteration, zipfile.BadZipFile, ElementTree.ParseError):
+        return None
+    return None
+
+
+def _write_step(files: dict[str, bytes]) -> dict[str, Any]:
+    """An OSWorld setup step that makes VM_DIR afresh with these files."""
+    packed = {name: base64.b64encode(data).decode() for name, data in files.items()}
+    script = ("import base64, os, shutil\n"
+              f"d = {VM_DIR!r}\n"
+              "shutil.rmtree(d, ignore_errors=True)\n"
+              "os.makedirs(d)\n"
+              f"for name, data in {packed!r}.items():\n"
+              "    with open(os.path.join(d, name), 'wb') as f:\n"
+              "        f.write(base64.b64decode(data))\n")
+    return {"type": "execute", "parameters": {"command": ["python3", "-c", script]}}
+
+
+def _launch(*command: str) -> dict[str, Any]:
+    return {"type": "launch", "parameters": {"command": list(command)}}
+
+
+def _sleep(seconds: float) -> dict[str, Any]:
+    return {"type": "sleep", "parameters": {"seconds": seconds}}
+
+
+def osworld_config(task_id: str, word: str) -> dict[str, Any]:
+    """The task in OSWorld's format. The evaluator only has to name a real metric: OSWorld's evaluate is never called."""
+    if task_id in ("button", "scroll"):
+        steps = [_write_step({"server.py": SERVER_SCRIPT.encode()}),
+                 _launch("python3", f"{VM_DIR}/server.py", str(SERVER_PORT), word), _sleep(2),
+                 _launch("google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
+                         "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}/{task_id}"), _sleep(8)]
+    elif task_id == "typing":
+        steps = [_write_step({"notes.txt": b""}), _launch("gedit", f"{VM_DIR}/notes.txt"), _sleep(5)]
+    elif task_id == "cell":
+        steps = [_write_step({"sheet.ods": build_ods()}), _launch("soffice", "--calc", f"{VM_DIR}/sheet.ods"), _sleep(10)]
+    elif task_id == "rename":
+        steps = [_write_step({"old-name.txt": ORIGINAL}), _launch("nautilus", "--select", f"{VM_DIR}/old-name.txt"),
+                 _sleep(5)]
+    else:
+        raise ValueError(f"unknown task {task_id}")
+    instruction = next(t["instruction"] for t in TASKS if t["id"] == task_id)
+    return {"id": f"sanity-{task_id}", "instruction": instruction, "config": steps, "evaluator": {"func": "exact_match"}}
+
+
+# -- reading the VM -------------------------------------------------------------------------------
+
+PROBE_SCRIPT = f"""\
+import base64, json, os, urllib.request
+d = {VM_DIR!r}
+files = {{}}
+for name in (os.listdir(d) if os.path.isdir(d) else []):
+    path = os.path.join(d, name)
+    if os.path.isfile(path) and os.path.getsize(path) <= 200000:
+        with open(path, 'rb') as f:
+            files[name] = base64.b64encode(f.read()).decode()
+server = False
+try:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+    server = opener.open('http://127.0.0.1:{SERVER_PORT}/ping', timeout=3).status == 200
+except OSError:
+    pass
+print(json.dumps({{'files': files, 'server': server}}))
+"""
+
+
+def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
+    """``{"files": {name: bytes}, "server": bool}`` read from the VM. A transport or guest error raises: it is the
+    setup's problem. A file that is not there is only missing."""
+    import httpx
+
+    with httpx.Client(timeout=30, trust_env=False, transport=transport) as client:
+        response = client.post(f"{url}/execute", json={"command": ["python3", "-c", PROBE_SCRIPT], "shell": False})
+    response.raise_for_status()
+    reply = response.json()
+    if not isinstance(reply, dict) or reply.get("status") == "error" or reply.get("returncode", 0) != 0:
+        raise RuntimeError(f"the probe failed on the VM: {str(reply)[:200]}")
+    state = json.loads(reply["output"])
+    return {"files": {name: base64.b64decode(data) for name, data in state["files"].items()},
+            "server": bool(state["server"])}
+
+
+def ready(task_id: str, state: dict[str, Any]) -> bool:
+    """The setup is in place: the files are there and, where the task uses it, the page server answers."""
+    needed = {"typing": "notes.txt", "button": "server.py", "cell": "sheet.ods", "scroll": "server.py",
+              "rename": "old-name.txt"}[task_id]
+    return needed in state["files"] and (task_id not in ("button", "scroll") or state["server"])
+
+
+def check(task_id: str, state: dict[str, Any], *, answer: str | None = None, word: str = "") -> bool:
+    """Whether the task is done, by plain code. ``answer`` and ``word`` are the scroll task's."""
+    files = state["files"]
+    if task_id == "typing":
+        return files.get("notes.txt", b"").decode("utf-8", "replace").strip() == "hello"
+    if task_id == "button":
+        return files.get("clicked.txt", b"").decode("utf-8", "replace").strip() == CLICKED
+    if task_id == "cell":
+        return ods_number(files.get("sheet.ods", b""), 1, 1) == 42
+    if task_id == "scroll":
+        said = set(re.findall(r"[a-z]+", (answer or "").lower()))
+        return bool(word) and said & set(WORDS) == {word}
+    if task_id == "rename":
+        return files.get("new-name.txt") == ORIGINAL and "old-name.txt" not in files
+    raise ValueError(f"unknown task {task_id}")
+
+
+def final_words(run_dir: Path | None) -> str | None:
+    """The run's answer. A model that answers in words before any action gets no stop row (the run ends as
+    model_only_talked), so then its last words are taken, as in ``evals.webarena.final_words``."""
+    rows = bench_runner.read_steps(run_dir) if run_dir else []
+    answer = None
+    for row in rows:
+        answer = bench_runner.final_answer(row) or answer
+    if answer is None and rows:
+        decision = rows[-1].get("policy_decision") or {}
+        if isinstance(decision.get("words_only"), str):
+            answer = decision["words_only"] or decision.get("rationale")
+    return answer
+
+
+class SanityEnv:
+    """OSWorld's ``DesktopEnv`` for our tasks: its reset sets the task up, and ``evaluate`` is our own check."""
+
+    def __init__(self, env: Any, *, probe: Callable[[str], dict[str, Any]] = probe_vm,
+                 choose_word: Callable[[Sequence[str]], str] = random.choice,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+        self.env, self.probe, self.choose_word = env, probe, choose_word
+        self.sleep, self.clock = sleep, clock
+        self.task_id, self.word, self.since = "", "", 0.0
+        self.runs_root = ""
+
+    @property
+    def vm_ip(self) -> str:
+        return self.env.vm_ip
+
+    @property
+    def server_port(self) -> int:
+        return self.env.server_port
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.vm_ip}:{self.server_port}"
+
+    def reset(self, task_config: dict[str, Any]) -> Any:
+        """``task_config`` here is our task (its "id"); OSWorld gets the config built from it."""
+        self.task_id = task_config["id"]
+        self.word = self.choose_word(WORDS)
+        observation = self.env.reset(task_config=osworld_config(self.task_id, self.word))
+        if observation is None:
+            return None
+        deadline = self.clock() + READY_TIMEOUT_S
+        while True:
+            problem: Exception | None = None
+            try:
+                state = self.probe(self.url)
+                if ready(self.task_id, state):
+                    break
+            except Exception as exc:  # not up yet; raised below if it never is
+                problem = exc
+            if self.clock() >= deadline:
+                if problem is not None:
+                    raise problem
+                raise RuntimeError(f"the {self.task_id} task was not set up within {READY_TIMEOUT_S:.0f} s")
+            self.sleep(2)
+        if check(self.task_id, state, word=self.word):
+            raise RuntimeError(f"the {self.task_id} task already passes right after its setup")
+        self.since = time.time() - 1  # file times can lag the clock a little
+        return observation
+
+    def evaluate(self) -> float:
+        state = self.probe(self.url)
+        answer = None
+        if self.task_id == "scroll":
+            run_id = bench_runner.find_run_since(self.runs_root, self.since)
+            answer = final_words(Path(self.runs_root) / run_id if run_id else None)
+        return 1.0 if check(self.task_id, state, answer=answer, word=self.word) else 0.0
+
+    def close(self) -> None:
+        close = getattr(self.env, "close", None)
+        if close:
+            close()
+
+
+# -- the run --------------------------------------------------------------------------------------
+
+
+def spent_before(folder: Path) -> float:
+    """What the reports already in ``folder`` spent. An unreadable one raises ValueError: it is not zero."""
+    total = 0.0
+    for path in sorted(folder.rglob("sanity-*.json")):
+        try:
+            cost = json.loads(path.read_text(encoding="utf-8"))["summary"]["cost_usd"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"cannot read the cost in {path.name}: {type(exc).__name__}") from exc
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+            raise ValueError(f"the cost in {path.name} is not a number")
+        total += cost
+    return total
+
+
+def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
+                         spent: float) -> None:
+    """The report of a model that could not start: nothing was left of the shared cap."""
+    out.mkdir(parents=True, exist_ok=True)
+    report = {"benchmark": SPEC.benchmark, "model": args.model, "summary": bench_runner.summarize([]), "results": [],
+              "tasks_planned": len(tasks), "suite_size": len(TASKS), "complete": True,
+              "budget_stop": {"limit_usd": limit, "spent_usd": round(spent, 6), "tasks_run": 0,
+                              "tasks_planned": len(tasks)}}
+    target = out / f"sanity-{time.strftime('%Y%m%dT%H%M%S')}-no-money-left.json"
+    target.write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+
+def loopback_url(text: str) -> str:
+    """``--gemini-base-url``: only the free check's local stand-in, never another machine."""
+    if text and not LOOPBACK_URL_RE.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not http://127.0.0.1:<port>")
+    return text
+
+
+def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str = "") -> dict[str, str]:
+    """The environment of one ``operon run``: vision only, as every benchmark (``SHARED_SETTINGS``)."""
+    return desktop_env(SPEC, url, runs_root, model, extra={"OPERON_PLANNER": "off"}, gemini_base_url=gemini_base_url)
+
+
+def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_factory: Callable[[Path], Any],
+            run: Callable[..., subprocess.CompletedProcess], choose_word: Callable[[Sequence[str]], str]) -> int:
+    tasks = pick_tasks(args, TASKS)
+    if tasks is None:
+        return 0
+    check_model_flags(parser, args)
+    if args.model not in MODELS.values() or args.gemini_model not in ("", DEFAULT_GEMINI_MODEL):
+        parser.error("the sanity test runs only Gemini's default and the profiles "
+                     + " and ".join(m for m in MODELS.values() if m) + ". Nothing ran.")
+    total = args.total_cost_usd
+    if total is None or not math.isfinite(total) or total <= 0:
+        parser.error("--total-cost-usd must be a number above 0. Nothing ran.")
+    if not args.osworld_repo:
+        parser.error("--osworld-repo (or $OSWORLD_REPO) is required to run")
+    repo = Path(args.osworld_repo).expanduser()
+    folder = Path(args.out)
+    name = next(n for n, profile in MODELS.items() if profile == args.model)
+    try:
+        spent = spent_before(folder)
+    except ValueError as exc:
+        parser.error(f"{exc}; the shared cap cannot be worked out. Nothing ran.")
+    args.out = str(folder / name)
+    remaining = round(total - spent, 6)
+    if remaining < RESERVE_USD:
+        print(f"::warning::{name}: ${spent:.3f} of the ${total} cap is spent; nothing started")
+        write_stopped_report(folder / name, args, tasks, total, spent)
+        return 0
+    args.max_cost_usd = remaining  # never 0 or less: run_suite reads 0 as no cap
+    model_id = read_model_id(args, operon_env("http://127.0.0.1", None, args.model), run, "sanity model id")
+    made: list[SanityEnv] = []
+
+    def make() -> SanityEnv:
+        made.append(SanityEnv(env_factory(repo), choose_word=choose_word))
+        return made[0]
+
+    def run_task(env: SanityEnv, task: dict[str, str], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
+        env.runs_root = runs_root
+        return bench_runner.run_one(
+            SPEC, env, task, {"id": task["id"]}, url=lambda: env.url,
+            task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url),
+            max_steps=args.max_steps, timeout_s=args.task_timeout, python=args.operon_python, runs_root=runs_root,
+            settle_s=SETTLE_S, logs_dir=logs_dir, run=run)
+
+    return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
+                     run_task=run_task, reserve_usd=RESERVE_USD)
+
+
+# -- the table ------------------------------------------------------------------------------------
+
+
+def classify(row: dict[str, Any]) -> str:
+    """Why a task that did not pass failed: "setup", "model" or "not clear" (the time limit ran out)."""
+    status, cause, detail = row.get("status"), row.get("failure_cause"), str(row.get("error") or "")
+    if status == "error" or cause in NOT_THE_MODELS:
+        return "setup"
+    if cause == "perception_failed" and detail.split(":", 1)[0] in TRANSPORT_ERRORS:
+        return "setup"
+    if status == "timed_out" or cause == "timeout":
+        return "not clear"
+    return "model"
+
+
+_VERDICTS = {"setup": "looks like the setup", "model": "looks like the model", "not clear": "not clear"}
+
+
+def _clean(text: str) -> str:
+    """One short line for the table: no key value, no line break, no table bar."""
+    for name in KEY_NAMES:
+        if os.environ.get(name):
+            text = text.replace(os.environ[name], "[key]")
+    return " ".join(text.split()).replace("|", "/")[:250]
+
+
+def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """The reports under ``folder``, oldest first, and the names of those that cannot be read."""
+    reports, bad = [], []
+    for path in sorted(folder.rglob("sanity-*.json"), key=lambda p: (p.name, str(p))):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(report["results"], list) or not isinstance(report["model"], str):
+                raise ValueError("not a sanity report")
+            reports.append(report)
+        except (OSError, ValueError, KeyError, TypeError):
+            bad.append(path.name)
+    return reports, bad
+
+
+def table(folder: Path, names: list[str]) -> tuple[str, bool]:
+    """The markdown table, and whether every requested model passed every task."""
+    reports, bad = load_reports(folder)
+    cells: dict[tuple[str, str], str] = {}
+    notes: list[str] = []
+    total, uncounted, ok = 0.0, 0, not bad
+    notes += [f"- unreadable report: {name}" for name in bad]
+    for report in reports:
+        total += sum(r.get("cost_usd") or 0.0 for r in report["results"])
+        uncounted += sum((r.get("steps_without_usage") or 0) + (r.get("unreadable_usage_files") or 0)
+                         for r in report["results"])
+    for name in names:
+        mine = [r for r in reports if r["model"] == MODELS[name]]
+        rows = {row["id"]: row for r in mine for row in r["results"]}
+        stopped = any(r.get("budget_stop") for r in mine)
+        for task in TASKS:
+            row = rows.get(task["id"])
+            if row is None:
+                ok = False
+                cells[name, task["id"]] = "skipped" if stopped else "missing"
+                why = ("not run: the cost cap was reached" if stopped else
+                       f"{_VERDICTS['setup']}: there is no result (no report, or the run stopped before this task)")
+                notes.append(f"- {name} {task['id']}: {why}")
+                continue
+            verdict = "pass" if row.get("passed") else "FAIL"
+            cells[name, task["id"]] = f"{verdict} ${row.get('cost_usd') or 0.0:.3f} {row.get('seconds') or 0}s"
+            if not row.get("passed"):
+                ok = False
+                reason = (row.get("error") or row.get("failure_cause") or row.get("stop_reason") or row.get("note")
+                          or "no reason saved")
+                notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}")
+    lines = ["## Sanity test (five tasks of our own; a stop sign, not a score)", "",
+             "| task | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]
+    lines += [f"| {t['id']} | " + " | ".join(cells[n, t["id"]] for n in names) + " |" for t in TASKS]
+    if notes:
+        lines += ["", *notes]
+    lines += ["", f"Total cost: ${total:.3f}"]
+    if uncounted:
+        lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
+    return "\n".join(lines) + "\n", ok
+
+
+# -- the command line -----------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="evals.sanity", description=(__doc__ or "").split("\n")[0])
+    add_list_flag(parser)
+    sub = parser.add_subparsers(dest="command")
+    runp = sub.add_parser("run", help="run one model on the five tasks (paid)")
+    add_list_flag(runp)
+    add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
+                  job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
+    runp.set_defaults(max_steps=MAX_STEPS, task_timeout=TASK_TIMEOUT_S)
+    runp.add_argument("--total-cost-usd", type=float, help="the cap shared by every model's run into --out")
+    runp.add_argument("--osworld-repo", default=os.environ.get("OSWORLD_REPO", ""), help="path to an OSWorld checkout")
+    runp.add_argument("--gemini-base-url", default="", type=loopback_url,
+                      help="a local stand-in for Gemini (evals.sanity_free); loopback http only")
+    runp.add_argument("--out", default=".var/sanity")
+    tablep = sub.add_parser("table", help="print the results of the runs in a folder (free)")
+    tablep.add_argument("folder")
+    tablep.add_argument("--models", default=",".join(MODELS), help="which of " + ", ".join(MODELS) + " were run")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = make_env,
+         run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+         choose_word: Callable[[Sequence[str]], str] = random.choice) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        return cmd_run(parser, args, env_factory, run, choose_word)
+    if args.command == "table":
+        names = [n.strip() for n in args.models.split(",") if n.strip()]
+        if not names or any(n not in MODELS for n in names):
+            parser.error("--models takes " + ", ".join(MODELS))
+        text, ok = table(Path(args.folder), names)
+        print(text, end="")
+        return 0 if ok else 1
+    if args.list:
+        for t in TASKS:
+            print(f"{t['id']:<8} {t['instruction']}")
+        return 0
+    parser.error("choose run or table")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

@@ -238,10 +238,28 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
     return found
 
 
-# The artifacts of the benchmarks that the dashboard-data workflow downloads (``mind2web-*`` has its own rule too).
-BENCHMARK_ARTIFACTS = ("bench-", "grounding-", "osworld-report", "mind2web-", "webarena-report", "webgames-")
-# The one artifact an OSWorld 2.0 run uploads its report in (osworld-v2-bench.yml); its name starts like OSWorld's own.
-OSWORLD_V2_ARTIFACT = "osworld-report-v2"
+# Each benchmark's name (its stored suite and mode) and the check for its report, in the order prepare() asks them.
+BENCHMARK_REPORTS: dict[str, Callable[[object], bool]] = {
+    "grounding": is_grounding_report, "osworld": is_osworld_report, "osworld2": is_osworld_v2_report,
+    "osworldfull": is_osworld_full_report, "mind2web": is_mind2web_report, "webarena": is_webarena_report,
+    "webgames": is_webgames_report,
+}
+PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no benchmark's check knows
+# The one kind of report each artifact that the dashboard-data workflow downloads may give, by the start of its name; the
+# longest start that fits counts, because OSWorld 2.0's and the full list's names start like OSWorld's own (KAN-506).
+ARTIFACT_GIVES = {
+    "bench-": PLAIN, "grounding-": "grounding", "osworld-report": "osworld", "osworld-report-v2": "osworld2",
+    "osworld-report-full": "osworldfull", "mind2web-": "mind2web", "webarena-report": "webarena", "webgames-": "webgames",
+}
+
+
+def report_kind(data: dict) -> str | None:
+    """The benchmark a report is from, ``PLAIN``, or None for a plain report that only calls itself a benchmark's."""
+    for name, is_its_report in BENCHMARK_REPORTS.items():
+        if is_its_report(data):
+            return name
+    names = {str(data.get(field)).strip().casefold() for field in ("suite", "mode")}
+    return None if names & BENCHMARK_REPORTS.keys() else PLAIN
 
 
 def artifact_folders(path: Path, roots: list[Path]) -> list[str]:
@@ -252,28 +270,13 @@ def artifact_folders(path: Path, roots: list[Path]) -> list[str]:
             for part in path.relative_to(root).parts[:-1]]
 
 
-def from_another_benchmarks_artifact(path: Path, roots: list[Path], own: str) -> bool:
-    """Whether ``path`` lies in another benchmark's artifact than the one whose names start with ``own``."""
-    return any(part.startswith(BENCHMARK_ARTIFACTS) and not part.startswith(own)
-               for part in artifact_folders(path, roots))
-
-
-def crosses_the_osworld_v2_artifact(path: Path, roots: list[Path], is_v2: bool) -> bool:
-    """Whether an OSWorld 2.0 report lies in another benchmark's artifact, or another report in OSWorld 2.0's."""
-    if not is_v2:
-        return any(part.startswith(OSWORLD_V2_ARTIFACT) for part in artifact_folders(path, roots))
-    return from_another_benchmarks_artifact(path, roots, OSWORLD_V2_ARTIFACT)
-
-
-# The artifact a full-list part uploads its report in (KAN-524); its name starts like OSWorld's own too.
-OSWORLD_FULL_ARTIFACT = "osworld-report-full"
-
-
-def crosses_the_osworld_full_artifact(path: Path, roots: list[Path], is_full: bool) -> bool:
-    """Whether a full-list report lies in another benchmark's artifact, or another report in the full list's."""
-    if not is_full:
-        return any(part.startswith(OSWORLD_FULL_ARTIFACT) for part in artifact_folders(path, roots))
-    return from_another_benchmarks_artifact(path, roots, OSWORLD_FULL_ARTIFACT)
+def from_another_benchmarks_artifact(path: Path, roots: list[Path], kind: str | None) -> bool:
+    """Whether ``path`` lies in an artifact that may not give a report of this ``kind`` (see ``ARTIFACT_GIVES``)."""
+    for folder in artifact_folders(path, roots):
+        starts = [start for start in ARTIFACT_GIVES if folder.startswith(start)]
+        if starts and ARTIFACT_GIVES[max(starts, key=len)] != kind:
+            return True
+    return False
 
 
 def from_a_mind2web_run_artifact(path: Path) -> bool:
@@ -1569,6 +1572,13 @@ def import_reports(
                 print(f"::warning::Skipping {path.name}: only a WebGames report is imported from a WebGames artifact",
                       file=sys.stderr)
                 continue
+            kind = report_kind(data)
+            if from_another_benchmarks_artifact(path, paths, kind):
+                # A score comes only from its own benchmark's artifact: a PR's code may have written another one, such as
+                # a grounding run's (KAN-496, KAN-506). The two rules above stay for an artifact folder named by hand.
+                print(f"::warning::Skipping {path.name}: {kind or 'mislabelled'} report is not imported from another "
+                      "benchmark's artifact", file=sys.stderr)
+                continue
             if from_a_mind2web_run_artifact(path):
                 # The run job writes this file, not the grader (and a workflow started by hand from another branch runs
                 # that branch's copy), so a score in it is not the official grader's: import it for its spend only.
@@ -1578,33 +1588,6 @@ def import_reports(
                                  .removeprefix("webarena-").removeprefix("webgames-"))
             except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena or WebGames report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
-                continue
-            if "webarena" in (report["suite"], report["mode"]) and from_another_benchmarks_artifact(
-                    path, paths, "webarena-report"):
-                # The same rule the other way round: an artifact of another benchmark, which a PR's code may have
-                # written, never gives a WebArena score (KAN-496, Fable on #642). Read after
-                # prepare(), so a plain report that only calls itself WebArena is refused too.
-                print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "
-                      "artifact", file=sys.stderr)
-                continue
-            if "webgames" in (report["suite"], report["mode"]) and from_another_benchmarks_artifact(
-                    path, paths, "webgames-"):
-                print(f"::warning::Skipping {path.name}: a WebGames report is not imported from another benchmark's "
-                      "artifact", file=sys.stderr)  # KAN-483: the same rule as for WebArena
-                continue
-            is_v2 = "osworld2" in (report["suite"], report["mode"])
-            if crosses_the_osworld_v2_artifact(path, paths, is_v2):
-                # Both ways, as for WebArena and Mind2Web: an OSWorld 2.0 score comes only from its own job's artifact,
-                # and that artifact gives nothing else (KAN-497).
-                print(f"::warning::Skipping {path.name}: " + (
-                    "an OSWorld 2.0 report is not imported from another benchmark's artifact" if is_v2 else
-                    "only an OSWorld 2.0 report is imported from an OSWorld 2.0 artifact"), file=sys.stderr)
-                continue
-            is_full = "osworldfull" in (report["suite"], report["mode"])
-            if crosses_the_osworld_full_artifact(path, paths, is_full):  # both ways, as for OSWorld 2.0 (KAN-524)
-                print(f"::warning::Skipping {path.name}: " + (
-                    "a full-list OSWorld report is not imported from another benchmark's artifact" if is_full else
-                    "only a full-list OSWorld report is imported from its artifact"), file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():

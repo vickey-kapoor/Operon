@@ -516,6 +516,8 @@ td.not-run code { font-style: normal; }
   border: 1px solid var(--border-strong); border-radius: 8px; padding: 5px 10px;
 }
 .bill-updated { margin-bottom: 0; }
+.hero .sub.bill-updated { margin-top: 10px; }
+.note.intro { margin: 0; }
 .pill.basis-billed { color: var(--good); background: var(--good-bg); }
 .pill.basis-estimated, .pill.basis-from-you, .pill.basis-free-plan { color: var(--text-secondary); background: var(--neutral-bg); }
 .pill.basis-unknown { color: var(--warning); background: var(--warning-bg); }
@@ -527,6 +529,8 @@ td.not-run code { font-style: normal; }
 @media (max-width: 620px) {
   #bill-items .bill-note { display: none; }
   .bill-note-under { display: block; }
-  #bill-items th, #bill-items td, #bill-months th, #bill-months td { padding-left: 6px; padding-right: 6px; }
+  #bill-items th, #bill-items td { padding-left: 6px; padding-right: 6px; }
+  #bill-months th, #bill-months td { padding-left: 4px; padding-right: 4px; }
+  #bill-months th { white-space: normal; }
 }
 @media (max-width: 600px) { .tabs button { padding: 6px 10px; } }

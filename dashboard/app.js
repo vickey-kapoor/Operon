@@ -1988,35 +1988,43 @@ function fmtBill(v) {
   return `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
 }
 
+// The cap is usually a round number: "$50", but "$49.50".
+function fmtCap(v) {
+  return Number.isInteger(v) ? `$${v}` : fmtBill(v);
+}
+
 function billMonthName(key) {
   return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(monthStart(key));
 }
 
-// Totals count only counted costs with an amount; every cost without one is named. A group total is null
-// when nothing in it can be added up and something is unknown, so it never reads as $0.
+// Totals count only counted costs with an amount; every cost without one is named. A total (the month's or a
+// group's) is null when nothing in it can be added up and something is unknown, so it never reads as $0.
 function billTotals(month) {
   const sum = (items) => Math.round(items.reduce((n, i) => n + i.usd, 0) * 100) / 100;
   const counted = (items) => items.filter((i) => i.counted && i.usd !== null);
   const unknown = (items) => items.filter((i) => i.usd === null).map((i) => i.item);
+  const total = (items) => (unknown(items).length && !counted(items).length ? null : sum(counted(items)));
   return {
-    total: sum(counted(month.items)),
+    total: total(month.items),
     unknown: unknown(month.items),
     groups: BILL_GROUPS.map((name) => {
       const items = month.items.filter((i) => i.group === name);
-      const missing = unknown(items);
-      return { name, listed: items.length, unknown: missing, total: missing.length && !counted(items).length ? null : sum(counted(items)) };
+      return { name, listed: items.length, unknown: unknown(items), total: total(items) };
     }),
   };
 }
 
+function billAmount(v) {
+  return v === null ? "Unknown" : fmtBill(v);
+}
+
 function billGroupValue(group) {
-  if (!group.listed) return "–";
-  return group.total === null ? "Unknown" : fmtBill(group.total);
+  return group.listed ? billAmount(group.total) : "–";
 }
 
 function billSentence(month, now = new Date()) {
-  const past = month.month < monthKey(now);
-  return `${past ? "" : "known so far "}for ${billMonthName(month.month)}, against the ${fmtBill(month.cap_usd)} a month cap`;
+  const soFar = month.month >= monthKey(now) && billTotals(month).total !== null;
+  return `${soFar ? "known so far " : ""}for ${billMonthName(month.month)}, against the ${fmtCap(month.cap_usd)} a month cap`;
 }
 
 function renderBill() {
@@ -2041,11 +2049,12 @@ function renderBill() {
   select.value = month.month;
 
   const totals = billTotals(month);
-  document.getElementById("bill-total").textContent = fmtBill(totals.total);
+  document.getElementById("bill-total").textContent = billAmount(totals.total);
   document.getElementById("bill-sentence").textContent = billSentence(month);
   const meter = document.getElementById("bill-meter");
-  meter.classList.toggle("over", totals.total >= month.cap_usd);
-  meter.setAttribute("aria-label", `${fmtBill(totals.total)} of the ${fmtBill(month.cap_usd)} cap`);
+  meter.classList.toggle("over", totals.total !== null && totals.total >= month.cap_usd);
+  meter.setAttribute("aria-label", totals.total === null ? `Total unknown, against the ${fmtCap(month.cap_usd)} cap`
+    : `${fmtBill(totals.total)} of the ${fmtCap(month.cap_usd)} cap`);
   meter.firstElementChild.style.width = `${Math.max(0, Math.min(1, totals.total / month.cap_usd)) * 100}%`;
   const unknown = document.getElementById("bill-unknown");
   unknown.hidden = !totals.unknown.length;
@@ -2069,9 +2078,9 @@ function renderBill() {
     el("thead", {}, el("tr", {}, ["Month", ...BILL_GROUPS, "Total"].map((h, i) => el("th", { class: i ? "num" : "" }, h)))),
     el("tbody", {}, months.map((m) => {
       const t = billTotals(m);
-      return el("tr", {}, el("td", {}, billMonthName(m.month)),
+      return el("tr", {}, el("td", {}, monthFmt.format(monthStart(m.month))),
         t.groups.map((g) => el("td", { class: "num" }, billGroupValue(g))),
-        el("td", { class: "num" }, fmtBill(t.total), t.unknown.length ? el("span", { class: "bill-mark" }, "+ unknown") : null));
+        el("td", { class: "num" }, billAmount(t.total), t.total !== null && t.unknown.length ? el("span", { class: "bill-mark" }, "+ unknown") : null));
     })));
 }
 
@@ -2081,6 +2090,9 @@ function render() {
   }
   document.getElementById("f-flagged").checked = state.showFlagged;
   for (const b of document.querySelectorAll("nav.tabs button")) b.setAttribute("aria-selected", String(b.dataset.tab === state.tab));
+  // Bring the selected tab into the scrolling tab bar; scrollIntoView would also scroll the page.
+  const nav = document.querySelector("nav.tabs"), box = nav.getBoundingClientRect(), sel = nav.querySelector('[aria-selected="true"]').getBoundingClientRect();
+  nav.scrollLeft += Math.max(0, sel.right - box.right) + Math.min(0, sel.left - box.left);
   document.getElementById("tab-evals").hidden = state.tab !== "evals";
   document.getElementById("tab-cost").hidden = state.tab !== "cost";
   document.getElementById("tab-bill").hidden = state.tab !== "bill";

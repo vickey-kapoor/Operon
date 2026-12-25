@@ -13,7 +13,7 @@ import pytest
 
 from tests.evals.test_dashboard_month_spend import APP_JS, _function_source
 
-FUNCTIONS = ("monthKey", "monthStart", "fmtBill", "billMonthName", "billTotals", "billGroupValue", "billSentence")
+FUNCTIONS = ("monthKey", "monthStart", "fmtBill", "fmtCap", "billMonthName", "billTotals", "billAmount", "billGroupValue", "billSentence")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
@@ -53,6 +53,19 @@ def test_a_group_reads_unknown_or_empty_rather_than_zero() -> None:
 
 
 @needs_node
+def test_a_month_with_nothing_to_add_up_is_unknown_never_zero() -> None:
+    totals = _run("""[
+        [c("Model APIs", "Example model", null), c("Cloud", "Example spare", 5, false)],
+        [c("Model APIs", "Example model", null), c("Cloud", "Example cloud", 0)],
+        [c("Cloud", "Example spare", 5, false)],
+    ].map((items) => billTotals({ items }).total)""")
+    assert totals == [None, 0, 0]
+    sentence = _run("""billSentence({ month: "2026-12", cap_usd: 50, items: [c("Cloud", "Example cloud", null)] },
+        new Date("2026-12-08T00:00:00Z"))""")
+    assert sentence == "for December 2026, against the $50 a month cap"
+
+
+@needs_node
 def test_bill_money_always_has_two_decimals() -> None:
     assert _run("[0, -1.2, 12.345678, 0.004, -0.001, 1234.5].map(fmtBill)") == [
         "$0.00", "-$1.20", "$12.35", "$0.00", "$0.00", "$1234.50",
@@ -62,10 +75,10 @@ def test_bill_money_always_has_two_decimals() -> None:
 @needs_node
 def test_only_the_current_month_is_still_being_counted() -> None:
     sentences = _run("""["2026-12", "2026-11"].map((month) =>
-        billSentence({ month, cap_usd: 50 }, new Date("2026-12-08T00:00:00Z")))""")
+        billSentence({ month, cap_usd: month === "2026-12" ? 50 : 49.5, items: [] }, new Date("2026-12-08T00:00:00Z")))""")
     assert sentences == [
-        "known so far for December 2026, against the $50.00 a month cap",
-        "for November 2026, against the $50.00 a month cap",
+        "known so far for December 2026, against the $50 a month cap",
+        "for November 2026, against the $49.50 a month cap",
     ]
 
 

@@ -1,8 +1,10 @@
 // KAN-514: GET /api/bill against a fake Global Config. No network: fetch is replaced. All amounts are made up.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
 import pg from "pg";
 import handler from "../api/bill.js";
+import { BASES, GROUPS } from "../server/bill.js";
 
 const TOKEN = "made-up-token";
 const CONNECTION = `https://global-config.example.invalid/ecfg_example?token=${TOKEN}`;
@@ -144,4 +146,11 @@ test("other keys are ignored, and both lists are newest first", async () => {
   const { body } = await call();
   assert.deepEqual(body.months.map((m) => m.month), ["2027-01", "2026-09"]);
   assert.deepEqual(body.skipped.map((s) => s.month), ["2026-12", "2026-10"]);
+});
+
+test("the page knows the same groups and bases as the server", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const literal = (name) => new Function(`return ${app.match(new RegExp(`^const ${name} = (.*);$`, "m"))[1]};`)();
+  assert.deepEqual(literal("BILL_GROUPS"), GROUPS);
+  assert.deepEqual(Object.keys(literal("BILL_BASES")), BASES);
 });

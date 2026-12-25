@@ -45,7 +45,7 @@ still be spent per day. Without it the tab shows spend and pace only.
 
 The Cost tab counts what benchmark runs, grounding evals and judge checks spent. It
 leaves out spend outside them: local runs, the Azure desktop VM, and GPU VM hours
-while idle. Each provider's billing page has the full bill.
+while idle. The Monthly bill tab has what Operon is charged; each provider's billing page is the source.
 
 ## Monthly bill
 
@@ -93,6 +93,9 @@ is available on the Hobby plan). Only signed-in Vercel users with access to the
 project, or someone holding a shareable link, can open the page or the API. With
 protection turned off everything is public, screenshots included, so keep it on.
 The local `npm run dev` server listens on 127.0.0.1 only.
+
+The page also reads the bill storage, and the bill amounts are behind the same Vercel login, so keep protection on.
+`MONTHLY_BUDGET_USD` (the Cost tab) and each month's `cap_usd` (the Monthly bill tab) are separate settings.
 
 The page only reads the database, so give Vercel a read-only role rather than the
 owner connection string the importer uses. In the Neon SQL editor:

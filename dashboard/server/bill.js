@@ -1,8 +1,8 @@
 // The monthly bill, typed into Vercel Global Config as one key per month (bill_2026-12). GLOBAL_CONFIG is that
 // store's connection string; its token is a secret, so neither is ever logged or sent to the page.
 const KEY = /^bill_(\d{4}-(0[1-9]|1[0-2]))$/;
-const GROUPS = ["Model APIs", "Cloud", "Other"];
-const BASES = ["billed", "estimated", "from you", "free plan", "unknown"];
+export const GROUPS = ["Model APIs", "Cloud", "Other"];
+export const BASES = ["billed", "estimated", "from you", "free plan", "unknown"];
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

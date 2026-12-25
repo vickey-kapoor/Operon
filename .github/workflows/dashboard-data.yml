@@ -18,19 +18,20 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # Both secrets are optional: without them the results are imported on their own.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
-# last, 14 days) or reports committed at a git ref (backfill_ref; the default is
-# the last commit that kept them in dashboard/data/reports).
+# last: 14 days, OSWorld full list reports 90) or reports committed at a git ref (backfill_ref;
+# the default is the last commit that kept them in dashboard/data/reports). Untick screens to import
+# run_ids without uploading screenshots and traces, when the blob store is nearly full (KAN-385).
 # blob_cleanup (KAN-386) checks the blob store for files no task links to and for old
 # runs' step screens and trace zips: dry-run prints the list and saves it as the
 # blob-cleanup-list artifact; delete removes exactly that list, only with the sha of
-# the list a person approved (deleted files cannot be brought back). Each import also
-# runs the dry run at its end, and deletes only while the repository variable
+# the list a person approved (deleted files cannot be brought back). Each import (except a
+# by-hand one with screens unticked) also runs the dry run at its end, and deletes only while the repository variable
 # OPERON_BLOB_AUTO_CLEANUP is "on" (set once the first list was approved).
 
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -41,6 +42,10 @@ on:
         description: "Run ids of finished test runs to import, space-separated"
         required: false
         default: ""
+      screens:
+        description: "Upload the screenshots and traces of run_ids too (untick when the blob store is nearly full)"
+        type: boolean
+        default: true
       backfill_ref:
         description: "Also import dashboard/data/reports from this git ref (empty to skip)"
         required: false
@@ -172,7 +177,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_IDS: ${{ inputs.run_ids }}
+          SCREENS: ${{ inputs.screens }}
         run: |
+          # Without screens nothing is uploaded and this import skips the blob store; links a stored run already has are kept.
+          blob=(--blob --blob-cleanup "$BLOB_CLEANUP")
+          if [ "$SCREENS" = "false" ]; then blob=(); echo "Importing without screenshots and traces."; fi
           for run_id in $RUN_IDS; do
             read -r run_url event head_sha workflow < <(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json url,event,headSha,workflowName --jq '[.url, .event, .headSha, .workflowName] | @tsv')
             # Click-accuracy keeps head_sha because it is the ref it ran. An OSWorld run takes the commit recorded in its own report instead.
@@ -202,7 +211,7 @@ jobs:
               find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
             done
             if [ ! -d "$dir" ]; then echo "No benchmark artifacts in run $run_id."; continue; fi
-            python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" --blob --blob-cleanup "$BLOB_CLEANUP"
+            python3 -m evals.dashboard import "$RUNNER_TEMP/artifacts/$run_id" --run-url "$run_url" --git-sha "$head_sha" "${blob[@]}"
           done
 
       - name: Import committed reports

@@ -1,12 +1,12 @@
 # The start of the benchmark VM, operon-osworld on Google Cloud (KAN-224), shared by the benchmarks' own workflows
-# (KAN-511): osworld-v2-bench.yml and waa-bench.yml call it. It is only ever called, never started by itself.
-# osworld-bench.yml still holds its own copy of these steps; tests/ci/test_bench_workflow_split.py keeps them the same.
+# (KAN-511): osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml call it. It is only ever called, never started
+# by itself.
 #
 # It checks the model keys and tokens, picks a label for this run, signs in to Google Cloud, starts the VM and puts a
 # one-job (JIT) runner on it (KAN-195). The job waits for Vickey's Approve in the `paid-runs` environment (KAN-282),
 # because the VM bills from here on (about $0.20 an hour). osworld-vm-stop.yml stops it.
 #
-# Google's sign-in trusts only this file, osworld-vm-stop.yml and osworld-bench.yml on main (infra/gcp/variables.tf):
+# Google's sign-in trusts only this file and osworld-vm-stop.yml on main (infra/gcp/variables.tf):
 # a job's identity is the file the job is written in, so the callers need no entry there.
 name: Start the benchmark VM (shared part)
 
@@ -15,6 +15,8 @@ on:
     inputs:
       # Only used to ask for the right provider's key.
       model: {type: string, default: ""}
+      # OSWorld's planner model (KAN-516), when it has one: it needs ANTHROPIC_API_KEY whatever the screen model is.
+      planner: {type: string, default: ""}
       # "true": the run also needs HF_TOKEN (OSWorld 2.0 downloads its gated tasks with it).
       needs_hf_token: {type: string, default: "false"}
       # "true": check the keys and the Google sign-in, read the VM's status, and stop. Nothing is started.
@@ -56,7 +58,8 @@ jobs:
       runner_label: ${{ steps.label.outputs.label }}
     steps:
       # An empty key or runner token fails here, before the VM starts and bills. The keys are in this step's env only, and a
-      # provider's key is there only when the run uses that provider's model (the same gating as the benchmark job). The
+      # provider's key is there only when the run uses that provider's model, as its screen model or (Anthropic) as its
+      # planner (the same gating as the benchmark job). The
       # token is not in this step: it gets only a true or false.
       - name: Check the keys (and the runner token outside a dry run)
         env:
@@ -67,14 +70,17 @@ jobs:
           NEEDS_HF_TOKEN: ${{ inputs.needs_hf_token }}
           DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
           MODEL: ${{ inputs.model }}
+          PLANNER: ${{ inputs.planner }}
         run: |
           missing=""
           if [ -z "$GEMINI_API_KEY" ]; then missing="GEMINI_API_KEY"; fi
+          needs_anthropic="$PLANNER"
+          case "$MODEL" in claude*) needs_anthropic="$MODEL";; esac
+          if [ -n "$needs_anthropic" ] && [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi
           case "$MODEL" in
-            claude*) if [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi;;
             openai*|gpt-*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
           esac
           # A dry run starts no runner, so only a real run needs the token.
@@ -97,7 +103,7 @@ jobs:
         run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
       # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
       # start, stop and hand a runner script to this one VM, and Google gives it only to jobs of the files listed in
-      # infra/gcp/variables.tf on main: this one, osworld-vm-stop.yml and osworld-bench.yml. Also in a dry run, so
+      # infra/gcp/variables.tf on main: this one and osworld-vm-stop.yml. Also in a dry run, so
       # the next step proves for $0 that Google trusts this file.
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:

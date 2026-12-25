@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 WF = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "dashboard-data.yml"
@@ -19,6 +23,7 @@ PAID_NAMES = [
     "Run WebArena-Verified web tasks (engine)",
     "Run OSWorld 2.0 test tasks (own VM)",
     "Run Windows Agent Arena test tasks (own VM)",
+    "Run OSWorld full list, one part (own VM)",
 ]
 
 
@@ -68,3 +73,38 @@ def test_blob_cleanup_stays_dispatch_only() -> None:
     job = DOC["jobs"]["blob-cleanup"]
     assert "github.event_name == 'workflow_dispatch'" in job["if"]
     assert "schedule" not in job["if"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow step in bash")
+@pytest.mark.parametrize("screens, uploads", [("true", True), ("false", False)])
+def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screens: str, uploads: bool) -> None:
+    """KAN-385: a missed run can be saved without uploading its pictures to a nearly full blob store."""
+    assert ON["workflow_dispatch"]["inputs"]["screens"]["type"] == "boolean"
+    assert ON["workflow_dispatch"]["inputs"]["screens"]["default"] is True
+    step = next(s for s in DOC["jobs"]["import"]["steps"] if s.get("name") == "Import the requested runs")
+    assert step["env"]["SCREENS"] == "${{ inputs.screens }}"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "gh").write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "$1 $2" = "run view" ]; then printf "https://x/7\\tworkflow_dispatch\\tabc\\tRun OSWorld\\n"; fi\n'
+        'if [ "$1 $2" = "run download" ]; then mkdir -p "$RUNNER_TEMP/artifacts/7"; fi\n',
+        encoding="utf-8",
+    )
+    (tools / "python3").write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$CALLS"\n', encoding="utf-8")
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    (tmp_path / "rt").mkdir()
+    calls = tmp_path / "calls.txt"
+    env = {
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path / "rt"), "RUN_IDS": "7",
+        "GITHUB_REPOSITORY": "o/r", "BLOB_CLEANUP": "dry-run", "SCREENS": screens, "CALLS": str(calls),
+    }
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    args = calls.read_text(encoding="utf-8").splitlines()
+    assert args[:3] == ["-m", "evals.dashboard", "import"] and "--run-url" in args
+    assert ("--blob" in args) is uploads and ("--blob-cleanup" in args) is uploads
+    assert "" not in args

@@ -1,4 +1,4 @@
-"""The Leaderboard tab's Browser / Desktop / Hybrid x Thin / Full grid (dashboard/app.js planGrid), run in Node.
+"""The Compare models section's Browser / Desktop / Hybrid x Thin / Full grid (dashboard/app.js planGrid), run in Node.
 
 Like test_dashboard_brief.py, this takes the functions out of app.js by name and runs them
 with Node; it skips without Node."""
@@ -18,8 +18,8 @@ from tests.evals.test_dashboard_brief import (
     _function_source,
 )
 
-FUNCTIONS = ("isShownRun", "familyName", "suiteId", "hasCost", "listedSpend", "modelFamily", "harnessMode", "planCell", "harnessDelta", "planGrid")
-CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "RUN_PLAN", "PLAN_SEASON", "PLAN_CATEGORIES")
+FUNCTIONS = ("isShownRun", "familyName", "suiteParts", "suiteId", "hasCost", "listedSpend", "modelFamily", "harnessMode", "planCell", "harnessDelta", "scoreOf", "counts", "planGrid")
+CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "RUN_PLAN", "PLAN_SEASON", "PLAN_CATEGORIES", "GROUNDING_PER_SET")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 

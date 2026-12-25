@@ -27,9 +27,10 @@ import pytest
 from evals import osworld_free, replay
 from evals import osworld_v2 as runner
 from evals import osworld_v2_tasks as tool
+from evals.failure_cause import bench_cause, no_score
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 
-posix = pytest.mark.skipif(sys.platform == "win32", reason="the runner needs Linux; process groups are POSIX")
+posix = pytest.mark.skipif(sys.platform != "linux", reason="the runner needs Linux (/proc, process groups)")
 
 MARKER = "ZZMARKER"
 TOKEN = "hf_made_up_value_for_tests"
@@ -152,11 +153,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 (HERE / "operon_env").write_text(json.dumps(dict(os.environ)))
 mode = json.loads((HERE / "mode").read_text())
+if mode.get("crash"):  # dies at start: no run folder, no state
+    print("{MARKER}", file=sys.stderr)
+    sys.exit(1)
 run_id = str(uuid.uuid4())
 run = Path(os.environ["OPERON_RUNS_ROOT"]) / run_id
 (run / "step_1").mkdir(parents=True)
 (run / "step_1" / "decide_usage.json").write_text(json.dumps({{"estimated_cost_usd": mode["cost"]}}))
-(run / "state.json").write_text(json.dumps({{"status": "succeeded", "failure_detail": "{MARKER}"}}))
+state = {{"status": mode.get("status", "succeeded"), "failure_detail": "{MARKER}", **mode.get("state", {{}})}}
+(run / "state.json").write_text(json.dumps(state))
 print("Run", run_id, "started", flush=True)
 print(sys.argv[-1], flush=True)
 if mode.get("hang") and os.environ["OPERON_RUNS_ROOT"].endswith(mode.get("hang_task", "")):
@@ -434,7 +439,7 @@ def test_an_odd_score_is_an_error_never_a_pass(tmp_path: Path, monkeypatch: pyte
     world = World(tmp_path, monkeypatch, numbers)
     world.behave(**{f"t{n}": {"score": score} for n, score in zip(numbers, odd, strict=True)})
     assert world.run("--max-cost-usd", "50") == 1
-    assert "Every task ended in an error, so this run has no score." in world.said(capfd)
+    assert "::error::Every task broke down before it could be scored" in world.said(capfd)
     assert world.report()[0]["complete"] is True
     rows = world.report()[0]["results"]
     assert [(r["status"], r["error"], r["score"], r["passed"]) for r in rows] == [
@@ -856,6 +861,14 @@ def test_the_demo_recording_still_replays_through_the_real_loop() -> None:
     assert result.ok, result.message
 
 
+def test_kan_515_the_public_row_keeps_a_wait_for_a_person() -> None:
+    cause = bench_cause(passed=False, bench_error=False, run_status="cancelled", stop_reason="waiting_for_user")
+    row = {"id": "001", "status": "failed", "score": 0.0, "run_status": "cancelled", "stop_reason": "waiting_for_user",
+           "failure_cause": cause}
+    public = runner.public_row(row, ["001"])
+    assert public is not None and public["failure_cause"] == "needs_user" and not no_score([public])
+
+
 def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:
     row = {"id": "001", "score": 0.5, "status": MARKER, "cost_usd": MARKER, "seconds": float("nan"), "steps": -3,
            "run_id": MARKER, "run_status": MARKER, "stop_reason": MARKER, "failure_cause": MARKER,
@@ -1060,6 +1073,11 @@ def test_the_pins_are_plain_lines_setup_can_read(capsys: pytest.CaptureFixture[s
 
 SETUP_SCRIPT = Path(__file__).resolve().parents[2] / "scripts/osworld-vm/setup-v2.sh"
 SHA = "a" * 40
+# The one ffmpeg archive OSWorld-V2's osworld-ffmpeg package downloads on linux-x86_64 (KAN-525).
+FFMPEG_SHA256 = "abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"
+FFMPEG_URL = "https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz"
+FFMPEG_BACKUP = ("https://huggingface.co/espnet/ci_tools/resolve/28caafa16f031ab94bcef5fa2f842cf04d888891/"
+                 "ffmpeg-release-amd64-static.tar.xz")
 
 
 class Setup:
@@ -1074,6 +1092,9 @@ class Setup:
             archive.writestr("image.qcow2", "the image")
             archive.writestr("other.txt", "not wanted")
         (tmp / "kvm").write_text("", encoding="utf-8")
+        # The checkout's builds.json as committed. The fake git puts it there; the fake uv notes what each sync saw.
+        self.builds = tmp / "builds.json"
+        self.set_builds(FFMPEG_SHA256)
         self.pins = {"CODE_COMMIT": SHA, "IMAGE_URL": "https://huggingface.co/datasets/xlangai/x/image.zip",
                      "IMAGE_BYTES": str(self.zip.stat().st_size),
                      "IMAGE_SHA256": hashlib.sha256(self.zip.read_bytes()).hexdigest(), "IMAGE_FILE": "image.qcow2",
@@ -1090,7 +1111,10 @@ class Setup:
             "docker": "exit 0\n",
             "sleep": log,
             # A file "sync_failures" holds how many more syncs fail (KAN-512: the ffmpeg download's HTTP 415).
-            "uv": log + f'''if [ "$1" = sync ] && [ -e "{tmp}/sync_failures" ]; then
+            "uv": log + f'''if [ "$1" = sync ]; then
+  cat "$HOME/OSWorld-V2/packages/osworld-ffmpeg/builds.json" >> "{tmp}/synced"; echo >> "{tmp}/synced"
+fi
+if [ "$1" = sync ] && [ -e "{tmp}/sync_failures" ]; then
   left=$(cat "{tmp}/sync_failures")
   if [ "$left" -gt 0 ]; then echo $((left - 1)) > "{tmp}/sync_failures"; echo "HTTP Error 415" >&2; exit 1; fi
 fi
@@ -1105,9 +1129,14 @@ case "$*" in *" -r -") sed "s/^/uv stdin /" >> "{self.log}" ;; esac
             "curl": log + f'while [ "$1" != "-o" ]; do shift; done; cp "{self.zip}" "$2"\n',
             "git": log + f'''if [ "$1" = init ]; then mkdir -p "$3/.git"; exit 0; fi
 dir=$2; shift 2
-case "$1" in
-  rev-parse) cat "$dir/.git/sha" 2>/dev/null || exit 1 ;;
-  checkout) echo {SHA} > "$dir/.git/sha" ;;
+builds="$dir/packages/osworld-ffmpeg/builds.json"
+case "$*" in
+  "rev-parse"*) cat "$dir/.git/sha" 2>/dev/null || exit 1 ;;
+  "checkout -q -- packages/osworld-ffmpeg/builds.json") cp "{self.builds}" "$builds" ;;
+  "checkout"*)
+    echo {SHA} > "$dir/.git/sha"; mkdir -p "$dir/packages/osworld-ffmpeg"; cp "{self.builds}" "$builds"
+    locked=$(cat "{tmp}/locked_opencv" 2>/dev/null || echo 4.8.1.78)
+    printf '[[package]]\\nname = "opencv-python"\\nversion = "%s"\\n' "$locked" > "$dir/uv.lock" ;;
 esac
 ''',
         }
@@ -1126,6 +1155,24 @@ esac
                "OSW2_KVM": str(self.tmp / "kvm"), "PYTHONDONTWRITEBYTECODE": "1", **extra}
         return subprocess.run(["bash", str(SETUP_SCRIPT), str(repo)], env=env, capture_output=True, text=True,
                               timeout=60, check=False)
+
+    def set_builds(self, sha256: str, artifacts: int = 1) -> None:
+        artifact = {"url": FFMPEG_URL, "sha256": sha256, "kind": "tar.xz"}
+        other = {"linux-aarch64": {"artifacts": [{"url": "https://example.invalid/arm", "sha256": "b" * 64}]}}
+        self.builds.write_text(json.dumps({"linux-x86_64": {"artifacts": [artifact] * artifacts}, **other}),
+                               encoding="utf-8")
+
+    def synced(self) -> list[dict]:
+        """The linux-x86_64 ffmpeg artifact each sync saw."""
+        text, seen = (self.tmp / "synced").read_text(encoding="utf-8").strip(), []
+        while text:
+            builds, end = json.JSONDecoder().raw_decode(text)
+            seen.append(builds["linux-x86_64"]["artifacts"][0])
+            text = text[end:].strip()
+        return seen
+
+    def builds_in_checkout(self) -> str:
+        return (self.home / "OSWorld-V2/packages/osworld-ffmpeg/builds.json").read_text(encoding="utf-8")
 
     def calls(self, tool_name: str) -> list[str]:
         lines = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -1208,6 +1255,74 @@ def test_setup_gives_up_after_four_failed_syncs(tmp_path: Path) -> None:
     assert not setup.calls("python") and not setup.calls("curl")
 
 
+def restores(setup: Setup) -> list[str]:
+    return [c for c in setup.calls("git") if c.endswith("checkout -q -- packages/osworld-ffmpeg/builds.json")]
+
+
+def test_setup_adds_the_ffmpeg_backup_after_a_failed_sync_and_restores_the_file(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    (tmp_path / "sync_failures").write_text("2", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    first, second, third = setup.synced()
+    assert first["url"] == FFMPEG_URL and "fallback_urls" not in first
+    # The backup goes first: setup.py asks a fallback only after an error, not after a web page answered 200.
+    assert second == third == {**first, "url": FFMPEG_BACKUP, "fallback_urls": [FFMPEG_URL]}
+    assert (tmp_path / "synced").read_text(encoding="utf-8").endswith("}\n\n")  # the written file ends its line
+    assert len(restores(setup)) == 1
+    assert setup.builds_in_checkout() == setup.builds.read_text(encoding="utf-8")
+
+
+def test_setup_leaves_builds_json_alone_when_the_first_sync_works(tmp_path: Path) -> None:
+    # uv rebuilds the package when the file's time changes, which would download ffmpeg again on every run.
+    setup = Setup(tmp_path)
+    assert setup.run().returncode == 0
+    path = setup.home / "OSWorld-V2/packages/osworld-ffmpeg/builds.json"
+    os.utime(path, (1, 1))
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert path.stat().st_mtime == 1 and not restores(setup)
+    assert all(a["url"] == FFMPEG_URL and "fallback_urls" not in a for a in setup.synced())
+
+
+OTHER_ARCHIVES = pytest.mark.parametrize(("sha256", "artifacts"), [("c" * 64, 1), (FFMPEG_SHA256, 2)])
+
+
+@OTHER_ARCHIVES
+def test_setup_warns_and_retries_as_usual_when_the_ffmpeg_backup_does_not_fit(
+        tmp_path: Path, sha256: str, artifacts: int) -> None:
+    setup = Setup(tmp_path)
+    setup.set_builds(sha256, artifacts)
+    (tmp_path / "sync_failures").write_text("2", encoding="utf-8")
+    done = setup.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    warnings = [line for line in done.stdout.splitlines() if line.startswith("::warning::")]
+    assert len(warnings) == 1 and "backup address" in warnings[0]
+    first, second, third = setup.synced()
+    assert first == second == third and first["url"] == FFMPEG_URL and not restores(setup)
+    assert setup.builds_in_checkout() == setup.builds.read_text(encoding="utf-8")
+
+
+@OTHER_ARCHIVES
+def test_setup_switch_stops_when_the_ffmpeg_backup_does_not_fit(tmp_path: Path, sha256: str, artifacts: int) -> None:
+    setup = Setup(tmp_path)
+    setup.set_builds(sha256, artifacts)
+    done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_FFMPEG_BACKUP="1")
+    assert done.returncode != 0 and "backup address" in done.stderr, done.stdout + done.stderr
+    assert not (tmp_path / "synced").exists()
+
+
+def test_setup_switch_uses_the_ffmpeg_backup_from_the_first_sync(tmp_path: Path) -> None:
+    setup = Setup(tmp_path)
+    done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_FFMPEG_BACKUP="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    (artifact,) = setup.synced()
+    assert artifact["url"] == FFMPEG_BACKUP and artifact["sha256"] == FFMPEG_SHA256
+    assert not artifact.get("fallback_urls")
+    assert len(restores(setup)) == 1
+    assert setup.builds_in_checkout() == setup.builds.read_text(encoding="utf-8")
+
+
 def test_setup_python_only_needs_no_kvm_and_downloads_nothing(tmp_path: Path) -> None:
     setup = Setup(tmp_path)
     done = setup.run(OSW2_PYTHON_ONLY="1", OSW2_KVM=str(tmp_path / "no-kvm"))
@@ -1266,7 +1381,7 @@ def test_a_run_with_no_results_fails_and_says_so(world: World, capfd: pytest.Cap
     monkeypatch.setattr(runner, "run_child", lambda *_: 0)  # a child that ends well and wrote nothing
     assert world.run() == 1
     out = world.said(capfd)
-    assert "The run gave no results, so it has no score." in out and "Every task ended" not in out
+    assert "::error::The run gave no results, so it has no score." in out and "Every task broke down" not in out
     assert world.report()[0]["results"] == []
 
 
@@ -1276,3 +1391,135 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(world: World, capfd: pytes
     operon_env = json.loads((world.fake / "operon_env").read_text())
     assert operon_env["OPERON_DESKTOP_MODEL"] == operon_env["GEMINI_MODEL"] == "gemini-3.6-flash"
     assert world.report()[0]["label"].startswith("Gemini · ")
+
+
+@posix
+@pytest.mark.parametrize(("cause", "code"), [("api_error", 1), ("wrong_result", 0)])
+def test_kan_515_a_run_in_which_every_task_broke_down_fails(world: World, capfd: pytest.CaptureFixture[str],
+                                                          monkeypatch: pytest.MonkeyPatch, cause: str,
+                                                          code: int) -> None:
+    def child(job: dict[str, Any], private: Path, numbers: list[str], *_: Any) -> int:
+        rows = [{"id": n, "status": "failed", "score": 0.0, "failure_cause": cause} for n in numbers]
+        (private / "raw").mkdir(exist_ok=True)
+        (private / "raw" / f"{runner.SPEC.prog}-1.json").write_text(
+            json.dumps({"results": rows, "complete": True}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "run_child", child)
+    assert world.run() == code
+    assert ("::error::Every task broke down" in world.said(capfd)) is (code == 1)
+    assert len(world.report()[0]["results"]) == 2
+
+
+@posix
+def test_kan_515_an_operon_that_crashed_at_start_gives_no_score_in_fixed_words(
+        world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.0, crash=True)
+    assert world.run() == 1
+    assert "::error::Every task broke down" in world.said(capfd)
+    rows = world.report()[0]["results"]
+    assert [(r["status"], r["error"], r["error_type"]) for r in rows] == [("error", "operon error", "RuntimeError")] * 2
+
+
+@posix
+def test_kan_515_a_task_stopped_at_its_cost_cap_is_not_broken(world: World,
+                                                              capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=2.5, hang=True, status="running")
+    assert world.run("--limit", "1") == 0
+    world.said(capfd)
+    assert world.report()[0]["results"][0]["status"] == "cost_capped"
+    all_gone(world)
+
+
+@posix
+@pytest.mark.parametrize(("state", "cause", "code"), [
+    ({"failure_cause": "perception_failed", "failure_detail": f"TargetClosedError: {MARKER}"}, "run_crashed", 1),
+    ({"failure_cause": "api_error", "failure_detail": f"candidate parts were missing {MARKER}"},
+     "perception_failed", 0),
+])
+def test_kan_515_the_public_row_is_judged_as_the_full_row_is(world: World, capfd: pytest.CaptureFixture[str],
+                                                             state: dict, cause: str, code: int) -> None:
+    world.mode(cost=0.1, status="failed", state=state)
+    world.behave(t001={"score": "0"}, t002={"score": "0"})
+    assert world.run() == code
+    assert ("::error::Every task broke down" in world.said(capfd)) is (code == 1)
+    rows = world.report()[0]["results"]
+    assert [r["failure_cause"] for r in rows] == [cause] * 2 and MARKER not in json.dumps(rows)
+    assert [runner.public_row(r, ["001", "002"]) for r in rows] == rows
+
+
+# --- scripts/osworld-vm/setup.sh and the OpenCV pin in setup-v2.sh (KAN-515) ---------------------------------------
+
+
+FIRST_SETUP_SCRIPT = SETUP_SCRIPT.with_name("setup.sh")
+
+
+class FirstSetup(Setup):
+    """setup.sh with the same fake tools, plus a fake python3 that makes OSWorld's venv."""
+
+    def __init__(self, tmp: Path) -> None:
+        super().__init__(tmp)
+        bin_dir, log = tmp / "bin", f'echo "$(basename "$0") $*" >> "{self.log}"\n'
+        (bin_dir / "python3").write_text("#!/bin/sh\n" + log + f'''if [ "$2" = venv ]; then
+  mkdir -p "$3/bin"; cp "{tmp}/python" "$3/bin/python"; cp "{tmp}/python" "$3/bin/pip"; cp "{bin_dir}/uv" "$3/bin/uv"
+fi
+''', encoding="utf-8")
+        (bin_dir / "python3").chmod(0o755)
+        (bin_dir / "git").write_text("#!/bin/sh\n" + log + '''if [ "$1" = clone ]; then
+  for dir in "$@"; do :; done; mkdir -p "$dir/.git"; : > "$dir/requirements.txt"
+fi
+echo abc1234
+''', encoding="utf-8")
+        (bin_dir / "docker").unlink()
+
+    def run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        (self.tmp / "scratch").mkdir(exist_ok=True)
+        env = {"PATH": self.path, "HOME": str(self.home), "TMPDIR": str(self.tmp / "scratch"), **extra}
+        return subprocess.run([str(shutil.which("bash")), str(FIRST_SETUP_SCRIPT), str(self.tmp / "repo")], env=env,
+                              capture_output=True, text=True, timeout=60, check=False)
+
+
+def test_kan_515_first_setup_loads_the_desktop_code_and_operon_once(tmp_path: Path) -> None:
+    setup = FirstSetup(tmp_path)
+    done = setup.run(OSW_PYTHON_ONLY="1")  # no docker and no /dev/kvm here
+    assert done.returncode == 0, done.stdout + done.stderr
+    load, operon = setup.calls("python")
+    assert load.startswith("python -B -c import desktop_env.desktop_env, desktop_env.providers.docker.manager, "
+                           "desktop_env.providers.docker.provider")
+    assert operon.startswith("python -B -c import operon.cli, operon.api.frontdoor, ")
+    assert not (setup.home / "osworld-data").exists()
+    assert sorted(p.name for p in (setup.home / "OSWorld").iterdir()) == [".git", "requirements.txt"]
+
+
+@pytest.mark.parametrize(("broken", "message"), [
+    ("import desktop_env", "desktop code does not load"),
+    ("import operon.cli", "Operon does not load"),
+])
+def test_kan_515_first_setup_stops_when_the_code_does_not_load(tmp_path: Path, broken: str, message: str) -> None:
+    setup = FirstSetup(tmp_path)
+    (tmp_path / "import_fails").write_text(broken, encoding="utf-8")
+    done = setup.run(OSW_PYTHON_ONLY="1")
+    assert done.returncode != 0 and "::error::" in done.stderr and message in done.stderr, done.stdout + done.stderr
+    assert not list((tmp_path / "scratch").iterdir())  # the folder the load ran in is removed
+
+
+def test_kan_515_first_setup_still_needs_docker_on_the_vm(tmp_path: Path) -> None:
+    setup = FirstSetup(tmp_path)
+    setup.path = str(tmp_path / "bin")  # no docker anywhere on it
+    done = setup.run()
+    assert done.returncode != 0 and "Docker is missing" in done.stderr, done.stdout + done.stderr
+
+
+def test_kan_515_both_setup_scripts_load_the_same_operon_modules() -> None:
+    lines = [re.findall(r'-c "(import operon\.cli[^"]*)"', p.read_text(encoding="utf-8"))
+             for p in (SETUP_SCRIPT, FIRST_SETUP_SCRIPT)]
+    assert len(lines[0]) == 1 and lines[0] == lines[1]
+
+
+@pytest.mark.parametrize("locked", ["4.9.0.80", ""])
+def test_kan_515_setup_stops_when_the_locks_opencv_is_another_version(tmp_path: Path, locked: str) -> None:
+    setup = Setup(tmp_path)
+    (tmp_path / "locked_opencv").write_text(locked, encoding="utf-8")
+    done = setup.run()
+    assert done.returncode != 0 and "update OPENCV_VERSION and OPENCV_SHA256" in done.stderr, done.stdout + done.stderr
+    assert not [c for c in setup.calls("uv") if " sync " in c or " pip " in c]

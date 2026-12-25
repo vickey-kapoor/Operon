@@ -15,9 +15,6 @@
 # Cost: a build is VM time only, about $0.10 for a 30-minute build and at most about $0.70 at its 200-minute limit. A
 # 25-task run on Gemini was planned at $3 to $5 at the old 3.5 Flash price (not measured, not re-estimated for 3.6 Flash) plus the VM; its 150 GB disk is about $15 a month.
 # The cap is checked between tasks, so a run can overshoot by one task. Vision only, no videos yet.
-#
-# Until infra/gcp is applied again (infra/gcp/README.md, "After KAN-511"), Google refuses the shared start, and
-# osworld-bench.yml with benchmark=waa or waa-image is the working path.
 name: Run Windows Agent Arena test tasks (own VM)
 
 on:

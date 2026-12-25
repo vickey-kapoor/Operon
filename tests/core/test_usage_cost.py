@@ -60,12 +60,12 @@ def test_every_gemini_model_the_osworld_runner_or_workflow_accepts_is_priced() -
     text = workflow.read_text(encoding="utf-8")
     options = yaml.safe_load(text)[True]["workflow_dispatch"]["inputs"]["gemini_model"]["options"]
     case_lists = re.findall(r'case "\$OSWORLD_GEMINI_MODEL" in \(([^)]*)\)', text)
-    assert len(case_lists) >= 2, f"both the start-vm and the bench allow-lists must be found, got {len(case_lists)}"
+    assert len(case_lists) == 1, f"the check job's allow-list must be found, got {len(case_lists)}"
     accepted = set(GEMINI_MODELS) | set(options)
     for allowed in case_lists:
         accepted |= {m.strip() for m in allowed.split("|") if m.strip() not in ("", '""')}
     assert {"gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-carbon"} <= accepted
-    for name in ("osworld-v2-bench.yml", "waa-bench.yml"):  # KAN-511
+    for name in ("osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml"):  # KAN-511, KAN-524
         split = (workflow.parent / name).read_text(encoding="utf-8")
         accepted |= set(yaml.safe_load(split)[True]["workflow_dispatch"]["inputs"]["gemini_model"]["options"])
         split_lists = re.findall(r'case "\$OSWORLD_GEMINI_MODEL" in \(([^)]*)\)', split)

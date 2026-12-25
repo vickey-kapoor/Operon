@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,9 +45,9 @@ def test_fork_pr_guard_workflow_is_gone() -> None:
 
 
 needs_bash = pytest.mark.skipif(
-    # Windows: "bash" can resolve to WSL's launcher with no distro installed; these scripts only run on
-    # GitHub's Linux runners anyway.
-    os.name == "nt" or shutil.which("bash") is None or shutil.which("jq") is None,
+    # These scripts only run on GitHub's Linux runners. (macOS's bash 3.2 also exits 0 on some refusals, and
+    # Windows "bash" can be WSL's launcher with no distro installed.)
+    sys.platform != "linux" or shutil.which("bash") is None or shutil.which("jq") is None,
     reason="needs a Linux bash and jq"
 )
 
@@ -304,7 +305,7 @@ def _unlocked(folder: Path) -> list[str]:
 def test_one_osworld_run_is_on_the_vm_at_a_time() -> None:
     # The cleanup deletes offline leftovers by name; that is safe only while no second run is starting its own runner.
     starters = set(_vm_starters(WORKFLOWS))
-    assert {"osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"} <= starters  # the scan finds them
+    assert {"osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml"} <= starters  # the scan finds them
     assert _unlocked(WORKFLOWS) == []
     assert _load("benchmark.yml")["jobs"]["batch-osworld"]["strategy"]["max-parallel"] == 1
 
@@ -550,17 +551,16 @@ def test_workflows_run_the_script_through_bash() -> None:
             if not line.lstrip().startswith("#") and "bench-runners/jit-runner.sh" in line:
                 calls += 1
                 assert "bash scripts/bench-runners/jit-runner.sh" in line, f"{path.name}: {line.strip()}"
-    # osworld-bench.yml and osworld-vm-start.yml (KAN-511): cleanup and start in each. stop-vm no longer removes a leftover runner (it must not read the paid-runs
+    # osworld-vm-start.yml (KAN-511): its cleanup and start. stop-vm no longer removes a leftover runner (it must not read the paid-runs
     # RUNNER_ADMIN_TOKEN, KAN-289); the next run's cleanup does. live-desktop-bench.yml had two more, removed in KAN-287.
-    assert calls == 4
+    assert calls == 2
     assert os.access(JIT, os.X_OK)
 
 
 def test_runner_labels_get_a_random_suffix_per_run() -> None:
-    for name in ("osworld-bench.yml", "osworld-vm-start.yml"):
-        text = (WORKFLOWS / name).read_text(encoding="utf-8")
-        assert "openssl rand -hex 6" in text, name
-        assert "RUNNER_LABEL: ${{ steps.label.outputs.label }}" in text, name
+    text = (WORKFLOWS / "osworld-vm-start.yml").read_text(encoding="utf-8")
+    assert "openssl rand -hex 6" in text
+    assert "RUNNER_LABEL: ${{ steps.label.outputs.label }}" in text
 
 
 def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
@@ -576,7 +576,7 @@ def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
                 assert name not in text, f"{path} names {name}"
 
 
-@pytest.mark.parametrize("name", ["osworld-bench.yml", "osworld-vm-start.yml"])
+@pytest.mark.parametrize("name", ["osworld-vm-start.yml"])
 def test_osworld_minted_label_starts_with_the_cleanup_argument(name: str) -> None:
     # The cleanup deletes leftovers whose name starts with `<cleanup argument>-`, and the minted runner's name is its
     # label, so the label the workflow mints must start with the cleanup argument, or a leftover would never be found.

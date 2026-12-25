@@ -1,16 +1,18 @@
-"""KAN-511: OSWorld 2.0 and Windows Agent Arena have their own workflows, with the VM's start and stop shared.
+"""KAN-511: each benchmark on the VM has its own workflow, with the VM's start and stop shared.
 
 Offline: the workflow files and infra/gcp are read as text, and single steps run in bash. Nothing calls GitHub,
-Google Cloud or a model. While osworld-bench.yml keeps its own copy of the start and stop (PR 2 removes it), a drift
-check holds the two copies together.
+Google Cloud or a model.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import random
 import re
 import shutil
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -18,10 +20,16 @@ from pathlib import Path
 import pytest
 import yaml
 
+from evals import dashboard, osworld_full
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
-BENCHES = {"osworld-v2-bench.yml": ["osworld_v2"], "waa-bench.yml": ["waa_image", "waa"]}
+BENCHES = {"osworld-v2-bench.yml": ["osworld_v2"], "waa-bench.yml": ["waa_image", "waa"],
+           "osworld-full-bench.yml": ["bench"]}
 START, STOP = "osworld-vm-start.yml", "osworld-vm-stop.yml"
+OSWORLD = "osworld-bench.yml"
+# Every benchmark workflow and its jobs on the VM. OSWorld's can also be called (batch cells, the gate's dry run).
+ALL = {OSWORLD: ["bench"], **BENCHES}
 # These workflows offer "gemini" where osworld-bench.yml offers "", and map it back to "" at every use.
 MODEL = "inputs.model != 'gemini' && inputs.model || ''"
 INPUTS = {
@@ -29,9 +37,13 @@ INPUTS = {
                              "gemini_model", "done_check", "dry_run"},
     "waa-bench.yml": {"task", "limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check",
                       "dry_run"},
+    "osworld-full-bench.yml": {"part", "resume_run_ids", "limit", "max_cost_usd", "max_minutes", "max_steps", "model",
+                               "gemini_model", "done_check", "dry_run"},
 }
+FULL = "osworld-full-bench.yml"
 NAMES = {"osworld-v2-bench.yml": "Run OSWorld 2.0 test tasks (own VM)",
-         "waa-bench.yml": "Run Windows Agent Arena test tasks (own VM)"}
+         "waa-bench.yml": "Run Windows Agent Arena test tasks (own VM)",
+         "osworld-full-bench.yml": "Run OSWorld full list, one part (own VM)"}
 
 
 def _wf(name: str) -> dict:
@@ -56,10 +68,11 @@ def test_each_benchmark_has_its_own_hand_started_workflow_with_only_its_inputs(f
     assert set(wf[True]) == {"workflow_dispatch"}  # no schedule, no caller
     assert set(wf[True]["workflow_dispatch"]["inputs"]) == INPUTS[file]
     assert wf["permissions"] == {"contents": "read"}
-    assert set(wf["jobs"]) == {"check", "start-vm", "stop-vm", *BENCHES[file]}
+    first = {"earlier"} if file == FULL else set()
+    assert set(wf["jobs"]) == {"check", "start-vm", "stop-vm", *first, *BENCHES[file]}
 
 
-def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks() -> None:
+def test_the_defaults_and_caps_of_the_split_benchmarks() -> None:
     v2 = _wf("osworld-v2-bench.yml")[True]["workflow_dispatch"]["inputs"]
     assert {k: v2[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps",
                                           "done_check", "dry_run", "model")} == {
@@ -69,6 +82,33 @@ def test_the_defaults_and_caps_are_the_ones_osworld_bench_gives_these_benchmarks
     assert waa["task"] == {**waa["task"], "type": "choice", "default": "run", "options": ["run", "build-image"]}
     assert {k: waa[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_steps", "done_check", "dry_run")} == {
         "limit": "5", "only": "", "max_cost_usd": "2", "max_steps": "50", "done_check": "off", "dry_run": "false"}
+
+
+def test_osworld_bench_holds_only_osworld() -> None:
+    wf = _wf(OSWORLD)
+    assert wf["name"] == "Run OSWorld test tasks (own VM)"
+    assert set(wf["jobs"]) == {"check", "start-vm", "bench", "stop-vm", "publish-videos"}
+    both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner",
+            "dry_run"}
+    dispatch = wf[True]["workflow_dispatch"]["inputs"]
+    called = wf[True]["workflow_call"]
+    assert set(dispatch) == both
+    assert set(called["inputs"]) == both | {"artifact_suffix", "publish_videos"}
+    assert set(called["secrets"]) == {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "RUNNER_ADMIN_TOKEN"}
+    assert {k: dispatch[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_steps", "done_check", "hybrid",
+                                                "dry_run", "model")} == {
+        "limit": "5", "only": "", "max_cost_usd": "2", "max_steps": "50", "done_check": "off", "hybrid": "off",
+        "dry_run": "false", "model": ""}
+    assert {k: called["inputs"][k]["default"] for k in ("limit", "max_cost_usd", "max_steps")} == {
+        "limit": "25", "max_cost_usd": "3", "max_steps": "50"}
+    text = (WORKFLOWS / OSWORLD).read_text(encoding="utf-8")
+    for gone in ("HF_TOKEN", "inputs.benchmark", "max_task_cost_usd", "waa.sh", "evals.waa", "osworld_v2", "gcloud"):
+        assert gone not in text, gone
+
+
+def test_only_the_shared_start_and_stop_sign_in_to_google() -> None:
+    signing_in = {p.name for p in WORKFLOWS.glob("*.y*ml") if "google-github-actions/auth@" in p.read_text(encoding="utf-8")}
+    assert signing_in == {START, STOP}
 
 
 @pytest.mark.parametrize("file", BENCHES)
@@ -94,7 +134,7 @@ def test_the_model_choices_and_checks_are_osworld_benchs(file: str) -> None:
 
 
 def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
-    for file in ("osworld-bench.yml", *BENCHES):
+    for file in ALL:
         assert _wf(file)["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}, file
     # A group on a called workflow would wait on its own caller.
     for file in (START, STOP):
@@ -103,7 +143,7 @@ def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
         assert "concurrency" not in wf and all("concurrency" not in j for j in wf["jobs"].values()), file
 
 
-@pytest.mark.parametrize("file", [*BENCHES, START, STOP])
+@pytest.mark.parametrize("file", [*ALL, START, STOP])
 def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> None:
     for job_id, job in _wf(file)["jobs"].items():
         if "uses" in job:
@@ -113,24 +153,30 @@ def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> N
             assert job.get("environment") == "paid-runs", job_id
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     jobs = _wf(file)["jobs"]
     check = jobs["check"]
     assert "environment" not in check and "secrets." not in json.dumps(check)
-    assert check["permissions"] == {"contents": "read"} and check["timeout-minutes"] == 10
-    assert check["runs-on"] == "ubuntu-latest" and "needs" not in check and "if" not in check
+    assert check["permissions"] == {"contents": "read"}
+    assert check["timeout-minutes"] == 10
+    assert check["runs-on"] == "ubuntu-latest" and "if" not in check
+    # The full list's check waits for the job that gets the reports of earlier runs.
+    assert check.get("needs") == ("earlier" if file == FULL else None)
     checkout = check["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
-    assert jobs["start-vm"]["needs"] == "check" and "if" not in jobs["start-vm"]
+    assert jobs["start-vm"]["needs"] == "check"
+    # Only the full list refuses a re-run there; no other condition, so a failed check still stops it.
+    assert jobs["start-vm"].get("if") == ("github.run_attempt == 1" if file == FULL else None)
     # A dry run runs the free checks too, and inputs reach bash only through env.
     assert all("dry_run" not in str(s.get("if", "")) for s in check["steps"])
     assert all("${{" not in s.get("run", "") for s in check["steps"])
-    assert check["outputs"] == {"minutes": "${{ steps.minutes.outputs.minutes }}"}
+    resume = {"resume": "${{ needs.earlier.outputs.resume }}"} if file == FULL else {}
+    assert check["outputs"] == {"minutes": "${{ steps.minutes.outputs.minutes }}", **resume}
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     start = _wf(file)["jobs"]["start-vm"]
     assert start["uses"] == f"./.github/workflows/{START}"
@@ -144,8 +190,14 @@ def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     assert set(called["secrets"]) == {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "RUNNER_ADMIN_TOKEN",
                                       "HF_TOKEN"}
     assert start["with"]["dry_run"] == "${{ inputs.dry_run }}"
-    if file == "osworld-v2-bench.yml":
+    if file == OSWORLD:
+        assert "needs_hf_token" not in start["with"]
+        assert start["with"]["model"] == "${{ inputs.model }}"
+    elif file == "osworld-v2-bench.yml":
         assert start["with"]["needs_hf_token"] == "${{ 'true' }}"
+        assert start["with"]["model"] == f"${{{{ {MODEL} }}}}"
+    elif file == FULL:
+        assert "needs_hf_token" not in start["with"]
         assert start["with"]["model"] == f"${{{{ {MODEL} }}}}"
     else:
         assert "needs_hf_token" not in start["with"]
@@ -154,7 +206,7 @@ def test_the_start_is_shared_and_gets_each_secret_by_name(file: str) -> None:
     assert _wf(START)[True]["workflow_call"]["outputs"]["runner_label"]["value"] == "${{ jobs.start-vm.outputs.runner_label }}"
 
 
-@pytest.mark.parametrize(("file", "job"), [(f, j) for f, jobs in BENCHES.items() for j in jobs])
+@pytest.mark.parametrize(("file", "job"), [(f, j) for f, jobs in ALL.items() for j in jobs])
 def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, job: str) -> None:
     spec = _wf(file)["jobs"][job]
     assert spec["needs"] == ["check", "start-vm"]
@@ -165,21 +217,27 @@ def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, 
     assert spec["steps"][0]["with"] == {"ref": "${{ github.event.repository.default_branch }}",
                                         "persist-credentials": False}
     assert not any(s.get("name") == "Check the inputs" for s in spec["steps"])  # the free check job gates it
-    assert "HYBRID" not in json.dumps(spec) and "artifact_suffix" not in json.dumps(spec)
+    # Only OSWorld has the hybrid, running plan and planner switches and the batch cells' artifact names.
+    assert ("RUNNING_PLAN" in json.dumps(spec)) is ("PLANNER" in json.dumps(spec)) is (file == OSWORLD)
+    assert ("HYBRID" in json.dumps(spec)) is ("artifact_suffix" in json.dumps(spec)) is (file == OSWORLD)
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_stop_is_shared_and_waits_for_every_job_on_the_vm(file: str) -> None:
     stop = _wf(file)["jobs"]["stop-vm"]
     assert stop["uses"] == f"./.github/workflows/{STOP}"
-    assert stop["needs"] == ["start-vm", *BENCHES[file]]
+    assert stop["needs"] == ["start-vm", *ALL[file]]
+    # always(): a failed or cancelled job on the VM still reaches the stop.
     # Also in a dry run: it proves that Google trusts the stop file, and an untrusted stop leaves the VM billing.
-    assert stop["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
+    ran = "needs.start-vm.result != 'skipped'"
+    if file == FULL:  # a re-run skips start-vm, and must still stop a VM the first attempt left up
+        ran = f"({ran} || github.run_attempt > 1)"
+    assert stop["if"] == f"${{{{ always() && {ran} }}}}"
     assert stop["with"]["dry_run"] == "${{ inputs.dry_run }}"
     assert set(stop["with"]) <= set(_wf(STOP)[True]["workflow_call"]["inputs"])
     assert stop["permissions"] == {"contents": "read", "id-token": "write"}
     assert "secrets" not in stop
-    results = [f"needs.{j}.result" for j in BENCHES[file]]
+    results = [f"needs.{j}.result" for j in ALL[file]]
     assert stop["with"]["result"] == " ".join(f"${{{{ {r} }}}}" for r in results)
     failed = " && ".join(f"{r} != 'success'" for r in results)
     assert stop["with"]["show_memory_log"] == f"${{{{ {failed} && 'true' || 'false' }}}}"
@@ -212,49 +270,6 @@ def test_a_dry_run_of_the_shared_stop_signs_in_and_reads_the_vm_but_changes_noth
         assert step["if"].startswith("inputs.dry_run != 'true'"), step["name"]
     assert [s["name"] for s in steps[2:]] == [
         "Show the VM's memory log", "Stop the VM", "Clear the runner script from the VM"]
-
-
-def _machine(step: dict) -> dict:
-    return {k: step.get(k) for k in ("name", "run", "uses", "with", "env")}
-
-
-@pytest.mark.parametrize("name", [
-    "Pick this run's runner label",
-    "Clear a runner script left from an earlier run",
-    "Check the runner token and remove leftover runners",
-    "Start the VM",
-    "Start a one-job runner on the VM",
-])
-def test_the_shared_start_steps_match_osworld_benchs(name: str) -> None:
-    old = _wf("osworld-bench.yml")["jobs"]["start-vm"]
-    new = _wf(START)["jobs"]["start-vm"]
-    assert _machine(_step(new["steps"], name)) == _machine(_step(old["steps"], name))
-    for key in ("name", "runs-on", "timeout-minutes", "environment", "permissions"):
-        assert new[key] == old[key], key
-    for var in ("VM_NAME", "GCP_ZONE", "GCP_PROJECT"):
-        assert new["env"][var] == old["env"][var]
-
-
-def test_the_shared_sign_in_and_stop_match_osworld_benchs() -> None:
-    def auth(job: dict) -> dict:
-        return _machine(next(s for s in job["steps"] if str(s.get("uses", "")).startswith("google-github-actions/auth@")))
-
-    old = _wf("osworld-bench.yml")["jobs"]
-    new_start, new_stop = _wf(START)["jobs"]["start-vm"], _wf(STOP)["jobs"]["stop-vm"]
-    assert auth(new_start) == auth(old["start-vm"]) and auth(new_stop) == auth(old["stop-vm"])
-    for name in ("Stop the VM", "Clear the runner script from the VM"):
-        new = _step(new_stop["steps"], name)
-        # The shared file adds only the dry-run gate.
-        assert new.pop("if") == "inputs.dry_run != 'true'"
-        assert _machine(new) == _machine(_step(old["stop-vm"]["steps"], name))
-    for key in ("name", "runs-on", "timeout-minutes", "permissions"):
-        assert new_stop[key] == old["stop-vm"][key], key
-    log = "Show the VM's memory log"
-
-    def body(job: dict) -> list[str]:
-        return [line for line in _step(job["steps"], log)["run"].splitlines() if "memory log (" not in line]
-
-    assert body(new_stop) == body(old["stop-vm"])
 
 
 def test_the_machine_start_uses_mains_code() -> None:
@@ -332,14 +347,19 @@ def test_waa_good_inputs_pass_and_build_image_ignores_the_task_inputs(good: dict
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("file", BENCHES)
+@pytest.mark.parametrize("file", ALL)
 def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     env = _wf(file)["jobs"]["check"]["env"]
     expected = {"LIMIT": "limit", "ONLY": "only", "MAX_COST": "max_cost_usd", "MAX_STEPS": "max_steps",
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
-    expected.update({"MAX_TASK_COST": "max_task_cost_usd"} if file == "osworld-v2-bench.yml" else {"TASK": "task"})
+    expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
+                     "waa-bench.yml": {"TASK": "task"},
+                     FULL: {"PART": "part", "MAX_MINUTES": "max_minutes"}}[file])
+    if file == FULL:
+        del expected["ONLY"]
     wanted = {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
-    wanted["MODEL"] = f"${{{{ {MODEL} }}}}"
+    if file != OSWORLD:
+        wanted["MODEL"] = f"${{{{ {MODEL} }}}}"
     assert env == wanted
 
 
@@ -364,7 +384,8 @@ def test_a_failed_sizing_stops_the_check(tmp_path: Path) -> None:
     fake = tmp_path / "python3"
     fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     fake.chmod(0o755)
-    for file, env in (("waa-bench.yml", WAA_GOOD), ("osworld-v2-bench.yml", {"LIMIT": "5", "ONLY": ""})):
+    for file, env in (("waa-bench.yml", WAA_GOOD), ("osworld-v2-bench.yml", {"LIMIT": "5", "ONLY": ""}),
+                      (OSWORLD, {"LIMIT": "5", "ONLY": ""})):
         script = _step(_wf(file)["jobs"]["check"]["steps"], "Size the bench job's timeout")["run"]
         done = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=30,
                               env={**env, "PATH": f"{tmp_path}:/usr/bin:/bin", "GITHUB_OUTPUT": str(tmp_path / "out")},
@@ -383,5 +404,436 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
     block = re.search(r'variable "github_workflow_refs" \{(.*?)^\}', variables, re.M | re.S)
     assert block and "type        = set(string)" in block.group(1)
     trusted = re.findall(r'"vickey-kapoor/Operon/\.github/workflows/([\w.-]+)@refs/heads/main"', block.group(1))
-    assert sorted(trusted) == sorted(signing_in) == ["osworld-bench.yml", START, STOP]
+    assert sorted(trusted) == sorted(signing_in) == [START, STOP]
     assert block.group(1).count("vickey-kapoor/") == len(trusted)  # nothing trusted on another ref
+
+
+# The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.
+FULL_GOOD = {"PART": "1/24", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
+             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
+FULL_LIST = json.loads((ROOT / "evals" / "osworld_full.json").read_text(encoding="utf-8"))
+
+
+def _full_step(job: str, name: str) -> str:
+    return _step(_wf(FULL)["jobs"][job]["steps"], name)["run"]
+
+
+def _script(folder: Path, name: str, body: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+    (folder / name).chmod(0o755)
+
+
+def test_the_full_lists_defaults_and_timeout() -> None:
+    wf = _wf(FULL)
+    inputs = wf[True]["workflow_dispatch"]["inputs"]
+    assert {k: v["default"] for k, v in inputs.items()} == {
+        "part": "1/4", "resume_run_ids": "", "limit": "5", "max_cost_usd": "2", "max_minutes": "840",
+        "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.6-flash", "done_check": "off",
+        "dry_run": "false"}
+    assert "25%" in inputs["max_cost_usd"]["description"]
+    bench = wf["jobs"]["bench"]
+    assert bench["timeout-minutes"] == "${{ fromJSON(needs.check.outputs.minutes || '960') }}"
+    run = _step(bench["steps"], "Run the tasks")
+    assert "--videos" not in run["run"] and "set -o pipefail" in run["run"]
+    assert set(run["env"]) == {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"}
+    v2 = _step(_wf("osworld-v2-bench.yml")["jobs"]["osworld_v2"]["steps"], "Run the tasks")
+    assert run["env"] == v2["env"]
+    assert "secrets." not in json.dumps([s for s in bench["steps"] if s is not run])
+    upload = _step(bench["steps"], "Upload the report")
+    assert upload["if"] == "always()" and upload["with"]["retention-days"] == 90
+
+
+@pytest.mark.parametrize("odd", [
+    {"PART": ""}, {"PART": "1"}, {"PART": "0/4"}, {"PART": "5/4"}, {"PART": "1/25"}, {"PART": "1/4/2"},
+    {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
+    {"MAX_COST": "0"}, {"MAX_COST": "-1"}, {"MAX_COST": "nan"}, {"MAX_COST": "1.2.3"}, {"MAX_MINUTES": "44"},
+    {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"},
+    {"MODEL": "claude-haiku-5-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
+    {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
+])
+def test_full_odd_inputs_are_refused_by_the_free_check(odd: dict[str, str]) -> None:
+    done = _bash(_full_step("check", "Check the inputs"), **{**FULL_GOOD, **odd})
+    assert done.returncode != 0 and "::error::" in done.stdout, (odd, done.stdout, done.stderr)
+
+
+@pytest.mark.parametrize("good", [
+    {}, {"PART": "24/24"}, {"PART": "1/1", "MAX_MINUTES": "45"}, {"MAX_MINUTES": "870"},
+    {"MAX_COST": "0.5", "MODEL": "claude-sonnet-5-5", "DONE_CHECK": "on"},
+])
+def test_full_good_inputs_pass(good: dict[str, str]) -> None:
+    done = _bash(_full_step("check", "Check the inputs"), **{**FULL_GOOD, **good})
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("minutes, size", [("45", "135"), ("870", "960"), ("0840", "930")])
+def test_the_full_job_is_given_90_minutes_over_max_minutes(tmp_path: Path, minutes: str, size: str) -> None:
+    done = _bash(_full_step("check", "Size the bench job's timeout"), MAX_MINUTES=minutes,
+                 GITHUB_OUTPUT=str(tmp_path / "out"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "out").read_text(encoding="utf-8") == f"minutes={size}\n"
+    stop = re.search(r"max_run_duration\s*\{[^}]*seconds\s*=\s*(\d+)",
+                     (ROOT / "infra" / "gcp" / "main.tf").read_text(encoding="utf-8"))
+    assert stop and 870 + 90 + 60 <= int(stop.group(1)) // 60
+
+
+def _earlier(tmp_path: Path, rows: list[int], **changes: object) -> Path:
+    """An earlier run's artifact as downloaded: a report with a score for FULL_LIST's tasks ``rows``."""
+    tasks = FULL_LIST["tasks"]
+    canonical = json.dumps(tasks, sort_keys=True).encode("utf-8")
+    report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.6-flash", "done_check": False,
+              "max_steps": 50, "task_timeout": 1500.0, "task_list_sha256": hashlib.sha256(canonical).hexdigest(),
+              "osworld_commit": FULL_LIST["osworld_commit"], "git_sha": "a" * 40, "summary": {},
+              "results": [{"id": tasks[i]["id"], "status": "passed", "passed": True, "failure_cause": None,
+                           "note": "n" * 300} for i in rows], **changes}
+    bench = tmp_path / "artifact" / ".var" / "bench"
+    (bench / "osworld-runs").mkdir(parents=True)
+    (bench / "osworld-runs" / "osworld-not-a-report.json").write_text("{}", encoding="utf-8")
+    (bench / "osworld-20261225T000000.json").write_text(json.dumps(report), encoding="utf-8")
+    return tmp_path / "artifact"
+
+
+def _fetch(tmp_path: Path, artifact: Path | None, **run: object) -> tuple[subprocess.CompletedProcess[str], str]:
+    """The download step of ``earlier`` with a fake ``gh``: ``run`` overrides what the API says of run 7."""
+    said = {"path": f".github/workflows/{FULL}", "head_branch": "main", "head_repository": {"full_name": "o/r"}, **run}
+    (tmp_path / "run.json").write_text(json.dumps(said), encoding="utf-8")
+    download = f'cp -r "{artifact}/." "${{@: -1}}"' if artifact else "exit 1"
+    _script(tmp_path / "bin", "gh", f'if [ "$1" = api ]; then [ "$2" = repos/o/r/actions/runs/7 ] && cat '
+                                    f'"{tmp_path}/run.json"; else mkdir -p "${{@: -1}}"; {download}; fi')
+    output = tmp_path / "output"
+    done = _bash(_full_step("earlier", "Get the reports of the earlier runs"), RESUME=" 7 ", DEFAULT_BRANCH="main",
+                 GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(tmp_path / "temp"),
+                 PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    data = output.read_text(encoding="utf-8").removeprefix("data=").strip() if output.exists() else ""
+    return done, data
+
+
+@pytest.mark.parametrize("wrong", [
+    {"path": ".github/workflows/osworld-bench.yml"}, {"head_branch": "a-branch"},
+    {"head_repository": {"full_name": "fork/r"}},
+])
+def test_a_resume_id_that_is_not_an_earlier_run_of_mains_workflow_is_refused(tmp_path: Path,
+                                                                             wrong: dict) -> None:
+    done, data = _fetch(tmp_path, _earlier(tmp_path, [0]), **wrong)
+    assert done.returncode != 0 and "::error::Run 7 is not a run" in done.stdout and not data
+
+
+def test_a_missing_or_empty_artifact_of_an_earlier_run_is_an_error(tmp_path: Path) -> None:
+    done, data = _fetch(tmp_path, None)
+    assert done.returncode != 0 and "::error::Run 7 has no osworld-report-full artifact" in done.stdout and not data
+    (tmp_path / "empty").mkdir()
+    done, data = _fetch(tmp_path, tmp_path / "empty")
+    assert done.returncode != 0 and "holds no report" in done.stdout and not data
+
+
+def _unpack(data: str, temp: Path) -> subprocess.CompletedProcess[str]:
+    return _bash(_full_step("check", "Unpack the earlier reports"), RESUME_REPORTS=data, RUNNER_TEMP=str(temp))
+
+
+def _left(tmp_path: Path, data: str) -> subprocess.CompletedProcess[str]:
+    """The check job on its own machine: unpack what ``earlier`` passed on, then list what is left."""
+    unpacked = _unpack(data, tmp_path / "check")
+    assert unpacked.returncode == 0, unpacked.stdout + unpacked.stderr
+    return _bash(_full_step("check", "Check there is a task of this part left to run"), **FULL_GOOD,
+                 RUNNER_TEMP=str(tmp_path / "check"))
+
+
+@pytest.mark.parametrize("attempt, refused", [("1", False), ("2", True), ("11", True)])
+def test_running_all_jobs_again_is_refused_before_anything_else(attempt: str, refused: bool) -> None:
+    jobs = _wf(FULL)["jobs"]
+    first = jobs["earlier"]["steps"][0]
+    done = _bash(first["run"], GITHUB_RUN_ATTEMPT=attempt, GITHUB_RUN_ID="4711")
+    assert (done.returncode != 0) is refused, done.stdout + done.stderr
+    if refused:
+        assert "::error::" in done.stdout and "start a new run" in done.stdout
+        assert "4711" in done.stdout and "resume_run_ids" in done.stdout
+    # A failed ``earlier`` stops every later job: none of these conditions can hold without its success.
+    assert jobs["check"]["needs"] == "earlier" and "if" not in jobs["check"]
+
+
+def test_no_rerun_can_start_the_vm_or_pay_again() -> None:
+    jobs = _wf(FULL)["jobs"]
+    # "Re-run job" and "Re-run failed jobs" do not run ``earlier`` again, so each job that spends refuses by itself.
+    # No status function here, so success() of check still holds.
+    assert jobs["start-vm"]["needs"] == "check" and jobs["start-vm"]["if"] == "github.run_attempt == 1"
+    assert jobs["bench"]["needs"] == ["check", "start-vm"] and jobs["bench"]["if"] == (
+        "${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && "
+        "github.run_attempt == 1 }}")
+    # Every job that waits for an Approve or calls the shared start is one of the two.
+    assert [j for j, spec in jobs.items() if "environment" in spec or START in str(spec.get("uses"))] == [
+        "start-vm", "bench"]
+    assert jobs["stop-vm"]["if"] == (
+        "${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}")
+
+
+def _run_at(tmp_path: Path, uptime: str | None, max_minutes: str = "840") -> tuple[subprocess.CompletedProcess[str], str]:
+    """The run step on a VM that has been up ``uptime`` seconds: its result and the --max-minutes Operon was given."""
+    home, work, up, args = tmp_path / "home", tmp_path / "work", tmp_path / "uptime", tmp_path / "args"
+    _script(home / "osw-venv" / "bin", "python", f'printf "%s\\n" "$@" > "{args}"')
+    work.mkdir(exist_ok=True)
+    if uptime is not None:
+        up.write_text(f"{uptime} 12.34\n", encoding="utf-8")
+    env = {**FULL_GOOD, "MAX_MINUTES": max_minutes, "RESUME": "", "HOME": str(home), "RUNNER_TEMP": str(tmp_path),
+           "UPTIME_FILE": str(up), "PATH": "/usr/bin:/bin"}
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    done = subprocess.run(["bash", "-e", "-c", _full_step("bench", "Run the tasks")], env=env, cwd=work,
+                          capture_output=True, text=True, timeout=60, check=False)
+    if not args.exists():
+        return done, ""
+    said = args.read_text(encoding="utf-8").splitlines()
+    return done, said[said.index("--max-minutes") + 1]
+
+
+@pytest.mark.parametrize("uptime, asked, given", [
+    ("600.50", "840", "840"), ("5400.00", "840", "840"),  # 90 minutes up: all 840 still fit
+    ("5401.00", "840", "839"), ("36000.00", "840", "330"), ("36000.00", "0200", "200"), ("53100.99", "870", "45"),
+])
+def test_a_late_second_approve_lowers_the_time_limit(tmp_path: Path, uptime: str, asked: str, given: str) -> None:
+    done, said = _run_at(tmp_path, uptime, asked)
+    assert done.returncode == 0 and said == given, done.stdout + done.stderr
+    assert ("::notice::" in done.stdout) is (int(given) < int(asked))
+
+
+@pytest.mark.parametrize("uptime", ["53161.00", "61200.00", "90000.00", "soon", None])
+def test_too_little_time_left_runs_no_task(tmp_path: Path, uptime: str | None) -> None:
+    done, said = _run_at(tmp_path, uptime)
+    assert done.returncode != 0 and not said and not (tmp_path / "work" / "docker_vm_data").is_symlink()
+    if uptime not in (None, "soon"):
+        assert "::error::" in done.stdout and "Start a new run" in done.stdout
+
+
+def test_the_minutes_the_run_step_allows_are_the_vms_own_limit() -> None:
+    seconds = re.search(r"max_run_duration\s*\{[^}]*seconds\s*=\s*(\d+)",
+                        (ROOT / "infra" / "gcp" / "main.tf").read_text(encoding="utf-8"))
+    assert seconds
+    run = _full_step("bench", "Run the tasks")
+    assert f"left=$(( {int(seconds.group(1)) // 60} - 90 - " in run
+    # Without an override it reads the machine's own uptime, and no step sets one.
+    assert '"${UPTIME_FILE:-/proc/uptime}"' in run
+    assert not re.search(r"^\s*UPTIME_FILE:", (WORKFLOWS / FULL).read_text(encoding="utf-8"), re.M)
+
+
+@pytest.mark.parametrize("model, gemini, refused", [
+    ("", "gemini-3.6-flash", False), ("", "gemini-3.8-flash", True), ("", "gemini-3.5-flash", False),
+    ("claude-sonnet-5-5", "gemini-3.6-flash", False),  # not a Gemini run: its report has no model id
+])
+def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, model: str, gemini: str,
+                                                            refused: bool) -> None:
+    earlier = _earlier(tmp_path, [0], **({"model": model, "model_id": None} if model else {}))
+    done, data = _fetch(tmp_path, earlier)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _unpack(data, tmp_path / "check").returncode == 0
+    left = _bash(_full_step("check", "Check there is a task of this part left to run"),
+                 **{**FULL_GOOD, "MODEL": model, "OSWORLD_GEMINI_MODEL": gemini}, RUNNER_TEMP=str(tmp_path / "check"))
+    assert (left.returncode != 0) is refused, left.stdout + left.stderr
+    if refused:
+        assert "model_id is 'gemini-3.6-flash', not 'gemini-3.8-flash'" in left.stderr
+
+
+def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:
+    wf = _wf(FULL)
+    jobs = wf["jobs"]
+    earlier = jobs["earlier"]
+    # Always runs: a skipped ancestor would make start-vm skip through its implicit success().
+    assert "if" not in earlier and "needs" not in earlier
+    assert earlier["runs-on"] == "ubuntu-latest" and earlier["timeout-minutes"] == 10
+    assert earlier["permissions"] == {"actions": "read"}
+    assert "environment" not in earlier and "secrets." not in json.dumps(earlier) and "env" not in earlier
+    rerun, step = earlier["steps"]
+    assert "uses" not in rerun and "uses" not in step and "uses" not in earlier  # no checkout, no action
+    assert "if" not in rerun
+    assert step["if"] == "inputs.resume_run_ids != ''"
+    assert "${{" not in step["run"] and not re.search(r"\b(python3?|node|pip|npm|make)\b|\.sh\b|scripts/|evals[./]",
+                                                     step["run"])
+    assert earlier["outputs"] == {"resume": "${{ steps.resume.outputs.data }}"}
+    # No other job downloads anything, so no job both downloads and runs the repository's code.
+    for job_id, job in jobs.items():
+        if job_id != "earlier":
+            text = json.dumps(job.get("steps", []))
+            assert "gh run download" not in text and "download-artifact" not in text, job_id
+    unpack = _step(jobs["check"]["steps"], "Unpack the earlier reports")
+    assert unpack["if"] == "inputs.resume_run_ids != ''"
+    assert unpack["env"] == {"RESUME_REPORTS": "${{ needs.earlier.outputs.resume }}"}
+
+
+@pytest.mark.parametrize("odd", ["12a", "1;id", "  ", "1\n2", "$(id)", "*"])
+def test_odd_resume_ids_are_refused_before_they_are_used(tmp_path: Path, odd: str) -> None:
+    _script(tmp_path / "bin", "gh", f'touch "{tmp_path}/called"; exit 1')
+    done = _bash(_full_step("earlier", "Get the reports of the earlier runs"), RESUME=odd, DEFAULT_BRANCH="main",
+                 GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT=str(tmp_path / "output"), RUNNER_TEMP=str(tmp_path / "temp"),
+                 PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    assert done.returncode != 0 and "::error::resume_run_ids" in done.stdout, done.stdout + done.stderr
+    assert not (tmp_path / "called").exists() and not (tmp_path / "output").exists()
+
+
+def test_the_passed_on_files_are_not_named_by_the_artifact(tmp_path: Path) -> None:
+    artifact = _earlier(tmp_path, [0])
+    bench = artifact / ".var" / "bench"
+    (bench / "osworld-$(id) x.json").write_text((bench / "osworld-20261225T000000.json").read_text(encoding="utf-8"),
+                                                encoding="utf-8")
+    done, data = _fetch(tmp_path, artifact)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _unpack(data, tmp_path / "vm").returncode == 0
+    assert sorted(p.name for p in (tmp_path / "vm" / "resume").iterdir()) == ["7-1.json", "7-2.json"]
+
+
+def test_earlier_reports_pass_from_the_check_to_the_run_step(tmp_path: Path) -> None:
+    # Part 1 of 24 is every 24th task of the list, from the first.
+    done, data = _fetch(tmp_path, _earlier(tmp_path, [0, 24]))
+    assert done.returncode == 0 and data and len(data) < 2000, done.stdout + done.stderr
+    assert _left(tmp_path, data).returncode == 0
+
+    vm = tmp_path / "vm"
+    put = _bash(_full_step("bench", "Put the earlier reports back"), RESUME_REPORTS=data, RUNNER_TEMP=str(vm))
+    assert put.returncode == 0, put.stdout + put.stderr
+    (report,) = (vm / "resume").glob("*.json")
+    assert report.name == "7-1.json"
+
+    # The run step's command, up to Operon: the real module lists what the passed-on report leaves.
+    home = tmp_path / "home"
+    _script(home / "osw-venv" / "bin", "python", f'printf "%s\\n" "$@" > "{tmp_path}/args"')
+    work = tmp_path / "work"
+    work.mkdir()
+    step = _full_step("bench", "Run the tasks")
+    (tmp_path / "uptime").write_text("60.00 1.00\n", encoding="utf-8")
+    env = {**FULL_GOOD, "RESUME": "7", "HOME": str(home), "RUNNER_TEMP": str(vm), "PATH": "/usr/bin:/bin",
+           "UPTIME_FILE": str(tmp_path / "uptime")}
+    ran = subprocess.run(["bash", "-e", "-c", step], env=env, cwd=work, capture_output=True, text=True, timeout=60,
+                         check=False)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
+    assert args[:3] == ["-m", "evals.osworld_full", "run"] and args[args.index("--resume") + 1] == str(report)
+    assert args[args.index("--osworld-repo") + 1] == f"{home}/OSWorld-full" and "--videos" not in args
+    listed = subprocess.run([sys.executable, "-m", "evals.osworld_full", "run", "--list", "--part", "1/24",
+                             "--resume", str(report)], cwd=ROOT, capture_output=True, text=True, timeout=60, check=True)
+    assert [line.split()[1] for line in listed.stdout.splitlines()] == [
+        FULL_LIST["tasks"][i]["id"] for i in range(48, 360, 24)]
+
+    # The reports gone, the run step runs nothing rather than paying for their tasks again.
+    report.unlink()
+    (tmp_path / "args").unlink()
+    ran = subprocess.run(["bash", "-e", "-c", step], env=env, cwd=work, capture_output=True, text=True, timeout=60,
+                         check=False)
+    assert ran.returncode != 0 and not (tmp_path / "args").exists()
+
+
+def test_a_part_with_nothing_left_stops_the_check(tmp_path: Path) -> None:
+    done, data = _fetch(tmp_path, _earlier(tmp_path, list(range(0, 360, 24))))
+    assert done.returncode == 0, done.stdout + done.stderr
+    left = _left(tmp_path, data)
+    assert left.returncode != 0 and "::error::Every task of part 1/24" in left.stdout
+
+
+@pytest.mark.parametrize("change", [{"max_steps": 100}, {"benchmark": "osworld-verified-subset"},
+                                    {"osworld_commit": "d" * 40}])
+def test_a_report_of_another_kind_of_run_stops_the_check(tmp_path: Path, change: dict) -> None:
+    done, data = _fetch(tmp_path, _earlier(tmp_path, [0], **change))
+    assert done.returncode == 0, done.stdout + done.stderr
+    left = _left(tmp_path, data)
+    assert left.returncode != 0 and next(iter(change)) in left.stderr, left.stdout + left.stderr
+
+
+def test_the_passed_on_rows_are_judged_as_the_full_report_is(tmp_path: Path) -> None:
+    # A dead browser and an unusable reply are both saved as perception_failed; only the error tells them apart.
+    rows = [{"id": FULL_LIST["tasks"][i]["id"], "status": "failed", "passed": False, "score": score,
+             "failure_cause": "perception_failed", "judged_cause": judged, "error": error}
+            for i, score, judged, error in (
+                (0, 0.0, "run_crashed", "TargetClosedError: page closed"),
+                (24, 0.0, "perception_failed", "ValueError: no action"),
+                (48, 0.5, "run_crashed", "TargetClosedError: page closed"))]
+    done, data = _fetch(tmp_path, _earlier(tmp_path, [], results=rows))
+    assert done.returncode == 0, done.stdout + done.stderr
+    left = _left(tmp_path, data)
+    assert left.returncode == 0, left.stdout + left.stderr
+    (report,) = (tmp_path / "check" / "resume").glob("*.json")
+    passed_on = json.loads(report.read_text(encoding="utf-8"))["results"]
+    assert not any("error" in row for row in passed_on)
+    assert [osworld_full.is_score(r) for r in passed_on] == [osworld_full.is_score(r) for r in rows] == [False, True, True]
+
+
+def test_four_reports_of_90_tasks_with_long_errors_fit_the_job_output(tmp_path: Path) -> None:
+    rng = random.Random(524)
+    artifact = _earlier(tmp_path, [])
+    bench = artifact / ".var" / "bench"
+    report = json.loads((bench / "osworld-20261225T000000.json").read_text(encoding="utf-8"))
+    for part in range(4):
+        rows = [{"id": task["id"], "status": "failed", "passed": False, "score": 0.0, "failure_cause": "api_error",
+                 "judged_cause": "api_error", "error": "".join(rng.choices(string.printable[:94], k=300)),
+                 "note": "n" * 300, "run_id": f"{rng.getrandbits(32):08x}"} for task in FULL_LIST["tasks"][part::4]]
+        assert len(rows) == 90
+        (bench / f"osworld-2026122{part}T000000.json").write_text(json.dumps({**report, "results": rows}),
+                                                                  encoding="utf-8")
+    (bench / "osworld-20261225T000000.json").unlink()
+    done, data = _fetch(tmp_path, artifact)
+    assert done.returncode == 0 and 0 < len(data) < 100_000, done.stdout + done.stderr
+
+
+def test_only_the_report_artifact_reaches_the_dashboard() -> None:
+    names = [s["with"]["name"] for job in _wf(FULL)["jobs"].values() for s in job.get("steps", [])
+             if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert names == [dashboard.OSWORLD_FULL_ARTIFACT]
+    listened = _wf("dashboard-data.yml")[True]["workflow_run"]["workflows"]
+    assert NAMES[FULL] in listened
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a Linux bash and git")
+def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Path) -> None:
+    home, upstream, repo, scripts = (tmp_path / n for n in ("home", "upstream", "repo", "scripts"))
+    home.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60, check=check)
+
+    run("git", "init", "-q", str(upstream))
+    commits = []
+    for text in ("pinned", "newer"):
+        (upstream / "requirements.txt").write_text(text, encoding="utf-8")
+        run("git", "-C", str(upstream), "add", "-A")
+        run("git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", text)
+        commits.append(run("git", "-C", str(upstream), "rev-parse", "HEAD").stdout.strip())
+    run("git", "config", "--global", f"url.{upstream}.insteadOf", "https://github.com/xlang-ai/OSWorld")
+    (repo / "evals").mkdir(parents=True)
+    listed = repo / "evals" / "osworld_full.json"
+    listed.write_text(json.dumps({"osworld_commit": commits[0]}), encoding="utf-8")
+    scripts.mkdir()
+    shutil.copy(ROOT / "scripts" / "osworld-vm" / "setup-full.sh", scripts)
+    _script(scripts, "setup.sh", f'echo "setup $1" >> "{tmp_path}/calls"')
+    _script(home / "osw-venv" / "bin", "uv", f'echo "uv $*" >> "{tmp_path}/calls"')
+    loads = home / "osw-venv" / "bin" / "python"
+    _script(loads.parent, loads.name, f'echo "load $PYTHONPATH $(ls -A | wc -l) $*" >> "{tmp_path}/calls"')
+    (home / "OSWorld").mkdir()
+    full = home / "OSWorld-full"
+    setup = ("bash", str(scripts / "setup-full.sh"), str(repo))
+
+    run(*setup)
+    assert (full / "requirements.txt").read_text(encoding="utf-8") == "pinned"
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    assert calls[0] == f"setup {repo}" and calls[1].endswith(f"-r {full}/requirements.txt")
+    # Loaded after the install, from this checkout, in an empty folder and writing no bytecode.
+    assert calls[2].startswith(f"load {full} 0 -B -c import desktop_env.desktop_env, ")
+    _script(loads.parent, loads.name, "exit 1")
+    broken = run(*setup, check=False)
+    assert broken.returncode != 0 and "::error::" in broken.stderr
+    _script(loads.parent, loads.name, "exit 0")
+    # Already at the pinned commit: nothing is fetched (GitHub being down would not stop it), and edits are undone.
+    run("git", "config", "--global", "--unset", f"url.{upstream}.insteadOf")
+    run("git", "config", "--global", f"url.{tmp_path / 'gone'}.insteadOf", "https://github.com/xlang-ai/OSWorld")
+    (full / "requirements.txt").write_text("changed", encoding="utf-8")
+    run(*setup)
+    assert (full / "requirements.txt").read_text(encoding="utf-8") == "pinned"
+    run("git", "config", "--global", "--unset", f"url.{tmp_path / 'gone'}.insteadOf")
+    run("git", "config", "--global", f"url.{upstream}.insteadOf", "https://github.com/xlang-ai/OSWorld")
+    run("git", "-C", str(full), "fetch", "-q", str(upstream), commits[1])
+    run("git", "-C", str(full), "checkout", "-q", commits[1])
+    (full / "requirements.txt").write_text("changed", encoding="utf-8")
+    (full / "extra.py").write_text("x", encoding="utf-8")
+    run(*setup)
+    assert run("git", "-C", str(full), "rev-parse", "HEAD").stdout.strip() == commits[0]
+    assert (full / "requirements.txt").read_text(encoding="utf-8") == "pinned" and not (full / "extra.py").exists()
+    assert not any((home / "OSWorld").iterdir())
+
+    listed.write_text(json.dumps({"osworld_commit": "d" * 40}), encoding="utf-8")
+    failed = run(*setup, check=False)
+    assert failed.returncode != 0 and failed.stderr

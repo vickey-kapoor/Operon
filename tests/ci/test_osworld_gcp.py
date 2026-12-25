@@ -22,7 +22,8 @@ GCP_AUTH = "google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77"
 
 
 # Every workflow that runs a benchmark on the VM, or starts or stops it (KAN-511).
-VM_FILES = ["osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"]
+VM_FILES = ["osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml",
+            "osworld-vm-start.yml", "osworld-vm-stop.yml"]
 
 
 def _workflow(name: str) -> dict:
@@ -37,6 +38,19 @@ def _runs(job: dict) -> str:
     return "\n".join(step.get("run", "") for step in job["steps"])
 
 
+def test_the_shared_start_and_stop_name_the_same_machine() -> None:
+    (start,) = _workflow("osworld-vm-start.yml")["jobs"].values()
+    (stop,) = _workflow("osworld-vm-stop.yml")["jobs"].values()
+    machine = {
+        "VM_NAME": "${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}",
+        "GCP_ZONE": "${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}",
+        "GCP_PROJECT": "${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}",
+    }
+    for job in (start, stop):
+        assert {key: job["env"][key] for key in machine} == machine
+    assert (start["timeout-minutes"], stop["timeout-minutes"]) == (25, 15)
+
+
 @pytest.mark.parametrize("file", VM_FILES)
 def test_the_osworld_workflow_no_longer_uses_azure(file: str) -> None:
     text = (WORKFLOWS / file).read_text(encoding="utf-8")
@@ -49,7 +63,7 @@ def test_the_osworld_workflow_no_longer_uses_azure(file: str) -> None:
         assert not re.search(r"(^|\s)az\s", _runs(job)), job.get("name")
 
 
-@pytest.mark.parametrize("file", ["osworld-bench.yml", "osworld-vm-start.yml"])
+@pytest.mark.parametrize("file", ["osworld-vm-start.yml"])
 def test_start_vm_signs_in_to_google_cloud_and_starts_the_vm_before_the_runner(file: str) -> None:
     job = _workflow(file)["jobs"]["start-vm"]
     assert job["permissions"] == {"contents": "read", "id-token": "write"}
@@ -74,14 +88,7 @@ def test_start_vm_signs_in_to_google_cloud_and_starts_the_vm_before_the_runner(f
     assert all("secrets." not in str(step.get("with", "")) for step in job["steps"])
 
 
-OSWORLD_MEMLOG_IF = ("${{ needs.bench.result != 'success' && needs.osworld_v2.result != 'success'"
-                     " && needs.waa_image.result != 'success'"
-                     " && needs.waa.result != 'success' }}")
-
-
 @pytest.mark.parametrize(("file", "stop_if", "memlog_if"), [
-    ("osworld-bench.yml", "${{ always() && needs.start-vm.result != 'skipped' && inputs.dry_run != 'true' }}",
-     OSWORLD_MEMLOG_IF),
     ("osworld-vm-stop.yml", "${{ always() }}", "inputs.dry_run != 'true' && inputs.show_memory_log == 'true'"),
 ])
 def test_stop_vm_always_stops_the_vm_and_clears_the_runner_script(file: str, stop_if: str, memlog_if: str) -> None:
@@ -152,20 +159,18 @@ def test_the_vm_has_no_identity_takes_nothing_in_and_ignores_the_runner_script()
     assert 'replace(file("${path.module}/startup.sh"), "\\r\\n", "\\n")' in main
 
 
-def test_only_the_osworld_workflow_on_main_of_this_repo_can_sign_in() -> None:
+def test_only_the_shared_start_and_stop_on_main_of_this_repo_can_sign_in() -> None:
     iam = (INFRA / "iam.tf").read_text(encoding="utf-8")
     variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
     assert 'assertion.repository_id == \\"${var.github_repository_id}\\" && assertion.ref == \\"refs/heads/main\\"' in iam
     assert '"1177308224"' in variables
-    for file in ("osworld-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"):
+    for file in ("osworld-vm-start.yml", "osworld-vm-stop.yml"):
         assert f'"vickey-kapoor/Operon/.github/workflows/{file}@refs/heads/main"' in variables
+    assert "osworld-bench.yml@refs" not in variables  # it signs in nowhere itself (KAN-511)
     member = iam.split('resource "google_service_account_iam_member" "osworld_ci_wif" {')[1].split("\n}")[0]
     assert "for_each           = var.github_workflow_refs" in member
     assert "attribute.workflow_ref/${each.value}" in member
-    # The move keeps today's binding in place, so the apply only adds and sign-in never has a gap.
-    old = 'osworld_ci_wif["vickey-kapoor/Operon/.github/workflows/osworld-bench.yml@refs/heads/main"]'
-    assert re.search(r"moved \{\s*from = google_service_account_iam_member\.osworld_ci_wif\s*"
-                     r"to   = google_service_account_iam_member\." + re.escape(old), iam)
+    assert "moved {" not in iam  # the KAN-511 move was applied on 2026-12-24
     # A called run (benchmark.yml) maps job_workflow_ref; a run started directly falls back to workflow_ref.
     assert '"attribute.workflow_ref" = "\\"job_workflow_ref\\" in assertion ? assertion.job_workflow_ref : assertion.workflow_ref"' in iam
     # The CI identity gets the VM operator role on the instance only, never a project-wide compute role.

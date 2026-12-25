@@ -213,6 +213,7 @@ _EXPERIMENTAL_OFF = [
     ("subtask_planner", False),
     ("done_proof", False),
     ("batch_hint", False),
+    ("give_up_line", False),
     ("keep_screenshots", 0),
     ("short_context", False),
     ("model_profile", ""),

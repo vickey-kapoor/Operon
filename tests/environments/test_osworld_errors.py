@@ -198,3 +198,25 @@ def test_job_minutes_cli(capsys):
     first = osworld.load_subset()[0]["id"][:8]
     assert osworld.main(["--job-minutes", "--only", first, "--limit", "5"]) == 0
     assert capsys.readouterr().out.strip() == "65"
+
+
+def test_kan_515_a_crash_at_start_never_asks_the_evaluator(tmp_path):
+    def never():
+        raise AssertionError("the evaluator must not run")
+
+    def crashed(cmd, **kw):
+        return SimpleNamespace(stdout="", stderr="ImportError", returncode=3)
+
+    r = osworld.run_one(_env(never), TASK, {}, max_steps=1, timeout_s=9, settle_s=0,
+                        runs_root=str(tmp_path / "runs"), logs_dir=str(tmp_path / "logs"), run=crashed)
+    assert r["status"] == "error" and r["score"] == 0.0 and "exited 3" in r["error"]
+    assert "ImportError" in (tmp_path / "logs" / "t.log").read_text(encoding="utf-8")
+
+
+def test_kan_515_a_timeout_before_the_first_step_is_an_error(tmp_path):
+    def timing_out(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    r = osworld.run_one(_env(lambda: 0.0), TASK, {}, max_steps=1, timeout_s=1, settle_s=0,
+                        runs_root=str(tmp_path / "runs"), run=timing_out)
+    assert r["status"] == "error" and "did not start a run before the time limit" in r["error"]

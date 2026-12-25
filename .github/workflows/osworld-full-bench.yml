@@ -7,6 +7,8 @@
 # start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
 # Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
 # on), the second for the model calls: press it right away, or Reject to stop the VM.
+# start-vm and bench run only in a run's first attempt, so no kind of re-run starts the VM or pays for a task: after a
+# failed run, start a new one.
 #
 # A task is never paid for twice: give resume_run_ids the ids of the earlier runs of this workflow. `earlier` takes their
 # reports (kept 90 days) and passes on only what tells which tasks have a score; a run whose report is missing stops it.
@@ -14,7 +16,8 @@
 # Cost: estimated, not measured on this list, about $5.50 for a part of 90 tasks on the default Gemini until 2026-12-31
 # and twice that from 2027 (evals/CLAUDE.md). The cap is checked between tasks, so a run can overshoot by one task, and
 # Claude cache writes and GPT input can be under-counted by up to 25%. The VM is about $0.20 an hour while it runs.
-# No task starts that might not end within max_minutes; Google stops the VM after 17 hours. No videos.
+# No task starts that might not end within max_minutes; Google stops the VM after 17 hours, so a late second Approve
+# lowers max_minutes to what is left. No videos.
 name: Run OSWorld full list, one part (own VM)
 
 on:
@@ -33,7 +36,7 @@ on:
         description: "Stop starting tasks once this much is spent. Checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%: type a lower number than your real ceiling"
         default: "2"
       max_minutes:
-        description: "Start no task that might not end within this many minutes (45 to 870)"
+        description: "Start no task that might not end within this many minutes (45 to 870); lowered if the VM's 17 hours leave less"
         default: "840"
       max_steps:
         description: "Step cap per task"
@@ -81,8 +84,8 @@ jobs:
     outputs:
       resume: ${{ steps.resume.outputs.data }}
     steps:
-      # "Re-run all jobs" keeps the old inputs, so it would pay again for the tasks attempt 1 scored. Only this job
-      # refuses it: re-running just a failed start-vm job does not run this job again.
+      # A re-run keeps the old inputs, so it would pay again for the tasks attempt 1 scored. This step says so for "Re-run
+      # all jobs"; re-running single jobs does not run this job again, so start-vm and bench refuse it in their `if`.
       - name: Refuse to run all jobs again
         run: |
           if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
@@ -191,7 +194,8 @@ jobs:
             echo "::error::Every task of part $PART already has a score: the VM was not started"; exit 1
           fi
       # 90 minutes for the setup and the last upload, on top of max_minutes. Google stops the VM 1020 minutes after it
-      # starts (max_run_duration in infra/gcp/main.tf): at most 870 + 90, plus 60 for the second Approve.
+      # starts (max_run_duration in infra/gcp/main.tf): at most 870 + 90, plus 60 for the second Approve. After a later
+      # Approve the bench job's "Run the tasks" step lowers max_minutes, so the run still ends and uploads in time.
       - name: Size the bench job's timeout
         id: minutes
         run: |
@@ -203,6 +207,8 @@ jobs:
   start-vm:
     name: Start the Google Cloud VM
     needs: check
+    # First attempt only: a re-run job would start the VM again for tasks already paid for.
+    if: github.run_attempt == 1
     permissions:
       contents: read
       id-token: write
@@ -219,7 +225,8 @@ jobs:
   bench:
     name: Run one part of the OSWorld full list
     needs: [check, start-vm]
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' }}
+    # First attempt only, so "Re-run job" on a bench job that scored tasks does not pay for them again.
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && github.run_attempt == 1 }}
     runs-on: ${{ needs.start-vm.outputs.runner_label }}
     # max_minutes plus 90 (check sizes it); the fallback is the largest max_minutes.
     timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '960') }}
@@ -263,8 +270,22 @@ jobs:
           OPENAI_API_KEY: ${{ (startsWith(inputs.model != 'gemini' && inputs.model || '', 'openai') || startsWith(inputs.model != 'gemini' && inputs.model || '', 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           set -o pipefail
+          # Google stops the VM 1020 minutes after it starts (max_run_duration in infra/gcp/main.tf), and a late second
+          # Approve eats into them. Keep 90 for the last task's end and the upload, or the scores would be lost.
+          read -r up _ < "${UPTIME_FILE:-/proc/uptime}"
+          up="${up%.*}"
+          case "$up" in (*[!0-9]* | "") echo "::error::Could not read the VM's uptime: no task was run"; exit 1;; esac
+          left=$(( 1020 - 90 - (up + 59) / 60 ))
+          if [ "$left" -lt 45 ]; then
+            echo "::error::Only $left minutes are left before Google stops the VM, 45 are needed: no task was run. Start a new run."; exit 1
+          fi
+          minutes=$(( 10#$MAX_MINUTES ))
+          if [ "$left" -lt "$minutes" ]; then
+            echo "::notice::max_minutes lowered from $minutes to $left: Google stops the VM 17 hours after it starts"
+            minutes="$left"
+          fi
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
-          args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$MAX_MINUTES"
+          args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$minutes"
                 --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
@@ -309,7 +330,8 @@ jobs:
   stop-vm:
     name: Stop the Google Cloud VM
     needs: [start-vm, bench]
-    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    # Also in any re-run, where start-vm is skipped: if the first attempt left the VM up, this still stops it.
+    if: ${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}
     permissions:
       contents: read
       id-token: write

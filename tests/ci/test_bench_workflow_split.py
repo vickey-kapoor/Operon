@@ -166,7 +166,9 @@ def test_the_settings_are_checked_free_before_any_approve(file: str) -> None:
     checkout = check["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
-    assert jobs["start-vm"]["needs"] == "check" and "if" not in jobs["start-vm"]
+    assert jobs["start-vm"]["needs"] == "check"
+    # Only the full list refuses a re-run there; no other condition, so a failed check still stops it.
+    assert jobs["start-vm"].get("if") == ("github.run_attempt == 1" if file == FULL else None)
     # A dry run runs the free checks too, and inputs reach bash only through env.
     assert all("dry_run" not in str(s.get("if", "")) for s in check["steps"])
     assert all("${{" not in s.get("run", "") for s in check["steps"])
@@ -227,7 +229,10 @@ def test_the_stop_is_shared_and_waits_for_every_job_on_the_vm(file: str) -> None
     assert stop["needs"] == ["start-vm", *ALL[file]]
     # always(): a failed or cancelled job on the VM still reaches the stop.
     # Also in a dry run: it proves that Google trusts the stop file, and an untrusted stop leaves the VM billing.
-    assert stop["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
+    ran = "needs.start-vm.result != 'skipped'"
+    if file == FULL:  # a re-run skips start-vm, and must still stop a VM the first attempt left up
+        ran = f"({ran} || github.run_attempt > 1)"
+    assert stop["if"] == f"${{{{ always() && {ran} }}}}"
     assert stop["with"]["dry_run"] == "${{ inputs.dry_run }}"
     assert set(stop["with"]) <= set(_wf(STOP)[True]["workflow_call"]["inputs"])
     assert stop["permissions"] == {"contents": "read", "id-token": "write"}
@@ -544,9 +549,69 @@ def test_running_all_jobs_again_is_refused_before_anything_else(attempt: str, re
         assert "4711" in done.stdout and "resume_run_ids" in done.stdout
     # A failed ``earlier`` stops every later job: none of these conditions can hold without its success.
     assert jobs["check"]["needs"] == "earlier" and "if" not in jobs["check"]
-    assert jobs["start-vm"]["needs"] == "check" and "if" not in jobs["start-vm"]
-    assert "needs.start-vm.result == 'success'" in jobs["bench"]["if"]
-    assert jobs["stop-vm"]["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
+
+
+def test_no_rerun_can_start_the_vm_or_pay_again() -> None:
+    jobs = _wf(FULL)["jobs"]
+    # "Re-run job" and "Re-run failed jobs" do not run ``earlier`` again, so each job that spends refuses by itself.
+    # No status function here, so success() of check still holds.
+    assert jobs["start-vm"]["needs"] == "check" and jobs["start-vm"]["if"] == "github.run_attempt == 1"
+    assert jobs["bench"]["needs"] == ["check", "start-vm"] and jobs["bench"]["if"] == (
+        "${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && "
+        "github.run_attempt == 1 }}")
+    # Every job that waits for an Approve or calls the shared start is one of the two.
+    assert [j for j, spec in jobs.items() if "environment" in spec or START in str(spec.get("uses"))] == [
+        "start-vm", "bench"]
+    assert jobs["stop-vm"]["if"] == (
+        "${{ always() && (needs.start-vm.result != 'skipped' || github.run_attempt > 1) }}")
+
+
+def _run_at(tmp_path: Path, uptime: str | None, max_minutes: str = "840") -> tuple[subprocess.CompletedProcess[str], str]:
+    """The run step on a VM that has been up ``uptime`` seconds: its result and the --max-minutes Operon was given."""
+    home, work, up, args = tmp_path / "home", tmp_path / "work", tmp_path / "uptime", tmp_path / "args"
+    _script(home / "osw-venv" / "bin", "python", f'printf "%s\\n" "$@" > "{args}"')
+    work.mkdir(exist_ok=True)
+    if uptime is not None:
+        up.write_text(f"{uptime} 12.34\n", encoding="utf-8")
+    env = {**FULL_GOOD, "MAX_MINUTES": max_minutes, "RESUME": "", "HOME": str(home), "RUNNER_TEMP": str(tmp_path),
+           "UPTIME_FILE": str(up), "PATH": "/usr/bin:/bin"}
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    done = subprocess.run(["bash", "-e", "-c", _full_step("bench", "Run the tasks")], env=env, cwd=work,
+                          capture_output=True, text=True, timeout=60, check=False)
+    if not args.exists():
+        return done, ""
+    said = args.read_text(encoding="utf-8").splitlines()
+    return done, said[said.index("--max-minutes") + 1]
+
+
+@pytest.mark.parametrize("uptime, asked, given", [
+    ("600.50", "840", "840"), ("5400.00", "840", "840"),  # 90 minutes up: all 840 still fit
+    ("5401.00", "840", "839"), ("36000.00", "840", "330"), ("36000.00", "0200", "200"), ("53100.99", "870", "45"),
+])
+def test_a_late_second_approve_lowers_the_time_limit(tmp_path: Path, uptime: str, asked: str, given: str) -> None:
+    done, said = _run_at(tmp_path, uptime, asked)
+    assert done.returncode == 0 and said == given, done.stdout + done.stderr
+    assert ("::notice::" in done.stdout) is (int(given) < int(asked))
+
+
+@pytest.mark.parametrize("uptime", ["53161.00", "61200.00", "90000.00", "soon", None])
+def test_too_little_time_left_runs_no_task(tmp_path: Path, uptime: str | None) -> None:
+    done, said = _run_at(tmp_path, uptime)
+    assert done.returncode != 0 and not said and not (tmp_path / "work" / "docker_vm_data").is_symlink()
+    if uptime not in (None, "soon"):
+        assert "::error::" in done.stdout and "Start a new run" in done.stdout
+
+
+def test_the_minutes_the_run_step_allows_are_the_vms_own_limit() -> None:
+    seconds = re.search(r"max_run_duration\s*\{[^}]*seconds\s*=\s*(\d+)",
+                        (ROOT / "infra" / "gcp" / "main.tf").read_text(encoding="utf-8"))
+    assert seconds
+    run = _full_step("bench", "Run the tasks")
+    assert f"left=$(( {int(seconds.group(1)) // 60} - 90 - " in run
+    # Without an override it reads the machine's own uptime, and no step sets one.
+    assert '"${UPTIME_FILE:-/proc/uptime}"' in run
+    assert not re.search(r"^\s*UPTIME_FILE:", (WORKFLOWS / FULL).read_text(encoding="utf-8"), re.M)
 
 
 @pytest.mark.parametrize("model, gemini, refused", [
@@ -631,7 +696,9 @@ def test_earlier_reports_pass_from_the_check_to_the_run_step(tmp_path: Path) -> 
     work = tmp_path / "work"
     work.mkdir()
     step = _full_step("bench", "Run the tasks")
-    env = {**FULL_GOOD, "RESUME": "7", "HOME": str(home), "RUNNER_TEMP": str(vm), "PATH": "/usr/bin:/bin"}
+    (tmp_path / "uptime").write_text("60.00 1.00\n", encoding="utf-8")
+    env = {**FULL_GOOD, "RESUME": "7", "HOME": str(home), "RUNNER_TEMP": str(vm), "PATH": "/usr/bin:/bin",
+           "UPTIME_FILE": str(tmp_path / "uptime")}
     ran = subprocess.run(["bash", "-e", "-c", step], env=env, cwd=work, capture_output=True, text=True, timeout=60,
                          check=False)
     assert ran.returncode == 0, ran.stdout + ran.stderr

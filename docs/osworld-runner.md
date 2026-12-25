@@ -231,9 +231,13 @@ the parts and a score are is in `evals/CLAUDE.md`, "OSWorld full list".
   VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free
   `check` job then stops it if the runs differ in model, `gemini_model`, done check, step limit, list or OSWorld commit,
   or nothing is left to run.
-- **No "Re-run all jobs".** It keeps the old inputs and would pay again for scored tasks, so the `earlier` job refuses it.
-  Start a new run, and put the old run's id in `resume_run_ids` only if it ran tasks. Re-running just a failed `start-vm` job stays possible;
-  never re-run `start-vm` or `bench` once tasks have run.
+- **No re-runs.** A re-run keeps the old inputs and would pay again for scored tasks, so none starts the VM or calls a
+  model: "Re-run all jobs" is refused by the `earlier` job, and `start-vm` and `bench` are skipped in every attempt
+  after the first (`stop-vm` still runs, in case the VM was left up). This also holds for a failed `start-vm`: start a
+  new run, and put the old run's id in `resume_run_ids` only if it ran tasks.
+- **A late second Approve.** Google stops the VM 1020 minutes after it starts (`max_run_duration` in
+  `infra/gcp/main.tf`). Just before the first model call the `bench` job lowers `max_minutes` to 1020 - 90 - the VM's
+  uptime in minutes when that is less, with a notice; under 45 minutes left it stops with an error and no task is run.
 - **Cost.** The cap is checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%:
   type a lower number than the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of

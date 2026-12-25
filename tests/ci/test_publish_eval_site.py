@@ -138,7 +138,7 @@ def test_another_contexts_status_is_not_a_verdict(tmp_path: Path) -> None:
             fake.post_status(SHA_A, "success", context="Vercel Preview")
         return real(method, url, headers)
 
-    fake.http = http  # type: ignore[method-assign]
+    fake.http = http
     assert fake.run(tmp_path) == 1
 
 
@@ -191,7 +191,7 @@ def test_a_hook_call_with_no_answer_is_not_repeated(
             raise error
         return real(method, url, headers)
 
-    fake.http = http  # type: ignore[method-assign]
+    fake.http = http
     assert fake.run(tmp_path) == code
     assert fake.hook_calls == 1
     printed = capsys.readouterr()
@@ -226,7 +226,7 @@ def test_an_unexpected_error_prints_no_traceback_and_no_url(tmp_path: Path, caps
     def sleep(seconds: float) -> None:
         raise RuntimeError(HOOK)
 
-    fake.sleep = sleep  # type: ignore[method-assign]
+    fake.sleep = sleep
     fake.builds = [["pending"]]
     assert fake.run(tmp_path) == 1
     printed = capsys.readouterr()
@@ -245,7 +245,7 @@ def test_a_missing_or_odd_hook_makes_no_request(
         raise AssertionError("no request expected")
 
     fake = Fake()
-    fake.http = http  # type: ignore[method-assign]
+    fake.http = http
     assert fake.run(tmp_path, hook) == 1
     printed = capsys.readouterr()
     assert "VERCEL_DEPLOY_HOOK_URL" in printed.out

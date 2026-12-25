@@ -85,10 +85,11 @@ FFMPEG_BUILDS=packages/osworld-ffmpeg/builds.json
 # fallback, "only" drops it. First, because setup.py asks a fallback only after an error, not after a web page answered
 # 200. uv rebuilds the package when that file's time changes, so this runs only when the backup is needed. The run after
 # a rescued one downloads ffmpeg once more, because uv sees a changed file time.
-# Returns 1, and changes nothing, if builds.json no longer names the one archive the backup holds.
+# If the backup itself answers 200 with other bytes, the sha256 check stops that try and the original is not asked.
+# Returns 1, and changes nothing, if builds.json cannot be read or no longer names the one archive the backup holds.
 use_ffmpeg_backup() {
   python3 -I - "$CHECKOUT/$FFMPEG_BUILDS" "$FFMPEG_BACKUP_URL" "$FFMPEG_SHA256" "$1" <<'PY' ||
-import json, sys
+import json, os, sys
 path, url, sha256, mode = sys.argv[1:]
 with open(path, encoding="utf-8") as source:
     builds = json.load(source)
@@ -98,9 +99,10 @@ if len(artifacts) != 1 or artifacts[0]["sha256"] != sha256:
 if mode == "keep":
     artifacts[0]["fallback_urls"] = [artifacts[0]["url"]]
 artifacts[0]["url"] = url
-with open(path, "w", encoding="utf-8") as out:
+with open(path + ".new", "w", encoding="utf-8") as out:
     json.dump(builds, out, indent=2)
     out.write("\n")
+os.replace(path + ".new", path)
 PY
     return 1
   builds_changed=1
@@ -110,7 +112,7 @@ PY
 # The sync is tried again because building OSWorld-V2's osworld-ffmpeg package downloads ffmpeg from johnvansickle.com,
 # which now and then answers HTTP 415 (for example Actions run 51716030185). After a failed try the backup address goes
 # first, and the file is put back once the sync works.
-NO_BACKUP="the ffmpeg backup address cannot be used: OSWorld-V2's builds.json no longer names the one archive it holds."
+NO_BACKUP="the ffmpeg backup address cannot be used: OSWorld-V2's builds.json could not be changed, or no longer names the one archive it holds."
 builds_changed=""
 [ "${OSW2_FFMPEG_BACKUP:-}" != 1 ] || use_ffmpeg_backup only || fail "$NO_BACKUP"
 backup_tried=$builds_changed

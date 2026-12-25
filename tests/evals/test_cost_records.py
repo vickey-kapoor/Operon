@@ -391,12 +391,15 @@ def _workflow(name: str) -> dict:
 def test_the_job_and_step_names_the_vm_time_reads_are_the_workflows_own() -> None:
     from evals import run_costs
 
-    for start_file, stop_file in (("osworld-bench.yml", "osworld-bench.yml"),
-                                  ("osworld-vm-start.yml", "osworld-vm-stop.yml")):
-        for file, job, step in ((start_file, run_costs.VM_START_JOB, run_costs.VM_START_STEP),
-                                (stop_file, run_costs.VM_STOP_JOB, run_costs.VM_STOP_STEP)):
-            steps = next(j for j in _workflow(file)["jobs"].values() if j.get("name") == job)["steps"]
-            assert step in [s.get("name") for s in steps], (file, step)
+    parts = (("osworld-vm-start.yml", run_costs.VM_START_JOB, run_costs.VM_START_STEP),
+             ("osworld-vm-stop.yml", run_costs.VM_STOP_JOB, run_costs.VM_STOP_STEP))
+    for file, job, step in parts:
+        steps = next(j for j in _workflow(file)["jobs"].values() if j.get("name") == job)["steps"]
+        assert step in [s.get("name") for s in steps], (file, step)
+    for engine in ("osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"):
+        for file, job, _ in parts:  # the job that calls the shared part has the same name, so the record finds it
+            caller = next(j for j in _workflow(engine)["jobs"].values() if str(j.get("uses", "")).endswith(file))
+            assert caller["name"] == job, (engine, file)
 
 
 def test_the_import_workflow_saves_every_runs_cost_and_only_warns() -> None:
@@ -529,7 +532,8 @@ def test_a_task_cut_off_by_ctrl_c_still_leaves_a_row_with_its_spend(tmp_path, be
 
 
 def test_a_suite_stopped_mid_task_saves_the_row_and_stays_incomplete(tmp_path) -> None:
-    spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False)
+    spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False,
+                                 planning=False)
     args = types.SimpleNamespace(done_check="off", out=str(tmp_path), max_cost_usd=0, model="", gemini_model="")
 
     def run_task(env, task, *, runs_root, logs_dir):

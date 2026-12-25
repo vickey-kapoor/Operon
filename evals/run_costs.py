@@ -12,7 +12,7 @@ from typing import Any
 # price, not checked against a bill (no disk or network): an estimate, stored with each record so it can be redone.
 VM_NAME = "operon-osworld (n2-standard-4)"
 VM_USD_PER_HOUR = 0.1942
-# The job and step names of osworld-bench.yml and osworld-vm-start.yml / -stop.yml.
+# The job and step names of osworld-vm-start.yml and osworld-vm-stop.yml, and of the jobs that call them.
 VM_START_JOB = "Start the Google Cloud VM"
 VM_STOP_JOB = "Stop the Google Cloud VM"
 VM_START_STEP = "Start the VM"

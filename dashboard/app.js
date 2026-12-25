@@ -1021,12 +1021,12 @@ function taskRows(r, withScreens, columns) {
 // Spend is counted across every environment and suite, flagged runs included:
 // a broken run still cost money. The filters in the app bar don't apply here.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena" };
+const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena" };
+const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
-// Any other suite gets the slot after the last one (--series-16 is not defined, so it takes the inherited colour; add a slot with a new suite).
+// Any other suite gets the slot after the last one (--series-17 is not defined, so it takes the inherited colour; add a slot with a new suite).
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
-  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2"];
+  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull"];
 // Runs that are not task benchmarks (ScreenSpot grounding): they cost money, so the Cost
 // tab counts them, but the Evals tab and the Leaderboard leave them out.
 const COST_ONLY_MODES = new Set(["grounding"]);
@@ -1579,7 +1579,7 @@ function lbColor(index) {
 function checkNote(m) {
   if (m.ownDone) return null;
   const runs = [...m.bySuite.values()];
-  if (runs.length && runs.every((r) => r.mode === "osworld" || r.mode === "osworld2")) return "Scored by OSWorld's own checker";
+  if (runs.length && runs.every((r) => ["osworld", "osworld2", "osworldfull"].includes(r.mode))) return "Scored by OSWorld's own checker";
   if (runs.length && runs.every((r) => r.mode === "mind2web")) return "Graded by Online-Mind2Web's official grader (WebJudge)";
   if (runs.length && runs.every((r) => r.mode === "webarena")) {
     return "Graded by WebArena-Verified's official checker. One site (shop admin) only: compares only roughly with published scores over all 812 tasks.";
@@ -2021,10 +2021,10 @@ function themeIcon(theme) {
   return icon;
 }
 
-// The environment and suite after a click. OSWorld, OSWorld 2.0, Mind2Web and WebArena have the one suite each; picking one shows that
+// The environment and suite after a click. OSWorld, OSWorld full, OSWorld 2.0, Mind2Web and WebArena have the one suite each; picking one shows that
 // suite, and leaving it returns to the full suite, so the filter never lands on an empty pair.
 function pickFilter(mode, suite, id, value) {
-  const oneSuite = ["osworld", "osworld2", "mind2web", "webarena"]; // modes with the one suite of their own name
+  const oneSuite = ["osworld", "osworld2", "osworldfull", "mind2web", "webarena"]; // modes with the one suite of their own name
   if (id === "f-mode") return { mode: value, suite: oneSuite.includes(value) ? value : oneSuite.includes(suite) ? "full" : suite };
   return { mode: oneSuite.includes(value) ? value : oneSuite.includes(mode) ? "browser" : mode, suite: value };
 }

@@ -110,6 +110,30 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 # and 50 files are unlinked). A re-import that uploads nothing for a task keeps that task's stored links.
 ```
 
+## OSWorld full list (KAN-524)
+
+`evals/osworld_full.py`: OSWorld's own `test_nogdrive.json` list (360 tasks, no Google Drive), run in parts beside the
+25-task `evals.osworld`, which it does not change. The list (`evals/osworld_full.json`) is pinned to one OSWorld commit;
+a run refuses another checkout. `run` costs credits and needs Vickey's OK. Rough estimate, not measured on this list:
+at the about $0.06 a task of `docs/osworld-runner.md` (Gemini, until 2026-12-31; twice that from 2027), all 360 are about
+$22 and a part of 90 about $5.50. One task may take up to 35 minutes at worst (25 of run, 10 for the VM).
+
+```
+python -m evals.osworld_full make-list --osworld-repo <OSWorld checkout>     # free; only to remake the list
+python -m evals.osworld_full run --osworld-repo <checkout> --part 1/4 --max-cost-usd 8 [--max-minutes 330] [--resume <report.json> ...] [--videos]
+python -m evals.osworld_full run --part 1/4 --list                           # free
+python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]   # free
+```
+
+- `--part k/n` is `tasks[k-1::n]`; groups and domains are balanced when `n` divides 24.
+- `--resume` skips tasks with a score (passed, failed or timed_out) in a report of the same benchmark, model, done check,
+  step limit, task timeout, list and OSWorld commit; `error` rows run again. The cost cap covers only the new run's spend.
+- A model's own give-up is passed to OSWorld's evaluator as "FAIL" (an infeasible task scores 1 only then); the 25 do not.
+  Full runs set `OPERON_GIVE_UP_LINE=on`.
+- Groups: ordinary 270, proxy 49 (run without OSWorld's proxy, so read their line apart), infeasible 26, thunderbird 15.
+- Only `merge` with a score for all 360 prints a full score. The merged file is not imported by the dashboard (the parts
+  carry the cost); parts import as their own "OSWorld full" environment, flagged as partial.
+
 ## Run videos (KAN-185)
 
 Every OSWorld, Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on

@@ -171,6 +171,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  test-macos:
+    # The offline suite on macOS too (GitHub's free runner). Coverage gating stays on the Linux job.
+    name: Test (macOS, Python 3.14)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev --extra dashboard
+
+      - name: Run tests
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        # Ubuntu covers CI and eval tooling on every PR. Keep all runtime tests on macOS.
+        # "$@", not an array: macOS has bash 3.2, where an empty array fails under `set -u`.
+        run: |
+          set --
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            set -- --ignore=tests/ci --ignore=tests/evals
+          fi
+          uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 --junitxml=test-results.xml "$@"
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-results-macos
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
   desktop:
     # KAN-166: the real loop clicks and types on a real XFCE desktop (the KAN-80 Linux
     # desktop container) with a scripted model instead of Gemini, so it costs nothing.
@@ -583,7 +627,7 @@ jobs:
     # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
     #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
     name: Nightly report
-    needs: [test, test-windows, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, live-server, evals]
+    needs: [test, test-windows, test-macos, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, live-server, evals]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')

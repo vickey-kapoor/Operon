@@ -554,8 +554,8 @@ def _run_folders(runs_root: str) -> set[str]:
 @contextlib.contextmanager
 def record_stopped_task(runs_root: str, results: list[dict[str, Any]],
                         row: Callable[[str], dict[str, Any]]) -> Iterator[None]:
-    """A task cut off by Ctrl+C or another ``BaseException`` still gets a row, with what its runs spent so far
-    (KAN-521); the exception goes on, so the run stays incomplete. ``row(run_id)`` makes the benchmark's own row. The
+    """A task cut off by Ctrl+C or another ``BaseException`` still gets a row, with what its runs spent so far and
+    the step folders they made (KAN-521); the exception goes on, so the run stays incomplete. ``row(run_id)`` makes the benchmark's own row. The
     row is marked ``cut_off``: it was never finished, so a graded score leaves it out. A
     signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this."""
     before, started = _run_folders(runs_root), time.monotonic()
@@ -568,6 +568,7 @@ def record_stopped_task(runs_root: str, results: list[dict[str, Any]],
             results.append({**row(new[-1]), "error": "stopped", "cut_off": True, "seconds": round(time.monotonic() - started),
                             "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
                             "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
+                            "steps": sum(p.is_dir() for run_id in new for p in (Path(runs_root) / run_id).glob("step_*")),
                             **{k: sum(g[k] for g in gaps) for k in gaps[0]}})
         raise
 
@@ -586,7 +587,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     return {"tasks": n, "passed": passed, "errors": errors, "timed_out": timed_out,
             "by_cause": by_cause(r.get("failure_cause") for r in finished if not r["passed"]),
             "success_rate": round(passed / n, 3) if n else None if results else 0.0,
-            "mean_seconds": round(sum(r.get("seconds", 0) for r in finished) / n, 2) if n else 0.0,
+            "mean_seconds": round(sum(r.get("seconds", 0) for r in finished) / n, 2) if n else None if results else 0.0,
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),

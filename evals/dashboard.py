@@ -384,16 +384,24 @@ def osworld_outcome(result: dict) -> str:
 
 
 def _finished_summary(summary: dict, results: list[dict]) -> tuple[list[dict], dict]:
-    """The rows that finished, and the runner's summary with its task counts and means over those only. A task cut
-    off mid-run is in no count, rate or mean, also in a report whose runner still counted it; its spend stays."""
+    """The rows that finished (not cut off mid-run), and a copy of the runner's summary. In a report with a cut-off
+    row, ``tasks``, ``errors``, ``timed_out`` and ``mean_seconds`` are redone over the finished rows; with none
+    finished the mean is unknown (None). ``mean_seconds`` is also filled in for a report without it, and cost per task
+    is all the spend over ``tasks``. Rates, ``passed`` and the ``by_*`` counts stay as the runner wrote them."""
     finished = [r for r in results if not r.get("cut_off")]
     s = dict(summary)
-    mean = round(sum(r.get("seconds", 0) for r in finished) / len(finished), 2) if finished else 0.0
+
+    def mean() -> float | None:
+        if not finished:
+            return None if results else 0.0
+        seconds = [r.get("seconds") for r in finished]  # a null or odd value counts as 0, as in mind2web._num
+        return round(sum(v for v in seconds if isinstance(v, (int, float))) / len(finished), 2)
+
     if len(finished) < len(results):
         s.update(tasks=len(finished), errors=sum(r.get("status") == "error" for r in finished),
-                 timed_out=sum(r.get("status") == "timed_out" for r in finished), mean_seconds=mean)
+                 timed_out=sum(r.get("status") == "timed_out" for r in finished), mean_seconds=mean())
     elif s.get("mean_seconds") is None:  # reports from before the runner wrote it: the Leaderboard needs it
-        s["mean_seconds"] = mean
+        s["mean_seconds"] = mean()
     s["cost_per_task_usd"] = round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None
     return finished, s
 
@@ -543,14 +551,14 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
     }
     full = report.get("suite_size") or 25
-    unlabelled = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []
+    unlabelled = [r["task_id"] for r in finished if r.get("ungraded")] if graded else []
     if not graded or unlabelled:
         # Codex on #521: a grader that exits cleanly but leaves tasks without a label is not a scored run either.
         why = ("the official grader did not score this run" if not graded
                else f"the official grader gave no label for {len(unlabelled)} of {len(finished)} tasks")
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
-                        "ungraded": unlabelled or [r["task_id"] for r in report["results"]]})
+                        "ungraded": unlabelled or [r["task_id"] for r in finished]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
@@ -618,7 +626,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
                else f"the official checker gave no verdict for {len(unscored)} of {len(finished)} tasks")
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
-                        "ungraded": unscored or [r["task_id"] for r in report["results"]]})
+                        "ungraded": unscored or [r["task_id"] for r in finished]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"

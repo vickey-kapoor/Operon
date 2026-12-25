@@ -1698,10 +1698,67 @@ def test_a_report_that_counted_a_cut_off_task_is_imported_without_it(build, fini
                            "success_rate": 1.0 if finished else None, "cost_usd": round(0.1 * finished + 0.5, 4)})
     summary = prepare(report, {})["summary"]
     assert (summary["tasks"], summary["errors"], summary["error"]) == (finished, 0, 0)
-    assert summary["mean_seconds"] == (10.0 if finished else 0.0)
+    assert summary["mean_seconds"] == (10.0 if finished else None)  # no finished task: unknown, not 0 s
     cost = round(0.1 * finished + 0.5, 4)
     assert summary["cost_usd"] == cost
     assert summary["cost_per_task_usd"] == (round(cost / finished, 4) if finished else None)
+
+
+def _full_list_report() -> dict:
+    return {**_osworld_report(), "benchmark": "osworld-verified-full"}
+
+
+@pytest.mark.parametrize("build", [_osworld_report, _full_list_report, _osworld_v2_report, _mind2web_report,
+                                   _webarena_report])
+@pytest.mark.parametrize("written", [50.0, None])
+def test_a_row_with_null_seconds_still_imports(build, written) -> None:
+    report = build()
+    for r in report["results"]:
+        r["seconds"] = 40
+    report["results"][0]["seconds"] = None
+    report["summary"].pop("mean_seconds", None)
+    if written is not None:
+        report["summary"]["mean_seconds"] = written
+    n = len(report["results"])
+    run, _ = to_rows(prepare(report, {}))
+    assert run["summary"]["mean_seconds"] == (written if written is not None else round(40 * (n - 1) / n, 2))
+
+
+@pytest.mark.parametrize("build", [_mind2web_report, _webarena_report])
+@pytest.mark.parametrize("graded", [True, False])
+def test_the_ungraded_list_names_finished_tasks_only(build, graded) -> None:
+    report = build(graded=graded, tasks=3, complete=False)
+    ids = [r["task_id"] for r in report["results"]]
+    for r in report["results"]:
+        r.update(status="ran", ungraded=not graded)
+    report["results"][0]["ungraded"] = True
+    report["results"][2].update(cut_off=True, status="error", passed=None, ungraded=True)
+    summary = prepare(report, {})["summary"]
+    assert summary["ungraded"] == (ids[:1] if graded else ids[:2])
+
+
+@pytest.mark.parametrize("build", [_mind2web_report, _webarena_report])
+@pytest.mark.parametrize("graded", [True, False])
+def test_a_run_of_only_cut_off_tasks_has_no_score(build, graded) -> None:
+    report = build(graded=graded, tasks=1, complete=False)
+    report["results"][0].update(cut_off=True, status="error", passed=None, score=None, ungraded=True, seconds=90)
+    run, _ = to_rows(prepare(report, {}))
+    assert run["flagged"].startswith("no score:")
+    summary = run["summary"]
+    assert (summary["tasks"], summary["success_rate"], summary["mean_seconds"], summary.get("ungraded", [])) == (0, None, None, [])
+    assert summary["cost_usd"] == pytest.approx(0.1)
+
+
+def test_no_finished_task_leaves_each_runners_mean_unknown_and_no_rows_keeps_it_zero() -> None:
+    from evals import bench_runner as br
+    from evals import mind2web
+    from evals import webarena as w
+
+    cut = {"task_id": "t", "level": "easy", "task_type": "retrieve", "domain": "d", "status": "error", "passed": None,
+           "cost_usd": 0.5, "seconds": 90, "cut_off": True}
+    for summarize in (br.summarize, mind2web.summarize, w.summarize):
+        assert summarize([cut])["mean_seconds"] is None
+        assert summarize([])["mean_seconds"] == 0.0
 
 
 def test_a_cut_off_task_is_left_out_of_the_stored_score_range() -> None:
@@ -1729,7 +1786,7 @@ def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
     assert (summary["passed"], summary["success_rate"], summary["by_level"]["easy"]["tasks"]) == (3, 1.0, 3)
     assert (summary["tasks"], summary["errors"], summary["mean_seconds"], summary["cost_usd"]) == (3, 0, 10.0, 0.8)
     none_finished = mind2web.summarize([cut], graded=True)
-    assert (none_finished["tasks"], none_finished["success_rate"], none_finished["mean_seconds"]) == (0, None, 0.0)
+    assert (none_finished["tasks"], none_finished["success_rate"], none_finished["mean_seconds"]) == (0, None, None)
     report = {"benchmark": mind2web.BENCHMARK, "graded": True, "started_at": "20261224T101500Z", "complete": False,
               "tasks_planned": 25, "suite_size": 25, "summary": summary, "results": results}
     run, tasks = to_rows(prepare(report, {}))

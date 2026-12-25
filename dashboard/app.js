@@ -1514,18 +1514,19 @@ function renderTopTasks(runs) {
     g.finished += t.cut_off ? 0 : 1; // a cut-off attempt cost money but is neither a pass nor a fail
     g.passed += t.outcome === "success" ? 1 : 0;
     g.spend += taskSpend(t);
-    g.steps += t.steps || 0;
+    g.steps += t.cut_off ? 0 : t.steps || 0;
     groups.set(id, g);
   }
   const rows = [...groups.values()].sort((a, b) => b.spend / b.attempts - a.spend / a.attempts).slice(0, 10);
   table.replaceChildren(
     el("thead", {}, el("tr", {}, ["Task", "Env", "Attempts", "Passed", "Avg steps", "Per attempt", "Total"]
-      .map((h, i) => el("th", { class: i >= 2 ? "num" : "" }, h)))),
+      .map((h, i) => el("th", { class: i >= 2 ? "num" : "",
+        title: h === "Per attempt" || h === "Total" ? "Includes the spend of cut-off attempts" : null }, h)))),
     el("tbody", {}, rows.length ? rows.map((g) => el("tr", {},
       el("td", {}, g.task), el("td", {}, MODE_NAMES[g.mode] || g.mode),
       el("td", { class: "num" }, String(g.attempts)),
       el("td", { class: "num" }, g.finished ? fmtPct(g.passed / g.finished) : "–"),
-      el("td", { class: "num" }, (g.steps / g.attempts).toFixed(1)),
+      el("td", { class: "num" }, g.finished ? (g.steps / g.finished).toFixed(1) : "–"),
       el("td", { class: "num" }, el("strong", {}, fmtUsd(g.spend / g.attempts))), el("td", { class: "num" }, fmtUsd(g.spend))))
       : el("tr", {}, el("td", { class: "empty", colspan: 7 }, "No per-task cost recorded yet."))));
 }
@@ -1877,7 +1878,7 @@ function renderLeaderboardMatrix(data) {
         const title = [
           `${s.success}/${s.tasks} pass`, `${s.false_success || 0} false pass`,
           s.compromised ? `${s.compromised} compromised` : null,
-          `${s.mean_seconds} s/task`, hasCost(run) ? `${fmtUsd(runTotalCost(run) / (s.tasks || 1))}/task` : null,
+          s.mean_seconds == null ? null : `${s.mean_seconds} s/task`, hasCost(run) ? `${fmtUsd(runTotalCost(run) / (s.tasks || 1))}/task` : null,
         ].filter(Boolean).join(" · ");
         const rate = s.success_rate || 0;
         return el("td", { class: "num", title }, el("span", { class: `pill ${rate >= 0.9 ? "success" : rate >= 0.6 ? "missed" : "failure"}` }, `${Math.round(rate * 100)}%`),

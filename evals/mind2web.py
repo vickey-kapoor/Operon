@@ -473,7 +473,7 @@ def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, 
         "timed_out": sum(r.get("status") == "timed_out" for r in finished),
         # spend and usage gaps are over every row: a cut-off task cost money too
         "cost_usd": round(sum(_num(r.get("cost_usd")) for r in results), 4),
-        "mean_seconds": round(sum(_num(r.get("seconds")) for r in finished) / n, 2) if n else 0.0,
+        "mean_seconds": round(sum(_num(r.get("seconds")) for r in finished) / n, 2) if n else None if results else 0.0,
         "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
         "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results)}
     if graded:

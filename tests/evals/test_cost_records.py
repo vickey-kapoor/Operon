@@ -559,6 +559,29 @@ def test_a_task_cut_off_by_ctrl_c_still_leaves_a_row_with_its_spend(tmp_path, be
     assert stopped["unreadable_usage_files"] == 1
 
 
+@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena"])
+def test_a_cut_off_row_counts_the_step_folders_its_runs_made(tmp_path, benchmark) -> None:
+    from evals import mind2web
+    from evals import webarena as w
+
+    def row(run_id: str) -> dict:
+        if benchmark == "osworld":
+            return br.error_result({"domain": "d", "id": "i"}, "stopped", "stopped", run_id=run_id)
+        if benchmark == "mind2web":
+            return mind2web.stopped_result(
+                {"task_id": "t1", "level": "easy", "website": "https://example.com", "confirmed_task": "x"}, run_id)
+        return w.stopped_result({"task_id": 1, "task_type": "retrieve", "intent": "x",
+                                 "start_urls": ["__SHOPPING_ADMIN__"]}, run_id)
+
+    runs, results = tmp_path / "runs", []
+    (runs / "old00000" / "step_1").mkdir(parents=True)  # an earlier task's run adds nothing
+    with pytest.raises(KeyboardInterrupt), br.record_stopped_task(str(runs), results, row):
+        for step in ("abc12345/step_1", "abc12345/step_2", "def67890/step_1"):
+            (runs / step).mkdir(parents=True)
+        raise KeyboardInterrupt
+    assert results[0]["steps"] == 3
+
+
 def test_a_suite_stopped_mid_task_saves_the_row_and_stays_incomplete(tmp_path) -> None:
     spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False,
                                  planning=False)

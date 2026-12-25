@@ -45,6 +45,11 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # desktop running: first steps (cache off) and runs of 4 steps (cache on), both of which must be at most 60 s.
 # A free trial that only measures: no key, not a PR check (it runs only when its two files change or by
 # hand), not a benchmark, and not a decision to use open models.
+# Step 2 (evals/open_model_tasks.py, workflow open-model-tasks.yml): step 1 found GUI-Owl fast enough to try (median
+# 29.8 s first step, 45.9 s later step at about 1280x720 with the desktop up, run 51741491164) and Qwen3-VL 2B too slow,
+# so GUI-Owl alone does the five sanity tasks, three rounds, one job each, on the real desktop with the real `operon run`
+# (a one-profile OPERON_MODEL_REGISTRY, fake Gemini key, $0). Table per round: pass, or FAIL (model|setup|not clear).
+# A job fails only when a task could not be measured. Same terms: a free trial, not a score; Vickey decides what follows.
 
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
 .venv\Scripts\python -m evals.webarena run --list    # free

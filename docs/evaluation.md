@@ -177,6 +177,13 @@ says a model is fast enough only when the median first step and the median step 
 the same picture size with the desktop running. It only measures: it uses no key, is not a PR check, is not a benchmark,
 and is not a decision to use open models.
 
+Step 1 (run [51741491164](https://github.com/vickey-kapoor/Operon/actions/runs/51741491164)) measured GUI-Owl 1.5 2B at
+a median 29.8 s for a first step and 45.9 s for a later step at about 1280x720 with the desktop running, and Qwen3-VL 2B
+as too slow. So only GUI-Owl goes on to step 2, "Try a small open model on the sanity tasks (free)"
+(`open-model-tasks.yml`): it does the five sanity tasks three times on a free runner, with the real `operon run`, no key
+and no paid model. Each round prints a table that says for each task pass, or fail and whether it looks like the model,
+the setup or is not clear. A job fails only when a task could not be measured. It is a trial, not a score.
+
 Repository owners, members and collaborators can comment on a PR to benchmark its head
 commit (PRs from forks are refused):
 

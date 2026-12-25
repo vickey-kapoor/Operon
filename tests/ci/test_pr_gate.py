@@ -1355,6 +1355,7 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/sanity.yml",
         ".github/workflows/sanity-free.yml",
         ".github/workflows/open-model-speed.yml",
+        ".github/workflows/open-model-tasks.yml",
         ".github/workflows/pr-gate.yml",
         ".github/workflows/gate-dryrun-called.yml",
         ".github/workflows/brand-new.yml",
@@ -3257,6 +3258,7 @@ def test_no_paid_entry_point_runs_pytest() -> None:
         "evals/sanity_free.py",
         "evals/gemini_stub.py",
         "evals/open_model_speed.py",
+        "evals/open_model_tasks.py",
         "scripts/sanity-setup.sh",
         "evals/webarena_prompt.txt",  # KAN-496: a paid run reads it, so it is not a .md (docs under evals/ are risky)
     ],

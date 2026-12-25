@@ -132,12 +132,14 @@ def operon_command(spec: BenchSpec, instruction: str, max_steps: int, python: st
 
 def desktop_env(spec: BenchSpec, url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
                 gemini_model: str = "", extra: dict[str, str] | None = None,
-                gemini_base_url: str = "") -> dict[str, str]:
-    """``benchmark_env`` for a desktop benchmark on the task VM at ``url``."""
+                gemini_base_url: str = "", registry: str = "") -> dict[str, str]:
+    """``benchmark_env`` for a desktop benchmark on the task VM at ``url``. ``registry`` is the model registry file
+    ``model`` is in, when it is not Operon's own (KAN-527, a free trial's local model)."""
     return benchmark_env("desktop", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=done_check,
                          gemini_base_url=gemini_base_url,
                          extra={"OPERON_ENVIRONMENT": spec.environment, spec.url_var: url,
-                                "OPERON_DESKTOP_PLATFORM": spec.platform, **(extra or {})})
+                                "OPERON_DESKTOP_PLATFORM": spec.platform,
+                                **({"OPERON_MODEL_REGISTRY": registry} if registry else {}), **(extra or {})})
 
 
 def parse_run_id(output: str) -> str | None:
@@ -591,12 +593,13 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
               model_id: str | None, env_factory: Callable[[], Any],
               run_task: Callable[..., dict[str, Any]],
               after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
-              reserve_usd: float = 0.0) -> int:
+              reserve_usd: float = 0.0, name: str = "") -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
-    ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497)."""
+    ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497). ``name`` is the model's name in the report's label, for
+    a model that is in no list here."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
     env = env_factory()
@@ -612,12 +615,12 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
 
     def save(complete: bool = False) -> dict[str, Any]:
         hybrid = spec.hybrid and args.hybrid == "on"
-        name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
+        model_name = name or MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
                   **({"hybrid": hybrid} if spec.hybrid else {}),
-                  "label": f"{name} · {spec.title}" + (" · hybrid" if hybrid else "")
+                  "label": f"{model_name} · {spec.title}" + (" · hybrid" if hybrid else "")
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results,
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).

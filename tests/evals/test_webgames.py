@@ -447,3 +447,76 @@ def test_fetch_refuses(site_dir: Path, tmp_path: Path, monkeypatch, wrong) -> No
     assert not any("vite" in cmd for cmd, _ in calls)
     assert not (target / "dist").exists()
     assert wrong != "folder" or (target / "mine.txt").read_text(encoding="utf-8") == "keep"
+
+
+def _fetching(answers: list, calls: list):
+    """git whose fetches give ``answers`` in turn: an error text, "stall", or "" for success."""
+    def run(cmd, **kwargs):
+        calls.append(kwargs["timeout"])
+        answer = answers[len(calls) - 1]
+        if answer == "stall":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 128 if answer else 0, "", answer)
+
+    return run
+
+
+BUSY = "fatal: unable to access 'https://github.com/x/': The requested URL returned error: 503"
+
+
+@pytest.mark.parametrize("first", [
+    BUSY, "stall", "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com",
+    "error: RPC failed; curl 56 Recv failure: Connection was reset", "fatal: early EOF"])
+def test_a_busy_or_dropped_source_download_is_tried_again(tmp_path: Path, monkeypatch, first) -> None:
+    waits: list = []
+    monkeypatch.setattr(w.shutil, "which", lambda name: name)
+    monkeypatch.setattr(w.time, "sleep", waits.append)
+    calls: list = []
+    w._fetch_source(tmp_path, _fetching([first, ""], calls))
+    assert len(calls) == 2 and waits == [w.FETCH_WAITS[0]]
+    assert all(0 < timeout <= w.FETCH_TRY_S for timeout in calls)
+
+
+@pytest.mark.parametrize("answer", [
+    "fatal: remote error: upload-pack: not our ref 0c1", "remote: Repository not found.",
+    "fatal: unable to access 'https://github.com/x/': The requested URL returned error: 403",
+    "fatal: unable to access 'https://github.com/x/': SSL certificate problem: unable to get local issuer certificate"])
+def test_a_refused_source_download_fails_at_once(tmp_path: Path, monkeypatch, answer) -> None:
+    monkeypatch.setattr(w.shutil, "which", lambda name: name)
+    monkeypatch.setattr(w.time, "sleep", lambda s: pytest.fail("waited"))
+    calls: list = []
+    with pytest.raises(w.WebGamesError):
+        w._fetch_source(tmp_path, _fetching([answer], calls))
+    assert len(calls) == 1
+
+
+def test_a_source_download_that_stays_busy_ends_within_its_limits(tmp_path: Path, monkeypatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(w.shutil, "which", lambda name: name)
+    monkeypatch.setattr(w.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(w.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    calls: list = []
+    with pytest.raises(w.WebGamesError, match="503"):
+        w._fetch_source(tmp_path, _fetching([BUSY] * 9, calls))
+    assert len(calls) == len(w.FETCH_WAITS) + 1
+    monkeypatch.setattr(w, "GIT_TIMEOUT_S", 100.0)  # stalled tries use up the time, and none runs past it
+    clock[0], calls = 0.0, []
+    stalled = _fetching(["stall"] * 9, calls)
+
+    def run(cmd, **kwargs):
+        clock[0] += kwargs["timeout"]
+        return stalled(cmd, **kwargs)
+
+    with pytest.raises(w.WebGamesError, match="did not finish"):
+        w._fetch_source(tmp_path, run)
+    assert calls == [90.0, 5.0] and clock[0] <= 100.0
+
+
+def test_ci_builds_the_page_on_the_same_node_as_the_paid_workflow() -> None:
+    yaml = pytest.importorskip("yaml")
+    folder = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+    versions = []
+    for name, job in (("ci.yml", "browser-e2e"), ("webgames.yml", "build-site")):
+        steps = yaml.safe_load((folder / name).read_text(encoding="utf-8"))["jobs"][job]["steps"]
+        versions.append([s["with"]["node-version"] for s in steps if "setup-node" in str(s.get("uses"))])
+    assert versions[0] == versions[1] and len(versions[0]) == 1

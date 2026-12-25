@@ -8,7 +8,8 @@ WebGames (convergence-ai/webgames, Apache-2.0, arXiv:2502.18356) is a React page
 serve it from this machine only, and run a FIXED list of 52 base puzzles (``evals/webgames_tasks.json``), each in a
 fresh headless Chromium through Operon's real loop (``operon run --url``, thin harness, auto mode). A task passes when
 the run succeeded and its final answer holds the puzzle's password, which is upstream's own rule. No model grades it.
-The passwords stay on the runner: not in the task list, the prompt, the command, the environment or the report.
+The passwords are not in the task list, the prompt, the command, the environment or the report. Two workflow artifacts
+do hold them: ``webgames-site`` (upstream's task file, for the next job) and ``webgames-run`` (solved pages, evidence only).
 ``run`` costs real credits (the agent model): it is started by hand and needs Vickey's OK.
 """
 
@@ -96,6 +97,13 @@ TASKS_NAME = "webgames_tasks.jsonl"
 NETWORK_ENV = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS",
                          "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO"})
 GIT_TIMEOUT_S = 300.0
+# The source download tries again when GitHub is busy or the connection drops. One try ends after FETCH_TRY_S, and all
+# of them together after GIT_TIMEOUT_S. (npm and pnpm retry their own downloads.)
+FETCH_WAITS = (5.0, 15.0)
+FETCH_TRY_S = 90.0
+FETCH_BUSY = re.compile(r"returned error: (?:429|5\d\d)|could not resolve host|failed to connect|couldn't connect|timed out|"
+                        r"connection (?:was |has been )?(?:reset|refused|closed|aborted)|recv failure|send failure|"
+                        r"early eof|unexpected disconnect|hung up unexpectedly|empty reply from server", re.IGNORECASE)
 INSTALL_TIMEOUT_S = 600.0
 BUILD_TIMEOUT_S = 600.0
 
@@ -175,6 +183,23 @@ def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subproce
     return done.stdout or ""
 
 
+def _fetch_source(source: Path, run: Callable[..., subprocess.CompletedProcess]) -> None:
+    """``git fetch`` of the pinned commit. A busy server, a dropped connection or a stalled try is tried again; a refusal,
+    a missing commit or a bad certificate fails at once."""
+    deadline = time.monotonic() + GIT_TIMEOUT_S
+    for wait in (*FETCH_WAITS, None):
+        try:
+            _call(["git", "fetch", "--quiet", "--depth", "1", SOURCE_REPO, SOURCE_COMMIT], source,
+                  min(FETCH_TRY_S, deadline - time.monotonic()), run)
+            return
+        except WebGamesError as error:
+            busy = isinstance(error.__cause__, subprocess.TimeoutExpired) or FETCH_BUSY.search(str(error))
+            if wait is None or not busy or time.monotonic() + wait >= deadline:
+                raise
+            print(f"{error}; trying again in {wait:.0f} s", file=sys.stderr)
+            time.sleep(wait)
+
+
 def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
     """Fetch the pinned commit, build the page with its locked packages, and put ``dist``, the task file and the
     license in ``site_dir``. No npm install script runs, and the build sees no model key."""
@@ -187,7 +212,7 @@ def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] =
     with tempfile.TemporaryDirectory(prefix="webgames-src-", ignore_cleanup_errors=True) as tmp:
         source = Path(tmp)
         _call(["git", "init", "--quiet"], source, GIT_TIMEOUT_S, run)
-        _call(["git", "fetch", "--quiet", "--depth", "1", SOURCE_REPO, SOURCE_COMMIT], source, GIT_TIMEOUT_S, run)
+        _fetch_source(source, run)
         _call(["git", "checkout", "--quiet", "FETCH_HEAD"], source, GIT_TIMEOUT_S, run)
         head = _call(["git", "rev-parse", "HEAD"], source, GIT_TIMEOUT_S, run).strip()
         if head != SOURCE_COMMIT:

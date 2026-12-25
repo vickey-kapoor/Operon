@@ -479,6 +479,13 @@ jobs:
       - name: Install Chromium and its system libraries
         run: uv run playwright install --with-deps chromium
 
+      # test_webgames_e2e.py builds the puzzle page with npx, on the same Node as webgames.yml (KAN-483).
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
       # Each worker owns its fixture server and browser. Repetitions within a scenario stay sequential.
       - name: Run the browser end-to-end tests
         env:

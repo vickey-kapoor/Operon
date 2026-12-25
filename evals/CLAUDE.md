@@ -237,7 +237,8 @@ built page.
 
 - No videos and no screenshots are published or uploaded to the dashboard: a solved page shows its password.
 - The workflow artifact `webgames-run` (the whole run folders, kept 14 days) is evidence only. It does show solved pages,
-  so it is never imported; upstream's public repository already lists the passwords.
+  so it is never imported; upstream's public repository already lists the passwords. `webgames-site` (the built page, kept
+  1 day, for the next job) holds upstream's task file with every password too.
 - The dashboard imports `webgames-report` only (Environment "WebGames"; score is solved or not).
 - Cost is not measured yet. The first run should be 5 puzzles with a low cap, asked for by cell:
   "Gemini · WebGames · 5 tasks · once, about $X". Every run needs Vickey's OK.

@@ -53,7 +53,9 @@ from evals.bench_runner import (
     parse_run_id,
     run_cost,
     run_failure,
+    run_prices,
     run_state,
+    run_usage,
     run_usage_gaps,
     write_task_log,
 )
@@ -404,7 +406,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "status": "error" if error else "timed_out" if timed_out else "ran", "stop_reason": stop_reason,
             "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
-            "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps}
+            "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps,
+            "usage": run_usage(run_id, runs_root)}
 
 
 def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, videos_dir: Path | None = None,
@@ -512,7 +515,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "gemini_base_url": args.gemini_base_url or None, "grader_base_url": None,
                   "complete": complete, "budget_stop": state["stopped"], "graded": False, "grader": None,
-                  "trajectories": str(out / "trajectories"), "summary": summarize(results), "results": results}
+                  "trajectories": str(out / "trajectories"), "summary": summarize(results), "results": results,
+                  "prices": run_prices(results, started_at)}
         target.write_text(json.dumps(report, indent=1), encoding="utf-8")
 
     spent, finished = 0.0, False

@@ -15,6 +15,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # run on main, which takes about 12-17 minutes) makes the "free-score" job look up the newest completed scheduled run of
 # ci.yml on main and save its scorecard and better-or-worse line to the free_scores table. The second cron catches a slow
 # night; saving twice is harmless (the import keeps one row per run_id). Ordinary CI runs no longer start this workflow.
+# Every run it follows also gets one row in the run_costs table (KAN-521): its jobs, the benchmark VM's time and list
+# price, and the model cost of the reports imported from it, with a report or without.
 # Both secrets are optional: without them the results are imported on their own.
 #
 # Run it by hand to import an older workflow run (run_ids, while its artifacts
@@ -225,6 +227,25 @@ jobs:
           mkdir -p backfill
           git archive FETCH_HEAD dashboard/data/reports | tar -x -C backfill
           python3 -m evals.dashboard import backfill/dashboard/data/reports
+
+      - name: Save what the run cost
+        # KAN-521: one record per run, report or not, also when the import above failed. It only warns when it fails.
+        if: always() && (github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.run_ids != ''))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_IDS: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.run_ids }}
+        run: |
+          set -f
+          for run_id in $RUN_IDS; do
+            if ! printf '%s' "$run_id" | grep -Eqx '[0-9]+'; then echo "::warning::Not a run id, so no cost record."; continue; fi
+            run_file="$RUNNER_TEMP/run-$run_id.json"
+            jobs_file="$RUNNER_TEMP/jobs-$run_id.json"
+            if ! { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$run_file" \
+              && gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" --jq '.jobs[]' > "$jobs_file" \
+              && python3 -m evals.dashboard import-run-cost "$run_file" "$jobs_file"; }; then
+              echo "::warning::Could not save the cost record of run $run_id."
+            fi
+          done
 
       - name: Alert Slack that the import failed
         if: failure() && env.SLACK_WEBHOOK_URL != ''

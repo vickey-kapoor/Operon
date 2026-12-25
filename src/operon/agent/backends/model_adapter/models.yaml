@@ -23,7 +23,7 @@
 #
 # This file is the one catalog of model ids, prices and labels (KAN-377). The cost cap (operon.models.usage),
 # the OSWorld runner (evals/osworld_models.json) and the eval dashboard (dashboard/models.js) all read it; the
-# two generated files come from `python -m operon.models.catalog --write`, and a test fails when they are stale.
+# generated files (and evals/model_prices.json) come from `python -m operon.models.catalog --write`, and a test fails when they are stale.
 # To add a model: add a profile below (a model Operon can run through the registry) or, for a priced model that
 # is not a profile (Gemini, and the older Claude ids usage files may name), an entry under `catalog:` at the end.
 #

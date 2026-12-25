@@ -52,7 +52,9 @@ from evals.bench_runner import (
     parse_run_id,
     run_cost,
     run_failure,
+    run_prices,
     run_state,
+    run_usage,
     run_usage_gaps,
     write_task_log,
 )
@@ -473,7 +475,7 @@ def site_error_result(task: dict[str, Any], why: str, seconds: int) -> dict[str,
     return {**_result_base(task), "run_id": None, "status": "site_error", "stop_reason": None, "run_status": None,
             "failure_cause": "bench_error", "error": why, "cost_usd": 0.0, "seconds": seconds, "steps": 0,
             "passed": None, "score": None, "ungraded": True, "grade_note": f"the site was not ready: {why}",
-            "steps_without_usage": 0, "unreadable_usage_files": 0}
+            "steps_without_usage": 0, "unreadable_usage_files": 0, "usage": None}
 
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, checker_python: str,
@@ -556,7 +558,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
-                **run_usage_gaps(run_id, runs_root)}
+                **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root)}
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)
@@ -629,7 +631,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                   "budget_stop": state["budget_stop"], "graded": state["graded"],
                   "grader": {"name": "webarena-verified", "version": CHECKER_VERSION,
                              "evaluator_checksum": EVALUATOR_CHECKSUM, "data_checksum": DATA_CHECKSUM},
-                  "note": NOTE, "summary": summarize(results), "results": results}
+                  "note": NOTE, "summary": summarize(results), "results": results,
+                  "prices": run_prices(results, started_at)}
         target.write_text(scrub(json.dumps(report, indent=1)), encoding="utf-8")
 
     spent, infra_failures, finished = 0.0, 0, False

@@ -223,6 +223,21 @@ python -m evals.osworld_free --probe | --operon-python PY  # osworld-free.yml; m
 
 See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWorld runs (`save_recordings` in `evals/osworld.py`).
 
+## Cost records (KAN-521)
+
+Saved for later use; no page shows them. A number that is not known is null, never 0.
+
+- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web and WebArena result has `usage` (`bench_runner.run_usage`:
+  calls, tokens, USD, `by_model`, `by_kind`; thinking is apart from `output_tokens`), and each report has `prices`
+  (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,
+  generated from `models.yaml`). The grader's own cost stays unknown.
+- **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
+  thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `tasks_without_usage` and `prices`.
+- **Per workflow run**, report or not: table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
+  a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
+  (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds and the imported reports' model cost.
+  The VM's time is found by the job names "Start/Stop the Google Cloud VM" and the steps "Start the VM" / "Stop the VM".
+
 ## Lessons
 
 Mistakes already made in benchmarks, replays, the dashboard and its import (`evals/`, `dashboard/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".

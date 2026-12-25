@@ -60,10 +60,14 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    clean_usage,
     desktop_env,
+    merge_usage,
     read_model_id,
     run_cost,
+    run_prices,
     run_suite,
+    run_usage,
     run_usage_gaps,
 )
 from evals.failure_cause import _CAUSE_BY_STOP_REASON
@@ -409,6 +413,11 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
     return run
 
 
+def task_usage(runs_root: Path) -> dict[str, Any] | None:
+    """The usage of every run folder of one task (KAN-521), as ``task_spend`` sums their cost."""
+    return merge_usage([run_usage(p.name, runs_root) for p in runs_root.iterdir() if p.is_dir()])
+
+
 def count_steps(runs_root: Path) -> int:
     return sum(1 for p in runs_root.glob("*/step_*") if p.is_dir())
 
@@ -440,6 +449,7 @@ def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict
         timeout_s=cfg["task_timeout"], python=cfg["operon_python"], runs_root=str(task_runs),
         settle_s=cfg["settle_s"], logs_dir=logs_dir, run=run)
     result["cost_usd"] = round(task_spend(task_runs), 4)
+    result["usage"] = task_usage(task_runs)
     result["steps"] = count_steps(task_runs) or _replayed_steps(replayed)
     for folder in task_runs.iterdir():
         if folder.is_dir() and folder.name != result["run_id"]:
@@ -810,7 +820,7 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
             error_type = _word(row["error_type"], (*ERROR_TYPES, "other"), "other")
         else:
             error, error_type = _error_word(row), _error_type(row)
-    return {
+    safe = {
         "domain": DOMAIN, "id": numbers[numbers.index(row["id"])], "score": score, "passed": passed, "status": status,
         "cost_usd": round(float(_number(row.get("cost_usd"))), 4), "seconds": int(_number(row.get("seconds"))),
         "steps": int(_number(row.get("steps"))),
@@ -822,6 +832,9 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         "error": error,
         "error_type": error_type,
     }
+    if "usage" in row:  # KAN-521: known keys, numbers, plain model ids and fixed kinds only
+        safe["usage"] = clean_usage(row["usage"])
+    return safe
 
 
 def read_raw(private: Path) -> dict[str, Any]:
@@ -844,6 +857,7 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
             continue
         gaps = [run_usage_gaps(p.name, root) for p in root.iterdir() if p.is_dir()]
         row = public_row({"id": number, "status": "error", "score": 0.0, "cost_usd": task_spend(root),
+                          "usage": task_usage(root),
                           "steps": count_steps(root), "failure_cause": "bench_error",
                           **{k: sum(g[k] for g in gaps) for k in (gaps[0] if gaps else {})}}, numbers)
         assert row is not None
@@ -872,7 +886,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "model_id": model_id, "done_check": done_check,
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
-        "summary": summary, "results": rows, "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
+        "summary": summary, "results": rows, "prices": run_prices(rows, started_at), "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
         "budget_stop": {"limit_usd": _number(stop.get("limit_usd")), "spent_usd": _number(stop.get("spent_usd")),
                         "tasks_run": int(_number(stop.get("tasks_run"))), "tasks_planned": planned}
         if isinstance(stop, dict) else None,

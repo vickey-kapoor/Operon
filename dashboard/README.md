@@ -130,6 +130,11 @@ The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes
 
 ## Data
 
+Cost numbers kept for later use, which no tab shows yet (KAN-521): `bench_task_results.usage` (tokens, calls and USD of
+a task by model and kind of call; the page's routes do not send it), the same sums and the list `prices` in
+`bench_runs.summary`, and the table `run_costs`, one row per paid workflow run, report or not (machine time, estimated
+VM cost, model cost of its reports). The importer grants `SELECT` on `run_costs` to `dashboard_ro` itself.
+
 Results live in a Neon Postgres database connected to the Vercel project. Runs
 are in two tables, created by the importer if missing:
 

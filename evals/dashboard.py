@@ -39,6 +39,11 @@ days (each task's final screen stays). It only prints and writes the list unless
 file cannot be brought back, so only a list a person approved is ever deleted. ``import
 --blob-cleanup`` runs the same check at the end of an import.
 
+For OSWorld, OSWorld 2.0, Mind2Web and WebArena the tokens and calls each task saved (``usage``, KAN-521) go into the
+task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
+``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
+(its machine time and the model cost of the reports imported from it).
+
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
 problems: a run that stopped at its cost cap, or an OSWorld, OSWorld 2.0, Mind2Web, WebArena or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
@@ -62,6 +67,7 @@ from typing import Any
 
 from evals import osworld_v2
 from evals import scorecard as free_scorecard
+from evals.bench_runner import clean_prices, clean_usage, merge_usage
 from evals.leaderboard.changes import (
     DROP_POINTS,
     cell_name,
@@ -73,6 +79,7 @@ from evals.leaderboard.changes import (
     score_range,
 )
 from evals.osworld import load_subset
+from evals.run_costs import run_cost_record
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
@@ -120,6 +127,8 @@ CREATE TABLE IF NOT EXISTS bench_task_results (
     result             jsonb NOT NULL,
     PRIMARY KEY (run_key, task)
 );
+-- KAN-521: the task's tokens, calls and cost by model and kind of call (kept out of ``result``, which the page reads).
+ALTER TABLE bench_task_results ADD COLUMN IF NOT EXISTS usage jsonb;
 -- A --repeat run has one row per attempt of each task, not just the first.
 ALTER TABLE bench_task_results ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1;
 ALTER TABLE bench_task_results DROP CONSTRAINT IF EXISTS bench_task_results_pkey;
@@ -549,12 +558,61 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     return run
 
 
+# The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
+USAGE_MODES = ("osworld", "osworld2", "mind2web", "webarena")
+MAX_INTEGER_COLUMN = 2**31 - 1
+
+
+def _billed_output(bucket: dict) -> int | None:
+    """Output tokens as the dashboard means them everywhere: thinking included (``thoughts_tokens`` is also kept)."""
+    known = [bucket[k] for k in ("output_tokens", "thoughts_tokens") if bucket[k] is not None]
+    return sum(known) if known else None
+
+
+def _usage_row(bucket: dict) -> dict:
+    """A bucket in the shape of a summary's ``by_model`` entries (``requests``, as live_bench writes them)."""
+    return {"requests": bucket["calls"], "output_tokens": _billed_output(bucket),
+            **{k: bucket[k] for k in ("input_tokens", "thoughts_tokens", "cache_read_tokens", "cache_write_tokens",
+                                      "cost_usd", "unpriced_calls", "calls_without_tokens")}}
+
+
+def add_usage(report: dict, prices: object) -> None:
+    """Sum the tasks' cleaned ``usage`` into the run's summary, with the report's prices. A report from before
+    KAN-521, with no ``usage`` on any task, is left exactly as it was."""
+    results = report["results"]
+    if not any("usage" in r for r in results):
+        return
+    for result in results:
+        result["usage"] = clean_usage(result.get("usage"))
+    total = merge_usage([r["usage"] for r in results])
+    row = _usage_row(total) if total else {}
+    report["summary"] = {
+        **report["summary"],
+        **{k: row.get(k) for k in ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens",
+                                   "cache_write_tokens")},
+        "calls": row.get("requests"),
+        **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
+           for group in ("by_model", "by_kind")},
+        "tasks_without_usage": sum(r["usage"] is None for r in results),
+        "prices": clean_prices(prices),
+    }
+
+
+def usage_columns(usage: dict | None) -> dict:
+    """The task row's token columns. They are 32-bit integers: a larger count stays only in ``usage``."""
+    values = {"input_tokens": None, "output_tokens": None, "cache_read_tokens": None, "cache_write_tokens": None}
+    if usage:
+        values = {k: _billed_output(usage) if k == "output_tokens" else usage[k] for k in values}
+    return {k: v if v is None or v <= MAX_INTEGER_COLUMN else None for k, v in values.items()}
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
         raise UnusableReport("no dashboard import for Windows Agent Arena yet")
     if isinstance(report, dict) and report.get("benchmark") == "osworld-v2.1-demo":
         raise UnusableReport("the OSWorld 2.0 demo is a made-up task, not a benchmark result")
+    prices = report.get("prices")
     if is_grounding_report(report):
         report = grounding_as_run(report)
     elif is_osworld_report(report):
@@ -644,6 +702,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     report["results"] = [
         {k: v for k, v in result.items() if k not in DROPPED_RESULT_FIELDS} for result in report["results"]
     ]
+    if report["mode"] in USAGE_MODES:
+        add_usage(report, prices)
     return report
 
 
@@ -738,7 +798,11 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
         seen.add((result["task"], attempt))
         row = {column: result.get(column) for column in TASK_COLUMNS}
         row["attempt"] = attempt
-        row.update(run_key=run["key"], position=position, result=result)
+        usage = None
+        if report["mode"] in USAGE_MODES and "usage" in result:
+            usage = clean_usage(result.pop("usage"))
+            row.update(usage_columns(usage))
+        row.update(run_key=run["key"], position=position, result=result, usage=usage)
         tasks.append(row)
     return run, tasks
 
@@ -795,12 +859,13 @@ def write_report(conn, report: dict) -> str:
         tasks = keep_stored_links(tasks, stored)
         conn.execute("DELETE FROM bench_task_results WHERE run_key = %s", (run["key"],))
         if tasks:
-            task_columns = ["run_key", "position", *TASK_COLUMNS, "result"]
+            task_columns = ["run_key", "position", *TASK_COLUMNS, "result", "usage"]
             with conn.cursor() as cur:
                 cur.executemany(
                     f"INSERT INTO bench_task_results ({', '.join(task_columns)}) "
                     f"VALUES ({', '.join('%(' + c + ')s' for c in task_columns)})",
-                    [{**t, "result": Jsonb(t["result"])} for t in tasks],
+                    [{**t, "result": Jsonb(t["result"]), "usage": Jsonb(t["usage"]) if t["usage"] else None}
+                     for t in tasks],
                 )
     return run["key"]
 
@@ -1591,6 +1656,101 @@ def import_scorecards(paths: list[Path], conn, run_url: str | None = None) -> li
     return ids
 
 
+# ---------- what each paid workflow run cost (KAN-521) ----------
+
+RUN_COSTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS run_costs (
+    run_id          bigint PRIMARY KEY,
+    workflow        text,
+    title           text,
+    event           text,
+    conclusion      text,
+    attempt         integer,
+    git_sha         text,
+    run_url         text,
+    created_at      timestamptz,
+    first_job_at    timestamptz,
+    finished_at     timestamptz,
+    vm              text,
+    vm_seconds      integer,
+    vm_usd_per_hour double precision,
+    vm_cost_usd     double precision,
+    runner_seconds  integer,
+    jobs            jsonb,
+    report_keys     jsonb,
+    model_cost_usd  double precision,
+    detail          text,
+    imported_at     timestamptz NOT NULL DEFAULT now()
+);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro') THEN
+    GRANT SELECT ON run_costs TO dashboard_ro;
+  END IF;
+END $$;
+"""
+RUN_COSTS_JSON = ("jobs", "report_keys")
+
+
+def imported_reports(conn, run_url: str | None) -> tuple[list[str] | None, float | None]:
+    """The keys of the reports imported from the run at ``run_url`` and their summed model cost; None when there is no
+    report, and no cost when any report has none."""
+    if not run_url:
+        return None, None
+    rows = conn.execute(
+        "SELECT key, summary->>'cost_usd' FROM bench_runs WHERE github_run_url = %s ORDER BY key", (run_url,)
+    ).fetchall()
+    if not rows:
+        return None, None
+    try:
+        total = round(sum(float(cost) for _, cost in rows), 4)
+    except (TypeError, ValueError):
+        total = None
+    return [key for key, _ in rows], total
+
+
+def write_run_cost(conn, record: dict) -> None:
+    """Insert one run's cost record, or update it: a value already known is never replaced by NULL."""
+    keys, cost = imported_reports(conn, record["run_url"])
+    row = {**record, "report_keys": keys, "model_cost_usd": cost}
+    for column in RUN_COSTS_JSON:
+        row[column] = json.dumps(row[column]) if row[column] else None
+    columns = list(row)
+    updates = [f"{c} = COALESCE(EXCLUDED.{c}, run_costs.{c})" for c in columns if c not in ("run_id", "detail")]
+    # The note says why the VM time is what it is, so it stays with the VM time that is kept.
+    updates.append("detail = CASE WHEN EXCLUDED.vm_seconds IS NULL AND run_costs.vm_seconds IS NOT NULL "
+                   "THEN run_costs.detail ELSE EXCLUDED.detail END")
+    with conn.transaction():
+        conn.execute(
+            f"INSERT INTO run_costs ({', '.join(columns)}, imported_at) "
+            f"VALUES ({', '.join('%(' + c + ')s' + ('::jsonb' if c in RUN_COSTS_JSON else '') for c in columns)}, now()) "
+            f"ON CONFLICT (run_id) DO UPDATE SET {', '.join(updates)}, imported_at = now()",
+            row,
+        )
+
+
+def import_run_cost(run_file: Path, jobs_file: Path, conn) -> int | None:
+    """Save the cost of one workflow run from the API's run object and its jobs (the objects of ``--jq '.jobs[]'``,
+    one after another, or a list or ``{"jobs": [...]}``). Returns the run id, or None when nothing ran."""
+    run = json.loads(run_file.read_text(encoding="utf-8"))
+    text, at, jobs = jobs_file.read_text(encoding="utf-8").strip(), 0, []
+    decoder = json.JSONDecoder()
+    while at < len(text):
+        value, at = decoder.raw_decode(text, at)
+        at += len(text[at:]) - len(text[at:].lstrip())
+        if isinstance(value, dict) and isinstance(value.get("jobs"), list):
+            value = value["jobs"]
+        jobs.extend(value if isinstance(value, list) else [value])
+    record = run_cost_record(run, jobs)
+    if record is None:
+        return None
+    conn.execute(SCHEMA)  # a run with no report at all may be the first thing the database sees
+    conn.execute(RUN_COSTS_SCHEMA)
+    conn.commit()
+    write_run_cost(conn, record)
+    conn.commit()
+    return record["run_id"]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1623,6 +1783,10 @@ def build_parser() -> argparse.ArgumentParser:
     free.add_argument("paths", nargs="+", type=Path, help="free-scorecard.json files or folders holding them (and free-score.json)")
     free.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     free.add_argument("--run-url", help="the workflow run's URL")
+    spent = commands.add_parser("import-run-cost", help="save what one paid workflow run cost, report or not (KAN-521)")
+    spent.add_argument("run_file", type=Path, help="the run object (GitHub API, actions/runs/<id>)")
+    spent.add_argument("jobs_file", type=Path, help="its jobs, all attempts (actions/runs/<id>/jobs?filter=all)")
+    spent.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     return parser
 
 
@@ -1639,6 +1803,11 @@ def main(argv: list[str]) -> int:
         if not ids:
             print("No free scorecard found.", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "import-run-cost":
+        with connect(args.database_url) as conn:
+            saved = import_run_cost(args.run_file, args.jobs_file, conn)
+        print(f"saved the cost record of run {saved}" if saved else "no cost record: no job of the run ran")
         return 0
     if args.command == "cleanup-blobs":
         token = os.getenv("BLOB_READ_WRITE_TOKEN")

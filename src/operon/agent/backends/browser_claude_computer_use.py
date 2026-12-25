@@ -24,6 +24,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.running_plan import (
     is_plan_only,
     plan_prompt_text,
@@ -193,7 +194,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         while True:
             try:
                 response = await self.client.generate_turn(
-                    system=self.system_prompt + batch_instruction(),
+                    system=self.system_prompt + batch_instruction() + give_up_instruction(),
                     messages=self._messages_to_send(conversation.messages, state.run_id),
                 )
             except AnthropicClientError as exc:
@@ -293,9 +294,13 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 "confidence": 0.7,
                 "active_subgoal": self._describe(calls),
             }
-        elif not calls and self._has_acted(state) and not is_plan_only(text):
+        elif not calls and (
+            (self._has_acted(state) and not is_plan_only(text))
+            or (response.get("stop_reason") in (None, "end_turn", "stop_sequence") and says_gave_up(text))
+        ):
             # A reply without tool calls after acting is Claude saying the task is
-            # done. Surface it as STOP so the verifier judges the claim.
+            # done (or, before acting too, giving up: KAN-524). Surface it as STOP so
+            # the verifier judges the claim.
             decision_payload = {
                 "action": {"action_type": ActionType.STOP.value},
                 "rationale": text or "",

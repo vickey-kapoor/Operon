@@ -280,8 +280,8 @@ def run_key(report: dict) -> str:
 def grounding_as_run(report: dict) -> dict:
     """A grounding report in the shape of a benchmark run, so its spend reaches the Cost tab.
 
-    It is stored with mode and suite ``grounding``, which the Evals tab and the
-    Leaderboard leave out; its samples are not stored as tasks (only the totals)."""
+    It is stored with mode and suite ``grounding``, which the Results tab
+    leaves out; its samples are not stored as tasks (only the totals)."""
     s = report["summary"]
     samples = s.get("samples") or 0
     summary = {
@@ -349,8 +349,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     """An OSWorld report in the shape of a benchmark run (mode and suite ``osworld``).
 
     ``stamp`` (the ``osworld-<stamp>.json`` file-name stamp, local time) stands in for reports from
-    before ``started_at`` was written. The Evals tab has an OSWorld environment for mode ``osworld``; the
-    Gemini run is backend ``computer_use`` so the Leaderboard counts it, Claude/GPT keep their profile.
+    before ``started_at`` was written. The Results tab has an OSWorld benchmark for mode ``osworld``; the
+    Gemini run is backend ``computer_use`` so the Results tab counts it, Claude/GPT keep their profile.
     A run of fewer than the full subset's tasks is flagged, so it never replaces the full run, and so is a run in
     which every task ended in an error: it has no score, so its 0% is never a result or a baseline."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)

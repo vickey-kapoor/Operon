@@ -204,5 +204,5 @@ def change_markdown(rows: Iterable[Mapping], dashboard_url: str | None = None) -
         "10 tasks that takes about 4 tasks flipping the same way. Smaller moves say No clear change.",
     ]
     if dashboard_url:
-        lines.append(f"Dashboard: {dashboard_url} (Leaderboard tab).")
+        lines.append(f"Dashboard: {dashboard_url} (Results tab).")
     return "\n".join(lines) + "\n"

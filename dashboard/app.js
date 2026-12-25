@@ -1463,6 +1463,7 @@ function renderByModel(entries) {
     notes: [`${fmtUsd([...day.values.values()].reduce((a, b) => a + b, 0))} that day`],
   })), { fmt: fmtUsd, fmtAxis: fmtUsdAxis, title: "Spend by model per day" });
 }
+
 function renderCacheRate(runs) {
   const points = runs.filter((r) => cacheHitRate(r) !== null).map((run) => ({ x: parseStamp(run.started_at), y: cacheHitRate(run), run }));
   lineChart(document.getElementById("ch-cache"), el("div"),

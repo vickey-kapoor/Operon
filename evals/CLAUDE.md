@@ -126,10 +126,12 @@ python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]  
 ```
 
 - `--part k/n` is `tasks[k-1::n]`; groups and domains are balanced when `n` divides 24.
-- `--resume` skips tasks with a score (passed, failed or timed_out) in a report of the same benchmark, model, done check,
-  step limit, task timeout, list and OSWorld commit; `error` rows run again. The cost cap covers only the new run's spend.
+- `--resume` skips tasks with a score in a report of the same benchmark, model, done check, step limit, task timeout,
+  list and OSWorld commit. A score (`is_score`, also used by `merge` and the dashboard flag) is a passed, failed or
+  timed_out row that passed or did not die of an infrastructure cause (`INFRA_CAUSES`: API, environment, crash, bench,
+  cancelled, interrupted); other rows run again. The cost cap covers only the new run's spend.
 - A model's own give-up is passed to OSWorld's evaluator as "FAIL" (an infeasible task scores 1 only then); the 25 do not.
-  Full runs set `OPERON_GIVE_UP_LINE=on`.
+  Full runs set `OPERON_GIVE_UP_LINE=on`; every other benchmark sets it off.
 - Groups: ordinary 270, proxy 49 (run without OSWorld's proxy, so read their line apart), infeasible 26, thunderbird 15.
 - Only `merge` with a score for all 360 prints a full score. The merged file is not imported by the dashboard (the parts
   carry the cost); parts import as their own "OSWorld full" environment, flagged as partial.

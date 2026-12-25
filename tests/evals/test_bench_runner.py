@@ -18,7 +18,7 @@ MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INT
 # Every shared setting, written out: a list read from SHARED_SETTINGS could not notice one that was deleted.
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE",
-    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER",
+    "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_GIVE_UP_LINE",
     "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS"}
 
 
@@ -65,6 +65,16 @@ def _three_envs() -> dict[str, dict[str, str]]:
             "waa": waa.waa_env("http://vm:5000", "/runs"),
             "mind2web": mind2web.operon_env("/runs"),
             "webarena": webarena.task_env("/runs", Path("har"))}
+
+
+def test_no_other_benchmark_takes_the_shells_give_up_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evals import osworld_full
+
+    monkeypatch.setenv("OPERON_GIVE_UP_LINE", "on")
+    for name, env in _three_envs().items():
+        assert env["OPERON_GIVE_UP_LINE"] == "off", name
+    monkeypatch.setenv("OPERON_GIVE_UP_LINE", "off")
+    assert osworld_full.operon_env("http://vm:5000")["OPERON_GIVE_UP_LINE"] == "on"
 
 
 def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyPatch) -> None:

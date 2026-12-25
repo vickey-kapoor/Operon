@@ -74,6 +74,7 @@ from evals.leaderboard.changes import (
 )
 from evals.osworld import load_subset
 from evals.osworld_full import SPEC as OSWORLD_FULL_SPEC
+from evals.osworld_full import is_score as is_osworld_full_score
 from evals.osworld_full import load_list
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
@@ -446,8 +447,9 @@ def osworld_full_as_run(report: dict, stamp: str | None = None) -> dict:
     config = run["config"]
     part = report.get("part")
     listed = report.get("suite_size") or len(load_list()["tasks"])
-    scored = sum(r["outcome"] != "error" for r in run["results"])
-    if scored < listed and not (run["results"] and not scored):  # all errors keeps "no score"
+    scored = sum(is_osworld_full_score(r) for r in report["results"])
+    all_errors = run["results"] and all(r["outcome"] == "error" for r in run["results"])
+    if scored < listed and not all_errors:  # all errors keeps "no score"
         where = f"part {str(part).replace('/', ' of ')}" if part else "partial"
         config["flagged"] = f"{where}: {scored} of {listed} tasks"
     if part:

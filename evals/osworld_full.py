@@ -38,8 +38,11 @@ SHUFFLE_SEED = 524
 BALANCED_PARTS = 24
 # Besides its timeout a task needs this long (VM reset and boot, settle, evaluate, video), as job_minutes assumes.
 SETUP_MARGIN_S = 600.0
-# A result OSWorld's evaluator gave after a paid Operon run; an "error" row is run again.
+# A status that carries an evaluator's score; an "error" row has none.
 SCORED = ("passed", "failed", "timed_out")
+# failure_cause values that say the run died of something other than the model, so its zero is not a result: the
+# webarena NOT_THE_MODELS list, and bench_error.
+INFRA_CAUSES = ("api_error", "environment_error", "run_crashed", "bench_error", "cancelled", "interrupted")
 # Parts and resumed runs are joined only when all of these agree.
 IDENTITY = ("benchmark", "model", "model_id", "done_check", "max_steps", "task_timeout", "task_list_sha256",
             "osworld_commit")
@@ -177,6 +180,12 @@ def check_identity(report: dict[str, Any], wanted: dict[str, Any], path: str | P
         raise Refused(f"{path} is from another kind of run: " + "; ".join(differs))
 
 
+def is_score(row: dict[str, Any]) -> bool:
+    """True when the row is a real result, never to be paid for again. A pass always is; a zero is only when the run
+    did not die of an infrastructure cause (OSWorld's evaluator still judges the VM such a run left behind)."""
+    return row.get("status") in SCORED and (bool(row.get("passed")) or row.get("failure_cause") not in INFRA_CAUSES)
+
+
 def by_group(rows: list[dict[str, Any]]) -> dict[str, str]:
     counts = {g: [0, 0] for g in GROUPS}
     for row in rows:
@@ -225,7 +234,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
         check_identity(report, identity, path)
         if report.get("git_sha") != git_sha:
             print(f"::warning::{path} ran Operon at {report.get('git_sha')}, this run is at {git_sha}", flush=True)
-        done |= {r["id"] for r in report["results"] if r.get("status") in SCORED}
+        done |= {r["id"] for r in report["results"] if is_score(r)}
     remaining = [t for t in tasks if t["id"] not in done]
     if args.resume:
         print(f"resume: {len(tasks) - len(remaining)} of {len(tasks)} tasks already have a score")
@@ -296,12 +305,12 @@ def merge(paths: list[str]) -> dict[str, Any]:
         mine = rows.get(task["id"])
         if not mine:
             continue
-        scores = [r for r in mine if r.get("status") in SCORED]
+        scores = [r for r in mine if is_score(r)]
         if len(scores) > 1:
             raise Refused(f"task {task['id']} has {len(scores)} scores (runs "
                           f"{', '.join(str(r.get('run_id')) for r in scores)}): merge only one of them")
         chosen.append({**(scores[0] if scores else mine[-1]), "group": task["group"]})
-    scored = [r for r in chosen if r.get("status") in SCORED]
+    scored = [r for r in chosen if is_score(r)]
 
     def tally(key: str) -> dict[str, str]:
         out: dict[str, list[int]] = {}

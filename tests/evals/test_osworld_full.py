@@ -201,7 +201,7 @@ def test_the_25_task_runner_is_unchanged(tmp_path, monkeypatch) -> None:
     assert osworld.main(["--osworld-repo", str(tmp_path), "--limit", "1", "--out", str(tmp_path / "out")],
                         env_factory=lambda _: env, run=operon) == 0
     report = _report(tmp_path / "out")
-    assert env.histories == [[]] and "OPERON_GIVE_UP_LINE" not in operon.envs[0]
+    assert env.histories == [[]] and operon.envs[0]["OPERON_GIVE_UP_LINE"] == "off"
     assert report["benchmark"] == "osworld-verified-subset"
     assert not {"part", "osworld_commit", "time_stop"} & set(report) and "by_group" not in report["summary"]
 
@@ -240,6 +240,54 @@ def test_resume_refuses_another_kind_of_run(repo, tmp_path, capsys, key: str, va
     operon = _Operon()
     _refused(capsys, lambda: _run(repo, tmp_path / "out", "--resume", str(other), operon=operon), key, "Nothing ran")
     assert not operon.envs
+
+
+INFRA = ["api_error", "environment_error", "run_crashed", "bench_error", "cancelled", "interrupted"]
+REAL = ["model_gave_up", "max_steps", "model_only_talked", "model_blocked", "perception_failed", "needs_user",
+        "timeout", "wrong_result", "other", None]
+
+
+def _cause_rows(tmp_path: Path, name: str, rows: list[tuple[int, str, str | None]]) -> Path:
+    """``_write`` with a failure_cause on each row."""
+    path = _write(tmp_path, name, [(i, status) for i, status, _ in rows])
+    report = json.loads(path.read_text(encoding="utf-8"))
+    for row, (_, _, cause) in zip(report["results"], rows):
+        row["failure_cause"] = cause
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("cause", INFRA)
+def test_a_zero_from_an_infrastructure_cause_is_run_again(repo, tmp_path, cause: str) -> None:
+    done = _cause_rows(tmp_path, "a", [(0, "failed", cause), (90, "passed", cause), (180, "failed", "max_steps")])
+    _run(repo, tmp_path / "out", "--part", "1/90", "--resume", str(done))
+    assert [r["id"] for r in _report(tmp_path / "out")["results"]] == [TASKS[0]["id"], TASKS[270]["id"]]
+
+
+@pytest.mark.parametrize("cause", REAL)
+def test_the_models_own_zero_is_not_run_again(cause: str | None) -> None:
+    assert osworld_full.is_score({"status": "failed", "passed": False, "failure_cause": cause})
+
+
+def test_merge_replaces_an_infrastructure_zero_and_still_counts_its_money(tmp_path, capsys) -> None:
+    a = _cause_rows(tmp_path, "a", [(0, "failed", "api_error"), (1, "failed", "environment_error")])
+    b = _cause_rows(tmp_path, "b", [(0, "failed", "model_gave_up")])
+    out = tmp_path / "merged.json"
+    assert osworld_full.main(["merge", str(a), str(b), "--out", str(out)]) == 0
+    assert "PARTIAL: 1 of 360" in capsys.readouterr().out
+    merged = json.loads(out.read_text(encoding="utf-8"))
+    assert merged["totals"]["scored"] == 1 and merged["totals"]["cost_usd"] == 1.5
+    assert {r["id"]: r["failure_cause"] for r in merged["rows"]} == {
+        TASKS[0]["id"]: "model_gave_up", TASKS[1]["id"]: "environment_error"}
+
+
+@pytest.mark.parametrize("zeros", [1, 2])
+def test_the_dashboard_counts_only_real_scores(repo, tmp_path, zeros: int) -> None:
+    report = _part_report(repo, tmp_path)
+    for row in report["results"][:zeros]:
+        row.update(status="failed", passed=False, score=0.0, failure_cause="api_error")
+    flagged = dashboard.prepare(report, {})["config"]["flagged"]
+    assert flagged == f"part 2 of 4: {2 - zeros} of 360 tasks"
 
 
 def test_max_minutes_starts_no_task_it_cannot_finish(repo, tmp_path, monkeypatch) -> None:

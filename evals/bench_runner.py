@@ -57,6 +57,7 @@ NO_MODEL_CALL = "No model call"
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
 # KAN-396: nor does it ever run the planner model or take the shell's choice of it.
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
+# KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
@@ -73,6 +74,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
     "OPERON_SHORT_CONTEXT": "off",
+    "OPERON_GIVE_UP_LINE": "off",
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
     "OPERON_BROWSER_HAR_DIR": "",
     "OPERON_BROWSER_EXTRA_HEADERS": "",

@@ -223,7 +223,7 @@ is then imported for its cost only; two site, crash, API or machine failures in 
 
 Claude, GPT and the first cross-model adapter were removed on 2026-11-11 and came back through the model
 adapter (KAN-168, KAN-361). To add a model, edit `src/operon/agent/backends/model_adapter/models.yaml` and
-run `python -m operon.models.catalog --write` (KAN-377). The Evals and Leaderboard tabs show Gemini and the
+run `python -m operon.models.catalog --write` (KAN-377). The dashboard's Results tab shows Gemini and the
 listed model profiles, and the Cost tab counts every run's spend.
 
 ## Leaderboard machinery
@@ -259,7 +259,7 @@ After an Operon change, is a grid cell (model · category · harness, for exampl
   range excludes zero, otherwise No clear change; "First run" when there is nothing before),
   and the tasks that flipped (`fixed`: fail to pass, `broke`: pass to fail). Runs imported
   before this existed get theirs on the next import.
-- **Where it shows.** The dashboard's Leaderboard grid shows each cell's score, range and a
+- **Where it shows.** The dashboard's run plan (Results > Compare models) shows each cell's score, range and a
   coloured badge; clicking a cell lists its flipped tasks. For a `/bench` run, the workflow
   also comments the same table (score with range, change, flipped tasks) on the pull request.
 
@@ -376,10 +376,10 @@ cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), comments that t
 for a `/bench` run, and posts a Slack alert only for critical problems: a run that hit its
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
-Run the workflow by hand to import older runs. The Cost tab shows this month's spend against
-the `MONTHLY_BUDGET_USD` budget (Vercel env) and spend by month (UTC), counting every
-benchmark run (incomplete and partial ones too), grounding evals and judge checks. The Monthly
-bill tab shows what Operon is charged each month, typed into the bill storage (KAN-514). See
+Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
+month, typed into the bill storage (KAN-514), and below it what test runs used by month (UTC) by our own count:
+every benchmark run (incomplete and partial ones too), grounding evals and judge checks, with this month's pace
+against the `MONTHLY_BUDGET_USD` budget (Vercel env). See
 [dashboard/README.md](../dashboard/README.md).
 
 ## Azure desktop runner

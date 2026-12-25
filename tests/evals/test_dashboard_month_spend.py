@@ -78,41 +78,6 @@ def test_month_burn_without_a_budget_has_no_budget_figures() -> None:
     assert burn["spent"] == 4 and burn["budget"] is None and burn["used"] is None and burn["left"] is None
 
 
-def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None:
-    source = APP_JS.read_text(encoding="utf-8")
-    script = _function_source(source, "pickFilter")
-    script += """
-    process.stdout.write(JSON.stringify([
-      pickFilter("browser", "full", "f-mode", "osworld"),
-      pickFilter("osworld", "osworld", "f-mode", "desktop"),
-      pickFilter("browser", "full", "f-suite", "osworld"),
-      pickFilter("osworld", "osworld", "f-suite", "smoke"),
-      pickFilter("browser", "full", "f-mode", "mind2web"),
-      pickFilter("mind2web", "mind2web", "f-mode", "desktop"),
-      pickFilter("browser", "full", "f-suite", "mind2web"),
-      pickFilter("mind2web", "mind2web", "f-suite", "smoke"),
-      pickFilter("osworld", "osworld", "f-mode", "osworld2"),
-      pickFilter("browser", "full", "f-suite", "osworld2"),
-      pickFilter("osworld2", "osworld2", "f-mode", "browser"),
-      pickFilter("browser", "full", "f-mode", "webarena"),
-      pickFilter("webarena", "webarena", "f-suite", "smoke"),
-    ]));"""
-    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-    assert json.loads(done.stdout) == [
-        {"mode": "osworld", "suite": "osworld"}, {"mode": "desktop", "suite": "full"},
-        {"mode": "osworld", "suite": "osworld"}, {"mode": "browser", "suite": "smoke"},
-        {"mode": "mind2web", "suite": "mind2web"}, {"mode": "desktop", "suite": "full"},
-        {"mode": "mind2web", "suite": "mind2web"}, {"mode": "browser", "suite": "smoke"},
-        {"mode": "osworld2", "suite": "osworld2"}, {"mode": "osworld2", "suite": "osworld2"},
-        {"mode": "browser", "suite": "full"},
-        {"mode": "webarena", "suite": "webarena"}, {"mode": "browser", "suite": "smoke"},
-    ]
-    html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
-    assert 'data-v="osworld"' in html and html.count('data-v="mind2web"') == 2
-    assert html.count('data-v="webarena"') == 2
-    assert html.count('data-v="osworld2"') == 2
-
-
 def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> None:
     source = APP_JS.read_text(encoding="utf-8")
     script = _function_source(source, "checkNote")

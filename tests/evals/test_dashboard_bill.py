@@ -82,11 +82,11 @@ def test_only_the_current_month_is_still_being_counted() -> None:
     ]
 
 
-def test_the_page_has_the_tab_and_says_how_it_differs_from_cost() -> None:
+def test_the_bill_is_part_of_the_cost_tab_and_says_how_it_differs_from_test_runs() -> None:
+    source = APP_JS.read_text(encoding="utf-8")
+    cost = _function_source(source, "costView")
+    assert cost.index("billPart()") < cost.index("usagePart()")
+    assert ("The bill is what Operon is charged; test runs used is our own count. "
+            "Monthly plans such as Claude or Grok are not included.") in cost
     html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
-    assert re.search(r'data-tab="cost">Cost</button>\s*<button [^>]*data-tab="bill">Monthly bill</button>', html)
-    cost, bill = (html.split(f'<section id="tab-{tab}" hidden>')[1].split("</section>")[0] for tab in ("cost", "bill"))
-    assert ("This is what Operon is charged. The Cost tab is what test runs spent, by our own count. "
-            "Monthly plans such as Claude or Grok are not included.") in bill
-    line = "This is what test runs spent, by our own count. The Monthly bill tab is what Operon is charged."
-    assert line in cost and cost.index(line) < cost.index('id="cost-empty"')
+    assert 'data-tab="bill"' not in html

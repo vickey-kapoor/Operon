@@ -251,7 +251,7 @@ jobs:
       planner: ${{ matrix.planner }}
       publish_videos: "false"  # publish-videos below keeps every cell's videos in one release
     # Passed by name; the values come from the paid-runs environment of the called jobs (KAN-282). Only the called
-    # jobs decide which key reaches a cell (by its model).
+    # jobs decide which key reaches a cell (by its model and planner).
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

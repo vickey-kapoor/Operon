@@ -65,6 +65,16 @@ on:
         type: choice
         default: "off"
         options: ["off", "on"]
+      running_plan:
+        description: "OPERON_RUNNING_PLAN (KAN-516): the screen model keeps its own plan. Not together with planner"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
+      planner:
+        description: "Planner model over the screen model (KAN-516, empty = none). Spends Anthropic credits on top of the screen model and may be called up to 40 times a task; the cost cap is only checked between tasks. No cost has been measured. Needs Vickey's cost OK"
+        type: choice
+        default: ""
+        options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2]
       dry_run:
         description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call (KAN-282 gate check)"
         type: choice
@@ -85,6 +95,10 @@ on:
       done_check: {type: string, default: "off"}
       # Hybrid (KAN-276): "on" or "off". "on" needs the OSWorld tool runner from KAN-273.
       hybrid: {type: string, default: "off"}
+      # The screen model's own plan (KAN-516): "on" or "off".
+      running_plan: {type: string, default: "off"}
+      # A planner model (KAN-516): a Claude model id, or empty for none. Spends Anthropic credits.
+      planner: {type: string, default: ""}
       # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
       artifact_suffix: {type: string, default: ""}
       # benchmark.yml keeps the videos of all its cells in one release itself, so it passes "false".
@@ -128,6 +142,8 @@ jobs:
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
       HYBRID: ${{ inputs.hybrid }}
+      RUNNING_PLAN: ${{ inputs.running_plan }}
+      PLANNER: ${{ inputs.planner }}
     outputs:
       minutes: ${{ steps.minutes.outputs.minutes }}
     steps:
@@ -143,6 +159,9 @@ jobs:
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
           if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
+          case "$RUNNING_PLAN" in (on | off) ;; (*) echo "::error::running_plan must be on or off"; exit 1;; esac
+          case "$PLANNER" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2) ;; (*) echo "::error::planner must be empty, claude-sonnet-5-5, claude-opus-5-5 or claude-fable-5-2"; exit 1;; esac
+          if [ "$RUNNING_PLAN" = on ] && [ -n "$PLANNER" ]; then echo "::error::planner and running_plan cannot run together (KAN-516): leave planner empty or running_plan off"; exit 1; fi
           case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
           case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
           if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
@@ -173,6 +192,7 @@ jobs:
     uses: ./.github/workflows/osworld-vm-start.yml
     with:
       model: ${{ inputs.model }}
+      planner: ${{ inputs.planner }}
       dry_run: ${{ inputs.dry_run }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -200,8 +220,10 @@ jobs:
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
       DONE_CHECK: ${{ inputs.done_check }}
       HYBRID: ${{ inputs.hybrid }}
+      RUNNING_PLAN: ${{ inputs.running_plan }}
+      PLANNER: ${{ inputs.planner }}
       # Another provider's key reaches a run only when that run uses that provider's model.
-      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}
       OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
       OPERON_TEST_SAFE_MODE: "false"
       LIMIT: ${{ inputs.limit }}
@@ -225,6 +247,8 @@ jobs:
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           args+=(--done-check "$DONE_CHECK")
           args+=(--hybrid "$HYBRID")
+          args+=(--running-plan "$RUNNING_PLAN")
+          if [ -n "$PLANNER" ]; then args+=(--planner "$PLANNER"); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           OPERON_DESKTOP_PLATFORM=linux "$HOME/osw-venv/bin/python" -m evals.osworld --videos "${args[@]}" | tee osworld.log
       - name: Summary

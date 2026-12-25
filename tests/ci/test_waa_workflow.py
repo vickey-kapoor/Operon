@@ -80,9 +80,11 @@ def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> No
     allowed = re.search(r'case "\$MODEL" in \(([^)]*)\)', check["osworld"])
     assert allowed and f'case "$MODEL" in ({allowed.group(1)})' in check["waa"]
     mapped = "inputs.model != 'gemini' && inputs.model || ''"  # waa-bench.yml says "gemini" for Gemini
+    claude = "startsWith(inputs.model, 'claude')"
+    planner = f"({claude} || inputs.planner != '')"
     for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         assert own["waa"]["env"][key].replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model") \
-            == osworld["bench"]["env"][key]
+            == osworld["bench"]["env"][key].replace(planner, claude)  # WAA has no planner (KAN-516)
 
 
 def test_the_image_build_gets_no_model_key() -> None:
@@ -120,7 +122,7 @@ def _check(file: str, only: str) -> subprocess.CompletedProcess[str]:
     """The free check job's "Check the inputs" step, which gates the VM start."""
     env = {"LIMIT": "5", "ONLY": only, "MAX_COST": "2", "MAX_STEPS": "50", "DONE_CHECK": "off", "MODEL": "",
            "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash"}
-    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off"})
+    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off", "RUNNING_PLAN": "off", "PLANNER": ""})
     return _step("check", "Check the inputs", file, **env)
 
 

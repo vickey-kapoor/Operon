@@ -15,6 +15,8 @@ on:
     inputs:
       # Only used to ask for the right provider's key.
       model: {type: string, default: ""}
+      # OSWorld's planner model (KAN-516), when it has one: it needs ANTHROPIC_API_KEY whatever the screen model is.
+      planner: {type: string, default: ""}
       # "true": the run also needs HF_TOKEN (OSWorld 2.0 downloads its gated tasks with it).
       needs_hf_token: {type: string, default: "false"}
       # "true": check the keys and the Google sign-in, read the VM's status, and stop. Nothing is started.
@@ -56,7 +58,8 @@ jobs:
       runner_label: ${{ steps.label.outputs.label }}
     steps:
       # An empty key or runner token fails here, before the VM starts and bills. The keys are in this step's env only, and a
-      # provider's key is there only when the run uses that provider's model (the same gating as the benchmark job). The
+      # provider's key is there only when the run uses that provider's model, as its screen model or (Anthropic) as its
+      # planner (the same gating as the benchmark job). The
       # token is not in this step: it gets only a true or false.
       - name: Check the keys (and the runner token outside a dry run)
         env:
@@ -67,14 +70,17 @@ jobs:
           NEEDS_HF_TOKEN: ${{ inputs.needs_hf_token }}
           DRY_RUN: ${{ inputs.dry_run }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
           MODEL: ${{ inputs.model }}
+          PLANNER: ${{ inputs.planner }}
         run: |
           missing=""
           if [ -z "$GEMINI_API_KEY" ]; then missing="GEMINI_API_KEY"; fi
+          needs_anthropic="$PLANNER"
+          case "$MODEL" in claude*) needs_anthropic="$MODEL";; esac
+          if [ -n "$needs_anthropic" ] && [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi
           case "$MODEL" in
-            claude*) if [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi;;
             openai*|gpt-*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
           esac
           # A dry run starts no runner, so only a real run needs the token.

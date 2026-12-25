@@ -231,7 +231,10 @@ def test_start_vm_checks_the_model_keys_before_anything_that_costs_money(file: s
     assert check == 0  # the first step
     assert "exit 1" in step["run"] and '-z "$GEMINI_API_KEY"' in step["run"]
     # The provider's key is checked too, with the same gating as the bench job, so no other key reaches the step.
-    assert step["env"]["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert step["env"]["ANTHROPIC_API_KEY"] == (  # KAN-516: a planner model needs it whatever the screen model is
+        "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}"
+    )
+    assert step["env"]["PLANNER"] == "${{ inputs.planner }}"
     assert step["env"]["OPENAI_API_KEY"] == (
         "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
     )
@@ -325,6 +328,27 @@ def test_the_first_step_of_start_vm_names_a_missing_model_key_together_with_the_
     both = subprocess.run(["bash", "-e", "-c", steps[0]["run"]], env=env, capture_output=True, text=True, check=False)
     assert both.returncode == 1
     assert "Missing from the paid-runs environment: GEMINI_API_KEY RUNNER_ADMIN_TOKEN." in both.stdout
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash (KAN-195)")
+@pytest.mark.parametrize("file", START_VM_FILES)
+@pytest.mark.parametrize(("model", "planner", "anthropic", "ok"), [
+    ("", "", "", True),
+    ("", "claude-opus-5-5", "", False),
+    ("gpt-6.2-sol", "claude-opus-5-5", "", False),
+    ("claude-sonnet-5-5", "claude-opus-5-5", "", False),
+    ("", "claude-opus-5-5", "k", True),
+])
+def test_a_planner_without_the_anthropic_key_fails_the_first_step_of_start_vm(
+    file: str, model: str, planner: str, anthropic: str, ok: bool
+) -> None:
+    steps = _workflows()[file]["jobs"]["start-vm"]["steps"]
+    env = {"PATH": os.environ["PATH"], "GEMINI_API_KEY": "k", "ANTHROPIC_API_KEY": anthropic, "OPENAI_API_KEY": "k",
+           "MODEL": model, "PLANNER": planner, "RUNNER_ADMIN_TOKEN_SET": "true", "DRY_RUN": "false"}
+    result = subprocess.run(["bash", "-e", "-c", steps[0]["run"]], env=env, capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    if not ok:
+        assert "::error::Missing from the paid-runs environment: ANTHROPIC_API_KEY." in result.stdout
 
 
 def test_no_caller_inherits_secrets() -> None:

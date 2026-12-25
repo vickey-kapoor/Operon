@@ -2,8 +2,10 @@
 
 Run by .github/workflows/publish-eval-site.yml. Vercel reports the build as a ``Vercel`` commit status on the commit it
 built. A failed build or hook call is retried (3 attempts in all); a build with no final status is not, because it may
-still be running and another hook call would cancel it or use up another build. Stdlib only. The hook URL is a secret
-and is never printed.
+still be running and another hook call would cancel it or use up another build. For the same reason a hook call that got
+no HTTP answer (timeout, dropped connection) is not repeated: Vercel may have started the build, so its status is waited
+for instead. Only a call that surely never arrived (DNS, connection refused) counts as failed. Stdlib only. The hook URL
+is a secret and is never printed.
 
 Env: ``VERCEL_DEPLOY_HOOK_URL``, ``GITHUB_TOKEN``, ``GITHUB_REPOSITORY``; ``GITHUB_STEP_SUMMARY`` is optional.
 """
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
@@ -100,7 +103,15 @@ class Publisher:
             status, _ = self.http("POST", self.hook, {})
         except Exception as exc:
             # The exception's text may quote the URL, so only its type is kept.
-            raise PublishError(f"the deploy hook call failed ({type(exc).__name__})") from None
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else None
+            if isinstance(reason, (socket.gaierror, ConnectionRefusedError)):
+                raise PublishError(f"the deploy hook call failed ({type(reason).__name__})") from None
+            kind = type(reason if isinstance(reason, BaseException) else exc).__name__
+            self.say(
+                f"The deploy hook gave no answer ({kind}). Vercel may have started the build, so the hook is not "
+                "called again; waiting for its status."
+            )
+            return
         if not 200 <= status < 300:
             raise PublishError(f"the deploy hook answered HTTP {status}")
 

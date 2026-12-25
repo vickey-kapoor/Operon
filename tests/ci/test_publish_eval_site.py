@@ -4,6 +4,9 @@ and clock; nothing calls GitHub or Vercel."""
 from __future__ import annotations
 
 import json
+import socket
+import urllib.error
+from http.client import RemoteDisconnected
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +165,42 @@ def test_a_github_read_error_while_waiting_is_tolerated(tmp_path: Path, error: A
     assert fake.hook_calls == 1
 
 
-@pytest.mark.parametrize("error", [500, OSError(f"cannot reach {HOOK}"), ValueError(f"bad url {HOOK}")])
+NO_ANSWER = [
+    TimeoutError(f"timed out on {HOOK}"),
+    RemoteDisconnected(f"closed by {HOOK}"),
+    urllib.error.URLError(TimeoutError(f"timed out on {HOOK}")),
+]
+NEVER_SENT = [
+    urllib.error.URLError(socket.gaierror(f"no address for {HOOK}")),
+    urllib.error.URLError(ConnectionRefusedError(f"refused {HOOK}")),
+]
+
+
+@pytest.mark.parametrize("error", NO_ANSWER, ids=["timeout", "dropped", "send-timeout"])
+@pytest.mark.parametrize("states, code", [(["success"], 0), ([], 1)], ids=["built", "no-status"])
+def test_a_hook_call_with_no_answer_is_not_repeated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], error: Exception, states: list[str], code: int
+) -> None:
+    fake = Fake(["success"])
+    real = fake.http
+
+    def http(method: str, url: str, headers: dict[str, str]) -> tuple[int, bytes]:
+        if method == "POST":  # the hook got the call, but its answer is lost
+            fake.hook_calls += 1
+            fake.queue = list(states)
+            raise error
+        return real(method, url, headers)
+
+    fake.http = http  # type: ignore[method-assign]
+    assert fake.run(tmp_path) == code
+    assert fake.hook_calls == 1
+    printed = capsys.readouterr()
+    assert "gave no answer" in printed.out
+    assert ("Result unknown" in _summary(tmp_path)) == (code == 1)
+    assert "fakehookpart" not in printed.out + printed.err + _summary(tmp_path)
+
+
+@pytest.mark.parametrize("error", [500, *NEVER_SENT], ids=["http-5xx", "dns", "refused"])
 def test_a_failed_hook_call_is_retried_without_printing_the_url(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], error: Any
 ) -> None:
@@ -174,7 +212,7 @@ def test_a_failed_hook_call_is_retried_without_printing_the_url(
 
 
 def test_the_url_stays_secret_when_everything_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    error = OSError(f"cannot reach {HOOK}")
+    error = NEVER_SENT[0]
     fake = Fake(error, error, error)
     assert fake.run(tmp_path) == 1
     assert fake.hook_calls == 3

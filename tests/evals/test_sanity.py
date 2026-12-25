@@ -410,3 +410,8 @@ def test_bad_run_settings_start_nothing(tmp_path: Path, argv: list[str]) -> None
 
 def test_list_is_free(capsys) -> None:
     assert s.main(["--list"]) == 0 and "scroll" in capsys.readouterr().out
+
+
+def test_a_plain_page_counts_as_a_drawn_desktop() -> None:
+    """At the benchmarks' 200 KB, the web page and spreadsheet tasks waited 150 s each (run 51734411969)."""
+    assert 9_000 < sanity.SPEC.desktop_min_bytes <= 20_000

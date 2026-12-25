@@ -137,9 +137,11 @@ Or, with `operon serve` running, give it a task over HTTP:
 ```bash
 curl -X POST http://127.0.0.1:8080/run-task \
   -H 'Content-Type: application/json' \
-  -H "X-API-Key: $(cat ~/.operon/api-key)"   # .var/api-key in a source checkout \
+  -H "X-API-Key: $(cat .var/api-key)" \
   -d '{"intent": "Search Wikipedia for Alan Turing and open his article", "start_url": "https://www.wikipedia.org"}'
 ```
+
+(The key file is `.var/api-key` in a source checkout and `~/.operon/api-key` when installed with pip.)
 
 > [!WARNING]
 > Desktop runs control your real mouse and keyboard. Use a machine you can spare, or a VM.

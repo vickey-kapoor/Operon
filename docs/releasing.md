@@ -5,7 +5,7 @@ Document control: created 2026-12-17 · approver: Vickey · status: draft for he
 The version is in one place: `version` in `pyproject.toml`. `operon --version`, `operon.__version__`, the API's
 `/docs` page and each run's `settings.json` (`operon_version`) read the installed package metadata, which an
 editable install freezes at install time, so after a version bump reinstall (step 2) or they show the old number.
-The `version` field in OSWorld and grounding reports reads `pyproject.toml` at the checked-out commit, so it is
+The `version` field in benchmark reports (OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena, grounding) reads `pyproject.toml` at the checked-out commit, so it is
 always current. Never type the number anywhere else.
 
 ## Who cuts a release
@@ -30,7 +30,7 @@ version bump does not create either. Agents never create a tag or release on the
 
 ## Run videos and GitHub releases
 
-Today GitHub "releases" are only OSWorld run-video uploads (kept as prereleases), which clutters the release list
+Today GitHub "releases" are only benchmark run-video uploads (OSWorld, Online-Mind2Web and WebArena, kept as prereleases), which clutters the release list
 that real versions will use. The videos should move off GitHub releases, for example to workflow artifacts or
 object storage. That is a workflow change (`.github/workflows`), so it is left for Vickey; it is not part of KAN-259's
 code change.

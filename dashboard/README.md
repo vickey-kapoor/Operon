@@ -75,8 +75,8 @@ The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes
 
 ## Data
 
-Results live in a Neon Postgres database connected to the Vercel project. Two
-tables, created by the importer if missing:
+Results live in a Neon Postgres database connected to the Vercel project. Runs
+are in two tables, created by the importer if missing:
 
 - `bench_runs`: one row per benchmark run (mode, suite, backend, harness, model,
   start time, commit, workflow run, flag reason, `config` and `summary` as JSON).
@@ -91,8 +91,7 @@ Leaderboard leave them out.
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)",
 "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"; a Windows Agent Arena report is
-not imported yet)
-run, cancelled ones included, and writes its reports to the database, using the
+not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`) or reports committed at a git ref (`backfill_ref`).
 
@@ -115,11 +114,12 @@ count as $0).
 
 ## Screenshots and traces
 
-The benchmark workflows run `live_bench --keep-screens`, which saves each task's
-graded screen and, for tasks that did not pass, the whole run folder. The **Dashboard
-data** workflow uploads them to Vercel Blob (`--blob`, `BLOB_READ_WRITE_TOKEN`
-repository secret): the final screen of every task, and every step's screen plus a
-zip of the run folder for the others. The links are stored in each task's result
+`live_bench --keep-screens` (by hand) saves each task's graded screen and, for tasks
+that did not pass, the whole run folder. An import with `--blob`, which the **Save run
+results to dashboard** workflow uses, uploads to Vercel Blob (`BLOB_READ_WRITE_TOKEN`
+repository secret) the final screen of every task and, for those that did not pass, a zip of
+the run folder and step screens (the first 40 of a failed task, the last 10 of any other).
+Step screens and zips of runs older than 60 days can be cleaned up by `cleanup-blobs` (KAN-386). The links are stored in each task's result
 (`screenshot_url`, `step_screenshots`, `trace_url`). In a run's detail, the Screen
 column shows the final screen, and clicking a task that did not pass shows its
 steps and the trace download. The Blob store is **private**: its files can't be read
@@ -127,7 +127,7 @@ without credentials, and the page loads them through `/api/blob`, which reads th
 the Vercel project (`BLOB_STORE_ID`, set when the store is connected to the project, or
 `BLOB_READ_WRITE_TOKEN`). The benchmark workflows upload with the `BLOB_READ_WRITE_TOKEN`
 GitHub secret. So the screenshots are
-visible to whoever has the dashboard password, and to no one else.
+visible to whoever can open the dashboard (see [Access](#access)), and to no one else.
 
 Without the secret, results are imported without screenshots.
 
@@ -136,6 +136,7 @@ Without the secret, results are imported without screenshots.
 Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right away, from the "Save run results to dashboard" workflow:
 
 - a run stopped at its cost cap (`MAX_RUN_COST_USD`, the workflows' `max_cost_usd` input),
+- an OSWorld, OSWorld 2.0, Mind2Web, WebArena or grounding run fell past the drop threshold against the last good run (KAN-258),
 - a benchmark run failed (crashed or timed out; a run you cancel yourself sends nothing), or
 - the dashboard import itself failed.
 

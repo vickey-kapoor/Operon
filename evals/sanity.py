@@ -521,6 +521,8 @@ def classify(row: dict[str, Any]) -> str:
     status, cause, detail = row.get("status"), row.get("failure_cause"), str(row.get("error") or "")
     if cause == "api_error" and any(words in detail for words in EMPTY_REPLIES):
         cause = "perception_failed"  # the model's unusable reply, as in evals.webarena
+    if cause == "cancelled" and row.get("run_id"):
+        return "model"  # nobody stops a sanity run: Operon paused to ask a person after the model's own actions
     if status == "error" or cause in NOT_THE_MODELS:
         return "setup"
     if cause == "perception_failed" and detail.split(":", 1)[0] in TRANSPORT_ERRORS:

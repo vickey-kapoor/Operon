@@ -325,6 +325,7 @@ def failed(task_id: str, status: str = "failed", cause: str = "wrong_result", er
     (failed("typing", cause="api_error", error="GeminiClientError: response had no candidates"), "setup"),
     (failed("typing", cause="environment_error"), "setup"),
     (failed("typing", cause="interrupted"), "setup"),
+    (failed("typing", cause="cancelled"), "model"),  # Operon paused after the model got stuck; nobody can answer
     (failed("typing", cause="perception_failed", error="ReadTimeout: slow"), "setup"),
     (failed("typing", cause="perception_failed", error="ConnectionRefusedError: no"), "setup"),
     (failed("typing", cause="perception_failed", error="ValueError: bad reply"), "model"),

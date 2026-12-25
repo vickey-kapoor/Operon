@@ -232,7 +232,7 @@ the parts and a score are is in `evals/CLAUDE.md`, "OSWorld full list".
   `check` job then stops it if the runs differ in model, `gemini_model`, done check, step limit, list or OSWorld commit,
   or nothing is left to run.
 - **No "Re-run all jobs".** It keeps the old inputs and would pay again for scored tasks, so the `earlier` job refuses it.
-  Start a new run and put the old run's id in `resume_run_ids`. Re-running just a failed `start-vm` job stays possible;
+  Start a new run, and put the old run's id in `resume_run_ids` only if it ran tasks. Re-running just a failed `start-vm` job stays possible;
   never re-run `start-vm` or `bench` once tasks have run.
 - **Cost.** The cap is checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%:
   type a lower number than the real ceiling.

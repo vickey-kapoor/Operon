@@ -1517,7 +1517,8 @@ function renderTopTasks(runs) {
       el("td", { class: "num" }, el("strong", {}, fmtUsd(g.spend / g.attempts))), el("td", { class: "num" }, fmtUsd(g.spend))))
       : el("tr", {}, el("td", { class: "empty", colspan: 7 }, "No per-task cost recorded yet."))));
 }
-// Spend that bought no pass: every task in a flagged run, and failed tasks elsewhere.
+// Spend that bought no pass: every task in a flagged run, and failed tasks elsewhere. A healthy part of the OSWorld full
+// list is flagged only because it is not the whole list (KAN-524), so it counts like any other run.
 function renderWaste(runs) {
   const host = document.getElementById("cost-waste");
   if (state.tasks === null) { host.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
@@ -1531,7 +1532,8 @@ function renderWaste(runs) {
   };
   for (const t of costTasks(runs)) {
     const spend = taskSpend(t);
-    if (t.run.config && t.run.config.flagged) add("Flagged runs", spend, "var(--series-6)");
+    const flag = t.run.config && t.run.config.flagged;
+    if (flag && !String(flag).startsWith("part ")) add("Flagged runs", spend, "var(--series-6)");
     else if (t.outcome !== "success") add(OUTCOME_LABELS[t.outcome] || t.outcome, spend, OUTCOME_COLORS[t.outcome] || "var(--soft)");
   }
   const rows = [...buckets.values()].sort((a, b) => b.value - a.value);
@@ -1643,7 +1645,7 @@ function spendCharts(body) {
     ...chart("Spend by model", "Per day: the agent's models and the judge.", legend("lg-models"), host("ch-models")),
     ...chart("Cache hit rate", "Share of input tokens read from the prompt cache. Higher is cheaper.", host("ch-cache")),
     ...chart("Most expensive tasks", "Average spend per attempt.", table("cost-top-tasks")),
-    ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs.", el("div", { id: "cost-waste" })),
+    ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs (a part of the OSWorld full list counts as a normal run).", el("div", { id: "cost-waste" })),
     ...chart("By suite", "Where the money went.", table("cost-suites")),
     soft("Counts model calls by benchmark runs, grounding evals and judge checks. Local runs and idle VM hours are left out."));
   renderCumulative(entries);

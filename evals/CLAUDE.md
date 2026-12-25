@@ -125,7 +125,7 @@ $22 and a part of 90 about $5.50. One task may take up to 35 minutes at worst (2
 ```
 python -m evals.osworld_full make-list --osworld-repo <OSWorld checkout>     # free; only to remake the list
 python -m evals.osworld_full run --osworld-repo <checkout> --part 1/4 --max-cost-usd 8 [--max-minutes 330] [--resume <report.json> ...] [--videos]
-python -m evals.osworld_full run --part 1/4 --list [--resume <report.json> ...]   # free: the tasks still without a score
+python -m evals.osworld_full run --part 1/4 --list [--resume <report.json> ...] [--gemini-model <model>]   # free: the tasks still without a score
 python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]   # free
 ```
 

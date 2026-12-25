@@ -239,7 +239,7 @@ def _listed(capsys, *extra: str) -> list[str]:
 
 
 def test_the_free_list_leaves_out_scored_tasks(tmp_path, capsys) -> None:
-    # model_id is not compared: without an installed Operon it cannot be known.
+    # Without --gemini-model, model_id is not compared: without an installed Operon it cannot be known.
     done = _write(tmp_path, "a", [(0, "passed"), (90, "failed"), (180, "error")], model_id="gemini-3.8-flash")
     assert _listed(capsys, "--resume", str(done)) == [TASKS[180]["id"], TASKS[270]["id"]]
     assert osworld_full.main(["run", "--job-minutes", "--part", "1/90", "--resume", str(done)]) == 0

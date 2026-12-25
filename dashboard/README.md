@@ -69,7 +69,7 @@ GRANT SELECT ON judge_checks TO dashboard_ro;
 The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist. Until the table exists the Free score tab shows an empty state.
 
 Then add a Vercel environment variable `DASHBOARD_DATABASE_URL` with that role's
-connection string and redeploy. The API reads it before `DATABASE_URL`, which the
+connection string and publish again (see Deploy on Vercel). The API reads it before `DATABASE_URL`, which the
 Neon integration manages (it holds the owner role and Vercel won't let you edit it).
 The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes.
 
@@ -161,6 +161,7 @@ Pushes build nothing (`git.deploymentEnabled` is off in `vercel.json`, to stay u
 site (daily, midnight Chicago)** publishes `main` once a day; its **Run workflow** button publishes now.
 It tries up to 3 times and needs the repository secret `VERCEL_DEPLOY_HOOK_URL`: create a hook for
 branch `main` under **Settings > Git > Deploy Hooks** in the Vercel project and save its URL there.
+A changed Vercel environment variable also reaches the site only with the next publish.
 
 To connect the database: in the Vercel project, **Storage → Create Database →
 Neon**, connect it to the project (this sets `DATABASE_URL`), then copy the same

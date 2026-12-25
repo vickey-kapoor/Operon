@@ -50,6 +50,7 @@ from evals.bench_runner import (
     find_run_since,
     new_run_folder,
     parse_run_id,
+    record_stopped_task,
     run_cost,
     run_failure,
     run_prices,
@@ -478,6 +479,12 @@ def site_error_result(task: dict[str, Any], why: str, seconds: int) -> dict[str,
             "steps_without_usage": 0, "unreadable_usage_files": 0, "usage": None}
 
 
+def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """The row of a task cut off before the checker saw it (``record_stopped_task`` fills in what it spent)."""
+    return {**site_error_result(task, "stopped", 0), "run_id": run_id, "status": "error",
+            "grade_note": "the run was stopped during this task"}
+
+
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, checker_python: str,
             python: str | None = None, model: str = "", gemini_model: str = "", gemini_base_url: str = "",
             site: Site | None = None, run: Runner = subprocess.run) -> dict[str, Any]:
@@ -642,10 +649,11 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                 state["budget_stop"] = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
                 break
-            result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
-                                       checker_python=args.checker_python, python=args.operon_python,
-                                       model=args.model, gemini_model=args.gemini_model,
-                                       gemini_base_url=args.gemini_base_url, site=site, run=run)
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id)):
+                result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+                                 checker_python=args.checker_python, python=args.operon_python,
+                                 model=args.model, gemini_model=args.gemini_model,
+                                 gemini_base_url=args.gemini_base_url, site=site, run=run)
             spent += result["cost_usd"]
             state["graded"] = state["graded"] or result["passed"] is not None
             results.append(result)

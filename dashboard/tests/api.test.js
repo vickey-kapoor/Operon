@@ -78,6 +78,13 @@ test("report: returns the run with its task results in order", async () => {
   assert.ok(!calls[0].sql.includes("k1"));
 });
 
+test("report: a task's token columns are sent with its result, and never its usage", async () => {
+  database((sql) => (/bench_runs/.test(sql) ? { rows: [{ key: "k1" }] } : { rows: [] }));
+  await call("report", "/api/report?key=k1");
+  assert.match(calls[1].sql, /jsonb_strip_nulls\(jsonb_build_object\('input_tokens', input_tokens, 'output_tokens', output_tokens\)\)/);
+  assert.ok(!/usage/.test(calls[1].sql));
+});
+
 test("report: a missing key is 400 and an unknown run is 404", async () => {
   const missing = await call("report");
   assert.equal(missing.status, 400);

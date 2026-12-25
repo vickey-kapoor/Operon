@@ -1389,10 +1389,19 @@ function everyBill(body) {
     }));
 }
 
+// Gemini's and OpenAI's input tokens already hold the cache reads; Claude's hold neither reads nor writes.
+// A run whose cache reads are unknown has no rate (not 0%).
 function cacheHitRate(run) {
   const s = run.summary;
-  const all = (s.input_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0);
-  return all ? (s.cache_read_tokens || 0) / all : null;
+  const named = Object.entries(s.by_model || {}).filter(([, b]) => b.input_tokens != null || b.cache_read_tokens != null);
+  let read = 0;
+  let all = 0;
+  for (const [model, b] of named.length ? named : [[run.model || "", s]]) {
+    if (b.cache_read_tokens == null) return null;
+    read += b.cache_read_tokens;
+    all += (b.input_tokens || 0) + (model.startsWith("claude") ? b.cache_read_tokens + (b.cache_write_tokens || 0) : 0);
+  }
+  return all ? read / all : null;
 }
 // Runs and judge checks, so the line ends at the same total as the headline.
 function renderCumulative(entries) {

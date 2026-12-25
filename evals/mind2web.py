@@ -51,6 +51,7 @@ from evals.bench_runner import (
     find_run_since,
     new_run_folder,
     parse_run_id,
+    record_stopped_task,
     run_cost,
     run_failure,
     run_prices,
@@ -410,6 +411,14 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "usage": run_usage(run_id, runs_root)}
 
 
+def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """The row of a task cut off before it finished (``record_stopped_task`` fills in what it spent)."""
+    return {"task_id": task["task_id"], "level": task["level"], "website": task["website"],
+            "task": task["confirmed_task"], "run_id": run_id, "status": "error", "stop_reason": None,
+            "run_status": None, "failure_cause": "bench_error", "steps": 0, "screenshots": 0, "passed": None,
+            "score": None}
+
+
 def save_task_videos(results: list[dict[str, Any]], out: Path, python: str, videos_dir: Path | None = None,
                      run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
     """One captioned MP4 per finished task: ``<out>/videos/<id prefix>-ran.mp4`` ($0, no model call, never raises).
@@ -526,9 +535,10 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 state["stopped"] = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id'][:8]}")
                 break
-            result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out, python=args.operon_python,
-                             model=args.model, gemini_model=args.gemini_model,
-                             gemini_base_url=args.gemini_base_url, run=run)
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id)):
+                result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+                                 python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
+                                 gemini_base_url=args.gemini_base_url, run=run)
             spent += result["cost_usd"]
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work

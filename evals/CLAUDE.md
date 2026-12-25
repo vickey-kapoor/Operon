@@ -225,17 +225,21 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 
 ## Cost records (KAN-521)
 
-Saved for later use; no page shows them. A number that is not known is null, never 0.
+The Cost tab's per-model spend and cache chart read a run's summary (`by_model`, the token sums, `unpriced_calls`);
+the tasks' `usage` and `run_costs` are not shown yet. A number that is not known is null or flagged, never a silent 0.
 
 - **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web and WebArena result has `usage` (`bench_runner.run_usage`:
-  calls, tokens, USD, `by_model`, `by_kind`; thinking is apart from `output_tokens`), and each report has `prices`
+  calls, tokens, USD, `by_model`, `by_kind`; thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
   (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,
   generated from `models.yaml`). The grader's own cost stays unknown.
 - **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
-  thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `tasks_without_usage` and `prices`.
+  thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `tasks_without_usage`
+  and `prices` (grounding too, from its report's `summary.usage`). A task cut off by Ctrl+C leaves a row with what it
+  spent; a killed process leaves none (a cancelled workflow most likely kills it, not checked).
 - **Per workflow run**, report or not: table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
-  (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds and the imported reports' model cost.
+  (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
+  `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing).
   The VM's time is found by the job names "Start/Stop the Google Cloud VM" and the steps "Start the VM" / "Stop the VM".
 
 ## Lessons

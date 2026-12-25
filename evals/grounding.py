@@ -50,8 +50,11 @@ import httpx
 
 from evals.bench_runner import (
     GEMINI_API_BASE_URL,
+    call_usage,
     checkout_version,
     current_gemini_model,
+    merge_usage,
+    run_prices,
 )
 from operon.agent.actions.zoom import zoom_settings
 from operon.models.capture import CaptureFrame
@@ -104,13 +107,15 @@ class SampleResult:
     image_height: int
     seconds: float
     cost_usd: float
-    input_tokens: int
-    output_tokens: int
-    cache_read_tokens: int
-    cache_write_tokens: int
+    input_tokens: int | None  # None: the call reported none
+    output_tokens: int | None  # thinking included
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
     detail: str
     # The model used tokens its price table doesn't know, so cost_usd counts it as $0.
     unpriced_model: str | None = None
+    thoughts_tokens: int | None = None
+    usage: dict | None = None  # the call as the task benchmarks save it (KAN-521)
 
 
 # ---------- dataset ----------
@@ -377,13 +382,21 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         image_height=height,
         seconds=round(time.monotonic() - started, 2),
         cost_usd=round(getattr(usage, "estimated_cost_usd", None) or 0.0, 6),
-        input_tokens=getattr(usage, "input_tokens", None) or 0,
-        output_tokens=(getattr(usage, "output_tokens", None) or 0) + (getattr(usage, "thoughts_tokens", None) or 0),
-        cache_read_tokens=getattr(usage, "cache_read_input_tokens", None) or 0,
-        cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None) or 0,
+        input_tokens=getattr(usage, "input_tokens", None),
+        output_tokens=_known_sum(getattr(usage, "output_tokens", None), getattr(usage, "thoughts_tokens", None)),
+        cache_read_tokens=getattr(usage, "cache_read_input_tokens", None),
+        cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None),
+        thoughts_tokens=getattr(usage, "thoughts_tokens", None),
+        usage=call_usage(usage),
         detail=detail,
         unpriced_model=_unpriced_model(usage),
     )
+
+
+def _known_sum(*values: int | None) -> int | None:
+    """The sum of the values that are known; None when none is."""
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
 
 
 def _unpriced_model(usage) -> str | None:
@@ -461,8 +474,9 @@ def summarize(results: list[SampleResult]) -> dict:
         "mean_seconds": round(sum(r.seconds for r in results) / total, 2) if total else 0.0,
         "cost_usd": cost,
         "cost_per_sample_usd": round(cost / total, 6) if total else 0.0,
-        **{key: sum(getattr(r, key) for r in results) for key in
-           ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")},
+        **{key: _known_sum(*(getattr(r, key) for r in results)) for key in
+           ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens", "cache_write_tokens")},
+        "usage": merge_usage([r.usage for r in results]),
         # Calls with tokens but no price: counted as $0, so the dashboard flags the run.
         "unpriced_calls": sum(1 for r in results if r.unpriced_model),
         "unpriced_models": sorted({r.unpriced_model for r in results if r.unpriced_model}),
@@ -594,6 +608,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION},
         "budget_stop": stopped,
         "summary": summary,
+        "prices": run_prices([{"usage": summary["usage"]}], started_at),
         "samples": [asdict(r) for r in results],
     }
     if season_run is not None:

@@ -141,15 +141,20 @@ def model_prices_json_text(cat: Catalog | None = None) -> str:
     """Every priced model id with its list price and dated change (KAN-521), for reports to save with their tokens."""
     cat = cat or catalog()
 
-    def row(prices: tuple[float, float, float | None]) -> dict[str, float | None]:
-        return {"input": prices[0], "output": prices[1], "cache_read": prices[2]}
+    # Imported here: operon.models.usage imports this module.
+    from operon.models.usage import _ANTHROPIC_CACHE_WRITE_MULTIPLIER
+
+    def row(prices: tuple[float, float, float | None], provider: str) -> dict[str, float | None]:
+        # Only Anthropic bills cache writes apart; None where there is no such price.
+        write = round(prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER, 6) if provider == "anthropic" else None
+        return {"input": prices[0], "output": prices[1], "cache_read": prices[2], "cache_write": write}
 
     models: dict[str, dict[str, object]] = {}
     for provider, table in (("", cat.profile_prices), ("anthropic", cat.anthropic_prices), ("gemini", cat.gemini_prices)):
         for model_id, prices in table.items():
-            entry: dict[str, object] = dict(row(prices))
+            entry: dict[str, object] = dict(row(prices, provider))
             if (later := cat.later_prices.get((provider, model_id))) is not None:
-                entry["later"] = {"from": later[0].isoformat(), **row(later[1])}
+                entry["later"] = {"from": later[0].isoformat(), **row(later[1], provider)}
             models[model_id] = entry
     body = {
         "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by "

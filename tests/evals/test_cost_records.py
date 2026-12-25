@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shutil
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -106,7 +108,8 @@ def test_prices_are_the_list_prices_of_the_start_date(tmp_path, monkeypatch) -> 
     results = [{"usage": {"by_model": {"m-1": {}, "unknown-model": {}, "other": {}}}}, {"usage": None}]
 
     assert br.run_prices(results, "20261231T235959Z") == {
-        "m-1": {"input": 1.0, "output": 2.0, "cache_read": 0.1, "on": "2026-12-31"}, "unknown-model": None}
+        "m-1": {"input": 1.0, "output": 2.0, "cache_read": 0.1, "cache_write": None, "on": "2026-12-31"},
+        "unknown-model": None}
     assert br.run_prices(results, "20270101T000000Z")["m-1"]["input"] == 3.0
 
 
@@ -140,7 +143,7 @@ class _Conn:
 
     def execute(self, sql, params=None):
         self.calls.append((sql, params))
-        rows = self.reports if sql.startswith("SELECT key, summary") else []
+        rows = self.reports if sql.startswith("SELECT key, mode") else []
         return types.SimpleNamespace(fetchall=lambda: rows)
 
     def commit(self) -> None:
@@ -316,21 +319,61 @@ def test_a_run_without_a_report_is_saved_and_the_cost_of_reports_is_summed(tmp_p
     assert "INSERT INTO run_costs" in sql and row["model_cost_usd"] is None and row["report_keys"] is None
     assert row["vm_seconds"] == 3600 and json.loads(row["jobs"])[0]["name"] == "Start the Google Cloud VM"
 
-    conn = _Conn(reports=[("k1", "1.25"), ("k2", "0.5")])
+    conn = _Conn(reports=[_stored("k1", cost_usd=1.25), _stored("k2", cost_usd=0.5)])
     import_run_cost(run_file, jobs_file, conn)
     assert conn.calls[-1][1]["model_cost_usd"] == 1.75 and json.loads(conn.calls[-1][1]["report_keys"]) == ["k1", "k2"]
-    conn = _Conn(reports=[("k1", "1.25"), ("k2", None)])
+    assert conn.calls[-1][1]["model_cost_gaps"] == "[]"  # complete: an empty list, not NULL
+    conn = _Conn(reports=[_stored("k1", cost_usd=1.25), _stored("k2", cost_usd=None)])
     import_run_cost(run_file, jobs_file, conn)
     assert conn.calls[-1][1]["model_cost_usd"] is None
+    assert json.loads(conn.calls[-1][1]["model_cost_gaps"]) == ["report_without_cost"]
 
 
-def test_a_reimport_never_replaces_a_known_value_with_null() -> None:
+def _stored(key: str, mode: str = "osworld", **summary) -> tuple:
+    return key, mode, {"cost_usd": 1.0, **summary}
+
+
+def _gaps(jobs, reports=(), **run) -> list[str]:
+    conn = _Conn(reports=list(reports))
+    write_run_cost(conn, _record(jobs, **run))
+    return json.loads(conn.calls[-1][1]["model_cost_gaps"])
+
+
+def test_a_model_cost_that_lacks_something_says_so() -> None:
+    web = _job("Run the web tasks", "10:00:00", "10:10:00")
+    assert _gaps([web]) == ["no_report"]
+    assert _gaps([web], [_stored("k", tasks_without_usage=0, unpriced_calls=0, calls_without_tokens=0)]) == []
+    assert _gaps([web], [_stored("k", "mind2web")]) == ["grader_cost_unknown"]
+    assert _gaps([web, _job("Grade with the official grader", "10:10:00", "10:20:00")], [_stored("k")]) == [
+        "grader_cost_unknown"]
+    assert _gaps([web], [_stored("k", tasks_without_usage=1, unpriced_calls=2, calls_without_tokens=1,
+                                 steps_without_usage=1, incomplete=True)]) == [
+        "calls_without_price", "calls_without_tokens", "incomplete_report", "steps_without_usage",
+        "tasks_without_usage"]
+    cells = [_job(f"cell {n} / Run the OSWorld tasks", "10:00:00", "10:10:00") for n in "AB"]
+    assert _gaps(cells, [_stored("k")]) == ["cells_without_report"]
+    assert _gaps([web], [_stored("k")], status="in_progress", conclusion=None) == ["run_not_finished"]
+
+
+def test_the_paid_job_names_the_gaps_read_are_the_workflows_own() -> None:
+    from evals import run_costs
+
+    files = ("osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "mind2web.yml", "webarena.yml",
+             "grounding.yml")
+    names = {j.get("name") for f in files for j in _workflow(f)["jobs"].values()}
+    assert set(run_costs.PAID_JOBS) | set(run_costs.GRADER_JOBS) <= names
+
+
+def test_a_newer_answer_replaces_the_row_whole_and_an_older_attempt_never_does() -> None:
     conn = _Conn()
     write_run_cost(conn, _record([_start()]))
     sql = conn.calls[-1][0]
-    for column in ("vm_seconds", "vm_cost_usd", "runner_seconds", "jobs", "report_keys", "model_cost_usd", "git_sha"):
-        assert f"{column} = COALESCE(EXCLUDED.{column}, run_costs.{column})" in sql
-    assert "THEN run_costs.detail" in sql
+    assert "COALESCE(EXCLUDED.vm_seconds" not in sql
+    for column in ("vm_seconds", "vm_cost_usd", "detail", "runner_seconds", "jobs", "report_keys", "model_cost_usd",
+                   "model_cost_gaps", "attempt"):
+        assert f"{column} = EXCLUDED.{column}" in sql
+    assert "WHERE COALESCE(EXCLUDED.attempt, 1) >= COALESCE(run_costs.attempt, 1)" in sql
+    assert "(EXCLUDED.conclusion IS NOT NULL OR run_costs.conclusion IS NULL)" in sql
 
 
 def test_the_run_costs_table_grants_select_only_when_the_role_exists() -> None:
@@ -364,3 +407,137 @@ def test_the_import_workflow_saves_every_runs_cost_and_only_warns() -> None:
     assert "${{" not in step["run"] and "[0-9]+" in step["run"]
     names = [s.get("name") for s in steps]
     assert names.index("Save what the run cost") > names.index("Import the requested runs")
+
+
+def test_the_import_flags_calls_that_had_no_price(tmp_path) -> None:
+    _run_folder(tmp_path)
+    raw = {**_report(_result("a", usage=br.run_usage("abc12345", tmp_path))), "suite_size": 1}
+    report = prepare(raw, {})
+    summary = report["summary"]
+    assert (summary["unpriced_calls"], summary["unpriced_models"]) == (1, ["claude-opus-5-5"])
+    assert summary["calls_without_tokens"] == 1
+    assert report["config"]["flagged"].startswith("1 model calls had no price (claude-opus-5-5)")
+
+
+def test_a_bucket_whose_every_call_is_unpriced_has_no_cost(tmp_path) -> None:
+    run = tmp_path / "abc12345"
+    _usage_file(run / "step_1" / "computer_use_usage.json", model="m-x", input_tokens=10, estimated_cost_usd=None)
+    _usage_file(run / "step_2" / "done_check_usage.json", estimated_cost_usd=None)
+    usage = br.run_usage("abc12345", tmp_path)
+    assert usage["cost_usd"] is None and usage["by_model"]["m-x"]["cost_usd"] is None
+    assert usage["by_kind"]["done_check"]["cost_usd"] is None
+    nothing_called = {"calls": 0, "cost_usd": 0.0, "by_model": {}, "by_kind": {}}
+    assert br.merge_usage([br.clean_usage(nothing_called), usage])["cost_usd"] is None
+    _usage_file(run / "step_3" / "computer_use_usage.json", input_tokens=10, estimated_cost_usd=0.5)
+    partly = br.run_usage("abc12345", tmp_path)
+    assert partly["cost_usd"] == 0.5 and partly["unpriced_calls"] == 1
+
+
+def test_grounding_saves_unknown_tokens_as_unknown_and_the_prices(tmp_path) -> None:
+    from evals import grounding
+
+    def sample(**usage) -> grounding.SampleResult:
+        record = types.SimpleNamespace(model="gemini-3.6-flash", **usage)
+        return grounding.SampleResult(
+            id="s", set="v2-web", data_type="t", source="x", instruction="i", outcome="hit", x=1, y=1,
+            bbox=[0, 0, 2, 2], distance_px=0.0, image_width=2, image_height=2, seconds=1.0,
+            cost_usd=record.estimated_cost_usd or 0.0, input_tokens=record.input_tokens, output_tokens=None,
+            cache_read_tokens=None, cache_write_tokens=None, detail="", usage=br.call_usage(record))
+
+    summary = grounding.summarize([
+        sample(input_tokens=10, output_tokens=3, thoughts_tokens=2, estimated_cost_usd=0.001),
+        sample(input_tokens=None, estimated_cost_usd=None)])
+    assert summary["cache_read_tokens"] is None and summary["input_tokens"] == 10
+    report = {"kind": "grounding", "started_at": "20261220T010203Z", "model": "gemini-3.6-flash", "samples": [],
+              "summary": summary, "prices": br.run_prices([{"usage": summary["usage"]}], "20261220T010203Z")}
+    stored = prepare(report, {})["summary"]
+    assert (stored["output_tokens"], stored["thoughts_tokens"], stored["cache_read_tokens"]) == (5, 2, None)
+    assert (stored["calls"], stored["calls_without_tokens"]) == (2, 1)
+    assert stored["by_model"]["gemini-3.6-flash"]["input_tokens"] == 10
+    assert stored["by_kind"]["acting"]["requests"] == 2
+    assert stored["prices"]["gemini-3.6-flash"]["input"] > 0
+
+
+def test_a_grounding_sample_keeps_unknown_tokens_null(tmp_path) -> None:
+    import asyncio
+    import io
+
+    from PIL import Image
+
+    from evals import grounding
+
+    image = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(image, "PNG")
+
+    def broken(sample):
+        raise RuntimeError("no backend")
+
+    sample = grounding.Sample(id="s", set="v2-web", data_type="t", source="x", instruction="i", bbox=(0, 0, 2, 2),
+                              image="s.png")
+    result = asyncio.run(grounding.run_sample(sample, image.getvalue(), broken, tmp_path))
+    assert result.input_tokens is None and result.output_tokens is None
+    assert result.usage["calls_without_tokens"] == 1 and result.usage["cost_usd"] is None
+
+
+def test_the_price_file_prices_cache_writes_for_claude_only() -> None:
+    from operon.models.usage import _ANTHROPIC_CACHE_WRITE_MULTIPLIER as multiplier
+
+    models = json.loads((ROOT / "evals" / "model_prices.json").read_text(encoding="utf-8"))["models"]
+    claude = models["claude-opus-5-5"]
+    assert claude["cache_write"] == pytest.approx(claude["input"] * multiplier)
+    assert models["gemini-3.6-flash"]["cache_write"] is None and models["gpt-6.2-sol"]["cache_write"] is None
+    priced = br.run_prices([{"usage": {"by_model": {"claude-opus-5-5": {}}}}], "20261220T000000Z")
+    assert br.clean_prices(priced)["claude-opus-5-5"]["cache_write"] == claude["cache_write"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_cache_hit_rate_counts_each_providers_input_tokens_once() -> None:
+    app = (ROOT / "dashboard" / "app.js").read_text(encoding="utf-8")
+    start = app.index("function cacheHitRate(")
+    function = app[start:app.index("\n}\n", start) + 3]
+    gemini = {"input_tokens": 100, "cache_read_tokens": 40, "cache_write_tokens": 0}
+    claude = {"input_tokens": 50, "cache_read_tokens": 40, "cache_write_tokens": 10}
+    runs = [{"summary": {"by_model": {"gemini-x": gemini}}}, {"summary": {"by_model": {"claude-x": claude}}},
+            {"summary": {"by_model": {"gemini-x": {**gemini, "cache_read_tokens": None}}}},
+            {"model": "gemini-x", "summary": {"input_tokens": 10, "cache_read_tokens": None}}]
+    script = function + f"console.log(JSON.stringify({json.dumps(runs)}.map(cacheHitRate)))"
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert json.loads(out.stdout) == [0.4, 0.4, None, None]
+
+
+@pytest.mark.parametrize("benchmark", ["osworld", "mind2web"])
+def test_a_task_cut_off_by_ctrl_c_still_leaves_a_row_with_its_spend(tmp_path, benchmark) -> None:
+    runs, results = tmp_path / "runs", []
+    _usage_file(runs / "old00000" / "step_1" / "computer_use_usage.json", estimated_cost_usd=9.0)
+
+    def row(run_id: str) -> dict:
+        if benchmark == "osworld":
+            return br.error_result({"domain": "d", "id": "i"}, "stopped", "stopped", run_id=run_id)
+        from evals import mind2web
+
+        task = {"task_id": "t1", "level": "easy", "website": "https://example.com", "confirmed_task": "x"}
+        return mind2web.stopped_result(task, run_id)
+
+    with pytest.raises(KeyboardInterrupt), br.record_stopped_task(str(runs), results, row):
+        _run_folder(runs)
+        (runs / "001").mkdir()  # a folder that is no run (OSWorld 2.0's task folders) adds nothing
+        raise KeyboardInterrupt
+    [stopped] = results
+    assert (stopped["run_id"], stopped["status"], stopped["error"]) == ("abc12345", "error", "stopped")
+    assert stopped["cost_usd"] == 0.0023 and stopped["usage"]["calls"] == 5
+    assert stopped["unreadable_usage_files"] == 1
+
+
+def test_a_suite_stopped_mid_task_saves_the_row_and_stays_incomplete(tmp_path) -> None:
+    spec = types.SimpleNamespace(prog="osworld", benchmark="osworld-verified-subset", title="OSWorld", hybrid=False)
+    args = types.SimpleNamespace(done_check="off", out=str(tmp_path), max_cost_usd=0, model="", gemini_model="")
+
+    def run_task(env, task, *, runs_root, logs_dir):
+        _run_folder(Path(runs_root))
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        br.run_suite(spec, args, [{"domain": "d", "id": "i"}], suite_size=1, model_id=None, env_factory=object,
+                     run_task=run_task)
+    report = json.loads(next(tmp_path.glob("osworld-*.json")).read_text(encoding="utf-8"))
+    assert report["complete"] is False and report["results"][0]["cost_usd"] == 0.0023

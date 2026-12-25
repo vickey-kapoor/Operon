@@ -19,6 +19,10 @@ VM_START_STEP = "Start the VM"
 VM_STOP_STEP = "Stop the VM"
 _HOSTED_LABELS = ("ubuntu-", "windows-", "macos-")  # GitHub's own machines, free for this public repo
 MAX_JOBS = 500
+# The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
+PAID_JOBS = ("Run the OSWorld tasks", "Run the OSWorld 2.0 tasks", "Run the Windows Agent Arena tasks",
+             "Run the web tasks", "Run the click-accuracy test")
+GRADER_JOBS = ("Check the grader works", "Grade with the official grader")
 
 
 def _text(value: Any, limit: int = 200) -> str | None:
@@ -157,6 +161,8 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         "vm_usd_per_hour": VM_USD_PER_HOUR if used_vm else None,
         "vm_cost_usd": None if vm_seconds is None else round(vm_seconds / 3600 * VM_USD_PER_HOUR, 4),
         "runner_seconds": runner_seconds,
+        "paid_cells": len({j["name"] for j in ran if _leaf(j) in PAID_JOBS}),
+        "grader_ran": any(_leaf(j) in GRADER_JOBS for j in ran),
         "jobs": [{k: j[k] for k in ("name", "conclusion", "started_at", "completed_at", "seconds")} for j in rows[:MAX_JOBS]],
         "detail": detail,
     }

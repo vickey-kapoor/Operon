@@ -9,6 +9,7 @@ It runs on Python 3.9 too (WAA's container), imports no ``operon`` and nothing t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -187,6 +188,7 @@ USAGE_TOKEN_SOURCES = {"input_tokens": "input_tokens", "output_tokens": "output_
 USAGE_COUNTS = ("calls", "unpriced_calls", "calls_without_tokens")
 _ACTING_FILES = ("computer_use_usage.json", "model_usage.json", "combined_usage.json", "perception_usage.json",
                  "policy_usage.json")
+PRICE_FIELDS = ("input", "output", "cache_read", "cache_write")
 MAX_USAGE_MODELS = 16  # a report is data: no more model names than this are kept, the rest are "other"
 _MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
 # Prices per million tokens, generated from models.yaml like osworld_models.json (python -m operon.models.catalog --write).
@@ -211,6 +213,8 @@ def _empty_bucket() -> dict[str, Any]:
 
 def _add_bucket(into: dict[str, Any], bucket: dict[str, Any]) -> None:
     for field, value in bucket.items():
+        if field == "cost_usd" and not bucket.get("calls"):
+            continue  # the $0 of no calls must not turn unknown costs into $0
         if field in into and value is not None:
             into[field] = value if into[field] is None else into[field] + value
 
@@ -272,6 +276,8 @@ def merge_usage(usages: list[dict[str, Any] | None]) -> dict[str, Any] | None:
         for group in ("by_model", "by_kind"):
             for name, bucket in usage[group].items():
                 _add_to(total[group], name, bucket)
+    if not total["calls"] and any(u["cost_usd"] is not None for u in known):
+        total["cost_usd"] = 0.0
     return _rounded(total)
 
 
@@ -285,10 +291,11 @@ def usage_kind(filename: str) -> str:
 
 
 def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
-    """(model, bucket) of one usage file's content; None for one ``run_cost`` cannot read either."""
+    """(model, bucket) of one usage file's content; None for one ``run_cost`` cannot read either. A call with no
+    estimated cost has an unknown one (None), not $0."""
     try:
         raw_cost = payload.get("estimated_cost_usd")
-        cost = float(raw_cost or 0.0)
+        cost = None if raw_cost is None else float(raw_cost or 0.0)
     except (AttributeError, TypeError, ValueError):
         return None
     tokens: dict[str, int | None] = {}
@@ -301,27 +308,42 @@ def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
     return _model_key(payload.get("model")), bucket
 
 
+def _add_call(usage: dict[str, Any], kind: str, payload: Any) -> None:
+    if (call := _call_bucket(payload)) is None:
+        return
+    model, bucket = call
+    _add_bucket(usage, bucket)
+    _add_to(usage["by_model"], model, bucket)
+    _add_to(usage["by_kind"], kind, bucket)
+
+
+def call_usage(record: Any) -> dict[str, Any]:
+    """The ``usage`` of one acting call from the client's usage record, for a runner with no run folder (grounding).
+    A call with no record counts, with its tokens and cost unknown."""
+    usage = _new_usage()
+    fields = ("model", "estimated_cost_usd", *USAGE_TOKEN_SOURCES.values())
+    _add_call(usage, "acting", {k: getattr(record, k, None) for k in fields})
+    return _rounded(usage)
+
+
 def run_usage(run_id: str | None, runs_root: str | Path | None = None) -> dict[str, Any] | None:
     """The tokens, calls and USD of a run, from the same files as ``run_cost``, whose total ``cost_usd`` equals
-    (KAN-521). None when there is no run. Unreadable files are left out (``run_usage_gaps`` counts them). Import-free."""
+    (KAN-521). None when there is no run; ``cost_usd`` is None when no call has a price. Unreadable files are left
+    out (``run_usage_gaps`` counts them). Import-free."""
     if not run_id or runs_root is None:
         return None
     run_dir = Path(runs_root) / run_id
     if not run_dir.is_dir():
         return None
     usage = _new_usage()
-    usage["cost_usd"] = 0.0
     for path in sorted(run_dir.glob("step_*/*_usage.json")) + [run_dir / "planner_usage.json"]:
         try:
-            call = _call_bucket(json.loads(path.read_text(encoding="utf-8")))
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if call is None:
-            continue
-        model, bucket = call
-        _add_bucket(usage, bucket)
-        _add_to(usage["by_model"], model, bucket)
-        _add_to(usage["by_kind"], usage_kind(path.name), bucket)
+        _add_call(usage, usage_kind(path.name), payload)
+    if not usage["calls"]:
+        usage["cost_usd"] = 0.0
     return _rounded(usage)
 
 
@@ -341,7 +363,7 @@ def run_prices(results: list[dict[str, Any]], started_at: str) -> dict[str, Any]
         entry = table.get(model.lower())
         if entry and (later := entry.get("later")) and day >= later["from"]:
             entry = later
-        prices[model] = {**{k: entry[k] for k in ("input", "output", "cache_read")}, "on": day} if entry else None
+        prices[model] = {**{k: entry.get(k) for k in PRICE_FIELDS}, "on": day} if entry else None
     return prices
 
 
@@ -355,7 +377,7 @@ def clean_prices(value: Any) -> dict[str, Any] | None:
             continue
         day = row.get("on") if isinstance(row, dict) else None
         if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
-            prices[model] = {**{k: _amount(row.get(k)) for k in ("input", "output", "cache_read")}, "on": day}
+            prices[model] = {**{k: _amount(row.get(k)) for k in PRICE_FIELDS}, "on": day}
         else:
             prices[model] = None
     return prices
@@ -507,6 +529,34 @@ def error_result(task: dict[str, str], note: str, error: str, *, seconds: int = 
     return {"domain": task["domain"], "id": task["id"], "score": 0.0, "passed": False, "run_id": run_id,
             "cost_usd": round(cost_usd, 4), "seconds": seconds, "note": note, "log": log, "status": "error",
             "stop_reason": None, "run_status": None, "error": error, "failure_cause": "bench_error", "usage": None}
+
+
+def _run_folders(runs_root: str) -> set[str]:
+    """The folders of ``runs_root`` in which a run made a step or a plan."""
+    root = Path(runs_root)
+    if not root.is_dir():
+        return set()
+    return {p.name for p in root.iterdir() if p.is_dir() and (any(p.glob("step_*")) or (p / "planner_usage.json").is_file())}
+
+
+@contextlib.contextmanager
+def record_stopped_task(runs_root: str, results: list[dict[str, Any]],
+                        row: Callable[[str], dict[str, Any]]) -> Iterator[None]:
+    """A task cut off by Ctrl+C or another ``BaseException`` still gets a row, with what its runs spent so far
+    (KAN-521); the exception goes on, so the run stays incomplete. ``row(run_id)`` makes the benchmark's own row. A
+    signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this."""
+    before, started = _run_folders(runs_root), time.monotonic()
+    try:
+        yield
+    except BaseException:
+        new = sorted(_run_folders(runs_root) - before)
+        if new:
+            gaps = [run_usage_gaps(run_id, runs_root) for run_id in new]
+            results.append({**row(new[-1]), "error": "stopped", "seconds": round(time.monotonic() - started),
+                            "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
+                            "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
+                            **{k: sum(g[k] for g in gaps) for k in gaps[0]}})
+        raise
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -815,12 +865,15 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                            "tasks_planned": planned}
                 break
             started = time.monotonic()
-            try:
-                result = run_task(env, task, runs_root=str(out / f"{spec.prog}-runs"),
-                                  logs_dir=str(out / f"{spec.prog}-logs"))
-            except Exception as exc:  # keep going with the next task
-                error = f"{type(exc).__name__}: {exc}"[:300]
-                result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))
+            runs_root = str(out / f"{spec.prog}-runs")
+            with record_stopped_task(runs_root, results, lambda run_id: error_result(task, "stopped", "stopped",
+                                                                                     run_id=run_id)):
+                try:
+                    result = run_task(env, task, runs_root=runs_root, logs_dir=str(out / f"{spec.prog}-logs"))
+                except Exception as exc:  # keep going with the next task
+                    error = f"{type(exc).__name__}: {exc}"[:300]
+                    result = error_result(task, f"setup error: {error}", error,
+                                          seconds=round(time.monotonic() - started))
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
             spent += result["cost_usd"]

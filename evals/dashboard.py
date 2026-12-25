@@ -300,6 +300,8 @@ def grounding_as_run(report: dict) -> dict:
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
     }
+    if usage := clean_usage(s.get("usage")):  # KAN-521: the same sums as the task benchmarks
+        summary.update(_usage_summary(usage, report.get("prices")))
     config = {
         "backend": report.get("backend"),
         "model": report.get("model"),
@@ -576,25 +578,31 @@ def _usage_row(bucket: dict) -> dict:
                                       "cost_usd", "unpriced_calls", "calls_without_tokens")}}
 
 
+def _usage_summary(total: dict | None, prices: object) -> dict:
+    """A run's summed ``usage`` as its summary keeps it. With no usage at all, everything is None."""
+    row = _usage_row(total) if total else {}
+    return {
+        **{k: row.get(k) for k in ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens",
+                                   "cache_write_tokens", "unpriced_calls", "calls_without_tokens")},
+        "calls": row.get("requests"),
+        "unpriced_models": sorted(m for m, b in total["by_model"].items() if b["unpriced_calls"]) if total else None,
+        **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
+           for group in ("by_model", "by_kind")},
+        "prices": clean_prices(prices),
+    }
+
+
 def add_usage(report: dict, prices: object) -> None:
     """Sum the tasks' cleaned ``usage`` into the run's summary, with the report's prices. A report from before
     KAN-521, with no ``usage`` on any task, is left exactly as it was."""
     results = report["results"]
     if not any("usage" in r for r in results):
         return
-    for result in results:
-        result["usage"] = clean_usage(result.get("usage"))
-    total = merge_usage([r["usage"] for r in results])
-    row = _usage_row(total) if total else {}
+    report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
     report["summary"] = {
         **report["summary"],
-        **{k: row.get(k) for k in ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens",
-                                   "cache_write_tokens")},
-        "calls": row.get("requests"),
-        **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
-           for group in ("by_model", "by_kind")},
+        **_usage_summary(merge_usage([r["usage"] for r in results]), prices),
         "tasks_without_usage": sum(r["usage"] is None for r in results),
-        "prices": clean_prices(prices),
     }
 
 
@@ -687,6 +695,10 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         if not config.get("flagged"):
             # RFC 0002: a run with tools is an A/B arm, not a baseline for the tools-off grid.
             config["flagged"] = f"tools on ({report['tools']}): not comparable with tools-off runs"
+    if report["mode"] in USAGE_MODES:  # before the flags below: they read the unpriced calls it sums
+        add_usage(report, prices)
+    if report.get("complete") is False:  # kept in the summary: another flag may be the one shown
+        report["summary"] = {**report["summary"], "incomplete": True}
     if report.get("partial") and not config.get("flagged"):
         config["flagged"] = "partial run (--only / --category)"
     unpriced = (report.get("summary") or {}).get("unpriced_calls")
@@ -702,8 +714,6 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     report["results"] = [
         {k: v for k, v in result.items() if k not in DROPPED_RESULT_FIELDS} for result in report["results"]
     ]
-    if report["mode"] in USAGE_MODES:
-        add_usage(report, prices)
     return report
 
 
@@ -1679,6 +1689,7 @@ CREATE TABLE IF NOT EXISTS run_costs (
     jobs            jsonb,
     report_keys     jsonb,
     model_cost_usd  double precision,
+    model_cost_gaps jsonb,
     detail          text,
     imported_at     timestamptz NOT NULL DEFAULT now()
 );
@@ -1688,42 +1699,67 @@ DO $$ BEGIN
   END IF;
 END $$;
 """
-RUN_COSTS_JSON = ("jobs", "report_keys")
+RUN_COSTS_JSON = ("jobs", "report_keys", "model_cost_gaps")
 
 
-def imported_reports(conn, run_url: str | None) -> tuple[list[str] | None, float | None]:
-    """The keys of the reports imported from the run at ``run_url`` and their summed model cost; None when there is no
-    report, and no cost when any report has none."""
-    if not run_url:
-        return None, None
-    rows = conn.execute(
-        "SELECT key, summary->>'cost_usd' FROM bench_runs WHERE github_run_url = %s ORDER BY key", (run_url,)
-    ).fetchall()
+def _report_gaps(mode: str, summary: dict) -> set[str]:
+    """Why one imported report's ``cost_usd`` may be less than what the run spent on models."""
+    checks = {
+        "report_without_cost": summary.get("cost_usd") is None,
+        "grader_cost_unknown": mode == "mind2web",
+        "tasks_without_usage": summary.get("tasks_without_usage"),
+        "calls_without_price": summary.get("unpriced_calls"),
+        "calls_without_tokens": summary.get("calls_without_tokens"),
+        "steps_without_usage": summary.get("steps_without_usage") or summary.get("unreadable_usage_files"),
+        "incomplete_report": summary.get("incomplete"),
+    }
+    return {reason for reason, lacking in checks.items() if lacking}
+
+
+def imported_reports(conn, record: dict) -> tuple[list[str] | None, float | None, list[str]]:
+    """The keys of the reports imported from a run, their summed model cost and what that sum lacks (fixed reason
+    words; empty when nothing is known to be missing). No keys and no cost when there is no report, and no cost when
+    any report has none."""
+    rows = []
+    if record["run_url"]:
+        rows = conn.execute(
+            "SELECT key, mode, summary FROM bench_runs WHERE github_run_url = %s ORDER BY key", (record["run_url"],)
+        ).fetchall()
+    gaps = set().union(*(_report_gaps(mode, summary) for _, mode, summary in rows))
+    if record["grader_ran"]:
+        gaps.add("grader_cost_unknown")
+    if record["conclusion"] is None:
+        gaps.add("run_not_finished")
     if not rows:
-        return None, None
+        return None, None, sorted(gaps | {"no_report"})
+    if record["paid_cells"] > len(rows):
+        gaps.add("cells_without_report")
     try:
-        total = round(sum(float(cost) for _, cost in rows), 4)
-    except (TypeError, ValueError):
+        total = round(sum(float(summary["cost_usd"]) for _, _, summary in rows), 4)
+    except (KeyError, TypeError, ValueError):
         total = None
-    return [key for key, _ in rows], total
+        gaps.add("report_without_cost")
+    return [key for key, _, _ in rows], total, sorted(gaps)
 
 
 def write_run_cost(conn, record: dict) -> None:
-    """Insert one run's cost record, or update it: a value already known is never replaced by NULL."""
-    keys, cost = imported_reports(conn, record["run_url"])
-    row = {**record, "report_keys": keys, "model_cost_usd": cost}
+    """Insert one run's cost record, or replace it whole. Only a record of the same or a later attempt replaces it, and
+    an unfinished run never replaces a finished one. A newer answer that is unknown (None) replaces an older number: a
+    stale $0 or a too low total must not stay."""
+    keys, cost, gaps = imported_reports(conn, record)
+    row = {**record, "report_keys": keys, "model_cost_usd": cost, "model_cost_gaps": gaps}
+    del row["paid_cells"], row["grader_ran"]
     for column in RUN_COSTS_JSON:
-        row[column] = json.dumps(row[column]) if row[column] else None
+        row[column] = None if row[column] is None else json.dumps(row[column])
     columns = list(row)
-    updates = [f"{c} = COALESCE(EXCLUDED.{c}, run_costs.{c})" for c in columns if c not in ("run_id", "detail")]
-    # The note says why the VM time is what it is, so it stays with the VM time that is kept.
-    updates.append("detail = CASE WHEN EXCLUDED.vm_seconds IS NULL AND run_costs.vm_seconds IS NOT NULL "
-                   "THEN run_costs.detail ELSE EXCLUDED.detail END")
+    updates = [f"{c} = EXCLUDED.{c}" for c in columns if c != "run_id"]
     with conn.transaction():
         conn.execute(
             f"INSERT INTO run_costs ({', '.join(columns)}, imported_at) "
             f"VALUES ({', '.join('%(' + c + ')s' + ('::jsonb' if c in RUN_COSTS_JSON else '') for c in columns)}, now()) "
-            f"ON CONFLICT (run_id) DO UPDATE SET {', '.join(updates)}, imported_at = now()",
+            f"ON CONFLICT (run_id) DO UPDATE SET {', '.join(updates)}, imported_at = now() "
+            "WHERE COALESCE(EXCLUDED.attempt, 1) >= COALESCE(run_costs.attempt, 1) "
+            "AND (EXCLUDED.conclusion IS NOT NULL OR run_costs.conclusion IS NULL)",
             row,
         )
 

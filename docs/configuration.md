@@ -17,7 +17,8 @@ settings it started with in `settings.json` in its run folder, with keys shown o
 ## Model keys
 
 `GEMINI_API_KEY` runs Gemini, Operon's default model: the browser and desktop backends
-(Gemini computer use) and the benchmark judge. `GOOGLE_API_KEY` is accepted as a fallback name.
+(Gemini computer use) and the benchmark judge. `GOOGLE_API_KEY` is a fallback only for
+the plain Gemini client (planner, checks); browser and desktop runs need `GEMINI_API_KEY`.
 
 ### Other models, side by side with Gemini (KAN-168)
 
@@ -50,13 +51,21 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | unset | Gemini API key (Gemini Computer Use reads `GEMINI_API_KEY` only) |
 | `OPERON_CONFIG_DIR` | `~/.operon` | Per-user folder for `operon.env`, an optional file that can hold the key. Every `operon` command and the API read it after `.env`; a value in `.env` or the environment wins. |
 | `GEMINI_API_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/models` | Base URL for Gemini calls, e.g. a proxy. The Gemini Computer Use client always uses it; the JSON Gemini client ignores it when `OPERON_USE_VERTEX=true` and calls Vertex AI instead. The benchmark runners (OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena) ignore this and `ANTHROPIC_API_BASE_URL` / `OPENAI_API_BASE_URL` in their shell and set them for every task (Mind2Web takes `--gemini-base-url` and `--grader-base-url`, WebArena `--gemini-base-url`). |
-| `API_KEYS` | unset | Comma-separated API keys. Every HTTP route except `/health` requires a matching `X-API-Key` header, and the `/ws/stream` WebSocket requires it as an `x-api-key` subprotocol (`["x-api-key", "<key>"]`). Unset = the server generates one key on first start in `.var/api-key` (mode 0600), which the benchmark harness reads. |
+| `API_KEYS` | unset | Comma-separated API keys. Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}`, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) requires a matching `X-API-Key` header, and the `/ws/stream` WebSocket requires it as an `x-api-key` subprotocol (`["x-api-key", "<key>"]`). Unset = the server generates one key on first start in `.var/api-key` (mode 0600), which the benchmark harness reads. |
+| `GEMINI_MODEL` | `gemini-3.6-flash` | Fallback for the plain Gemini client when its caller names no model; does not change the browser or desktop model |
+| `OPERON_USE_VERTEX` / `VERTEX_PROJECT` / `VERTEX_LOCATION` | `false` / unset / `us-central1` | The plain Gemini client calls Vertex AI with Application Default Credentials instead of an API key |
+| `OPERON_MODEL_PROFILE` / `OPERON_MODEL_REGISTRY` | unset | With a `model` backend: the profile to run, and a registry file to use instead of the packaged `models.yaml` |
+| `ANTHROPIC_API_BASE_URL` / `OPENAI_API_BASE_URL` / `OPENWEIGHT_BASE_URL` | Anthropic's messages URL / unset / unset | Base URLs for the other models |
+| `OPERON_CLAUDE_ZOOM` | `off` | Lets Claude ask for a zoomed crop of the current screenshot |
+| `OPERON_KEYRING` | `auto` | Read model keys from the OS credential store: `auto` (Windows and macOS), `on` or `off`. See [secrets.md](secrets.md) |
 | `OPERON_ALLOW_UNAUTHENTICATED` | `false` | With `API_KEYS` unset, `true` turns authentication off. Only safe on a throwaway machine, since the API can drive a real browser/desktop. |
 | `OPERON_ALLOWED_HOSTS` | unset | Extra host names the API answers to. Loopback names are always allowed; any other `Host` gets 400, which blocks DNS rebinding. |
 | `CORS_ORIGINS` | empty | Comma-separated exact origins (`scheme://host:port`) allowed to call the API from a browser, e.g. `http://localhost:3000`. `http://127.0.0.1:3000` is a different origin and needs its own entry. Also gates `/ws/stream`, which otherwise accepts only clients that send no `Origin` and loopback pages served from the API's own host and port. `*` is refused at startup (this API can drive your computer). Empty = no cross-origin access. |
 | `OPERON_BROWSER_BACKEND` | `computer_use` | `computer_use` (Gemini computer use) or `model` (see above) |
 | `OPERON_DESKTOP_BACKEND` | `computer_use` | `computer_use` (Gemini computer use) or `model` (see above) |
 | `OPERON_ENVIRONMENT` | `live` | Where desktop runs happen (KAN-80). `live` is this machine's own screen; `operon envs` lists every environment and whether it can run here, and `operon run --env NAME` picks one for a single local run. `windows-sandbox` runs desktop tasks in a throwaway Windows Sandbox, `linux-container` in a Linux desktop in Docker, `dockur-windows` in Windows in a container (Linux host with KVM), `azure-vm` on an existing Azure VM (billed while started), `windows365` in a Windows 365 Cloud PC (experimental), `osworld` in an OSWorld task VM, `waa` in a Windows Agent Arena task VM (`OPERON_WAA_URL`, benchmark runs). See [environments.md](environments.md). |
+| `OPERON_DESKTOP_PLATFORM` | `windows` | `linux` drives an X11 desktop (Linux app catalog and prompt) |
+| `OPERON_BENCHMARK` | `off` | Marks a benchmark run: `OPERON_CLICK_TEXT` and `OPERON_TRUST_CATEGORIES` then default to off |
 | `OPERON_SANDBOX_MEMORY_MB` / `OPERON_SANDBOX_START_TIMEOUT` | `4096` / `240` | Windows Sandbox memory, and seconds to wait for its guest agent to start |
 | `OPERON_CONTAINER_IMAGE` / `OPERON_CONTAINER_START_TIMEOUT` / `OPERON_CONTAINER_CA_BUNDLE` | built from `docker/linux-desktop` / `120` / unset | Linux container: a prebuilt image instead of building one, seconds to wait for it, and a CA bundle for pip during the build behind a TLS-inspecting proxy |
 | `OPERON_DOCKUR_IMAGE` / `OPERON_DOCKUR_PULL` / `OPERON_DOCKUR_PORT` | `dockurr/windows:5.14` / `off` / `0` | `dockur-windows` (KAN-80): the pinned dockur/windows image, whether Operon may download it (`on`; off means `docker pull` it yourself), and the host port on 127.0.0.1 for the guest (0 = Docker picks) |
@@ -74,7 +83,6 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_GUEST_TOKEN` | unset | Inside a run environment only: the token `operon guest` requires (else `--token-file`) |
 | `OPERON_BROWSER_MODEL` / `OPERON_DESKTOP_MODEL` | `gemini-3.6-flash` | Primary model |
 | `OPERON_BROWSER_THINKING` / `OPERON_DESKTOP_THINKING` | `low` | Thinking level (Gemini 3 levels) |
-| `OPERON_BROWSER_VERIFIER_THINKING` / `OPERON_DESKTOP_VERIFIER_THINKING` | `low` | Critic thinking level |
 | `BROWSER_HEADLESS` | `false` | `true` runs Chromium headless; the default shows the browser window. Set `true` on servers and CI. |
 | `BROWSER_WIDTH` | `1920` | Browser viewport width |
 | `BROWSER_HEIGHT` | `1080` | Browser viewport height |

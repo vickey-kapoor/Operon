@@ -13,13 +13,13 @@ ruff check src tests evals --select E,F,W,I --ignore E501
 mypy
 ```
 
-About 860 tests should pass (15 skip) in under a minute with no network access. If they don't,
-that's a bug in the setup instructions — please report it.
+The offline suite (over 10,000 tests) should pass with no network access; some tests skip depending on your
+system. Add `-n auto` to run it on all your CPU cores. If it doesn't pass, that's a bug in the setup instructions — please report it.
 
 ## Before you open a PR
 
 - `ruff check src tests evals --select E,F,W,I --ignore E501` is clean
-- `mypy` is clean (modules still on the starting baseline are listed in `[tool.mypy]` in `pyproject.toml`; don't add new ones)
+- `mypy` is clean (every module is checked; don't add an `ignore_errors` override)
 - The offline suite passes
 - New behaviour has a test that runs **without** a live server or a real screen.
   If you genuinely can't test it offline, mark it `@pytest.mark.live_server` and

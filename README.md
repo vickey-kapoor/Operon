@@ -137,9 +137,11 @@ Or, with `operon serve` running, give it a task over HTTP:
 ```bash
 curl -X POST http://127.0.0.1:8080/run-task \
   -H 'Content-Type: application/json' \
-  -H "X-API-Key: $(cat ~/.operon/api-key)"   # .var/api-key in a source checkout \
+  -H "X-API-Key: $(cat .var/api-key)" \
   -d '{"intent": "Search Wikipedia for Alan Turing and open his article", "start_url": "https://www.wikipedia.org"}'
 ```
+
+(The key file is `.var/api-key` in a source checkout and `~/.operon/api-key` when installed with pip.)
 
 > [!WARNING]
 > Desktop runs control your real mouse and keyboard. Use a machine you can spare, or a VM.
@@ -223,7 +225,7 @@ releases). They remain in the git history.
 
 ```bash
 pip install -e ".[dev]"                                   # editable install with test tools
-GEMINI_API_KEY=fake-test-key python -m pytest tests -q   # offline, no browser, under a minute
+GEMINI_API_KEY=fake-test-key python -m pytest tests -n auto -q   # offline, no browser, a few minutes
 ruff check src tests evals --select E,F,W,I --ignore E501
 ```
 

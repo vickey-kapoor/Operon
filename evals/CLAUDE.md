@@ -112,7 +112,7 @@ python -m evals.dashboard cleanup-blobs --delete --expect-sha <sha Vickey approv
 
 ## Run videos (KAN-185)
 
-Every benchmark workflow run makes one short captioned MP4 per task (`--videos` on
+Every OSWorld, Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on
 `evals.live_bench`, `evals.osworld`, `evals.mind2web` and `evals.webarena`): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
 last frame (a Mind2Web or WebArena video is named `<task>-ran.mp4` and shows the run's status, not its score). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
@@ -121,7 +121,8 @@ With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); with
 
 - Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, `run-videos-mind2web`, `run-videos-webarena`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
 - GitHub prerelease `videos-<bench|osworld>-<run id>-<attempt>` (job "Keep the run videos"), kept
-  forever, asset names prefixed by the artifact name.
+  forever, asset names prefixed by the artifact name. A Mind2Web or WebArena run started by hand from its
+  own workflow makes no prerelease, so its videos last 14 days.
 - Loom, by hand: ask Claude to download the release asset and upload it with the Atlassian
   connector (`createLoomObjectUpload`, then `publishLoomObject`) into the Loom folder "Operon
   benchmarks". Loom Starter holds 25 videos, so put up the failures and one success, and remove

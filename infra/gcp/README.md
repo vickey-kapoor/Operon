@@ -104,6 +104,9 @@ The plan should say `0 to add, 0 to change, 1 to destroy`, and the one removed r
 `google_service_account_iam_member.osworld_ci_wif["...osworld-bench.yml@refs/heads/main"]`. If it shows anything else,
 do not apply it.
 
+If KAN-511's second change is ever reverted after this apply, apply once more from that main before the next run: the old
+`osworld-bench.yml` signs in by itself, so Google would refuse it before the VM starts.
+
 ## Looking at the VM
 
 ```bash

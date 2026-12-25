@@ -261,7 +261,7 @@ on the VM. The start and stop are the shared `osworld-vm-start.yml` and `osworld
 - `task=run`: `waa.sh start` copies the golden image (WAA's reset closes apps but does not revert the disk), boots
   it in WAA's container and waits for WAA's server; `waa.sh run` installs Operon (Python 3.14, by uv) into
   `~/waa-operon` inside the container and runs `python -m evals.waa` there with the workflow's limit, only, cost cap,
-  step cap and model inputs. The report is the `waa-report` artifact. Vision only: hybrid is refused.
+  step cap and model inputs. The report is the `waa-report` artifact. Vision only: there is no hybrid.
 - The ISO is Microsoft's 90-day evaluation: about 90 days after the build, Windows in the golden image (and every copy)
   starts shutting itself down. `waa.sh start` refuses an image built more than 85 days ago, before any model call, so
   rebuild with `task=build-image` before then (not checked how WAA's tasks behave near the end of the trial).

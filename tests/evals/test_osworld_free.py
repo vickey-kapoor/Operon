@@ -417,8 +417,9 @@ def test_kan_515_the_debian_job_also_loads_the_first_osworld_with_only_the_vms_p
     assert job["steps"][:2] == v2["steps"][:2]  # the checkout and the VM's package list
     assert job["env"] == {"UV_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu",
                           "UV_INDEX_STRATEGY": "unsafe-best-match"}
-    assert job["steps"][-1]["run"] == 'OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"'
-    assert "scripts/osworld-vm/setup.sh" in doc[True]["pull_request"]["paths"]
+    assert job["steps"][-1]["run"] == 'OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"'
+    for path in ("scripts/osworld-vm/setup.sh", "scripts/osworld-vm/setup-full.sh", "evals/osworld_full.json"):
+        assert path in doc[True]["pull_request"]["paths"]
 
 
 @pytest.mark.parametrize(("rows", "code"), [
@@ -446,6 +447,8 @@ TABLE = {
     "evals/osworld_v2_demo_recording.json": (False, True, False, False),
     "scripts/osworld-vm/setup-v2.sh": (False, True, True, False),
     "scripts/osworld-vm/setup.sh": (False, False, False, True),
+    "scripts/osworld-vm/setup-full.sh": (False, False, False, True),
+    "evals/osworld_full.json": (False, False, False, True),
     "infra/gcp/startup.sh": (False, False, True, True),
 }
 ALL = (True, True, True, True)

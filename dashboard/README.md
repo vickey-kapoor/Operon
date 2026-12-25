@@ -11,7 +11,8 @@ score. A row shows the newest run that has a score; on the same day a pixels-onl
 A run that is flagged, partial, ungraded or all errors is never shown as a score or compared, and a benchmark with
 nothing else says why. The same holds for a ScreenSpot-Pro run with fewer than 100 samples per set or with zoom on
 (its page still lists it, marked "small run" or "zoom"). ScreenSpot-Pro leaves errored samples out, as the official
-rate does. Below them, "Older in-house tests" has one row per other environment and suite, and "Compare
+rate does. Below them, "Older in-house tests" has one row per other environment and suite (parts of OSWorld's full
+list have their own section, "OSWorld full list, in parts", and no judge check), and "Compare
 models" has the thin-against-full run plan (score, 95% range and Improved / Regressed / No clear change against
 the previous run of that cell; choose a cell for the flipped tasks; `summary.score_range` and `summary.change`,
 KAN-60, docs/evaluation.md), pass rate by suite, totals per configuration and cost against success.
@@ -145,7 +146,7 @@ ScreenSpot-Pro set.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)",
-"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)"; a Windows Agent Arena report is
+"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`; untick `screens` to leave their screenshots and traces out when the blob store is nearly full) or reports
@@ -191,7 +192,7 @@ Without the secret, results are imported without screenshots.
 Slack (`SLACK_WEBHOOK_URL` repository secret) gets critical alerts only, right away, from the "Save run results to dashboard" workflow:
 
 - a run stopped at its cost cap (`MAX_RUN_COST_USD`, the workflows' `max_cost_usd` input),
-- an OSWorld, OSWorld 2.0, Mind2Web, WebArena or grounding run fell past the drop threshold against the last good run (KAN-258),
+- an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena or grounding run fell past the drop threshold against the last good run (KAN-258),
 - a benchmark run failed (crashed or timed out; a run you cancel yourself sends nothing), or
 - the dashboard import itself failed.
 

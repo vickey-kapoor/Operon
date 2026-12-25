@@ -89,8 +89,11 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
 
 # A drop worth flagging, in percentage points of the pass rate or grounding accuracy (KAN-258). OSWorld has 25
 # tasks (so do Mind2Web, KAN-263, and WebArena, KAN-496), so one task is 4 points and two tasks (8) is the smallest move that is not one task's luck; grounding
-# scores hundreds of samples, so 5 points is a real move. ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets both.
-DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "mind2web": 8.0, "webarena": 8.0, "grounding": 5.0}
+# scores hundreds of samples, so 5 points is a real move. The full OSWorld list (KAN-524) has 360 tasks, so it takes
+# grounding's 5 points (18 tasks): one task is 0.28 points, and 8 points (29 tasks) would hide a large drop. Its
+# run-to-run noise is not measured. Only a report holding all 360 scores is compared (parts are flagged).
+# ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets them all.
+DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "osworldfull": 5.0, "mind2web": 8.0, "webarena": 8.0, "grounding": 5.0}
 
 
 def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:
@@ -169,7 +172,7 @@ def cell_name(report: Mapping) -> str:
     config = report.get("config") or {}
     model = config.get("model_profile") or config.get("model") or config.get("backend") or "unknown model"
     mode = str(report.get("mode") or "browser")
-    category = "OSWorld 2.0" if mode == "osworld2" else mode.capitalize()
+    category = {"osworld2": "OSWorld 2.0", "osworldfull": "OSWorld full"}.get(mode) or mode.capitalize()
     return f"{model} · {category} · {(config.get('harness_profile') or 'full').capitalize()} ({report.get('suite')})"
 
 

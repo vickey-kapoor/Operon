@@ -1348,6 +1348,7 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/osworld-bench.yml",
         ".github/workflows/osworld-v2-bench.yml",
         ".github/workflows/waa-bench.yml",
+        ".github/workflows/osworld-full-bench.yml",
         ".github/workflows/osworld-vm-start.yml",
         ".github/workflows/osworld-vm-stop.yml",
         ".github/workflows/mind2web.yml",
@@ -1614,6 +1615,7 @@ def test_dashboard_import_names_current_paid_workflows() -> None:
         "Run WebArena-Verified web tasks (engine)",
         "Run OSWorld 2.0 test tasks (own VM)",
         "Run Windows Agent Arena test tasks (own VM)",
+        "Run OSWorld full list, one part (own VM)",
     ):
         assert banned not in line, banned
 
@@ -3321,6 +3323,7 @@ _PAID_WORKFLOWS = (
     "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml",
     "gate-dryrun.yml", "gate-dryrun-called.yml", "osworld-v2-tasks.yml",
     "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
+    "osworld-full-bench.yml",
 )
 _PAID_WORDS = (
     "paid-runs",
@@ -3863,7 +3866,8 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml",
-                   "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"):
+                   "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
+                   "osworld-full-bench.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
     for needle in ("-*", "/*", "*..*"):

@@ -22,7 +22,8 @@ GCP_AUTH = "google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77"
 
 
 # Every workflow that runs a benchmark on the VM, or starts or stops it (KAN-511).
-VM_FILES = ["osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"]
+VM_FILES = ["osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml",
+            "osworld-vm-start.yml", "osworld-vm-stop.yml"]
 
 
 def _workflow(name: str) -> dict:

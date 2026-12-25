@@ -47,6 +47,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.running_plan import (
     is_plan_only,
     plan_prompt_text,
@@ -351,7 +352,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         input_items, advice = await self._input(conv, state, image, outcome, restart=restart)
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
-        instructions = f"You operate a computer to complete a task. {_DONE_RULE}"
+        instructions = f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
         bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
         try:
             response = await self.client.create(
@@ -429,7 +430,9 @@ class OpenAIComputerUseBackend(AgentBackend):
                 "active_subgoal": "reply with valid actions",
             })
         if decision is None:
-            if _has_acted(state) and not is_plan_only(text):
+            ended = not calls and response.get("status") in (None, "completed")
+            # A give-up in words ends the run even before the model has acted (KAN-524).
+            if (_has_acted(state) and not is_plan_only(text)) or (ended and says_gave_up(text)):
                 # This reply's words are the answer itself, so they are kept whole, as Gemini's and Claude's are.
                 decision = _stop(text or "", None, limit=FINAL_WORDS_LIMIT)
             else:
@@ -439,7 +442,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                     "confidence": 0.4,
                     "active_subgoal": "start the task",
                 }
-                if not calls and response.get("status") in (None, "completed"):
+                if ended:
                     # Words only, before acting: the loop counts these (KAN-204).
                     wait_payload["words_only"] = visible_words(text)
                 decision = build_policy_decision(wait_payload)

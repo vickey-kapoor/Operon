@@ -305,7 +305,7 @@ def _unlocked(folder: Path) -> list[str]:
 def test_one_osworld_run_is_on_the_vm_at_a_time() -> None:
     # The cleanup deletes offline leftovers by name; that is safe only while no second run is starting its own runner.
     starters = set(_vm_starters(WORKFLOWS))
-    assert {"osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"} <= starters  # the scan finds them
+    assert {"osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml"} <= starters  # the scan finds them
     assert _unlocked(WORKFLOWS) == []
     assert _load("benchmark.yml")["jobs"]["batch-osworld"]["strategy"]["max-parallel"] == 1
 

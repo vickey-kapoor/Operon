@@ -77,7 +77,8 @@ def test_osworld_bench_holds_only_osworld() -> None:
     wf = _wf(OSWORLD)
     assert wf["name"] == "Run OSWorld test tasks (own VM)"
     assert set(wf["jobs"]) == {"check", "start-vm", "bench", "stop-vm", "publish-videos"}
-    both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "dry_run"}
+    both = {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner",
+            "dry_run"}
     dispatch = wf[True]["workflow_dispatch"]["inputs"]
     called = wf[True]["workflow_call"]
     assert set(dispatch) == both
@@ -196,7 +197,8 @@ def test_each_vm_job_waits_for_the_check_and_the_start_and_runs_main(file: str, 
     assert spec["steps"][0]["with"] == {"ref": "${{ github.event.repository.default_branch }}",
                                         "persist-credentials": False}
     assert not any(s.get("name") == "Check the inputs" for s in spec["steps"])  # the free check job gates it
-    # Only OSWorld has the hybrid switch and the batch cells' artifact names.
+    # Only OSWorld has the hybrid, running plan and planner switches and the batch cells' artifact names.
+    assert ("RUNNING_PLAN" in json.dumps(spec)) is ("PLANNER" in json.dumps(spec)) is (file == OSWORLD)
     assert ("HYBRID" in json.dumps(spec)) is ("artifact_suffix" in json.dumps(spec)) is (file == OSWORLD)
 
 
@@ -327,7 +329,7 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
     env = _wf(file)["jobs"]["check"]["env"]
     expected = {"LIMIT": "limit", "ONLY": "only", "MAX_COST": "max_cost_usd", "MAX_STEPS": "max_steps",
                 "MODEL": "model", "OSWORLD_GEMINI_MODEL": "gemini_model", "DONE_CHECK": "done_check"}
-    expected.update({OSWORLD: {"HYBRID": "hybrid"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
+    expected.update({OSWORLD: {"HYBRID": "hybrid", "RUNNING_PLAN": "running_plan", "PLANNER": "planner"}, "osworld-v2-bench.yml": {"MAX_TASK_COST": "max_task_cost_usd"},
                      "waa-bench.yml": {"TASK": "task"}}[file])
     wanted = {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
     if file != OSWORLD:

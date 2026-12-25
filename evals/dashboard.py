@@ -365,11 +365,16 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     config = {
         "backend": "computer_use",
         "model": profile or report.get("model_id") or OSWORLD_DEFAULT_MODEL,
-        # A done-check or hybrid (KAN-276) run is its own cell: it must not be compared with, or replace, a plain thin run.
+        # A done-check, hybrid (KAN-276), running-plan or planner (KAN-516, one per planner model) run is its own cell:
+        # it must not be compared with, or replace, a plain thin run.
         "harness_profile": (report.get("harness") or "thin") + ("-hybrid" if report.get("hybrid") else "")
+        + ("-plan" if report.get("running_plan") else "")
+        + (f"-planner-{report['planner']}" if report.get("planner") else "")
         + ("-donecheck" if report.get("done_check") else ""),
         "done_check": bool(report.get("done_check")),
         "hybrid": bool(report.get("hybrid")),
+        "running_plan": bool(report.get("running_plan")),
+        "planner": str(report.get("planner") or ""),
         "label": report.get("label"),
         **({"model_profile": profile} if profile else {}),
         # KAN-259: the Operon version next to the commit; reports from before it have none.

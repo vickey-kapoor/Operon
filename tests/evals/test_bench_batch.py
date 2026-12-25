@@ -171,8 +171,8 @@ def test_matrices_split_grounding_from_osworld_and_give_unique_artifact_names() 
         {"label": "Gemini · Grounding · zoom always · 20 per set · abc", "ref": "abc", "zoom": "always", "per_set": "20", "cap": "3", "suffix": "-cell2"}
     ]
     assert out["osworld"]["include"] == [
-        {"label": "Gemini · OSWorld · task 3e5a · 30 steps", "limit": "5", "only": "3e5a", "steps": "30", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "cap": "1.5", "suffix": "-cell1"},
-        {"label": "Gemini · OSWorld · 25 tasks", "limit": "25", "only": "", "steps": "50", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "cap": "3", "suffix": "-cell3"},
+        {"label": "Gemini · OSWorld · task 3e5a · 30 steps", "limit": "5", "only": "3e5a", "steps": "30", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "running_plan": "off", "planner": "", "cap": "1.5", "suffix": "-cell1"},
+        {"label": "Gemini · OSWorld · 25 tasks", "limit": "25", "only": "", "steps": "50", "model": "", "gemini_model": "", "done_check": "off", "hybrid": "off", "running_plan": "off", "planner": "", "cap": "3", "suffix": "-cell3"},
     ]
     only_osworld = matrices(parse_batch("osworld"))
     assert only_osworld["has_grounding"] is False and only_osworld["grounding"] == {"include": []}
@@ -219,7 +219,7 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         assert jobs[job]["with"]["artifact_suffix"] == "${{ matrix.suffix }}"
         assert inputs["artifact_suffix"]["default"] == ""
     # Every matrix field the workflow reads is one the parser writes.
-    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "cap", "suffix"),
+    fields = {"grounding": ("label", "ref", "zoom", "per_set", "cap", "suffix"), "osworld": ("label", "limit", "only", "steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "cap", "suffix"),
               "mind2web": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix"),
               "webarena": ("label", "limit", "only", "steps", "model", "gemini_model", "cap", "suffix")}
     for job, kind in (("batch-grounding", "grounding"), ("batch-osworld", "osworld"), ("batch-mind2web", "mind2web"),
@@ -288,7 +288,7 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
 def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
     wf = _workflow("osworld-bench.yml")
     assert set(wf[True]) == {"workflow_dispatch", "workflow_call"}
-    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
+    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "running_plan", "planner", "artifact_suffix", "publish_videos", "dry_run"}
     assert wf["concurrency"]["group"] == "gcp-osworld-vm"
 
 
@@ -380,7 +380,8 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     }
     bench = wf["jobs"]["bench"]
     env = bench["env"]
-    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert env["ANTHROPIC_API_KEY"] == (  # KAN-516: or a planner model
+        "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}")
     # KAN-361: the new OpenAI profiles start with gpt-, and still get the key; no other model does.
     assert env["OPENAI_API_KEY"] == "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
     steps = {s.get("name"): s.get("run", "") for s in bench["steps"]}
@@ -486,6 +487,8 @@ def test_donecheck_is_not_for_grounding_and_is_not_an_own_suite_word() -> None:
     [
         pytest.param("donecheck", id="test_a_done_check_cell_is_not_a_repeat_of_the_same_cell_without_it"),
         pytest.param("hybrid", id="test_a_hybrid_cell_is_not_a_repeat_of_the_same_cell_without_it"),
+        pytest.param("running_plan", id="a_running_plan_cell_is_not_a_repeat"),
+        pytest.param("planner=claude-opus-5-5", id="a_planner_cell_is_not_a_repeat"),
     ],
 )
 def test_a_switched_cell_is_not_a_repeat_of_the_same_cell_without_it(word) -> None:
@@ -537,7 +540,7 @@ def _check_step(name: str, cwd: Path | None = None, **env: str) -> subprocess.Co
     steps = _workflow("osworld-bench.yml")["jobs"]["check"]["steps"]
     script = next(step["run"] for step in steps if step.get("name") == name)
     inputs = {"LIMIT": "5", "ONLY": "", "MAX_COST": "3", "MAX_STEPS": "50", "DONE_CHECK": "off", "HYBRID": "off",
-              "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "GITHUB_OUTPUT": "/dev/null", **env}
+              "RUNNING_PLAN": "off", "PLANNER": "", "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "GITHUB_OUTPUT": "/dev/null", **env}
     return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},
                           cwd=cwd or Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60,
                           check=False)
@@ -595,7 +598,9 @@ def test_the_osworld_workflow_stops_hybrid_before_the_vm_starts_without_kan_273(
     {"LIMIT": "5x"}, {"LIMIT": "$(id)"}, {"MAX_STEPS": "1.5"}, {"MAX_STEPS": "-1"}, {"MAX_COST": ""},
     {"MAX_COST": "."}, {"MAX_COST": "1.2.3"}, {"MAX_COST": "nan"}, {"MAX_COST": "-1"}, {"MAX_COST": "2; echo x"},
     {"ONLY": "abc-WOS"}, {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"DONE_CHECK": ""},
-    {"HYBRID": "bogus"}, {"HYBRID": ""}, {"MODEL": "claude-haiku-5-5"}, {"MODEL": "gemini"},
+    {"HYBRID": "bogus"}, {"HYBRID": ""}, {"RUNNING_PLAN": "maybe"}, {"RUNNING_PLAN": ""},
+    {"PLANNER": "claude-haiku-5-5"}, {"PLANNER": "openai-computer-use"},
+    {"PLANNER": "claude-opus-5-5", "RUNNING_PLAN": "on"}, {"MODEL": "claude-haiku-5-5"}, {"MODEL": "gemini"},
     {"OSWORLD_GEMINI_MODEL": "gemini-9"}, {"HYBRID": "on", "MODEL": "claude-sonnet-5-5"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])
@@ -611,7 +616,8 @@ def test_the_osworld_check_job_accepts_every_value_a_batch_cell_can_pass() -> No
                                                     *bench_runner.GEMINI_ALIASES)]
     lines += ["osworld", "osworld limit=0", "osworld limit=1 steps=1 cap=0.01", "osworld limit=25 steps=200 cap=999.99",
               f"osworld only={task}", "osworld only=3299 cap=$1.5", "osworld donecheck hybrid",
-              "osworld model=gemini-4-carbon hybrid limit=7"]
+              "osworld model=gemini-4-carbon hybrid limit=7", "osworld running_plan hybrid",
+              *(f"osworld planner={planner} model=gpt-6.2-sol donecheck" for planner in bench_runner.PLANNER_MODELS)]
     cells = [cell for number, line in enumerate(lines) if (cell := parse_line(line, number))]
     assert len(cells) == len(lines)
     passed = _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]
@@ -619,7 +625,8 @@ def test_the_osworld_check_job_accepts_every_value_a_batch_cell_can_pass() -> No
     for row in matrices(cells)["osworld"]["include"]:
         env = {"LIMIT": row["limit"], "ONLY": row["only"], "MAX_COST": row["cap"], "MAX_STEPS": row["steps"],
                "MODEL": row["model"], "OSWORLD_GEMINI_MODEL": row["gemini_model"] or bench_runner.DEFAULT_GEMINI_MODEL,
-               "DONE_CHECK": row["done_check"], "HYBRID": row["hybrid"]}
+               "DONE_CHECK": row["done_check"], "HYBRID": row["hybrid"], "RUNNING_PLAN": row["running_plan"],
+               "PLANNER": row["planner"]}
         for step in ("Check the inputs", "Check a hybrid run can use the OSWorld tool runner",
                      "Size the bench job's timeout"):
             done = _check_step(step, **env)
@@ -634,6 +641,59 @@ def test_the_osworld_workflow_takes_and_checks_the_hybrid_input() -> None:
     assert "HYBRID: ${{ inputs.hybrid }}" in text and '--hybrid "$HYBRID"' in text
     assert 'case "$HYBRID" in (on | off)' in text
     assert _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]["hybrid"] == "${{ matrix.hybrid }}"
+
+
+# --- KAN-516: the running plan and the planner model ---------------------------------------------
+
+
+@pytest.mark.parametrize(("words", "running_plan", "planner", "label"), [
+    ("", False, "", "Gemini · OSWorld · 5 tasks"),
+    ("running_plan", True, "", "Gemini · OSWorld · 5 tasks · running plan"),
+    ("planner=claude-opus-5-5", False, "claude-opus-5-5", "Gemini · OSWorld · 5 tasks · planner Claude Opus 5.5"),
+    ("donecheck hybrid planner=claude-sonnet-5-5", False, "claude-sonnet-5-5",
+     "Gemini · OSWorld · 5 tasks · hybrid · planner Claude Sonnet 5.5 · done check"),
+    ("model=gpt-6.2-sol running_plan donecheck", True, "", "GPT-6.2 Sol · OSWorld · 5 tasks · running plan · done check"),
+])
+def test_the_running_plan_and_planner_words_set_an_osworld_cell(words, running_plan, planner, label) -> None:
+    cell = parse_line(f"osworld limit=5 {words}", 1)
+    assert (cell.running_plan, cell.planner, cell.label) == (running_plan, planner, label)
+    row = matrices([cell])["osworld"]["include"][0]
+    assert (row["running_plan"], row["planner"]) == ("on" if running_plan else "off", planner)
+
+
+@pytest.mark.parametrize(("line", "message"), [
+    ("grounding running_plan", "running_plan is for osworld"),
+    ("grounding planner=claude-opus-5-5", "planner= is for osworld"),
+    ("mind2web running_plan", "running_plan is for osworld"),
+    ("webarena planner=claude-opus-5-5", "planner= is for osworld"),
+    ("osworld running_plan planner=claude-opus-5-5", "keeps no plan of its own"),
+    ("osworld planner=gpt-6.2-sol", "planner= must be one of claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2"),
+    ("osworld planner=", "planner= must be one of"),
+    ("osworld planner=claude-opus-5-5 planner=claude-opus-5-5", "one planner= per line"),
+    ("osworld planner", "own suites no longer run"),
+])
+def test_a_wrong_running_plan_or_planner_line_is_refused(line, message) -> None:
+    with pytest.raises(BatchError, match=message):
+        parse_line(line, 1)
+
+
+def test_the_osworld_workflow_passes_the_running_plan_and_planner_through() -> None:
+    workflow = _workflow("osworld-bench.yml")
+    dispatch, called = (workflow[True][on]["inputs"] for on in ("workflow_dispatch", "workflow_call"))
+    assert (dispatch["running_plan"]["default"], called["running_plan"]["default"]) == ("off", "off")
+    assert (dispatch["planner"]["default"], called["planner"]["default"]) == ("", "")
+    assert dispatch["planner"]["options"] == ["", *bench_runner.PLANNER_MODELS]
+    jobs = workflow["jobs"]
+    for job in ("check", "bench"):
+        assert jobs[job]["env"]["RUNNING_PLAN"] == "${{ inputs.running_plan }}"
+        assert jobs[job]["env"]["PLANNER"] == "${{ inputs.planner }}"
+    run = next(s["run"] for s in jobs["bench"]["steps"] if s.get("name") == "Run the tasks")
+    assert '--running-plan "$RUNNING_PLAN"' in run and 'if [ -n "$PLANNER" ]; then args+=(--planner "$PLANNER"); fi' in run
+    assert jobs["bench"]["env"]["ANTHROPIC_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}")
+    assert jobs["start-vm"]["with"]["planner"] == "${{ inputs.planner }}"
+    passed = _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]
+    assert (passed["running_plan"], passed["planner"]) == ("${{ matrix.running_plan }}", "${{ matrix.planner }}")
 
 
 # --- KAN-361: the newest model of each provider ---------------------------------------------------

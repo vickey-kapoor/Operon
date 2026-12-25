@@ -119,10 +119,19 @@ function harnessSuffix(name, harness) {
   const limits = /^(.+)-(\d+)steps-([\d.]+)usd$/.exec(harness || "");
   if (limits) return `${harnessSuffix(name, limits[1])} · ${limits[2]} steps, $${limits[3]} a task`;
   if (harness === "thin-own") return `${name} · thin, own done`;
-  if (harness === "thin-donecheck") return `${name} · thin, done check`;
-  if (harness === "thin-hybrid") return `${name} · thin, with tools and structure`;
-  if (harness === "thin-hybrid-donecheck") return `${name} · thin, with tools and structure, done check`;
-  return (harness || "full") === "thin" ? `${name} · thin` : name;
+  // OSWorld's switches, in the order evals/dashboard.py writes them.
+  const thin = /^thin(-hybrid)?(-plan)?(?:-planner-(.+?))?(-donecheck)?$/.exec(harness || "");
+  if (!thin) return name;
+  const [, hybrid, plan, planner, doneCheck] = thin;
+  const parts = ["thin"];
+  if (hybrid) parts.push("with tools and structure");
+  if (plan) parts.push("running plan");
+  if (planner) {
+    const known = typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, planner);
+    parts.push(`planner ${known ? PROFILE_NAMES[planner] : planner}`);
+  }
+  if (doneCheck) parts.push("done check");
+  return `${name} · ${parts.join(", ")}`;
 }
 
 // A run the dashboard shows: a Gemini run (no registry profile and a Gemini backend), or a

@@ -977,6 +977,12 @@ def test_an_empty_file_list_skips_vercel() -> None:
     assert _ready(status=_status(RATE_LIMITED_VERCEL), files=[]) == (True, ["all gates passed"])
 
 
+def test_a_dashboard_pr_with_no_status_at_all_is_not_held() -> None:
+    """KAN-382: builds on push are off, so the head has no Vercel status; GitHub then answers "pending" with an empty list."""
+    empty = {"state": "pending", "statuses": [], "total_count": 0}
+    assert _ready(status=empty, files=[gate.ChangedFile("dashboard/app.js")]) == (True, ["all gates passed"])
+
+
 @pytest.mark.parametrize("state", ["pending", "error"])
 def test_any_vercel_state_is_left_out_on_a_pr_that_changes_no_dashboard_file(state: str) -> None:
     vercel = {**RATE_LIMITED_VERCEL, "state": state}

@@ -72,7 +72,7 @@ def test_no_other_benchmark_takes_the_shells_give_up_line(monkeypatch: pytest.Mo
     from evals import osworld_full
 
     monkeypatch.setenv("OPERON_GIVE_UP_LINE", "on")
-    for name, env in _three_envs().items():
+    for name, env in _runner_envs().items():
         assert env["OPERON_GIVE_UP_LINE"] == "off", name
     monkeypatch.setenv("OPERON_GIVE_UP_LINE", "off")
     assert osworld_full.operon_env("http://vm:5000")["OPERON_GIVE_UP_LINE"] == "on"

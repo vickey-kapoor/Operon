@@ -271,11 +271,9 @@ OSWORLD_FULL_ARTIFACT = "osworld-report-full"
 
 def crosses_the_osworld_full_artifact(path: Path, roots: list[Path], is_full: bool) -> bool:
     """Whether a full-list report lies in another benchmark's artifact, or another report in the full list's."""
-    folders = artifact_folders(path, roots)
     if not is_full:
-        return any(part.startswith(OSWORLD_FULL_ARTIFACT) for part in folders)
-    others = (*OTHER_ARTIFACTS, "webarena-report")
-    return any(part.startswith(others) and not part.startswith(OSWORLD_FULL_ARTIFACT) for part in folders)
+        return any(part.startswith(OSWORLD_FULL_ARTIFACT) for part in artifact_folders(path, roots))
+    return from_another_benchmarks_artifact(path, roots, OSWORLD_FULL_ARTIFACT)
 
 
 def from_a_mind2web_run_artifact(path: Path) -> bool:

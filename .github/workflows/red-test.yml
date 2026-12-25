@@ -69,11 +69,20 @@ jobs:
           PR: ${{ steps.pr.outputs.number }}
           REPO: ${{ github.repository }}
         run: |
-          if gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' | grep -qx 'no-red-test'; then
-            echo "opt_out=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "opt_out=false" >> "$GITHUB_OUTPUT"
-          fi
+          # A failed read is not "no label": try again, then stop rather than guess.
+          for wait in 2 5 10 last; do
+            if labels=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name'); then
+              if printf '%s\n' "$labels" | grep -qx 'no-red-test'; then
+                echo "opt_out=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "opt_out=false" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+            if [ "$wait" != "last" ]; then sleep "$wait"; fi
+          done
+          echo "::error::Could not read the pull request's labels, so it is unknown whether no-red-test is set. Re-run this job."
+          exit 1
 
       - name: Install uv (packages cached between runs, keyed on uv.lock)
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

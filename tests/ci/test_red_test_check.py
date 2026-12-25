@@ -603,6 +603,50 @@ def test_workflow_reads_labels_before_installing() -> None:
     assert label < sync
 
 
+# A stand-in gh: fails its first $GH_FAILS calls (printing part of an answer, as a cut-off call may), then prints $GH_LABELS.
+FAKE_GH = """#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+if [ "$(wc -l < "$CALLS")" -le "$GH_FAILS" ]; then echo no-red-test; echo 'HTTP 503' >&2; exit 1; fi
+printf '%s' "$GH_LABELS"
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shells out to bash (KAN-195)")
+@pytest.mark.parametrize(("labels", "fails", "opt_out", "waits"), [
+    ("no-red-test\n", 0, "true", []),
+    ("bug\nno-red-test\n", 2, "true", ["2", "5"]),
+    ("bug\nno-red-test-later\n", 3, "false", ["2", "5", "10"]),
+    ("", 0, "false", []),
+    ("", 99, None, ["2", "5", "10"]),
+], ids=["at-once", "fails-then-works", "last-try", "no-label", "always-fails"])
+def test_the_label_step_retries_and_never_guesses(
+        tmp_path: Path, labels: str, fails: int, opt_out: str | None, waits: list[str]) -> None:
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("needs bash")
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "red-test.yml").read_text(encoding="utf-8"))
+    script = tmp_path / "step.sh"
+    script.write_text(next(s["run"] for s in wf["jobs"]["red-test"]["steps"] if s.get("id") == "labels"), encoding="utf-8")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    for name, text in (("gh", FAKE_GH), ("sleep", '#!/usr/bin/env bash\necho "$1" >> "$WAITS"\n')):
+        (fakebin / name).write_text(text, encoding="utf-8")
+        (fakebin / name).chmod(0o755)
+    calls, waited, output = tmp_path / "calls", tmp_path / "waits", tmp_path / "output"
+    env = {"PATH": os.pathsep.join([str(fakebin), os.environ["PATH"]]), "PR": "7", "REPO": "o/r", "GH_TOKEN": "x",
+           "GITHUB_OUTPUT": str(output), "CALLS": str(calls), "WAITS": str(waited),
+           "GH_FAILS": str(fails), "GH_LABELS": labels}
+    done = subprocess.run([bash, "-e", str(script)], env=env, capture_output=True, text=True, check=False)
+    assert calls.read_text().splitlines() == ["pr view 7 --repo o/r --json labels --jq .labels[].name"] * (len(waits) + 1)
+    assert (waited.read_text().split() if waited.exists() else []) == waits
+    if opt_out is None:
+        assert done.returncode == 1 and "::error::Could not read the pull request's labels" in done.stdout
+        assert not output.exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert output.read_text() == f"opt_out={opt_out}\n"
+
+
 def test_workflow_safety_rails() -> None:
     raw = (ROOT / ".github" / "workflows" / "red-test.yml").read_text(encoding="utf-8")
     wf = yaml.safe_load(raw)

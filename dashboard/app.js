@@ -26,8 +26,8 @@ const OUTCOME_LABELS = {
 };
 const OUTCOME_ORDER = ["success", "missed", "false_success", "failure", "timeout", "error", "compromised"];
 const OUTCOME_COLORS = {
-  success: "var(--good)", missed: "var(--warning)", false_success: "var(--critical)", failure: "var(--serious)",
-  timeout: "var(--text-muted)", error: "var(--border-strong)", compromised: "var(--series-5)",
+  success: "var(--good)", missed: "var(--warning)", false_success: "var(--red)", failure: "var(--serious)",
+  timeout: "var(--soft)", error: "var(--series-12)", compromised: "var(--series-5)",
 };
 
 const TABS = [["results", "Results"], ["cost", "Cost"], ["nightly", "Nightly check"]];
@@ -238,7 +238,7 @@ function byNewest(a, b) {
 function latestByConfig(runs) {
   const latest = new Map();
   for (const run of runs) {
-    if (run.config && run.config.flagged) continue;
+    if (!counts(run)) continue;
     const label = configLabel(run);
     const have = latest.get(label);
     if (!have || run.started_at > have.started_at) latest.set(label, run);
@@ -267,8 +267,12 @@ async function loadReport(run) {
 
 // ---------- which run counts as a score ----------
 
+// The samples per set of a normal grounding run (evals/grounding.py DEFAULT_PER_SET); zoom is off in the paid workflow.
+const GROUNDING_PER_SET = 100;
+
 // Why a flagged, all-errors or empty run is no score; otherwise its passed tasks of its total.
-// ScreenSpot-Pro is one set of a grounding run, in summary.grounding.
+// ScreenSpot-Pro is one set of a grounding run, in summary.grounding; its errors are left out, as the
+// official rate does. A grounding run that is small or used zoom has a score marked `odd`.
 function scoreOf(run) {
   const s = run.summary || {};
   const flag = run.config && run.config.flagged;
@@ -280,26 +284,46 @@ function scoreOf(run) {
   if (run.mode === "grounding") {
     const pro = s.grounding && s.grounding.by_set && s.grounding.by_set.pro;
     if (!pro || !pro.samples) return { why: "had no ScreenSpot-Pro samples" };
-    if (pro.error === pro.samples) return { why: "ended in errors only" };
-    return { hit: pro.hit, total: pro.samples, rate: pro.hit / pro.samples };
+    const scored = pro.samples - (pro.error || 0);
+    if (!scored) return { why: "ended in errors only" };
+    const c = run.config || {};
+    const small = (c.per_set ?? pro.samples) < GROUNDING_PER_SET;
+    const odd = small ? "small run" : c.zoom_mode && c.zoom_mode !== "off" ? "zoom" : null;
+    return { hit: pro.hit, total: scored, rate: pro.accuracy ?? pro.hit / scored, ...(odd && { odd }) };
   }
   if (!s.tasks) return { why: "had no tasks" };
   if (s.error === s.tasks) return { why: "ended in errors only" };
   return { hit: s.success, total: s.tasks, rate: s.success / s.tasks };
 }
 
+// Whether a run's score may stand for its row, be compared or fill a grid cell.
+function counts(run) {
+  const score = scoreOf(run);
+  return score.rate !== undefined && !score.odd;
+}
+
+// An ungraded run (imported for its cost only) has no pass or fail to count.
+function isUngraded(run) {
+  return String((run.config && run.config.flagged) || "").startsWith("ungraded:");
+}
+function passedText(run) {
+  return isUngraded(run) ? "not graded" : `${run.summary.success}/${run.summary.tasks} passed`;
+}
+
 // The run a row shows: the newest with a score. On its newest day a run with the default setup (pixels) comes
 // before a hybrid one. Without any score, `why` says what is wrong with the newest run.
 function pickRun(runs) {
   const newest = [...runs].sort(byNewest);
-  const scored = newest.filter((r) => scoreOf(r).rate !== undefined);
+  const scored = newest.filter(counts);
   if (scored.length) {
     const day = scored[0].started_at.slice(0, 8);
     const today = scored.filter((r) => r.started_at.slice(0, 8) === day);
     const run = today.find((r) => !((r.config || {}).harness_profile || "").includes("hybrid")) || scored[0];
     return { run, score: scoreOf(run), why: null };
   }
-  const why = newest.length ? `${dateFmt.format(parseStamp(newest[0].started_at))} run ${scoreOf(newest[0]).why}` : "No run yet";
+  const last = newest.length ? scoreOf(newest[0]) : null;
+  const says = last && (last.why || (last.odd === "zoom" ? "had zoom on" : "was a small run"));
+  const why = last ? `${dateFmt.format(parseStamp(newest[0].started_at))} run ${says}` : "No run yet";
   return { run: null, score: null, why };
 }
 
@@ -341,7 +365,10 @@ function olderSuites(runs) {
 function setupText(run) {
   const c = run.config || {};
   // A grounding run has no harness: its model says it all ("gemini-x-flash" reads "Gemini X Flash").
-  if (run.mode === "grounding") return c.model ? c.model.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : familyName(run);
+  if (run.mode === "grounding") {
+    const name = c.model ? c.model.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : familyName(run);
+    return c.zoom_mode && c.zoom_mode !== "off" ? `${name}, zoom` : name;
+  }
   const harness = c.harness_profile || "full";
   if (!harness.startsWith("thin")) return configLabel(run);
   const parts = [c.model && state.multiModel.has(baseLabel(run)) ? `${familyName(run)} (${c.model})` : familyName(run)];
@@ -450,10 +477,10 @@ function compareModels(body) {
 
 // ---------- one benchmark or suite ----------
 
-// This configuration's run just before this one, flagged runs left out.
+// This configuration's run just before this one, runs that are no score left out.
 function previousRun(run, runs) {
   const label = configLabel(run);
-  const earlier = runs.filter((r) => configLabel(r) === label && r.started_at < run.started_at && !(r.config && r.config.flagged));
+  const earlier = runs.filter((r) => configLabel(r) === label && r.started_at < run.started_at && counts(r));
   return earlier.length ? earlier.reduce((a, b) => (b.started_at > a.started_at ? b : a)) : null;
 }
 // One result per task. A repeated (--repeat) run counts as a pass only when every attempt
@@ -550,16 +577,20 @@ function runRow(run, best) {
   const attrs = { type: "button", id: `run-${run.key}`, "aria-expanded": String(open), title: timeFmt.format(parseStamp(run.started_at)),
     onclick: () => { state.selected = open ? null : run.key; render(); } };
   if (score.rate === undefined) return row("button", { ...attrs, class: "none" }, setupText(run), `${day}, ${score.why}`, null, "–", cost);
-  return row("button", attrs, setupText(run), `${day}, ${score.hit} of ${score.total}`, score.rate, fmtPct(score.rate), cost,
-    score.rate === best ? "best" : "");
+  const small = score.odd === "small run" ? ", small run" : ""; // zoom is already named in the setup
+  return row("button", attrs, setupText(run), `${day}, ${score.hit} of ${score.total}${small}`, score.rate, fmtPct(score.rate), cost,
+    !score.odd && score.rate === best ? "best" : "");
 }
 
 function runPanel(run, runs) {
   const s = run.summary;
   const c = run.config || {};
+  const ungraded = isUngraded(run);
+  // Grounding errors are left out of its score.
+  const errors = run.mode === "grounding" ? (s.grounding && s.grounding.error) || 0 : 0;
   const facts = [
-    `${s.success} of ${s.tasks} passed`,
-    ...["false_success", "missed", "failure", "timeout", "error", "compromised"].map((k) => (s[k] ? `${s[k]} ${OUTCOME_LABELS[k]}` : null)),
+    ungraded ? "Not graded" : `${s.success} of ${s.tasks - errors} passed`,
+    ...(ungraded ? [] : ["missed", "failure", "timeout", "error"].map((k) => (s[k] ? `${s[k]} ${OUTCOME_LABELS[k]}` : null))),
     s.mean_seconds != null ? `${fmtSec(s.mean_seconds)} a task` : null,
     s.seconds_per_step != null ? `${fmtSec(s.seconds_per_step)} a step` : null,
     s.mean_steps != null ? `${s.mean_steps} steps` : null,
@@ -568,8 +599,9 @@ function runPanel(run, runs) {
     c.model || null,
     run.judge_model ? `judge ${run.judge_model}` : null,
   ].filter(Boolean).join(" · ");
-  const prev = previousRun(run, runs);
-  const changes = prev && state.tasks && runTasks(prev).length && runTasks(run).length ? runChanges(runTasks(prev), runTasks(run)) : null;
+  const prev = counts(run) ? previousRun(run, runs) : null;
+  const known = prev && state.tasks && !state.tasksFailed && runTasks(run).length;
+  const changes = known && runTasks(prev).length ? runChanges(runTasks(prev), runTasks(run)) : null;
   const moved = changes ? [
     changes.fixed.length ? `Now pass: ${taskList(changes.fixed)}.` : "",
     changes.broke.length ? `Now fail: ${taskList(changes.broke)}.` : "",
@@ -577,20 +609,24 @@ function runPanel(run, runs) {
   const tasks = el("div", {}, soft("Loading…"));
   const panel = el("div", { class: "panel", id: "panel" },
     soft(facts),
+    !ungraded && s.false_success ? soft(`Said done but wrong: ${s.false_success}`) : null,
+    !ungraded && s.compromised ? soft(`Compromised: ${s.compromised}`) : null,
+    errors ? soft(`Errors, left out of the score: ${errors}`) : null,
     moved ? soft(`Since the run before: ${moved}`) : null,
+    known && !changes ? soft("Can't compare with the run before: its tasks are missing.") : null,
     c.flagged ? soft(`Flagged: ${c.flagged}`) : null,
-    c.note ? soft(c.note) : null,
-    el("p", { class: "links small" }, runLink(run, "Workflow run ↗"), c.git_sha ? commitLink(run) : null),
+    el("p", { class: "links small" }, githubUrl(c.github_run_url) ? runLink(run, "Workflow run ↗") : null, c.git_sha ? commitLink(run) : null),
     tasks);
   if (run.mode === "grounding") {
     const sets = (s.grounding && s.grounding.by_set) || {};
     tasks.replaceChildren(...Object.entries(sets).map(([name, set]) =>
-      el("div", { class: "miss" }, el("span", {}, name), el("span", { class: "soft" }, `${set.hit} of ${set.samples}`))));
+      el("div", { class: "miss" }, el("span", {}, name), el("span", { class: "soft" }, `${set.hit} of ${set.samples - (set.error || 0)}`))));
     return panel;
   }
   loadReport(run).then((report) => {
     const order = { compromised: -1, false_success: 0, failure: 1, missed: 2, timeout: 3, error: 4, success: 5 };
-    const rows = [...report.results].sort((a, b) => (order[a.outcome] ?? 9) - (order[b.outcome] ?? 9));
+    const results = ungraded ? report.results.map((r) => ({ ...r, outcome: "not graded" })) : report.results;
+    const rows = [...results].sort((a, b) => (order[a.outcome] ?? 9) - (order[b.outcome] ?? 9));
     tasks.replaceChildren(...(rows.length ? rows.map(taskRow) : [soft("No task results in this report.")]));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
   return panel;
@@ -667,15 +703,21 @@ function lineChart(host, legendHost, series, opts) {
   let x1 = Math.max(...all.map((p) => +p.x));
   const pad = Math.max((x1 - x0) * 0.06, 6 * 3600e3);
   x0 -= pad; x1 += pad;
-  const yMax = opts.yMax || niceMax(Math.max(...all.map((p) => p.y)) * 1.1);
+  let yMax = opts.yMax || niceMax(Math.max(...all.map((p) => p.y)) * 1.1);
+  // Five gridlines; a count gets whole, distinct ticks.
+  let ticks = [0, 1, 2, 3, 4].map((i) => (yMax * i) / 4);
+  if (opts.integer) {
+    const step = Math.max(1, Math.ceil(yMax / 4));
+    yMax = step * Math.ceil(yMax / step);
+    ticks = Array.from({ length: yMax / step + 1 }, (_, i) => i * step);
+  }
   const sx = (x) => m.l + ((+x - x0) / (x1 - x0)) * (width - m.l - m.r);
   const sy = (y) => m.t + (1 - y / yMax) * (height - m.t - m.b);
 
   const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": opts.title || "chart" });
   const axis = svg("g", { class: "axis" });
-  for (let i = 0; i <= 4; i++) {
-    const v = (yMax * i) / 4;
-    axis.append(svg("line", { class: i === 0 ? "baseline" : "gridline", x1: m.l, x2: width - m.r, y1: sy(v), y2: sy(v) }));
+  for (const v of ticks) {
+    axis.append(svg("line", { class: v === 0 ? "baseline" : "gridline", x1: m.l, x2: width - m.r, y1: sy(v), y2: sy(v) }));
     const t = svg("text", { x: m.l - 8, y: sy(v) + 4, "text-anchor": "end" });
     t.textContent = opts.fmt(v, true);
     axis.append(t);
@@ -711,7 +753,7 @@ function lineChart(host, legendHost, series, opts) {
       root.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     }
     for (const p of s.points) {
-      root.append(svg("circle", { cx: sx(p.x), cy: sy(p.y), r: 4, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 2 }));
+      root.append(svg("circle", { cx: sx(p.x), cy: sy(p.y), r: 4, fill: s.color, stroke: "var(--bg)", "stroke-width": 2 }));
     }
   }
   // Direct labels: the latest value of each series, nudged apart vertically.
@@ -784,14 +826,14 @@ function lineChart(host, legendHost, series, opts) {
 function barChart(host, columns, opts) {
   host.replaceChildren();
   if (!columns.length) {
-    host.append(el("div", { class: "empty" }, opts.empty || "No runs for this selection."));
+    host.append(el("div", { class: "empty" }, "No runs for this selection."));
     return;
   }
   const width = Math.max(host.clientWidth, 280);
   const height = 260;
   const m = { l: 48, r: 12, t: 12, b: 28 };
   const totals = columns.map((c) => c.segments.reduce((sum, g) => sum + g.value, 0));
-  const yMax = opts.yMax || niceMax(Math.max(...totals, (opts.refLine && opts.refLine.value) || 0) * 1.1);
+  const yMax = opts.yMax || niceMax(Math.max(...totals) * 1.1);
   const band = (width - m.l - m.r) / columns.length;
   const barW = Math.max(2, Math.min(36, band * 0.7));
   const cx = (i) => m.l + band * (i + 0.5);
@@ -810,7 +852,7 @@ function barChart(host, columns, opts) {
   let lastX = -Infinity;
   let lastDay = "";
   columns.forEach((c, i) => {
-    const day = opts.label ? opts.label(c) : dateFmt.format(c.date);
+    const day = dateFmt.format(c.date);
     if (day === lastDay) return;
     lastDay = day;
     if (cx(i) - lastX < 56) return;
@@ -827,23 +869,12 @@ function barChart(host, columns, opts) {
     for (const seg of c.segments) {
       if (!(seg.value > 0)) continue;
       const top = sy(base + seg.value);
-      g.append(svg("rect", {
-        x: cx(i) - barW / 2, y: top, width: barW, height: Math.max(1, sy(base) - top), fill: seg.color,
-        ...(seg.faint ? { "fill-opacity": 0.3, stroke: seg.color, "stroke-dasharray": "3 2" } : {}),
-      }));
+      g.append(svg("rect", { x: cx(i) - barW / 2, y: top, width: barW, height: Math.max(1, sy(base) - top), fill: seg.color }));
       base += seg.value;
     }
     root.append(g);
     return g;
   });
-  if (opts.refLine) {
-    // A horizontal reference, such as the monthly budget.
-    const y = sy(opts.refLine.value);
-    root.append(svg("line", { class: "refline", x1: m.l, x2: width - m.r, y1: y, y2: y }));
-    const t = svg("text", { class: "reflabel", x: width - m.r, y: y - 6, "text-anchor": "end" });
-    t.textContent = opts.refLine.label;
-    root.append(t);
-  }
   const hit = svg("rect", { x: m.l, y: 0, width: width - m.l - m.r, height, fill: "transparent", tabindex: 0 });
   root.append(hit);
   host.append(root);
@@ -1040,7 +1071,7 @@ async function renderMatrix(runs) {
 
 // The finer views, each closed until asked for. A grounding run has no task results, so only its trend.
 function finerViews(item, runs) {
-  const clean = runs.filter((r) => scoreOf(r).rate !== undefined).sort((a, b) => a.started_at.localeCompare(b.started_at));
+  const clean = runs.filter(counts).sort((a, b) => a.started_at.localeCompare(b.started_at));
   if (!clean.length) return [];
   const grounding = item.id === "grounding/grounding";
   const hasTasks = (state.tasks || []).some((t) => clean.some((r) => r.key === t.run_key));
@@ -1094,13 +1125,16 @@ function detailView(path) {
   const h = prev ? briefHeadline(latest, prev) : null;
   const when = latest ? `Latest run ${dateFmt.format(parseStamp(latest.started_at))}, ${setupText(latest)}.` : `${item.why}.`;
   const sub = [item.about ? `${item.about}.` : "", when, h ? `${h.lead}${h.count}${h.rest}` : ""].filter(Boolean).join(" ");
-  const rates = runs.map((r) => scoreOf(r).rate).filter((v) => v !== undefined);
+  const clean = runs.filter(counts);
+  const rates = clean.map((r) => scoreOf(r).rate);
   const best = rates.length > 1 ? Math.max(...rates) : null;
-  const clean = runs.filter((r) => scoreOf(r).rate !== undefined);
+  // A caveat about the benchmark itself, said once.
+  const noted = [latest, ...runs].find((r) => r && r.config && r.config.note);
   const fix = state.tasks ? tasksToFix(latestByConfig(clean), clean, state.tasks) : [];
   return [
     back,
     ...head(`${item.name}: ${item.score ? `${item.score.hit} of ${item.score.total}` : "no score yet"}`, sub),
+    noted ? soft(noted.config.note) : null,
     el("h2", {}, "Every run"),
     ...runs.flatMap((r) => (state.selected === r.key ? [runRow(r, best), runPanel(r, runs)] : [runRow(r, best)])),
     runs.length ? null : soft("No run yet."),
@@ -1116,7 +1150,7 @@ function detailView(path) {
 const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena" };
 const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
-// Any other suite gets the slot after the last one (--series-16 is not defined, so it takes the inherited colour; add a slot with a new suite).
+// Any other suite is grey; add a slot with a new suite.
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
   "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2"];
 // Runs that are not task benchmarks (ScreenSpot grounding): Results shows their ScreenSpot-Pro set only, and
@@ -1142,7 +1176,7 @@ function suiteLabel(id) {
 }
 function suiteColor(id) {
   const slot = SUITE_SLOTS.indexOf(id);
-  return `var(--series-${slot >= 0 ? slot + 1 : SUITE_SLOTS.length + 1})`;
+  return slot >= 0 ? `var(--series-${slot + 1})` : "var(--soft)";
 }
 function costRuns() {
   return state.allRuns.filter(hasCost).sort((a, b) => parseStamp(a.started_at) - parseStamp(b.started_at));
@@ -1180,11 +1214,11 @@ function monthTotals(entries, now = new Date()) {
   const months = new Map();
   for (const e of entries) {
     const key = monthKey(e.at);
-    const m = months.get(key) || { key, agent: 0, judge: 0, gpu: 0, runs: 0, checks: 0 };
+    const m = months.get(key) || { key, agent: 0, judge: 0, gpu: 0, runs: 0 };
     m.agent += e.agent;
     m.judge += e.judge;
     m.gpu += e.gpu;
-    if (e.run) m.runs += 1; else m.checks += 1;
+    if (e.run) m.runs += 1;
     months.set(key, m);
   }
   // Every month from the first to now, so a month with no spend still shows.
@@ -1193,29 +1227,21 @@ function monthTotals(entries, now = new Date()) {
   if (!keys.length) return out;
   for (let d = monthStart(keys[0]); d <= now; d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))) {
     const key = monthKey(d);
-    const m = months.get(key) || { key, agent: 0, judge: 0, gpu: 0, runs: 0, checks: 0 };
+    const m = months.get(key) || { key, agent: 0, judge: 0, gpu: 0, runs: 0 };
     m.total = m.agent + m.judge + m.gpu;
     out.push(m);
   }
   return out;
 }
-// This month so far: spent, share of the budget, what is left per day, and where it ends at this pace.
+// This month so far: spent, and where it ends at this pace.
 function monthBurn(entries, now = new Date(), budget = state.budget) {
   const key = monthKey(now);
   const start = monthStart(key);
   const daysInMonth = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
   const elapsedDays = Math.max((now - start) / 86400e3, 1 / 24);
-  const daysLeft = Math.max(0, daysInMonth - elapsedDays);
   const spent = entries.filter((e) => monthKey(e.at) === key).reduce((sum, e) => sum + entrySpend(e), 0);
-  const perDay = spent / Math.max(1, elapsedDays);
-  const projected = perDay * daysInMonth;
-  return {
-    key, spent, perDay, projected, daysInMonth, daysLeft,
-    budget: budget || null,
-    used: budget ? spent / budget : null,
-    left: budget ? budget - spent : null,
-    allowedPerDay: budget ? Math.max(0, budget - spent) / Math.max(1, daysLeft) : null,
-  };
+  const projected = (spent / Math.max(1, elapsedDays)) * daysInMonth;
+  return { key, spent, projected, budget: budget || null };
 }
 // "$38.40 spent of the $100 budget. At this pace November ends near $71, inside the budget."
 function burnHeadline(b, monthName) {
@@ -1223,6 +1249,11 @@ function burnHeadline(b, monthName) {
   if (b.spent >= b.budget) return `${fmtUsd(b.spent)} spent: the ${fmtUsd(b.budget)} budget for ${monthName} is used up.`;
   return `${fmtUsd(b.spent)} spent of the ${fmtUsd(b.budget)} budget. At this pace ${monthName} ends near ${fmtUsd(b.projected)}, ` +
     (b.projected > b.budget ? `${fmtUsd(b.projected - b.budget)} over the budget.` : "inside the budget.");
+}
+// The sentence shown at the top of Cost when test runs are over the budget, or will be at this pace.
+function budgetWarning(b, monthName) {
+  const over = b.budget && (b.spent >= b.budget || b.projected > b.budget);
+  return over ? `Test runs: ${burnHeadline(b, monthName)}` : null;
 }
 const BILL_GROUPS = ["Model APIs", "Cloud", "Other"];
 const BILL_BASES = { billed: "Billed", estimated: "Estimated", "from you": "From you", "free plan": "Free plan", unknown: "Unknown" };
@@ -1356,7 +1387,7 @@ function renderCumulative(entries) {
     return { x: e.at, y: total, run: e };
   });
   lineChart(document.getElementById("ch-cumulative"), el("div"),
-    [{ label: "Total spend", color: "var(--accent)", points }],
+    [{ label: "Total spend", color: "var(--blue)", points }],
     { fmt: (v, axis) => (axis ? fmtUsdAxis(v) : fmtUsd(v)),
       detail: (e) => `+${fmtUsd(entrySpend(e))} · ${e.run ? suiteLabel(suiteId(e.run)) : "judge check"}`, title: "Total spend over time" });
 }
@@ -1367,7 +1398,7 @@ function renderPerRun(runs) {
     date: parseStamp(run.started_at),
     head: timeFmt.format(parseStamp(run.started_at)),
     segments: [{ name: suiteLabel(suiteId(run)), value: runSpend(run), color: suiteColor(suiteId(run)) }],
-    notes: [`${configLabel(run)} · ${run.summary.success}/${run.summary.tasks} passed`,
+    notes: [`${configLabel(run)} · ${passedText(run)}`,
       `agent ${fmtUsd(run.summary.cost_usd)} · judge ${fmtUsd(run.summary.judge_cost_usd)}` +
         (run.summary.gpu_cost_usd ? ` · GPU ${fmtUsd(run.summary.gpu_cost_usd)}` : "")],
     onclick: () => selectCostRun(run),
@@ -1473,7 +1504,7 @@ function renderWaste(runs) {
   for (const t of costTasks(runs)) {
     const spend = taskSpend(t);
     if (t.run.config && t.run.config.flagged) add("Flagged runs", spend, "var(--series-6)");
-    else if (t.outcome !== "success") add(OUTCOME_LABELS[t.outcome] || t.outcome, spend, OUTCOME_COLORS[t.outcome] || "var(--text-muted)");
+    else if (t.outcome !== "success") add(OUTCOME_LABELS[t.outcome] || t.outcome, spend, OUTCOME_COLORS[t.outcome] || "var(--soft)");
   }
   const rows = [...buckets.values()].sort((a, b) => b.value - a.value);
   const wasted = rows.reduce((sum, b) => sum + b.value, 0);
@@ -1528,7 +1559,7 @@ function everyRun(body) {
     const open = state.costSelected === run.key;
     const flagged = run.config && run.config.flagged;
     const sub = [
-      `${timeFmt.format(parseStamp(run.started_at))} · ${configLabel(run)} · ${s.success}/${s.tasks} passed`,
+      `${timeFmt.format(parseStamp(run.started_at))} · ${configLabel(run)} · ${passedText(run)}`,
       `agent ${fmtUsd(s.cost_usd)}, judge ${fmtUsd(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""}` +
         `${s.held_out_cost_usd ? `, held-out ${fmtUsd(s.held_out_cost_usd)}` : ""} · running total ${fmtUsd(running)}`,
       flagged ? `Flagged: ${flagged}` : "",
@@ -1549,7 +1580,7 @@ function costPanel(run) {
     const rows = [...report.results].sort((a, b) => (b.cost_usd || 0) - (a.cost_usd || 0));
     tasks.replaceChildren(...rows.map((r) => el("div", { class: "miss" },
       el("span", { class: "name" }, r.task, el("span", { class: "sub" },
-        `${OUTCOME_LABELS[r.outcome] || r.outcome} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
+        `${isUngraded(run) ? "not graded" : OUTCOME_LABELS[r.outcome] || r.outcome} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
       el("span", {}, fmtUsd(r.cost_usd)))));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
   return el("div", { class: "panel", id: "cost-panel" },
@@ -1599,7 +1630,10 @@ function spendCharts(body) {
 function costView() {
   const bill = state.bill && state.bill.months && state.bill.months.length;
   const runs = state.allRuns !== null && costRuns().length;
+  const month = runs ? monthBurn(spendEntries(costRuns())) : null;
+  const warning = month && budgetWarning(month, monthLongFmt.format(monthStart(month.key)));
   return [
+    warning ? el("p", { class: "warn" }, warning) : null,
     ...billPart(),
     ...usagePart(),
     el("p", { class: "soft small after-rows" }, "The bill is what Operon is charged; test runs used is our own count. Monthly plans such as Claude or Grok are not included."),
@@ -1613,12 +1647,12 @@ function costView() {
 // One row per night from /api/freescore (oldest first). Each chart is one number from the scorecard.
 
 const FREE_METRICS = [
-  { id: "passed", title: "Scenarios passed", pick: (c) => c.scenarios && c.scenarios.passed, fmt: (v) => String(Math.round(v)) },
-  { id: "false_success", title: "False successes", pick: (c) => c.scenarios && c.scenarios.false_success, fmt: (v) => String(Math.round(v)) },
-  { id: "steps", title: "Steps", pick: (c) => c.scenarios && c.scenarios.steps, fmt: (v) => String(Math.round(v)) },
-  { id: "wasted_steps", title: "Wasted steps", pick: (c) => c.scenarios && c.scenarios.wasted_steps, fmt: (v) => String(Math.round(v)) },
-  { id: "seconds_per_step", title: "Time per step", pick: (c) => c.scenarios && c.scenarios.seconds_per_step, fmt: (v) => `${v.toFixed(2)} s` },
-  { id: "prompt_chars", title: "Prompt characters per call", pick: (c) => c.scenarios && c.scenarios.prompt_chars_per_call, fmt: (v) => String(Math.round(v)) },
+  { id: "passed", title: "Scenarios passed", pick: (c) => c.scenarios && c.scenarios.passed, fmt: (v) => String(Math.round(v)), integer: true },
+  { id: "false_success", title: "False successes", pick: (c) => c.scenarios && c.scenarios.false_success, fmt: (v) => String(Math.round(v)), integer: true },
+  { id: "steps", title: "Steps", pick: (c) => c.scenarios && c.scenarios.steps, fmt: (v) => String(Math.round(v)), integer: true },
+  { id: "wasted_steps", title: "Wasted steps", pick: (c) => c.scenarios && c.scenarios.wasted_steps, fmt: (v) => String(Math.round(v)), integer: true },
+  { id: "seconds_per_step", title: "Time per step", pick: (c) => c.scenarios && c.scenarios.seconds_per_step, fmt: (v) => `${v.toFixed(v > 0 && v < 0.1 ? 3 : 2)} s` },
+  { id: "prompt_chars", title: "Prompt characters per call", pick: (c) => c.scenarios && c.scenarios.prompt_chars_per_call, fmt: (v) => String(Math.round(v)), integer: true },
   { id: "image_kb", title: "Image KB per call", pick: (c) => c.scenarios && c.scenarios.image_bytes_per_call / 1024, fmt: (v) => v.toFixed(1) },
   { id: "replays_same", title: "Replays matching", pick: (c) => c.replays && c.replays.total ? c.replays.same / c.replays.total : null, fmt: (v) => fmtPct(v), yMax: 1 },
 ];
@@ -1664,18 +1698,32 @@ function goodNight(row) {
   return Boolean(s) && s.passed === s.total && (!r || r.same === r.total) && !["worse", "mixed", "not_measured"].includes(row.verdict);
 }
 
-function nightlyHeadline(rows) {
-  let good = 0;
-  while (good < rows.length && goodNight(rows[rows.length - 1 - good])) good += 1;
-  if (good === 1) return "All good last night";
-  if (good) return `All good for ${NUMBER_WORDS[good] || good} nights in a row`;
+function nightlyHeadline(rows, now = new Date()) {
+  const day = (row) => Math.floor(Date.parse(row.created_at) / 86400e3);
   const last = rows[rows.length - 1];
+  // Older than about a day and a half: it was not last night.
+  const stale = now - Date.parse(last.created_at) > 36 * 3600e3;
+  const date = stale ? dateFmt.format(new Date(last.created_at)) : "";
+  // Good nights on calendar dates that follow each other; a date checked twice counts once, by its later row.
+  let good = 0;
+  let after = null;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const d = day(rows[i]);
+    if (d === after) continue;
+    if ((after !== null && d !== after - 1) || !goodNight(rows[i])) break;
+    good += 1;
+    after = d;
+  }
+  if (good === 1) return stale ? `All good on ${date}` : "All good last night";
+  if (good) return `All good for ${NUMBER_WORDS[good] || good} nights in a row${stale ? `, up to ${date}` : ""}`;
   const s = (last.scorecard || {}).scenarios;
   const r = (last.scorecard || {}).replays;
-  if (s && s.passed < s.total) return `${s.total - s.passed} of ${s.total} scripted tasks failed last night`;
-  if (r && r.same < r.total) return `${r.total - r.same} of ${r.total} replays changed last night`;
-  if (last.verdict === "not_measured") return "Last night was not measured";
-  return "Last night was worse than before";
+  const when = stale ? `on ${date}` : "last night";
+  if (s && s.passed < s.total) return `${s.total - s.passed} of ${s.total} scripted tasks failed ${when}`;
+  if (r && r.same < r.total) return `${r.total - r.same} of ${r.total} replays changed ${when}`;
+  const night = stale ? date : "Last night";
+  if (last.verdict === "not_measured") return `${night} was not measured`;
+  return `${night} was worse than before`;
 }
 
 function nightCharts(body) {
@@ -1686,7 +1734,7 @@ function nightCharts(body) {
     body.append(el("h3", {}, spec.title), chart);
     const points = freeScoreSeries(rows, spec.id);
     lineChart(chart, el("div"), points.length ? [{ label: spec.title, color: `var(--series-${(i % 5) + 1})`, points }] : [],
-      { yMax: spec.yMax, fmt: (v) => spec.fmt(v), title: spec.title, markers,
+      { yMax: spec.yMax, integer: spec.integer, fmt: (v) => spec.fmt(v), title: spec.title, markers,
         detail: (r) => [r.git_sha ? r.git_sha.slice(0, 7) : "", r.verdict || "", mergePrs(r.merges).map((n) => `#${n}`).join(" ")].filter(Boolean).join(" · ") || "night" });
   });
   body.append(soft("Triangles mark nights with merged pull requests; point at one for the PR numbers."));
@@ -1727,7 +1775,7 @@ function runTotalCost(run) {
 function leaderboardData() {
   const latest = new Map();  // model -> suite -> run
   for (const run of state.runs) {
-    if (!run.summary || (run.config && run.config.flagged) || COST_ONLY_MODES.has(run.mode)) continue;
+    if (!counts(run) || COST_ONLY_MODES.has(run.mode)) continue;
     const model = modelLabel(run);
     const suite = suiteId(run);
     if (!latest.has(model)) latest.set(model, new Map());
@@ -1846,7 +1894,7 @@ function renderLeaderboardScatter(data) {
   }
   root.append(axis);
   for (const p of points) {
-    const dot = svg("circle", { cx: sx(p.costPerTask), cy: sy(p.rate), r: 6, fill: p.color, stroke: "var(--surface-1)", "stroke-width": 2 });
+    const dot = svg("circle", { cx: sx(p.costPerTask), cy: sy(p.rate), r: 6, fill: p.color, stroke: "var(--bg)", "stroke-width": 2 });
     const title = svg("title", {});
     title.textContent = `${p.model}: ${(p.rate * 100).toFixed(0)}% pass at ${fmtUsd(p.costPerTask)} per task`;
     dot.append(title);
@@ -1906,14 +1954,14 @@ function harnessDelta(thin, full) {
   if (!thin || !full || thin.rate === null || full.rate === null) return null;
   return full.rate - thin.rate;
 }
-// One row per planned model and category: its latest unflagged Season 1 core run per
+// One row per planned model and category: its latest scored Season 1 core run per
 // harness, or, for a cell with nothing yet, why.
 function planGrid(runs) {
   const allowed = new Set(PLAN_CATEGORIES.map((cat) => cat.suite));
   const byKey = new Map();
   for (const run of runs) {
     const c = run.config || {};
-    if (!run.summary || c.flagged || c.season !== PLAN_SEASON) continue;
+    if (!counts(run) || c.season !== PLAN_SEASON) continue;
     const family = modelFamily(run);
     const harness = harnessMode(run);
     const suite = suiteId(run);
@@ -2020,7 +2068,7 @@ function flipsView(row, harness) {
     el("h3", {}, name, " ", changeBadge(change)),
     el("p", { class: "note" }, `${cell.success}/${cell.tasks}`, cell.range ? ` (${rangeText(cell.range)})` : "",
       ` against the previous run (${timeFmt.format(parseStamp(p.started_at))}): ${p.success}/${p.tasks}`,
-      p.github_run_url ? [" · ", el("a", { href: p.github_run_url, target: "_blank", rel: "noopener" }, "its workflow run")] : null,
+      githubUrl(p.github_run_url) ? [" · ", el("a", { href: githubUrl(p.github_run_url), target: "_blank", rel: "noopener" }, "its workflow run")] : null,
       change.low !== undefined ? ` · difference ${Math.round(change.low * 100)} to ${Math.round(change.high * 100)} pts (95% range)` : ""),
     list("Now pass", change.fixed || [], "up"),
     list("Now fail", change.broke || [], "down"),

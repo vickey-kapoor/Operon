@@ -50,7 +50,7 @@ def test_month_totals_use_utc_months_and_keep_empty_months() -> None:
     sep, octo, nov = months
     assert sep["total"] == 1 and sep["runs"] == 1
     assert octo["total"] == 0 and octo["runs"] == 0  # no spend, still listed
-    assert nov["agent"] == 2 and nov["gpu"] == 0.25 and nov["runs"] == 1 and nov["checks"] == 1
+    assert nov["agent"] == 2 and nov["gpu"] == 0.25 and nov["runs"] == 1
     assert nov["total"] == pytest.approx(2.85)
 
 
@@ -66,16 +66,12 @@ def test_month_burn_counts_this_utc_month_against_the_budget() -> None:
     ], new Date("2026-11-11T00:00:00Z"), 100)""")
     assert burn["key"] == "2026-11"
     assert burn["spent"] == 10  # October's run is left out; judge check and GPU count
-    assert burn["used"] == pytest.approx(0.10)
-    assert burn["left"] == 90
-    assert burn["perDay"] == pytest.approx(1.0)  # 10 days into November
-    assert burn["projected"] == pytest.approx(30.0)
-    assert burn["allowedPerDay"] == pytest.approx(90 / 20)
+    assert burn["projected"] == pytest.approx(30.0)  # $1 a day, 10 days into November
 
 
 def test_month_burn_without_a_budget_has_no_budget_figures() -> None:
     burn = _run("monthBurn([e('2026-11-02T00:00:00Z', 4)], new Date('2026-11-03T00:00:00Z'), 0)")
-    assert burn["spent"] == 4 and burn["budget"] is None and burn["used"] is None and burn["left"] is None
+    assert burn["spent"] == 4 and burn["budget"] is None
 
 
 def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> None:

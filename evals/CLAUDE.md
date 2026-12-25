@@ -199,7 +199,7 @@ keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--clean
 `max_task_cost_usd` (default $2) and a task starts only while `max_cost_usd` can still cover it (the default $2 covers
 one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only
 (for an error also its exception type; a run in which every task errors is marked failed); a pass is a score of 1.0 and
-partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" environment.
+partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" benchmark.
 
 `--demo` is free: one made-up task of ours through the same loader, desktop, evaluator and Operon loop with scripted
 answers. The free job `probe-v2` in `osworld-free.yml` runs it; it exits non-zero and prints its private log when it
@@ -228,7 +228,7 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 Mistakes already made in benchmarks, replays, the dashboard and its import (`evals/`, `dashboard/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
 
 - Run-cost readers counted a step with no usage file as $0 -> report missing usage as a gap; readers of run files accept null fields (KAN-177, #358).
-- A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: Evals filter, Leaderboard grouping, flags, outcome chart (KAN-287, #401).
+- A new report type (OSWorld) was imported without what the dashboard's readers need (Evals filter, own cell per experiment arm, partial flag, outcome counters), found by Codex -> when a new run type is imported, check every reader of `bench_runs`: the Results rows, the Compare models grouping, flags, the How runs end chart (KAN-287, #401).
 - The replay check compared a fixed list of action fields and missed the held keys added in KAN-292, so a shift-click turning into a plain click replayed as "the same" -> every `AgentAction` field is compared by `evals/replay.py` or named there as not compared (KAN-313, #427) [guarded: `tests/evals/test_replay.py::test_every_action_field_is_compared_or_named_as_not_compared`].
 - The OSWorld hybrid switch passed `OPERON_TOOLS=all` with a Claude or GPT `--model`, whose adapter declares no tools or structure, so a "hybrid" run would have measured vision-only under the hybrid label (verifier, KAN-276, #471) -> a run setting that only one model backend honours is refused for the others in the runner, the batch parser and the workflow [guarded: `tests/evals/test_osworld_model.py::test_hybrid_with_a_registry_model_is_refused_before_the_check_and_any_vm`, `tests/evals/test_bench_batch.py::test_hybrid_with_a_registry_model_is_refused`].
 - The OSWorld hybrid switch turned the file tools on, but the file guard waits for a person on a path the task does not name and auto mode never answers it, so the first file call would have ended every hybrid task (Fable, KAN-276, #471) -> when a benchmark turns a tool on, prove with a $0 check that no gate it meets waits for a person (hybrid sets `OPERON_ALLOWED_FILE_ROOTS` to `/home`, `/tmp` and `~`) [guarded: `tests/evals/test_osworld_model.py::test_a_hybrid_run_lets_the_file_tools_reach_the_task_vms_files`].

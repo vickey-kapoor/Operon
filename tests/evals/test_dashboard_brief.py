@@ -1,4 +1,4 @@
-"""The Evals tab's latest-run briefing and the Cost tab's headline (dashboard/app.js), run in Node.
+"""A benchmark page's latest-run briefing and the Cost tab's headline (dashboard/app.js), run in Node.
 
 Like test_dashboard_month_spend.py, these take the functions out of app.js by name and run
 them with Node; they skip without Node."""
@@ -17,8 +17,8 @@ APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
 # PROFILE_NAMES and GEMINI_NAMES are generated from models.yaml into models.js (KAN-377).
 MODELS_JS = APP_JS.with_name("models.js")
 FUNCTIONS = ("isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
-             "previousRun", "briefHeadline", "burnHeadline")
-CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "fmtPct", "fmtSec")
+             "scoreOf", "counts", "previousRun", "briefHeadline", "burnHeadline")
+CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "GROUNDING_PER_SET", "fmtPct", "fmtSec")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 

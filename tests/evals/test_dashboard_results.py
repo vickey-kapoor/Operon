@@ -11,9 +11,9 @@ import pytest
 
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
-FUNCTIONS = ("parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "pickRun", "benchmarkStates", "headlineOf",
+FUNCTIONS = ("parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates", "headlineOf",
              "routeFor", "goodNight", "nightlyHeadline")
-CONSTANTS = ("BENCHMARKS", "NUMBER_WORDS", "TABS", "OLD_TABS", "dateFmt", "longDateFmt")
+CONSTANTS = ("BENCHMARKS", "NUMBER_WORDS", "TABS", "OLD_TABS", "dateFmt", "longDateFmt", "GROUNDING_PER_SET")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
@@ -106,10 +106,29 @@ def test_old_tab_names_and_unknown_addresses_land_on_a_real_page() -> None:
 
 @needs_node
 def test_the_nightly_headline_counts_good_nights_or_says_what_changed() -> None:
-    night = "((passed, verdict = 'same') => ({ verdict, scorecard: { scenarios: { passed, total: 18 } } }))"
-    assert _run(f"nightlyHeadline([{night}(17), {night}(18), {night}(18)])") == "All good for two nights in a row"
-    assert _run(f"nightlyHeadline([{night}(18), {night}(15)])") == "3 of 18 scripted tasks failed last night"
-    assert _run(f"nightlyHeadline([{night}(18, 'worse')])") == "Last night was worse than before"
+    night = ("((at, passed, verdict = 'same') => ({ created_at: `2026-12-${at}T06:00:00Z`, verdict,"
+             " scorecard: { scenarios: { passed, total: 18 } } }))")
+    now = "new Date('2026-12-22T12:00:00Z')"
+    assert _run(f"nightlyHeadline([{night}(20, 17), {night}(21, 18), {night}(22, 18)], {now})") == "All good for two nights in a row"
+    assert _run(f"nightlyHeadline([{night}(21, 18), {night}(22, 15)], {now})") == "3 of 18 scripted tasks failed last night"
+    assert _run(f"nightlyHeadline([{night}(22, 18, 'worse')], {now})") == "Last night was worse than before"
+
+
+@needs_node
+def test_nights_in_a_row_are_calendar_dates_that_follow_each_other() -> None:
+    night = ("((at) => ({ created_at: `2026-12-${at}T06:00:00Z`, scorecard: { scenarios: { passed: 18, total: 18 } } }))")
+    now = "new Date('2026-12-22T12:00:00Z')"
+    assert _run(f"nightlyHeadline([{night}(18), {night}(19), {night}(21), {night}(22)], {now})") == "All good for two nights in a row"
+    assert _run(f"nightlyHeadline([{night}(21), {night}(22), {night}(22)], {now})") == "All good for two nights in a row"
+
+
+@needs_node
+def test_an_old_result_is_named_by_its_date_not_last_night() -> None:
+    night = ("((at, passed) => ({ created_at: `2026-12-${at}T06:00:00Z`, scorecard: { scenarios: { passed, total: 18 } } }))")
+    now = "new Date('2026-12-24T12:00:00Z')"
+    assert _run(f"nightlyHeadline([{night}(20, 18)], {now})") == "All good on Dec 20"
+    assert _run(f"nightlyHeadline([{night}(19, 18), {night}(20, 18)], {now})") == "All good for two nights in a row, up to Dec 20"
+    assert _run(f"nightlyHeadline([{night}(20, 15)], {now})") == "3 of 18 scripted tasks failed on Dec 20"
 
 
 def test_the_page_has_three_tabs() -> None:

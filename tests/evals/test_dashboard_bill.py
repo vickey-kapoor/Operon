@@ -1,4 +1,4 @@
-"""The Monthly bill tab's arithmetic (dashboard/app.js), run in Node, and its wording (KAN-514).
+"""The Cost tab's monthly bill arithmetic (dashboard/app.js), run in Node, and its wording (KAN-514).
 
 All amounts and names are made up."""
 

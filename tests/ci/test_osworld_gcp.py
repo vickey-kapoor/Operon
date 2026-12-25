@@ -158,7 +158,7 @@ def test_the_vm_has_no_identity_takes_nothing_in_and_ignores_the_runner_script()
     assert 'replace(file("${path.module}/startup.sh"), "\\r\\n", "\\n")' in main
 
 
-def test_only_the_osworld_workflow_on_main_of_this_repo_can_sign_in() -> None:
+def test_only_the_shared_start_and_stop_on_main_of_this_repo_can_sign_in() -> None:
     iam = (INFRA / "iam.tf").read_text(encoding="utf-8")
     variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
     assert 'assertion.repository_id == \\"${var.github_repository_id}\\" && assertion.ref == \\"refs/heads/main\\"' in iam

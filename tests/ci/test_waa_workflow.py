@@ -431,7 +431,7 @@ def test_start_refuses_a_golden_image_with_no_build_date(tmp_path: Path) -> None
     ("osworld", "030eeff7", True), ("osworld", "91A30BE9-0E11", True), ("osworld", "abc-WOS", False),
     ("waa", "91A30BE9-0E11-4374-8D43-41D4D097080A-WOS", True), ("waa", "a;b", False),
 ])
-def test_start_vm_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str, only: str, ok: bool) -> None:
+def test_check_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str, only: str, ok: bool) -> None:
     done = _check(f"{benchmark}-bench.yml", only)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 

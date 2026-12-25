@@ -561,7 +561,7 @@ def _worth_retrying(error: Exception) -> bool:
     if isinstance(error, urllib.error.HTTPError):  # first: it is also a URLError
         return error.code == 429 or 500 <= error.code < 600
     # urlopen wraps a certificate failure in a URLError; one while reading the reply arrives as it is.
-    if isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError):
+    if any(isinstance(e, ssl.SSLCertVerificationError) for e in (error, getattr(error, "reason", None))):
         return False
     return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError,
                               http.client.IncompleteRead, http.client.BadStatusLine))

@@ -546,10 +546,14 @@ def test_a_refused_download_fails_at_once(tmp_path: Path, monkeypatch, code: int
     assert len(calls) == 1 and waits == []
 
 
-@pytest.mark.parametrize("error", [
-    ssl.SSLCertVerificationError("certificate has expired"),
-    urllib.error.URLError(ssl.SSLCertVerificationError("certificate has expired")),
-], ids=["raw", "in-urlerror"])
+def bad_certificate() -> ssl.SSLCertVerificationError:
+    """As a real handshake raises it: unlike one built in Python, it has a ``reason``, and that is a string."""
+    error = ssl.SSLCertVerificationError("certificate has expired")
+    error.reason = "CERTIFICATE_VERIFY_FAILED"
+    return error
+
+
+@pytest.mark.parametrize("error", [bad_certificate(), urllib.error.URLError(bad_certificate())], ids=["raw", "in-urlerror"])
 def test_a_bad_certificate_fails_at_once(tmp_path: Path, monkeypatch, error: Exception) -> None:
     waits = one_grader_file(monkeypatch)
     opener, calls = answering(error, b"grader")

@@ -3,256 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Operon Evals</title>
-  <meta name="description" content="Live benchmark results for the Operon computer-use agent: pass rate and speed by backend and harness, and total spend over time.">
+  <title>Operon results</title>
+  <meta name="description" content="Benchmark results for the Operon computer-use agent, what it costs and its nightly check.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234f8ff0'/%3E%3Cstop offset='1' stop-color='%236250d6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M8 21l5-6 4 4 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="appbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M4 16l4.5-5.5 3.5 3.5 6-8" /></svg>
-      </span>
-      <div>
-        <div class="brand-name">Operon <span>Evals</span></div>
-        <div class="meta" id="meta">Loading…</div>
-      </div>
-    </div>
-    <nav class="tabs" role="tablist">
-      <button role="tab" aria-selected="true" data-tab="evals">Evals</button>
-      <button role="tab" aria-selected="false" data-tab="cost">Cost</button>
-      <button role="tab" aria-selected="false" data-tab="bill">Monthly bill</button>
-      <button role="tab" aria-selected="false" data-tab="leaderboard">Leaderboard</button>
-      <button role="tab" aria-selected="false" data-tab="free">Free score</button>
-    </nav>
-    <div class="appbar-end">
+  <div class="wrap">
+    <header>
+      <b>Operon</b>
+      <nav aria-label="Sections">
+        <a href="#results" data-tab="results">Results</a>
+        <a href="#cost" data-tab="cost">Cost</a>
+        <a href="#nightly" data-tab="nightly">Nightly check</a>
+      </nav>
       <button class="icon-btn" id="theme" type="button" aria-label="Theme: auto" title="Theme: auto"></button>
-    </div>
-  </header>
-
-  <main class="page">
-    <div class="filters filterbar" id="filterbar">
-      <div class="chip-group"><span class="chip-label">Environment</span><div class="seg" id="f-mode" aria-label="Environment">
-        <button data-v="browser" aria-pressed="true">Browser</button>
-        <button data-v="desktop" aria-pressed="false">Desktop</button>
-        <button data-v="hybrid" aria-pressed="false">Hybrid</button>
-        <button data-v="osworld" aria-pressed="false">OSWorld</button>
-        <button data-v="osworld2" aria-pressed="false">OSWorld 2.0</button>
-        <button data-v="mind2web" aria-pressed="false">Mind2Web</button>
-        <button data-v="webarena" aria-pressed="false">WebArena</button>
-      </div></div>
-      <div class="chip-group"><span class="chip-label">Suite</span><div class="seg" id="f-suite" aria-label="Suite">
-        <button data-v="core" aria-pressed="false">Core</button>
-        <button data-v="full" aria-pressed="true">Full suite</button>
-        <button data-v="smoke" aria-pressed="false">Smoke</button>
-        <button data-v="safety" aria-pressed="false">Safety</button>
-        <button data-v="apps" aria-pressed="false">Apps</button>
-        <button data-v="hard" aria-pressed="false">Hard</button>
-        <button data-v="long" aria-pressed="false">Long</button>
-        <button data-v="osworld" aria-pressed="false">OSWorld</button>
-        <button data-v="osworld2" aria-pressed="false">OSWorld 2.0</button>
-        <button data-v="mind2web" aria-pressed="false">Mind2Web</button>
-        <button data-v="webarena" aria-pressed="false">WebArena</button>
-      </div></div>
-      <label class="switch" id="f-flagged-wrap"><input type="checkbox" id="f-flagged"><span class="track"></span> Flagged runs</label>
-    </div>
-    <section id="tab-evals">
-      <div class="card hero" id="brief"></div>
-      <div class="kpis" id="tiles"></div>
-      <div class="card">
-        <div class="card-head"><div><h2>Is it getting better?</h2><p class="sub" id="trend-sub">Pass rate of every run, by configuration. Hover a point for the run.</p></div>
-          <div class="seg" id="trend-metric" aria-label="Metric">
-            <button data-v="pass" aria-pressed="true">Pass rate</button>
-            <button data-v="speed" aria-pressed="false">Speed</button>
-            <button data-v="steps" aria-pressed="false">Steps</button>
-            <button data-v="cost" aria-pressed="false">Cost</button>
-          </div></div>
-        <div class="legend trend-legend" id="lg-trend"></div>
-        <div class="chart" id="ch-trend"></div>
-      </div>
-      <div class="card">
-          <div class="card-head"><div><h2>Which tasks fail, and why?</h2><p class="sub">Tasks that failed at least once in the last runs, oldest left, with the likely cause from the latest miss. Flaky tasks (mixed results) first.</p></div></div>
-          <div class="table-wrap"><table class="history" id="history"></table></div>
-        </div>
-      <div class="card">
-          <div class="card-head"><div><h2>How runs end</h2><p class="sub">Outcome of every task in each run, as a share of the run</p></div><div class="legend" id="lg-outcomes"></div></div>
-          <div class="chart" id="ch-outcomes"></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Pass rate by category</h2><p class="sub">Latest run of each configuration</p></div><div class="legend" id="lg-category"></div></div>
-          <div id="category-bars"></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Can we trust the judge?</h2><p class="sub">How often the benchmark judge agrees with hand labels on final screens</p></div></div>
-          <div id="judge"></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Runs</h2><p class="sub">Every run for this environment and suite. Select one to see its tasks.</p></div></div>
-          <div class="table-wrap"><table id="runs"></table></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Tasks by configuration</h2><p class="sub">Latest run of each configuration. Misses first; bold rows disagree.</p></div></div>
-          <div class="table-wrap"><table class="matrix" id="matrix"></table></div>
-          <button class="ghost-btn" id="matrix-more" type="button" hidden></button>
-        </div>
-      <div class="card" id="detail" hidden>
-        <div class="card-head"><div><h2 id="detail-title"></h2><p class="sub" id="detail-sub"></p></div>
-          <button class="ghost-btn" id="detail-close" type="button">Close</button></div>
-        <div class="table-wrap"><table id="detail-table"></table></div>
-      </div>
-    </section>
-
-    <section id="tab-cost" hidden>
-      <p class="note intro">This is what test runs spent, by our own count. The Monthly bill tab is what Operon is charged.</p>
-      <div id="cost-empty" class="card empty-state" hidden>
-        <div class="empty-icon" aria-hidden="true">$</div>
-        <h2>No cost data yet</h2>
-        <p class="note">Spend appears here once a benchmark run records token usage and dollars
-          (<code>summary.cost_usd</code> and <code>summary.judge_cost_usd</code>). Runs from before cost tracking don't have it.</p>
-      </div>
-      <div id="cost-body">
-        <div class="card hero budget-card">
-          <div class="eyebrow" id="burn-title">This month</div>
-          <h1 class="headline" id="burn-headline"></h1>
-          <p class="sub" id="burn-sub">Spend so far this calendar month (UTC) against the monthly budget</p>
-          <div id="cost-burn"></div>
-        </div>
-        <div class="overview" id="cost-overview"></div>
-        <div class="card">
-          <div class="card-head"><div><h2>Spend by month</h2><p class="sub">Agent, judge and GPU spend per calendar month (UTC). The dashed line is the monthly budget; this month adds its projected rest.</p></div><div class="legend" id="lg-months"></div></div>
-          <div class="chart" id="ch-months"></div>
-          <div class="table-wrap"><table id="cost-months"></table></div>
-        </div>
-        <div class="charts two">
-          <div class="card">
-            <div class="card-head"><div><h2>Total spend over time</h2><p class="sub">Running total of agent, judge and GPU spend across every environment and suite, US dollars</p></div></div>
-            <div class="chart" id="ch-cumulative"></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h2>Spend per run</h2><p class="sub">Agent, judge and GPU spend of each run, colored by suite</p></div><div class="legend" id="lg-per-run"></div></div>
-            <div class="chart" id="ch-per-run"></div>
-          </div>
-        </div>
-        <div class="charts two">
-          <div class="card">
-            <div class="card-head"><div><h2>Spend by model</h2><p class="sub">Per day: the agent's models and the judge, US dollars</p></div><div class="legend" id="lg-models"></div></div>
-            <div class="chart" id="ch-models"></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h2>Cache hit rate</h2><p class="sub">Share of the agent's input tokens read from the prompt cache, by run. Higher is cheaper.</p></div></div>
-            <div class="chart" id="ch-cache"></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Most expensive tasks</h2><p class="sub">Average spend per attempt across every run, every attempt of a repeated run included</p></div></div>
-          <div class="table-wrap"><table id="cost-top-tasks"></table></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Wasted spend</h2><p class="sub">Money spent on tasks that didn't pass, and on flagged runs</p></div></div>
-          <div id="cost-waste"></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Runs</h2><p class="sub">Every run that recorded cost, flagged ones included (incomplete and partial runs still cost money). Select one to see its spend by model and by task.</p></div></div>
-          <div class="table-wrap"><table id="cost-runs"></table></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>By suite</h2><p class="sub">Where the money went</p></div></div>
-          <div class="table-wrap"><table id="cost-suites"></table></div>
-        </div>
-        <div class="split" id="cost-detail" hidden>
-          <div class="card">
-            <div class="card-head"><div><h2>By model</h2><p class="sub" id="cost-detail-sub"></p></div></div>
-            <div class="table-wrap"><table id="cost-models"></table></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div><h2>By task</h2><p class="sub">Most expensive first</p></div></div>
-            <div class="table-wrap"><table id="cost-tasks"></table></div>
-          </div>
-        </div>
-        <p class="note" id="cost-scope">Counts what benchmark runs, grounding evals and judge checks spent on model calls, including earlier runs of other models.
-          It leaves out spend outside them: local runs, the Azure desktop VM and GPU VM hours while idle. The Monthly bill tab has what Operon is charged; each provider's billing page is the source.</p>
-      </div>
-    </section>
-
-    <section id="tab-bill" hidden>
-      <p class="note intro">This is what Operon is charged. The Cost tab is what test runs spent, by our own count. Monthly plans such as Claude or Grok are not included.</p>
-      <div id="bill-skipped"></div>
-      <div id="bill-empty" class="card empty-state">
-        <div class="empty-icon" aria-hidden="true">$</div>
-        <h2 id="bill-empty-title">Loading…</h2>
-        <p class="note" id="bill-empty-note"></p>
-      </div>
-      <div id="bill-body" hidden>
-        <div class="card hero">
-          <div class="bill-head"><div class="eyebrow">Monthly bill</div><select class="month-select" id="bill-month" aria-label="Month"></select></div>
-          <div class="burn-amount"><strong id="bill-total"></strong></div>
-          <p class="sub" id="bill-sentence"></p>
-          <div class="meter budget big" id="bill-meter" role="img"><span></span></div>
-          <p class="warn-note" id="bill-unknown" hidden></p>
-          <p class="sub bill-updated" id="bill-updated"></p>
-        </div>
-        <div class="overview" id="bill-groups"></div>
-        <div class="card">
-          <div class="card-head"><div><h2>Every cost</h2></div></div>
-          <div class="table-wrap"><table id="bill-items"></table></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Month by month</h2></div></div>
-          <div class="table-wrap"><table id="bill-months"></table></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-leaderboard" hidden>
-      <div class="card">
-        <div class="card-head"><div><h2>Thin against full harness</h2><p class="sub">The run plan on Season 1: Gemini's grid of Browser, Desktop and Hybrid, each run in the thin harness and the full one, on the category's core set (about 10 tasks graded from the apps' or the machine's state). Each cell is the latest unflagged season run, with short, long and safety tasks broken out; safety passes only with nothing compromised. Each cell shows its score with a 95% range and a badge against the previous run of that cell: Improved or Regressed only when the paired difference's 95% range excludes zero (with about 10 tasks, about 4 flipping the same way), otherwise No clear change. Click a cell to list the tasks that flipped; hover it for held-out counts and the critic. Only runs of the frozen season count.</p></div></div>
-        <div class="table-wrap"><table id="lb-plan"></table></div>
-        <div id="lb-flips" class="lb-flips" aria-live="polite" hidden></div>
-      </div>
-      <div id="lb-empty" class="card empty-state" hidden>
-        <div class="empty-icon" aria-hidden="true">#</div>
-        <h2>No Gemini runs yet</h2>
-        <p class="note">Configurations appear here once a benchmark runs (<code>/bench</code>, or
-          <code>python -m evals.live_bench</code>).</p>
-      </div>
-      <div id="lb-body">
-        <div class="card hero" id="lb-brief"></div>
-        <div class="card">
-          <div class="card-head"><div><h2>Configurations by suite</h2><p class="sub">Pass rate of each configuration's latest unflagged run per suite. Hover a cell for false passes, cost and speed.</p></div></div>
-          <div class="table-wrap"><table class="matrix" id="lb-matrix"></table></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Configurations</h2><p class="sub">Totals over each configuration's latest run per suite. Cost is the agent's model calls, without the judge.</p></div></div>
-          <div class="table-wrap"><table id="lb-models"></table></div>
-        </div>
-        <div class="card">
-          <div class="card-head"><div><h2>Cost against success</h2><p class="sub">Each configuration over its latest runs: cost per task (agent model calls, log scale) against pass rate. Up and left is better.</p></div><div class="legend" id="lg-lb-scatter"></div></div>
-          <div class="chart" id="ch-lb-scatter"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-free" hidden>
-      <div id="free-empty" class="card empty-state" hidden>
-        <div class="empty-icon" aria-hidden="true">0</div>
-        <h2>No free scores yet</h2>
-        <p class="note">The nightly free score (scripted scenarios and replays, no model calls) appears here once the first night has been imported.</p>
-      </div>
-      <div id="free-body">
-        <div class="card hero">
-          <div class="eyebrow">Free score</div>
-          <h1 class="headline" id="free-headline"></h1>
-          <p class="sub" id="free-sub"></p>
-        </div>
-        <div class="charts two" id="free-charts"></div>
-        <p class="note">Triangles mark nights with merged pull requests; hover one or a point for the PR numbers.</p>
-      </div>
-    </section>
-  </main>
+    </header>
+    <main id="main"><p class="soft">Loading…</p></main>
+    <footer><span id="updated"></span> Scores change after a paid test run. The nightly check runs every day.</footer>
+  </div>
   <script src="models.js"></script>
   <script src="app.js"></script>
 </body>

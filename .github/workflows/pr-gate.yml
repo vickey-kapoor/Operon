@@ -23,8 +23,9 @@
 # GitHub calls cannot use up the sweep's time limit.
 # After a merge the start-main-ci job starts ci.yml on main (a merge made with GITHUB_TOKEN starts no push CI),
 # unless a full run already covers that commit.
-# After update-branch, start-updated-checks starts the free required workflows on the branch: that same token
-# starts no pull_request workflow, and a commit SHA is not a workflow dispatch ref.
+# After update-branch, start-updated-checks starts the free required workflows on the branch: the pull_request runs
+# that same token creates stop at action_required, and a commit SHA is not a workflow dispatch ref. It starts none of
+# them when the head's own pull_request run of ci.yml is queued, running or passed (a person's push).
 name: Label and merge PRs
 
 on:
@@ -272,8 +273,9 @@ jobs:
                   || ! printf '%s' "$base_sha" | grep -Eq '^[0-9a-f]{40}$'; then
                   echo "::warning::PR $n: the branch name or base sha cannot be dispatched; no behind note"
                 else
-                  # The note is for this head, and only after a different 40-hex sha is recorded. The token that
-                  # updates the branch does not start pull_request workflows; start-updated-checks dispatches them.
+                  # The note is for this head, and only after a different 40-hex sha is recorded. The pull_request runs
+                  # of this token's update stop at action_required; start-updated-checks dispatches them, unless
+                  # the head's own ci.yml PR run is queued, running or passed.
                   new_sha=""
                   if gh api --method PUT "repos/$REPO/pulls/$n/update-branch" -f expected_head_sha="$sha"; then
                     # 24 tries, 5s apart: up to 120s for the new head. No note if it never appears.
@@ -389,7 +391,8 @@ jobs:
 
   start-updated-checks:
     name: Start checks on the updated head
-    # update-branch uses the workflow token, which does not start pull_request workflows.
+    # update-branch uses the workflow token, whose pull_request runs stop at action_required. Nothing is
+    # dispatched when the head's own ci.yml PR run is queued, running or passed.
     # Its own job so the sweep never holds actions: write. Only the free required workflows.
     needs: sweep
     if: always() && needs.sweep.outputs.updated != ''

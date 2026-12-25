@@ -350,7 +350,7 @@ the rest is gitignored and personal.
 
 New behavior needs a test that runs
 without a live server or a real screen — if that's genuinely impossible, mark it
-`@pytest.mark.live_server` and keep the code path thin, since CI won't cover it.
+`@pytest.mark.live_server` and keep the code path thin, since CI runs only the two `live_server` files.
 `OPERON_TEST_SAFE_MODE=true` skips display baseline and servo calibration.
 
 ## Commits

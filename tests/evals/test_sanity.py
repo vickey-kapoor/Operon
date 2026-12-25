@@ -346,6 +346,7 @@ def test_a_table_of_passes_exits_zero(tmp_path: Path, capsys) -> None:
     assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 0
     out = capsys.readouterr().out
     assert "| typing | pass $0.010 30s |" in out and "Total cost: $0.050" in out and "could not be counted" not in out
+    assert "may be higher" not in out
 
 
 def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -470,6 +471,36 @@ def test_an_earlier_run_with_uncounted_calls_is_charged_the_reserve(tmp_path: Pa
     write_report(folder, "claude-sonnet-5-5", [row("typing", cost_usd=0.5, **extra)],
                  complete=gap.get("complete", True))
     assert s.spent_before(tmp_path) == pytest.approx(0.75)
+
+
+CUT_OFF = [{"status": "timed_out", "failure_cause": "timeout", "run_status": "running"},
+           {"status": "timed_out", "failure_cause": "timeout"},
+           {"status": "error", "failure_cause": "bench_error", "run_status": "running"}]
+
+
+@pytest.mark.parametrize("cut", CUT_OFF)
+def test_a_cut_off_task_is_charged_the_reserve_and_the_table_says_so(tmp_path: Path, cut: dict, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row("typing", cost_usd=0.5, passed=False, **cut)])
+    assert s.spent_before(tmp_path) == pytest.approx(0.75)
+    s.main(["table", str(tmp_path), "--models", "gemini"])
+    assert "Total cost: $0.500\nA run or task was cut off" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("gap", ["not complete", "killed", "unreadable"])
+def test_the_table_says_the_cost_may_be_higher_after_a_gap(tmp_path: Path, gap: str, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row("typing")], complete=gap != "not complete")
+    if gap == "killed":
+        (tmp_path / "claude" / "sanity-runs").mkdir(parents=True)
+    if gap == "unreadable":
+        (tmp_path / "gemini" / "sanity-2.json").write_text("{", encoding="utf-8")
+    s.main(["table", str(tmp_path), "--models", "gemini"])
+    assert "the real cost may be higher" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prefix", ["sk-", "AIza", "AQ."])
+def test_the_table_hides_a_key_it_only_knows_by_shape(prefix: str) -> None:
+    fake = prefix + "Ab8" + "x_y-" * 8
+    assert s._clean(f"401 key {fake} denied") == "401 key [key] denied"
 
 
 @pytest.mark.parametrize("spent", [1.0, 0.95, 3.0])

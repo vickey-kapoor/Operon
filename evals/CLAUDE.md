@@ -31,9 +31,11 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
 
-# Sanity test (KAN-526; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1, at most 2, shared
+# Sanity test (KAN-526; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1, 0.25 to 2, shared
 # by the three models; a task is not stopped midway, so a run can end a little over it, by at most one task). Name it "Gemini, Claude and GPT · sanity · 5 tasks · once, about $X". Tasks: typing, button, cell,
 # scroll, rename. The table says for each failure: looks like the setup, looks like the model, or not clear.
+# A killed run, uncounted calls or a task cut off at its time limit adds 0.25 to that model's counted spend, and the
+# table says the real cost may be higher.
 .venv\Scripts\python -m evals.sanity --list    # free
 # Its free check (ten scripted cases on the real desktop; workflow sanity-free.yml, needs KVM and Docker):
 #   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]
@@ -278,3 +280,4 @@ Mistakes already made in benchmarks, replays, the dashboard and its import (`eva
 - The OSWorld 2.0 fetch printed an asset folder's name in its "could not be read" message, and the name can come from a gated task file, in a public log -> a message about a file named by private content names the task number, never the path (KAN-497) [guarded: `tests/evals/test_osworld_v2.py::test_a_failing_asset_list_names_the_task_never_the_folder`].
 - The first Online-Mind2Web run stopped at the grader check because the official grader sends `max_tokens`, which GPT-6 Luna refuses, and the free end-to-end test passed since its stand-in for OpenAI accepted any setting and was called with a made-up model name (run 51585437490) -> a stand-in for a paid API refuses what the real model refuses, and the free test uses the model the paid run uses (KAN-508) [guarded: `tests/evals/test_mind2web.py::test_the_launcher_sends_gpt_6_only_settings_it_accepts`, `::test_an_empty_or_cut_off_grader_answer_is_never_scored`, `tests/browser_e2e/test_mind2web_e2e.py`].
 - The first OSWorld 2.0 run on our VM ended in an error, most likely (not confirmed on the VM) because OSWorld-V2's lock, installed with no extras, brings `opencv-python`, which needs libGL, and GitHub's runner has libGL while nothing in our VM's package list brings it -> a free check of a machine's setup runs on that machine's OS and package list, and a setup loads the code it installed before anything is paid for (KAN-512) [guarded: `tests/evals/test_osworld_v2.py::test_setup_installs_the_pinned_things_and_is_safe_to_repeat`, `::test_setup_stops_before_the_image_when_the_code_does_not_load`, `tests/evals/test_osworld_free.py::test_the_debian_job_loads_osworld_2_with_only_the_vms_packages`].
+- A sanity run that never started (operon exited before making a run) was called the model's fault -> judge the model only on a run that reached a final status, everything else is the setup (KAN-526, #669) [guarded: `tests/evals/test_sanity.py::test_an_operon_run_that_makes_no_run_is_the_setup`].

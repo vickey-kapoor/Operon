@@ -64,11 +64,12 @@ READY_TIMEOUT_S = 90.0
 READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
 # A task starts only while this much of the shared cap is left. A task is not stopped midway, so a run can end a
 # little over the cap, by at most one task. It is also what an earlier run with uncounted calls is charged extra.
+# sanity.yml refuses a smaller cap before the Approve.
 RESERVE_USD = 0.25
 # Run states that are an ending; a run still "pending" or "running" was cut off, whatever cut it off.
 FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "waiting_for_user")
 KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
-KEY_RE = re.compile(r"\b(sk-|AIza)[A-Za-z0-9_-]{16,}")  # the table step holds no key, so also by shape
+KEY_RE = re.compile(r"\b(sk-|AIza|AQ\.)[A-Za-z0-9_-]{16,}")  # the table step holds no key, so also by shape
 LOOPBACK_URL_RE = re.compile(r"http://(127\.0\.0\.1|localhost):\d{1,5}")
 # Error types at the start of a perception_failed detail that are the desktop's or the network's, not the model's.
 TRANSPORT_ERRORS = frozenset({
@@ -396,14 +397,29 @@ class SanityEnv:
 # -- the run --------------------------------------------------------------------------------------
 
 
+def may_cost_more(report: dict[str, Any]) -> bool:
+    """Whether a report may miss model calls: the run is not complete, a step has no usage, or a task was cut off
+    (at the time limit, or with its run still going) with a model call in flight that leaves none."""
+    summary = report.get("summary") or {}
+    return (report.get("complete") is not True
+            or bool(summary.get("steps_without_usage") or summary.get("unreadable_usage_files"))
+            or any(row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
+                   or row.get("run_status") == "running" for row in report.get("results") or []))
+
+
+def killed_runs(folder: Path) -> set[Path]:
+    """The model folders with no report: the process was killed before it saved one."""
+    return {folder / name for name in MODELS
+            if (folder / name).is_dir() and not any((folder / name).glob("sanity-*.json"))}
+
+
 def spent_before(folder: Path) -> float:
     """What the reports already in ``folder`` spent. An unreadable one raises ValueError: it is not zero.
 
-    A model folder with calls that may not be counted (no report, so its process was killed; a report that is not
-    complete or has steps without usage) is charged ``RESERVE_USD`` more."""
+    A model folder with calls that may not be counted (``killed_runs``, ``may_cost_more``) is charged
+    ``RESERVE_USD`` more."""
     total = 0.0
-    unsure = {folder / name for name in MODELS
-              if (folder / name).is_dir() and not any((folder / name).glob("sanity-*.json"))}
+    unsure = killed_runs(folder)
     for path in sorted(folder.rglob("sanity-*.json")):
         try:
             report = json.loads(path.read_text(encoding="utf-8"))
@@ -414,8 +430,7 @@ def spent_before(folder: Path) -> float:
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
             raise ValueError(f"the cost in {path.name} is not a number")
         total += cost
-        if (report.get("complete") is not True or summary.get("steps_without_usage")
-                or summary.get("unreadable_usage_files")):
+        if may_cost_more(report):
             unsure.add(path.parent)
     return total + RESERVE_USD * len(unsure)
 
@@ -596,6 +611,8 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
     lines += ["", f"Total cost: ${total:.3f}"]
     if uncounted:
         lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
+    elif bad or killed_runs(folder) or any(may_cost_more(r) for r in reports):
+        lines.append("A run or task was cut off, so some calls may not be counted and the real cost may be higher.")
     return "\n".join(lines) + "\n", ok
 
 

@@ -2989,7 +2989,7 @@ def _free_modules() -> set[str]:
 
 # Eval modules that are still needs-vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
-# evals.waa (KAN-184) left this set when osworld-bench.yml started running it (benchmark=waa).
+# evals.waa (KAN-184) left this set when a paid workflow started running it (now waa-bench.yml).
 _UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
 
 

@@ -16,9 +16,6 @@
 # paid-runs environment secret) and no model key, and the run step gets the model keys and no HF_TOKEN. Task code runs
 # as the same user as the run step, so it could read the model keys from that step's processes; the task files are
 # pinned by hash to the released ones. Only the report of numbers and fixed words is uploaded. Vision only, no videos.
-#
-# Until infra/gcp is applied again (infra/gcp/README.md, "After KAN-511"), Google refuses the shared start, and
-# osworld-bench.yml with benchmark=osworld-v2 is the working path.
 name: Run OSWorld 2.0 test tasks (own VM)
 
 on:

@@ -92,6 +92,9 @@ fi
 
 [ -x "$HOME/operon-venv/bin/python" ] || "$UV" venv -q --python 3.14 "$HOME/operon-venv"
 "$UV" pip install -q --python "$HOME/operon-venv/bin/python" -e "$REPO_DIR"
+# Each task runs "operon run" from this venv, so load it once too.
+"$HOME/operon-venv/bin/python" -c "import operon.cli" ||
+  fail "Operon does not load on this machine (see the error above), so no task could start."
 
 # The image is mounted read-only by OSWorld's provider, so one download serves every run.
 mkdir -p "$DATA_DIR"

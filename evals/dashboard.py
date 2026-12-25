@@ -340,7 +340,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     ``stamp`` (the ``osworld-<stamp>.json`` file-name stamp, local time) stands in for reports from
     before ``started_at`` was written. The Evals tab has an OSWorld environment for mode ``osworld``; the
     Gemini run is backend ``computer_use`` so the Leaderboard counts it, Claude/GPT keep their profile.
-    A run of fewer than the full subset's tasks is flagged, so it never replaces the full run."""
+    A run of fewer than the full subset's tasks is flagged, so it never replaces the full run, and so is a run in
+    which every task ended in an error: it has no score, so its 0% is never a result or a baseline."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
     if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
         raise UnusableReport("an OSWorld report needs a started_at, or a file name like osworld-<YYYYmmddTHHMMSS>.json")
@@ -376,7 +377,9 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
-    if s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
+    if results and counts["error"] == len(results):
+        config["flagged"] = "no score: every task ended in an error"
+    elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # prepare() turns budget_stop and complete=False into their own flags and Slack alerts.
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,

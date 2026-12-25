@@ -196,9 +196,9 @@ is applied again (`infra/gcp/README.md`, "After KAN-511"), use Run OSWorld test 
 stops before the VM starts). The workflow downloads in one step (`--fetch`, the only step with `HF_TOKEN`) and runs in another (the model
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at
 `max_task_cost_usd` (default $2) and a task starts only while `max_cost_usd` can still cover it (the default $2 covers
-one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only (for an error also its exception type; a run in which every task errors is
-marked failed); a pass
-is a score of 1.0 and partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" environment.
+one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only
+(for an error also its exception type; a run in which every task errors is marked failed); a pass is a score of 1.0 and
+partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" environment.
 
 `--demo` is free: one made-up task of ours through the same loader, desktop, evaluator and Operon loop with scripted
 answers. The free job `probe-v2` in `osworld-free.yml` runs it; it exits non-zero and prints its private log when it

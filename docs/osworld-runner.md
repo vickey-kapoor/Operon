@@ -246,7 +246,7 @@ Limits to know:
 - If the runner itself is killed, a volume left by an earlier failed start or setup retry can stay on the VM's disk.
 - The first run on the VM (Actions run 51616229675, 2026-12-24) ended in an error before any model call, most likely
   because of that missing library (not confirmed on the VM), KAN-512. A run in which every task ends in an error is
-  marked failed.
+  marked failed, and the dashboard flags it "no score", so it is never a result or a baseline.
 
 ## Windows Agent Arena on the same VM (KAN-184)
 

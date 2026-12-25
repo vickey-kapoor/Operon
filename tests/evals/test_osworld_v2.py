@@ -332,6 +332,31 @@ def test_a_run_reports_scores_and_keeps_everything_private(world: World, capfd: 
     assert TOKEN not in json.dumps(operon_env)
 
 
+@pytest.mark.parametrize("raw", [
+    {"status": "error", "score": 0.0, "note": "setup error: x", "error": "ImportError: x"},
+    {"status": "passed", "score": 7},
+    {"status": "error", "score": 0.0, "error": "run ended early", "error_type": None},
+    {"status": "error", "score": 0.0, "error": "setup error", "error_type": "other"},
+    {"status": "passed", "score": 1.0},
+])
+def test_a_public_row_stays_the_same_when_rebuilt(raw: dict[str, Any]) -> None:
+    once = runner.public_row({"id": "001", **raw}, ["001"])
+    assert once is not None and runner.public_row(once, ["001"]) == once
+
+
+@pytest.mark.parametrize(("error", "kind", "expected"), [
+    ("the secret instruction", "ImportError", ("error", "other")),
+    ("setup error", "the secret instruction", ("setup error", "other")),
+    ("setup error", ["the secret instruction"], ("setup error", "other")),
+    (["the secret instruction"], "the secret instruction", ("error", "other")),
+    ("the secret instruction: x", None, ("error", "other")),
+])
+def test_text_outside_the_lists_never_passes_a_public_row(error: Any, kind: Any, expected: tuple[str, str]) -> None:
+    row = runner.public_row({"id": "001", "status": "error", "score": 0.0, "error": error, "error_type": kind}, ["001"])
+    assert row is not None and (row["error"], row["error_type"]) == expected
+    assert "secret" not in json.dumps(row)
+
+
 @posix
 @pytest.mark.parametrize(("behaviour", "word", "kind"), [
     ({"setup": "error"}, "setup error", "RuntimeError"),
@@ -1052,14 +1077,19 @@ class Setup:
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
         log = f'echo "$(basename "$0") $*" >> "{self.log}"\n'
-        python = tmp / "python"  # what the fake sync puts in the venv; a file "import_fails" breaks its import
-        python.write_text("#!/bin/sh\n" + log + f'[ ! -e "{tmp}/import_fails" ]\n', encoding="utf-8")
+        # What the fake uv puts in both venvs; a file "import_fails" breaks the import of the code it names.
+        python = tmp / "python"
+        python.write_text("#!/bin/sh\n" + log + f'[ -e "{tmp}/import_fails" ] || exit 0\n'
+                          f'case "$*" in *"$(cat "{tmp}/import_fails")"*) exit 1 ;; esac\n', encoding="utf-8")
         python.chmod(0o755)
         tools = {
             "docker": "exit 0\n",
             "sleep": "exit 0\n",
             "uv": log + f'''if [ "$1" = sync ]; then
   mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"; cp "{python}" "$UV_PROJECT_ENVIRONMENT/bin/python"
+fi
+if [ "$1" = venv ]; then
+  for dir in "$@"; do :; done; mkdir -p "$dir/bin"; cp "{python}" "$dir/bin/python"
 fi
 case "$*" in *" -r -") sed "s/^/uv stdin /" >> "{self.log}" ;; esac
 ''',
@@ -1127,17 +1157,22 @@ def opencv_then_load(setup: Setup) -> None:
     assert "--no-deps" in lines[added]
     (pinned,) = [c for c in lines if c.startswith("uv stdin ")]
     assert pinned.startswith("uv stdin opencv-python-headless==4.8.1.78 --hash=sha256:")
-    (load,) = [i for i, c in enumerate(lines) if c.startswith("python ")]
+    load, operon = [i for i, c in enumerate(lines) if c.startswith("python ")]
     assert "import desktop_env.desktop_env" in lines[load] and "task_loader" in lines[load]
-    assert sync < gone < added < load
+    assert lines[operon] == "python -c import operon.cli"
+    assert sync < gone < added < load < operon
     assert all(i > load for i, c in enumerate(lines) if c.startswith("curl "))
 
 
-def test_setup_stops_before_the_image_when_the_desktop_code_does_not_load(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("broken", "message"), [
+    ("import desktop_env", "desktop code does not load"),
+    ("import operon.cli", "Operon does not load"),
+])
+def test_setup_stops_before_the_image_when_the_code_does_not_load(tmp_path: Path, broken: str, message: str) -> None:
     setup = Setup(tmp_path)
-    (tmp_path / "import_fails").write_text("", encoding="utf-8")
+    (tmp_path / "import_fails").write_text(broken, encoding="utf-8")
     done = setup.run()
-    assert done.returncode != 0 and "desktop code does not load" in done.stderr, done.stdout + done.stderr
+    assert done.returncode != 0 and message in done.stderr, done.stdout + done.stderr
     assert not setup.calls("curl")
 
 

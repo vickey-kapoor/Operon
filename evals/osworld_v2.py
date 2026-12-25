@@ -13,7 +13,8 @@ and the task audit (``evals.osworld_v2_tasks``). The run is a second command, wh
 set, checks the files again, deletes the folder when it ends and needs no Hugging Face. The run is two processes: the
 **parent** starts a **child** (``--worker``) whose stdout and stderr go to a file in the private folder. Task code only ever runs in the child, which holds no key or token in its
 environment: model keys arrive on stdin and are given only to the ``operon run`` subprocess. The parent prints and
-writes only what it rebuilds through an allow-list: task numbers, scores, costs, step counts, seconds and fixed words.
+writes only what it rebuilds through an allow-list: task numbers, scores, costs, step counts, seconds, fixed words and,
+for an error, its exception type from a fixed list.
 
 A demo that does not pass exits non-zero and prints its private log: the demo task and its data are ours and public.
 ``--max-task-cost-usd`` is checked while a task runs (operon is stopped and
@@ -134,6 +135,11 @@ ERROR_TYPES = frozenset(
     | {c.__name__ for c in (SetupTimeout, EvaluateTimeout, BadScore)}
     | {"TimeoutExpired", "CalledProcessError", "JSONDecodeError", "HTTPError", "ConnectTimeout", "ReadTimeout",
        "ReadError", "ConnectError", "APIError", "ImageNotFound", "NotFound", "DockerException"})
+
+
+# Every value of a public row's "error": what _error_word returns, and the two words set outside it.
+ERROR_WORDS = ("setup timed out", "evaluate timed out", "bad score", "setup error", "operon error", "evaluate error",
+               "error", "run ended early")
 
 
 class _Alarm(BaseException):
@@ -781,7 +787,7 @@ def _error_type(row: dict[str, Any]) -> str | None:
 
 
 def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
-    """One raw result rebuilt from the allow-list; None when it is not one of our tasks."""
+    """One result rebuilt from the allow-list; None when it is not one of our tasks. A public row stays the same."""
     if not isinstance(row, dict) or row.get("id") not in numbers:
         return None
     status = _word(row.get("status"), STATUSES, "error") or "error"
@@ -793,6 +799,15 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
     if status == "error":
         score = 0.0
     passed = score >= 1.0 and status != "error"
+    error = error_type = None
+    if status == "error":
+        if bad:
+            error = "bad score"
+        elif "error_type" in row and row.get("error") in ERROR_WORDS:  # already public (the dashboard's second pass)
+            error = row["error"]
+            error_type = _word(row["error_type"], (*ERROR_TYPES, "other"), "other")
+        else:
+            error, error_type = _error_word(row), _error_type(row)
     return {
         "domain": DOMAIN, "id": numbers[numbers.index(row["id"])], "score": score, "passed": passed, "status": status,
         "cost_usd": round(float(_number(row.get("cost_usd"))), 4), "seconds": int(_number(row.get("seconds"))),
@@ -802,8 +817,8 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         "run_status": _word(row.get("run_status"), RUN_STATUSES),
         "stop_reason": _word(row.get("stop_reason"), STOP_REASONS),
         "failure_cause": None if passed else _word(row.get("failure_cause"), CAUSES, "other"),
-        "error": ("bad score" if bad else _error_word(row)) if status == "error" else None,
-        "error_type": _error_type(row) if status == "error" and not bad else None,
+        "error": error,
+        "error_type": error_type,
     }
 
 

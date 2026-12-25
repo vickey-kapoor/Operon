@@ -379,7 +379,8 @@ cost cap, a public benchmark or grounding run whose score fell past the drop thr
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. The Cost tab shows this month's spend against
 the `MONTHLY_BUDGET_USD` budget (Vercel env) and spend by month (UTC), counting every
-benchmark run (incomplete and partial ones too), grounding evals and judge checks. See
+benchmark run (incomplete and partial ones too), grounding evals and judge checks. The Monthly
+bill tab shows what Operon is charged each month, typed into the bill storage (KAN-514). See
 [dashboard/README.md](../dashboard/README.md).
 
 ## Azure desktop runner

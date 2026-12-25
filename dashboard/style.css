@@ -171,9 +171,9 @@ code, .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo
 .brand-name span { color: var(--text-muted); font-weight: 500; }
 .meta { color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.tabs { display: inline-flex; gap: 2px; background: var(--surface-2); border-radius: 10px; padding: 3px; }
+.tabs { display: inline-flex; gap: 2px; background: var(--surface-2); border-radius: 10px; padding: 3px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .tabs button {
-  background: none; border: 0; color: var(--text-secondary); font: inherit; font-weight: 600; font-size: 13px;
+  flex: none; white-space: nowrap; background: none; border: 0; color: var(--text-secondary); font: inherit; font-weight: 600; font-size: 13px;
   padding: 6px 16px; border-radius: 8px; cursor: pointer; transition: background 0.15s, color 0.15s;
 }
 .tabs button:hover { color: var(--text-primary); }
@@ -506,3 +506,34 @@ td.not-run code { font-style: normal; }
 /* Free score tab: a merged-PR marker on a line chart. */
 .marker line { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .marker path { fill: var(--text-muted); }
+
+/* ---------- monthly bill ---------- */
+
+#bill-body { display: flex; flex-direction: column; gap: 20px; }
+#bill-body[hidden] { display: none; }
+#bill-skipped:empty { display: none; }
+#bill-skipped .warn-note:first-child { margin-top: 0; }
+.bill-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.month-select {
+  font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-1);
+  border: 1px solid var(--border-strong); border-radius: 8px; padding: 5px 10px;
+}
+.bill-updated { margin-bottom: 0; }
+.hero .sub.bill-updated { margin-top: 10px; }
+.note.intro { margin: 0; }
+.pill.basis-billed { color: var(--good); background: var(--good-bg); }
+.pill.basis-estimated, .pill.basis-from-you, .pill.basis-free-plan { color: var(--text-secondary); background: var(--neutral-bg); }
+.pill.basis-unknown { color: var(--warning); background: var(--warning-bg); }
+#bill-items td.bill-name, #bill-items td.bill-note { white-space: normal; overflow-wrap: anywhere; }
+#bill-items td.bill-note { color: var(--text-secondary); min-width: 220px; }
+#bill-items tr.uncounted td { color: var(--text-muted); }
+.bill-mark { display: block; color: var(--text-muted); font-size: 11.5px; font-weight: 500; }
+.bill-note-under { display: none; color: var(--text-muted); font-size: 12px; }
+@media (max-width: 620px) {
+  #bill-items .bill-note { display: none; }
+  .bill-note-under { display: block; }
+  #bill-items th, #bill-items td { padding-left: 6px; padding-right: 6px; }
+  #bill-months th, #bill-months td { padding-left: 4px; padding-right: 4px; }
+  #bill-months th { white-space: normal; }
+}
+@media (max-width: 600px) { .tabs button { padding: 6px 10px; } }

@@ -2,13 +2,17 @@
 #
 # Started by hand (Actions > Run OSWorld test tasks (own VM) > Run workflow) or as a cell of the paid-run
 # batch (benchmark.yml, KAN-184); it always runs the default branch. It spends model credits, so nothing starts it for you: you pick how many
-# tasks and the cost cap. Steps: start the Google Cloud VM
-# operon-osworld (KAN-224, made by infra/gcp), run `python -m evals.osworld` on it (a self-hosted runner; setup is in
-# docs/osworld-runner.md), upload the report, stop the VM. The runner is a one-job (JIT) runner
-# minted by start-vm under a label unique to this run (KAN-195), so no lasting runner stands on the VM for another job.
-# (A runner whose job never started stays registered, offline and unusable, until the next run's start-vm tries to
-# remove it.) The bench job's timeout is sized to the tasks chosen (`python -m evals.osworld --job-minutes`,
-# computed in start-vm: 30 min + 35 min a task), not a flat number.
+# tasks and the cost cap. It runs OSWorld only: OSWorld 2.0 and Windows Agent Arena have their own workflows,
+# osworld-v2-bench.yml and waa-bench.yml (KAN-511).
+#
+# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then bench, then stop-vm.
+# start-vm starts the Google Cloud VM operon-osworld (KAN-224, made by infra/gcp) and bench runs
+# `python -m evals.osworld` on it (a self-hosted runner; setup is in docs/osworld-runner.md) and uploads the report.
+# start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml. The runner
+# is a one-job (JIT) runner minted by start-vm under a label unique to this run (KAN-195), so no lasting runner stands
+# on the VM for another job. (A runner whose job never started stays registered, offline and unusable, until the next
+# run's start-vm tries to remove it.) The bench job's timeout is sized to the tasks chosen
+# (`python -m evals.osworld --job-minutes`, computed in check: 30 min + 35 min a task), not a flat number.
 #
 # Needs the secret RUNNER_ADMIN_TOKEN of the `paid-runs` environment (fine-grained token, this repo only, Administration
 # read+write: it mints and deletes runners; only start-vm reads it, so it waits for Vickey's Approve like the model keys; KAN-289)
@@ -24,46 +28,23 @@
 # $1.50/$7.50, 4 Carbon $4/$20.
 # The VM (n2-standard-4 and its address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month.
 # The cap is checked between tasks, so a run can overshoot by one task.
-#
-# Windows Agent Arena (KAN-184, started by hand only): benchmark=waa-image builds WAA's Windows golden image on the
-# same VM once (Microsoft's free evaluation ISO, pinned in scripts/waa-vm/waa.sh; machine time only, no model call),
-# and benchmark=waa runs `python -m evals.waa` (25 fixed WAA tasks, scored by WAA's own evaluator) inside WAA's container
-# there, with the same limit, only, cost cap, step cap and model inputs. Both use the VM's one-job runner, start-vm and
-# stop-vm as above, and each job waits in paid-runs. WAA is vision only (hybrid is refused) and has no videos yet.
-#
-# OSWorld 2.0 (KAN-497, started by hand only): benchmark=osworld-v2 runs `python -m evals.osworld_v2` on the fixed task
-# list in evals/osworld_v2_subset.json (release osworld-v2.1; an empty list stops before the VM starts). The task files
-# are gated and secret while this repo's logs are public, so the osworld_v2 job has two separate steps: the download step
-# gets HF_TOKEN (a paid-runs environment secret) and no model key, the run step gets the model keys and no HF_TOKEN.
-# Task code runs as the same user as the run step, so it could read the model keys from that step's processes; the task
-# files are pinned by hash to the released ones. Only the report of numbers and fixed words is uploaded. A task stops at
-# max_task_cost_usd (the OSWorld 2.0 paper is quoted as $2.40 to $75 per task by model, not checked here), the step cap defaults to 150, and
-# there are no videos, no hybrid and no batch cell. Two Approve clicks, like OSWorld: start-vm, then osworld_v2.
 name: Run OSWorld test tasks (own VM)
 
 on:
   workflow_dispatch:
     inputs:
-      benchmark:
-        description: "osworld (default), osworld-v2 (OSWorld 2.0 tasks), waa (Windows Agent Arena tasks; needs the image), or waa-image (one-time build of WAA's Windows image: VM time only, about $0.10 for a 30-minute build and at most about $0.70 at its 200-minute limit, no model call; the task inputs below are ignored)"
-        type: choice
-        default: osworld
-        options: [osworld, osworld-v2, waa, waa-image]
       limit:
-        description: "Run the first N of the 25 tasks (5 = the pilot, 25 = all). 0 = all. osworld-v2: a task starts only while its whole cap still fits in max_cost_usd, so for five tasks at the default $2 each set max_cost_usd to 10"
+        description: "Run the first N of the 25 tasks (5 = the pilot, 25 = all). 0 = all"
         default: "5"
       only:
-        description: "Run only the task whose id starts with this (optional, overrides limit; osworld-v2: give all three digits, such as 040, because 04 picks every task that starts with 04)"
+        description: "Run only the task whose id starts with this (optional, overrides limit)"
         default: ""
       max_cost_usd:
         description: "Stop starting tasks once this much is spent (full 25: Claude or GPT on the default tier about $3-6, use 8; default Gemini about half of $3.11 until 2026-12-31 and about $3 from 2027, estimated; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, claude-opus-5-5 and gemini-4-carbon both cost about 5.3 times until 2026-12-31 and 2.7 times from 2027, estimated from prices not measured: scale the cap)"
         default: "2"
-      max_task_cost_usd:
-        description: "osworld-v2 only: stop a task's Operon at this spend. A task starts only while max_cost_usd can still cover it, so raise both"
-        default: "2"
       max_steps:
-        description: "Step cap per task. Empty = the benchmark's own default: 50 for OSWorld and WAA, 150 for OSWorld 2.0"
-        default: ""
+        description: "Step cap per task"
+        default: "50"
       model:
         description: "Model besides Gemini (empty = Gemini). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, estimated from prices not measured)"
         type: choice
@@ -85,15 +66,13 @@ on:
         default: "off"
         options: ["off", "on"]
       dry_run:
-        description: "Check the model keys (not the runner token) and stop: no VM start, no model call (KAN-282 gate check)"
+        description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call (KAN-282 gate check)"
         type: choice
         default: "false"
         options: ["false", "true"]
   # Called by benchmark.yml for an osworld batch cell (KAN-184).
   workflow_call:
     inputs:
-      # Batch cells run OSWorld only; WAA is started by hand (KAN-184).
-      benchmark: {type: string, default: "osworld"}
       limit: {type: string, default: "25"}
       only: {type: string, default: ""}
       max_cost_usd: {type: string, default: "3"}
@@ -110,7 +89,8 @@ on:
       artifact_suffix: {type: string, default: ""}
       # benchmark.yml keeps the videos of all its cells in one release itself, so it passes "false".
       publish_videos: {type: string, default: "true"}
-      # "true": check the keys and stop before the VM starts (KAN-282 gate check; gate-dryrun.yml).
+      # "true": check the settings, the keys and the Google sign-in, and stop before the VM starts (KAN-282 gate check;
+      # gate-dryrun.yml).
       dry_run: {type: string, default: "false"}
     secrets:
       # The caller passes the model keys by name; the values come from the paid-runs environment of the jobs below
@@ -121,9 +101,6 @@ on:
       # Mints the one-job runner. A secret of the paid-runs environment (only start-vm reads it); benchmark.yml's osworld
       # cell passes it by name, like the model keys. It never reaches the bench job.
       RUNNER_ADMIN_TOKEN: {required: false}
-      # OSWorld 2.0 only (started by hand; no caller passes it). Declared so the jobs can name it; its value comes from the
-      # paid-runs environment.
-      HF_TOKEN: {required: false}
 
 permissions:
   contents: read
@@ -135,205 +112,82 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  start-vm:
-    name: Start the Google Cloud VM
+  # Every setting is checked here, free and without a secret, before anyone is asked to Approve. Runs in a dry run too.
+  check:
+    name: Check the settings (free)
     runs-on: ubuntu-latest
-    # A VM's first start installs Docker and the runner before it takes the runner (RUNNER_ONLINE_TIMEOUT below).
-    timeout-minutes: 25
-    # Waits for Vickey's Approve (KAN-282) before the VM, which costs per hour, is started. Once it is up, bench waits
-    # for a second Approve while the VM bills: approve it right away, or Reject to stop the VM.
-    environment: paid-runs
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
     env:
-      VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
-      GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
-      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
-      HYBRID: ${{ inputs.hybrid }}
-      BENCHMARK: ${{ inputs.benchmark }}
       MAX_COST: ${{ inputs.max_cost_usd }}
-      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
       MAX_STEPS: ${{ inputs.max_steps }}
+      MODEL: ${{ inputs.model }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+      HYBRID: ${{ inputs.hybrid }}
     outputs:
-      bench_minutes: ${{ steps.minutes.outputs.minutes }}
-      runner_label: ${{ steps.label.outputs.label }}
+      minutes: ${{ steps.minutes.outputs.minutes }}
     steps:
-      # An empty key or runner token fails here, before the VM starts and bills. The keys are in this step's env only, and a
-      # provider's key is there only when the run uses that provider's model (the same gating as the bench job). The
-      # token is not in this step: it gets only a true or false.
-      - name: Check the keys (and the runner token outside a dry run)
-        env:
-          # Only whether the token is set, never its value: the cleanup and runner steps below read it.
-          RUNNER_ADMIN_TOKEN_SET: ${{ secrets.RUNNER_ADMIN_TOKEN != '' }}
-          # Only whether the Hugging Face token is set (OSWorld 2.0 downloads its gated tasks with it).
-          HF_TOKEN_SET: ${{ secrets.HF_TOKEN != '' }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
-          MODEL: ${{ inputs.model }}
-          OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
-        run: |
-          missing=""
-          if [ -z "$GEMINI_API_KEY" ]; then missing="GEMINI_API_KEY"; fi
-          case "$MODEL" in
-            claude*) if [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi;;
-            openai*|gpt-*) if [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi;;
-          esac
-          # A dry run starts no runner, and gate-dryrun.yml does not pass the token, so only a real run needs it.
-          if [ "$DRY_RUN" != "true" ] && [ "$RUNNER_ADMIN_TOKEN_SET" != "true" ]; then missing="$missing RUNNER_ADMIN_TOKEN"; fi
-          # KAN-276: refused here too, so a wrong pair never starts the VM (the bench job checks it again).
-          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
-          # KAN-184: Windows Agent Arena is vision only for now; refused before the VM starts.
-          case "$BENCHMARK" in ("" | osworld | osworld-v2 | waa | waa-image) ;; (*) echo "::error::benchmark must be osworld, osworld-v2, waa or waa-image"; exit 1;; esac
-          # KAN-497: every OSWorld 2.0 input is checked before the VM starts (the osworld_v2 job checks them again).
-          if [ "$BENCHMARK" = osworld-v2 ]; then
-            if [ "$HYBRID" = on ]; then echo "::error::OSWorld 2.0 is vision only for now: set hybrid off"; exit 1; fi
-            case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
-            case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
-            for cost in "$MAX_COST" "$MAX_TASK_COST"; do
-              case "$cost" in (*[!0-9.]*|""|*.*.*) echo "::error::max_cost_usd and max_task_cost_usd must be numbers"; exit 1;; esac
-            done
-            if ! awk -v run="$MAX_COST" -v task="$MAX_TASK_COST" 'BEGIN { exit !(task + 0 > 0 && task + 0 <= run + 0) }'; then
-              echo "::error::max_task_cost_usd must be above 0 and at most max_cost_usd"; exit 1
-            fi
-            if [ "$HF_TOKEN_SET" != "true" ]; then missing="$missing HF_TOKEN"; fi
-          fi
-          if [ "$BENCHMARK" = waa ] && [ "$HYBRID" = on ]; then echo "::error::Windows Agent Arena is vision only for now: set hybrid off"; exit 1; fi
-          # KAN-361: an unknown Gemini model is refused here, before the VM starts (the bench job checks it again).
-          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          # KAN-361: a Gemini model next to a registry model would be read by nothing; refused before the VM starts.
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
-          if [ -n "$missing" ]; then
-            echo "::error::Missing from the paid-runs environment: ${missing# }."; exit 1
-          fi
-      # Every step below this check is skipped in a dry run: nothing signs in to Google or starts the VM.
-      - if: inputs.dry_run != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      # KAN-276: a hybrid run needs KAN-273's tool runner on the default branch. Checked before the VM starts; the
-      # runner's own import check on the VM still runs.
+      - name: Check the inputs
+        run: |
+          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
+          case "$MAX_COST" in (*[!0-9.]*|""|.|*.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
+          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
+          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+      # KAN-276: a hybrid run needs KAN-273's tool runner on the default branch. The runner's own import check on the VM
+      # still runs.
       - name: Check a hybrid run can use the OSWorld tool runner
-        if: inputs.dry_run != 'true'
         run: |
           if [ "$HYBRID" = on ] && [ ! -f src/operon/environments/osworld_tools.py ]; then
             echo "::error::hybrid needs KAN-273 (the OSWorld tool runner) on the default branch: the VM was not started"; exit 1
           fi
-      # KAN-497: an empty task list (or an --only that matches nothing) stops here, before the VM starts and bills.
-      - name: Check there is an OSWorld 2.0 task to run
-        if: inputs.dry_run != 'true' && inputs.benchmark == 'osworld-v2'
-        run: |
-          case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
-          case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
-          args=(--list)
-          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
-          numbers="$(python3 -m evals.osworld_v2 "${args[@]}")"
-          if [ -z "$numbers" ]; then
-            echo "::error::There is no OSWorld 2.0 task to run (evals/osworld_v2_subset.json is empty, or only matches nothing): the VM was not started"; exit 1
-          fi
       - name: Size the bench job's timeout
-        if: inputs.dry_run != 'true'
         id: minutes
         run: |
-          case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
-          # OSWorld ids are hex; WAA ids also have upper case and a -WOS end.
-          if [ "$BENCHMARK" = waa ]; then
-            case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
-          elif [ "$BENCHMARK" = osworld-v2 ]; then
-            case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
-          else
-            case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
-          fi
-          if [ "$BENCHMARK" = waa-image ]; then
-            # Image download, the Windows install (upstream: about 20 minutes, not measured here) and its 170-minute limit.
-            echo "minutes=200" >> "$GITHUB_OUTPUT"; exit 0
-          fi
           args=(--job-minutes)
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
-          if [ "$BENCHMARK" = waa ]; then
-            # evals.waa: 30 min + 35 min a task, plus 30 for the image copy, the Windows boot and Operon's install.
-            minutes="$(( $(python3 -m evals.waa "${args[@]}") + 30 ))"
-          elif [ "$BENCHMARK" = osworld-v2 ]; then
-            # evals.osworld_v2: 30 min + 130 min a task, plus 90 for the setup and the 15 GB image download.
-            minutes="$(( $(python3 -m evals.osworld_v2 "${args[@]}") + 90 ))"
-            # Google stops the VM 1020 minutes after it starts (max_run_duration in infra/gcp/main.tf), and the second
-            # Approve may take up to 60 of them. A run that cannot end in time is refused before the VM starts.
-            if [ "$(( minutes + 60 ))" -gt 1020 ]; then
-              echo "::error::This run needs $minutes minutes and Google stops the VM after 17 hours: at most $(( (1020 - 60 - 90 - 30) / 130 )) OSWorld 2.0 tasks fit in one run. Lower limit; the VM was not started."
-              exit 1
-            fi
-          else
-            minutes="$(python3 -m evals.osworld "${args[@]}")"
-          fi
+          # evals.osworld: 30 min + 35 min a task. Read on its own line, so a failure is not lost.
+          minutes="$(python3 -m evals.osworld "${args[@]}")"
           echo "bench job timeout: $minutes minutes"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
-      # A label only this run's one-job runner has. run_id and run_attempt belong to the caller when this is a
-      # batch cell, so several cells share them and the id is public: the random part keeps cells apart and unguessable.
-      - name: Pick this run's runner label
-        if: inputs.dry_run != 'true'
-        id: label
-        run: echo "label=operon-osworld-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(openssl rand -hex 6)" >> "$GITHUB_OUTPUT"
-      # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
-      # start, stop and hand a runner script to this one VM, and only jobs of this file on main get it.
-      - if: inputs.dry_run != 'true'
-        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-      # A runner script a cancelled run left on the VM must not run when it boots.
-      - name: Clear a runner script left from an earlier run
-        if: inputs.dry_run != 'true'
-        run: gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script
-      # Before the VM starts and bills: list the runners, prove the token can register runners (it asks for a
-      # registration token and drops it, before any delete), then remove the old lasting runner and this VM's offline
-      # leftover runners. A token that has expired or lacks Administration write fails here, not after the VM is up,
-      # and a read-only token fails before any delete. A failed delete only warns; a failed listing or registration
-      # fails the step. The token is on this step and the "Start a one-job runner on the VM" step only (the first step gets only
-      # whether it is set), not on the checkout and sign-in actions.
-      - name: Check the runner token and remove leftover runners
-        if: inputs.dry_run != 'true'
-        env:
-          GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: bash scripts/bench-runners/jit-runner.sh cleanup operon-osworld
-      - name: Start the VM
-        if: inputs.dry_run != 'true'
-        run: gcloud compute instances start "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"
-      # Mint a runner that takes exactly this run's bench job, hand it to the VM through its metadata, and wait until
-      # it is online. The cleanup above has run first: the new runner is registered offline at once and must not be
-      # taken for a leftover.
-      - name: Start a one-job runner on the VM
-        if: inputs.dry_run != 'true'
-        env:
-          RUNNER_LABEL: ${{ steps.label.outputs.label }}
-          GH_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          VM_CLOUD: gcp
-          RUNNER_ONLINE_TIMEOUT: "900"
-        run: |
-          if [ -z "$GH_ADMIN_TOKEN" ]; then
-            echo "::error::Missing from the paid-runs environment: RUNNER_ADMIN_TOKEN (see docs/osworld-runner.md)."
-            exit 1
-          fi
-          bash scripts/bench-runners/jit-runner.sh start linux "$RUNNER_LABEL"
-      - name: "Dry run: keys checked, nothing started"
-        if: inputs.dry_run == 'true'
-        run: |
-          echo "Dry run: the model keys are present in the paid-runs environment (the runner token is not checked in a dry run); the VM was not started and no model was called." >> "$GITHUB_STEP_SUMMARY"
+
+  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  start-vm:
+    name: Start the Google Cloud VM
+    needs: check
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-start.yml
+    with:
+      model: ${{ inputs.model }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
 
   bench:
     name: Run the OSWorld tasks
-    needs: start-vm
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && (inputs.benchmark == 'osworld' || inputs.benchmark == '') }}
+    needs: [check, start-vm]
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' }}
     # The one-job runner start-vm put on operon-osworld (docs/osworld-runner.md), under this run's own label.
     runs-on: ${{ needs.start-vm.outputs.runner_label }}
-    # 30 min setup + 35 min a task (start-vm sizes it); the fallback is the 25-task worst case.
-    timeout-minutes: ${{ fromJSON(needs.start-vm.outputs.bench_minutes || '905') }}
+    # 30 min setup + 35 min a task (check sizes it); the fallback is the 25-task worst case.
+    timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '905') }}
     # Never more than read, even when a caller grants more (benchmark.yml grants write for the video release).
     permissions:
       contents: read
@@ -360,17 +214,6 @@ jobs:
           # OSWorld always runs the default branch, however it was started (KAN-184).
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - name: Check the inputs
-        run: |
-          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
-          case "$MAX_COST" in (*[!0-9.]*|"") echo "::error::max_cost_usd must be a number"; exit 1;; esac
-          case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
-          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
-          if [ "$HYBRID" = on ] && [ -n "$MODEL" ]; then echo "::error::hybrid is Gemini only for now (KAN-276): leave model empty or hybrid off"; exit 1; fi
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
       - name: Set up the VM (idempotent)
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
       - name: Run the tasks
@@ -420,260 +263,21 @@ jobs:
         if: always()
         run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
 
-  # OSWorld 2.0 (KAN-497): Operon on the fixed V2 tasks, scored by each task's own evaluator. Nothing but the report
-  # of numbers and fixed words leaves the VM: the task files, screenshots and logs are secret and stay in a private
-  # folder that is deleted at the end. No key or token is in the job's env; each step gets only what it needs.
-  osworld_v2:
-    name: Run the OSWorld 2.0 tasks
-    needs: start-vm
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'osworld-v2' }}
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
-    # evals.osworld_v2's 30 min + 130 min a task, plus 90 (start-vm sizes it); the fallback is the 25-task worst case.
-    timeout-minutes: ${{ fromJSON(needs.start-vm.outputs.bench_minutes || '3370') }}
-    permissions:
-      contents: read
-    # Waits for Vickey's Approve (KAN-282). The keys and HF_TOKEN are secrets of this environment, not of the repo.
-    environment: paid-runs
-    env:
-      MODEL: ${{ inputs.model }}
-      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
-      DONE_CHECK: ${{ inputs.done_check }}
-      HYBRID: ${{ inputs.hybrid }}
-      LIMIT: ${{ inputs.limit }}
-      ONLY: ${{ inputs.only }}
-      MAX_COST: ${{ inputs.max_cost_usd }}
-      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
-      MAX_STEPS: ${{ inputs.max_steps || '150' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Always the default branch, like OSWorld (KAN-184).
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Check the inputs
-        run: |
-          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
-          for cost in "$MAX_COST" "$MAX_TASK_COST"; do
-            case "$cost" in (*[!0-9.]*|""|*.*.*) echo "::error::max_cost_usd and max_task_cost_usd must be numbers"; exit 1;; esac
-          done
-          if ! awk -v run="$MAX_COST" -v task="$MAX_TASK_COST" 'BEGIN { exit !(task + 0 > 0 && task + 0 <= run + 0) }'; then
-            echo "::error::max_task_cost_usd must be above 0 and at most max_cost_usd"; exit 1
-          fi
-          case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
-          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$HYBRID" in (off) ;; (*) echo "::error::OSWorld 2.0 is vision only for now: set hybrid off"; exit 1;; esac
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
-      - name: Set up the VM for OSWorld 2.0 (idempotent)
-        run: scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
-      # The only step with HF_TOKEN. It has no model key and runs no task code. -S: no installed package is loaded.
-      - name: Download and check the task files
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          args=(--fetch --osworld-repo "$HOME/OSWorld-V2")
-          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
-          "$HOME/osw2-venv/bin/python" -S -m evals.osworld_v2 "${args[@]}"
-      # The only step with model keys. It refuses to start if HF_TOKEN is in its environment.
-      - name: Run the tasks
-        env:
-          GEMINI_API_KEY: ${{ (inputs.model == '' || inputs.done_check == 'on') && secrets.GEMINI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
-        run: |
-          image="$HOME/osworld-v2-data/$(python3 -m evals.osworld_v2 --pins | sed -n 's/^IMAGE_FILE=//p')"
-          args=(--osworld-repo "$HOME/OSWorld-V2" --vm-image "$image" --operon-python "$HOME/operon-venv/bin/python"
-                --max-cost-usd "$MAX_COST" --max-task-cost-usd "$MAX_TASK_COST" --max-steps "$MAX_STEPS"
-                --done-check "$DONE_CHECK" --out "$PWD/.var/bench")
-          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
-          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
-          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
-          "$HOME/osw2-venv/bin/python" -m evals.osworld_v2 "${args[@]}"
-      - name: Delete the task files and close the task machines
-        if: always()
-        run: python3 -m evals.osworld_v2 --cleanup
-      # The report only: no log, screenshot, trajectory, recording or video leaves the VM.
-      - name: Upload the report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: osworld-report-v2${{ inputs.artifact_suffix }}
-          path: .var/bench/osworld_v2-*.json
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # Windows Agent Arena (KAN-184): the one-time golden image. Machine time only: no model key reaches this job.
-  waa_image:
-    name: Build the Windows Agent Arena image
-    needs: start-vm
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'waa-image' }}
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
-    timeout-minutes: ${{ fromJSON(needs.start-vm.outputs.bench_minutes || '200') }}
-    permissions:
-      contents: read
-    # Waits for Vickey's Approve (KAN-282), like every job on the VM.
-    environment: paid-runs
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Name the screenshot folder
-        run: echo "WAA_SHOTS=$HOME/waa-data/build-shots" >> "$GITHUB_ENV"
-      - name: Build the golden image (download and check the ISO, install Windows and WAA's apps)
-        run: bash scripts/waa-vm/waa.sh build-image
-      # Screenshots of the Windows VM taken during the build, so a build that hangs shows where (cleanup keeps them).
-      # cancelled() too: the job's timeout cancels it, which is exactly the hung-build case. The fallback path keeps the
-      # step from erroring when the naming step never ran (nothing matches it, so only the warning shows).
-      - name: Keep the build screenshots
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: waa-build-screens
-          path: ${{ env.WAA_SHOTS || 'waa-build-shots-missing' }}
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Stop WAA's containers and tidy up
-        if: always()
-        run: bash scripts/waa-vm/waa.sh cleanup
-
-  # Windows Agent Arena (KAN-184): Operon on the 25 fixed WAA tasks, scored by WAA's own evaluator.
-  waa:
-    name: Run the Windows Agent Arena tasks
-    needs: start-vm
-    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && inputs.benchmark == 'waa' }}
-    runs-on: ${{ needs.start-vm.outputs.runner_label }}
-    # evals.waa's 30 min + 35 min a task, plus 30 (start-vm sizes it); the fallback is the 25-task worst case.
-    timeout-minutes: ${{ fromJSON(needs.start-vm.outputs.bench_minutes || '935') }}
-    permissions:
-      contents: read
-    # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
-    environment: paid-runs
-    env:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      MODEL: ${{ inputs.model }}
-      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
-      DONE_CHECK: ${{ inputs.done_check }}
-      HYBRID: ${{ inputs.hybrid }}
-      # Another provider's key reaches a run only when that run uses that provider's model.
-      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
-      LIMIT: ${{ inputs.limit }}
-      ONLY: ${{ inputs.only }}
-      MAX_COST: ${{ inputs.max_cost_usd }}
-      MAX_STEPS: ${{ inputs.max_steps || '50' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # WAA always runs the default branch, like OSWorld (KAN-184).
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Check the inputs
-        run: |
-          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
-          case "$MAX_COST" in (*[!0-9.]*|"") echo "::error::max_cost_usd must be a number"; exit 1;; esac
-          case "$ONLY" in (*[!0-9a-zA-Z-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
-          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
-          if [ "$HYBRID" = on ]; then echo "::error::Windows Agent Arena is vision only for now: set hybrid off"; exit 1; fi
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
-      - name: Name the screenshot folder
-        run: echo "WAA_START_SHOTS=$HOME/waa-data/run-shots" >> "$GITHUB_ENV"
-      - name: Boot WAA's Windows VM from a copy of the golden image
-        run: bash scripts/waa-vm/waa.sh start
-      - name: Run the tasks
-        run: |
-          args=(--max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK")
-          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
-          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
-          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
-          set -o pipefail
-          bash scripts/waa-vm/waa.sh run "${args[@]}" 2>&1 | tee waa.log
-      # Screenshots of the Windows VM when its server never answered (waa.sh start keeps one before it gives up).
-      - name: Keep the start screenshots
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: waa-start-screens
-          path: ${{ env.WAA_START_SHOTS || 'waa-start-shots-missing' }}
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Stop WAA's containers and tidy up
-        if: always()
-        run: bash scripts/waa-vm/waa.sh cleanup
-      - name: Summary
-        if: always()
-        run: |
-          {
-            echo "### Windows Agent Arena subset"
-            echo
-            echo '```'
-            tail -n 25 waa.log 2>/dev/null || echo "no log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload the report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: waa-report${{ inputs.artifact_suffix }}
-          path: |
-            waa.log
-            .var/bench/waa-*.json
-            .var/bench/waa-runs/
-            .var/bench/waa-logs/
-          if-no-files-found: ignore
-          retention-days: 14
-
+  # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
+  # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that
+  # Google trusts it. The memory log is shown only when the bench job did not succeed.
   stop-vm:
     name: Stop the Google Cloud VM
-    needs: [start-vm, bench, osworld_v2, waa_image, waa]
-    # Also after a failed start-vm: it can fail once the VM is already up (the runner step) and the VM must not keep billing.
-    if: ${{ always() && needs.start-vm.result != 'skipped' && inputs.dry_run != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    needs: [start-vm, bench]
+    if: ${{ always() && needs.start-vm.result != 'skipped' }}
     permissions:
       contents: read
       id-token: write
-    env:
-      VM_NAME: ${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}
-      GCP_ZONE: ${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}
-      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}
-      BENCH_RESULT: ${{ needs.bench.result }} ${{ needs.osworld_v2.result }} ${{ needs.waa_image.result }} ${{ needs.waa.result }}
-    steps:
-      # OIDC sign-in to Google Cloud (workload identity federation, infra/gcp): no key exists. The identity may only
-      # start, stop and hand a runner script to this one VM, and only jobs of this file on main get it.
-      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
-      # When the bench job did not succeed, the VM's memory log (infra/gcp/startup.sh writes it to the serial console
-      # every 30 s) shows whether it ran out of memory. Read before the stop, while the console still holds it. Best effort.
-      - name: Show the VM's memory log
-        if: ${{ needs.bench.result != 'success' && needs.osworld_v2.result != 'success' && needs.waa_image.result != 'success' && needs.waa.result != 'success' }}
-        continue-on-error: true
-        run: |
-          {
-            echo "### OSWorld VM memory log (osworld, osworld-v2, waa image, waa: $BENCH_RESULT)"
-            echo
-            echo '```'
-            timeout 90 gcloud compute instances get-serial-port-output "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" 2>/dev/null \
-              | grep -o 'operon-memlog: .*' | tr -d '`' | tail -n 60 || echo "no memory log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      # Stopped, not suspended: a stopped VM bills only for its disk.
-      - name: Stop the VM
-        run: gcloud compute instances stop "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT"
-      - name: Clear the runner script from the VM
-        run: |
-          gcloud compute instances remove-metadata "$VM_NAME" --zone "$GCP_ZONE" --project "$GCP_PROJECT" --keys operon-jit-script \
-            || echo "::warning::could not clear the runner script from the VM's metadata"
-      # No step removes the one-job runner here: that needs RUNNER_ADMIN_TOKEN, which only start-vm (paid-runs) may
-      # read, and this job must not wait for an Approve of its own (a third click) while the VM bills. A runner whose bench job never
-      # started is offline (the VM is stopped) and the next run's start-vm tries to remove it (jit-runner.sh cleanup,
-      # KAN-289: a failed delete only warns, but a failed listing fails start-vm before the VM starts, and so does a token that cannot register runners).
+    uses: ./.github/workflows/osworld-vm-stop.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
+      result: ${{ needs.bench.result }}
+      show_memory_log: ${{ needs.bench.result != 'success' && 'true' || 'false' }}
 
   # Keeps the run videos for good: workflow artifacts expire after 14 days, a prerelease does not.
   # It only downloads files and uploads them to a release; it never checks out or runs benchmarked code.

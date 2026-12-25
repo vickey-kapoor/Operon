@@ -1,6 +1,6 @@
 # Lessons: src/operon/environments/
 
-Mistakes already made in the run environments: OSWorld, Windows Agent Arena, guests and VMs (`src/operon/environments/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
+Mistakes already made in the run environments: OSWorld, Windows Agent Arena, guests and VMs (`src/operon/environments/`, `docker/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
 
 - The OSWorld executor's failed batch had no `batch_failed_index`, so Claude was told calls that had already run were skipped and could repeat them -> every executor that runs a BATCH sets `batch_failed_index` on a failed or stopped child, like `DesktopExecutor` (KAN-291, #404).
 - The OSWorld servo refused typing and clicks into empty fields, so Calc ecb0df7a saved an empty list -> the OSWorld servo refuses only a click target that was not the same blank in the model's screenshot, and never gates typing, like DesktopExecutor (KAN-293, #407).

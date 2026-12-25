@@ -204,14 +204,14 @@ These are load-bearing — violating them silently breaks the agent.
 ## Lessons
 
 Mistakes caught in review, by Codex, or by a failed run, one line each, kept in the `CLAUDE.md` of the folder they are
-about. Before you change or review a folder, read its file: Claude Code loads it by itself only after it opens a file in
-that folder with its Read tool, and a test's lessons may sit with the code it tests.
+about. Before you change or review a folder, read its file: Claude Code loads it by itself only once it works with files
+in that folder, and a test's lessons may sit with the code it tests.
 
-- `src/operon/agent/CLAUDE.md`: the agent loop, gates, done checks, model clients and prompts (`src/operon/agent/`, `src/operon/prompts/`, `src/operon/models/`)
+- `src/operon/agent/CLAUDE.md`: the agent loop, gates, done checks, model clients and prompts (`src/operon/agent/`, `src/operon/clients/`, `src/operon/prompts/`, `src/operon/models/`)
 - `src/operon/api/CLAUDE.md`: the API routes, Run room, observer, front door and exports (`src/operon/api/`)
 - `src/operon/executor/CLAUDE.md`: the browser and desktop executors, input and screenshots (`src/operon/executor/`, `src/operon/browser/`)
-- `src/operon/environments/CLAUDE.md`: the run environments: OSWorld, Windows Agent Arena, guests and VMs (`src/operon/environments/`)
-- `src/operon/core/CLAUDE.md`: shared code: secrets and masking, URLs, keys, usage cost (`src/operon/core/`)
+- `src/operon/environments/CLAUDE.md`: the run environments: OSWorld, Windows Agent Arena, guests and VMs (`src/operon/environments/`, `docker/`)
+- `src/operon/core/CLAUDE.md`: shared code: secrets and masking, URLs, keys, usage cost, and the CLI (`src/operon/core/`, the modules directly in `src/operon/`)
 - `src/operon/store/CLAUDE.md`: run state, the run log and memory (`src/operon/store/`)
 - `scripts/CLAUDE.md`: the merge gate, review scripts, red-test check and VM scripts (`scripts/`)
 - `.github/CLAUDE.md`: workflows, Dependabot and the cloud setup they use (`.github/`, `infra/`)
@@ -219,9 +219,11 @@ that folder with its Read tool, and a test's lessons may sit with the code it te
 - `tests/CLAUDE.md`: writing tests that hold on every machine (`tests/`)
 
 A PR that fixes such a mistake adds its lesson at the end of the file for the code it is about (only a lesson for the
-whole repo goes below), or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name
+whole repo or for `docs/` goes below), or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked [guarded: ...] name
 that guard; [drift check: ...] names a test that only catches honest drift. Where another file says `CLAUDE.md`
-"Lessons", it means this section and the files it lists.
+"Lessons", it means this section and the files it lists. The red-test check counts a changed
+file under `src/`, `scripts/`, `evals/` or `.github/` as code, these files too, so a PR that adds a lesson there and
+whose changed tests pass on main by design (a new guard, say) needs the `no-red-test` label, with the reason in its body.
 
 For the whole repo:
 

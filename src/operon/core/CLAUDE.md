@@ -1,6 +1,6 @@
 # Lessons: src/operon/core/
 
-Mistakes already made in shared code: secrets and masking, URLs, keys, usage cost (`src/operon/core/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
+Mistakes already made in shared code: secrets and masking, URLs, keys, usage cost, and the CLI (`src/operon/core/`, the modules directly in `src/operon/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
 
 - A denylist of secret-looking names let a key named GH_PAT through to shells and launched apps -> launch_env passes only a short allowlist of known-safe names, so an odd name is hidden (KAN-187) [guarded: tests/core/test_launch_env.py].
 - A key file was readable by other users, and the fix missed files that already existed -> create secret files owner-only and tighten existing ones on update (#336).

@@ -1,6 +1,6 @@
 # Lessons: src/operon/agent/
 
-Mistakes already made in the agent loop, gates, done checks, model clients and prompts (`src/operon/agent/`, `src/operon/prompts/`, `src/operon/models/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
+Mistakes already made in the agent loop, gates, done checks, model clients and prompts (`src/operon/agent/`, `src/operon/clients/`, `src/operon/prompts/`, `src/operon/models/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
 
 - Repeated line separators can produce hundreds of thousands of empty lines. Preserve the boundaries and skip plan pattern matching on those lines.
 - `http_get` could reach private addresses through DNS, redirects, the env proxy and IPv4-mapped IPv6 -> check every resolved IP, `trust_env=False`, `follow_redirects=False` (KAN-181, #356) [client flags guarded: `test_tool_http_client_is_locked_down`].

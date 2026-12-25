@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -1053,6 +1054,72 @@ async def test_small_scroll_is_one_click_not_zero() -> None:
     ):
         await executor.execute(action)
     mock_scroll.assert_called_once_with(-1, x=1, y=2)
+
+
+def _mac_wheel(monkeypatch: pytest.MonkeyPatch, pointer: tuple[int, int]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """A Mac whose pointer is at ``pointer`` and whose corner (0, 0) is an emergency stop: the moves made and the wheel
+    events posted, each as (vertical, horizontal)."""
+    from operon.executor import desktop
+
+    moves: list[tuple[int, int]] = []
+    posted: list[tuple[int, int]] = []
+
+    def move_to(x: int, y: int) -> None:
+        if (moves[-1] if moves else pointer) == (0, 0):
+            raise RuntimeError("emergency stop")
+        moves.append((x, y))
+
+    quartz = SimpleNamespace(
+        kCGScrollEventUnitLine=1,
+        kCGHIDEventTap=0,
+        CGEventCreateScrollWheelEvent=lambda source, unit, wheels, vertical, horizontal: (vertical, horizontal),
+        CGEventPost=lambda tap, event: posted.append(event),
+    )
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    monkeypatch.setattr(desktop.sys, "platform", "darwin")
+    monkeypatch.setattr(desktop, "pyautogui", MagicMock(moveTo=move_to, FAILSAFE_POINTS=[(0, 0)]))
+    return moves, posted
+
+
+@pytest.mark.parametrize(
+    ("pixels", "wheel"),
+    [
+        (-300, [3]),
+        (-1000, [10]),
+        (-1300, [10, 3]),
+        (-30, [1]),
+        (300, [-3]),
+        (1000, [-10]),
+        (2300, [-10, -10, -3]),
+        (0, []),
+    ],
+)
+def test_a_mac_sideways_scroll_goes_the_right_way_by_the_right_amount(
+    monkeypatch: pytest.MonkeyPatch, pixels: int, wheel: list[int]
+) -> None:
+    """Quartz scrolls left for a positive horizontal wheel, and takes at most 10 lines an event. pyautogui's own macOS
+    hscroll sends a positive remainder both ways, so it is not used (KAN-529)."""
+    from operon.executor import desktop
+
+    moves, posted = _mac_wheel(monkeypatch, pointer=(500, 400))
+    desktop._hscroll(pixels, 10, 20)
+
+    assert moves == [(10, 20)]
+    assert posted == [(0, step) for step in wheel]
+
+
+def test_a_mac_sideways_scroll_keeps_the_emergency_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-475: a scroll aimed at a screen corner sends every click; a person's pointer already there stops it."""
+    from operon.executor import desktop
+
+    _, posted = _mac_wheel(monkeypatch, pointer=(500, 400))
+    desktop._hscroll(-1300, 0, 0)
+    assert posted == [(0, 10), (0, 3)]
+
+    _, posted = _mac_wheel(monkeypatch, pointer=(0, 0))
+    with pytest.raises(RuntimeError, match="emergency stop"):
+        desktop._hscroll(-1300, 10, 20)
+    assert posted == []
 
 
 @pytest.mark.parametrize(

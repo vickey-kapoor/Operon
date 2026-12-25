@@ -1,4 +1,4 @@
-"""Windows Agent Arena on the OSWorld VM (KAN-184): the waa and waa-image jobs of osworld-bench.yml and scripts/waa-vm/waa.sh.
+"""Windows Agent Arena on the OSWorld VM (KAN-184): the waa and waa_image jobs of waa-bench.yml and scripts/waa-vm/waa.sh.
 
 Offline: the workflow and the script are read as text, and single workflow steps run in bash with fake inputs.
 Nothing calls Google Cloud, Docker or a model.
@@ -22,16 +22,11 @@ from evals import waa
 from evals.bench_runner import job_minutes
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / ".github" / "workflows" / "osworld-bench.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "waa-bench.yml"
 SCRIPT = ROOT / "scripts" / "waa-vm" / "waa.sh"
 
 
-# WAA runs from both files until osworld-bench.yml drops it (KAN-511).
-OWN_WORKFLOW = ROOT / ".github" / "workflows" / "waa-bench.yml"
-WAA_FILES = ["osworld-bench.yml", "waa-bench.yml"]
-
-
-def _wf(file: str = "osworld-bench.yml") -> dict:
+def _wf(file: str = "waa-bench.yml") -> dict:
     return yaml.safe_load((WORKFLOW.parent / file).read_text(encoding="utf-8"))
 
 
@@ -45,7 +40,7 @@ def _const(name: str) -> str:
     return match.group(1)
 
 
-def _step(job: str, name: str, file: str = "osworld-bench.yml", **env: str) -> subprocess.CompletedProcess[str]:
+def _step(job: str, name: str, file: str = "waa-bench.yml", **env: str) -> subprocess.CompletedProcess[str]:
     if sys.platform == "win32" or not shutil.which("bash"):
         pytest.skip("needs bash")
     script = next(s["run"] for s in _wf(file)["jobs"][job]["steps"] if s.get("name") == name)
@@ -53,24 +48,19 @@ def _step(job: str, name: str, file: str = "osworld-bench.yml", **env: str) -> s
                           capture_output=True, text=True, timeout=60, check=False)
 
 
-def test_benchmark_is_a_dispatch_choice_and_batch_calls_stay_on_osworld() -> None:
-    on = _wf()[True]
-    choice = on["workflow_dispatch"]["inputs"]["benchmark"]
-    assert choice["type"] == "choice" and choice["default"] == "osworld"
-    assert choice["options"] == ["osworld", "osworld-v2", "waa", "waa-image"]
-    assert on["workflow_call"]["inputs"]["benchmark"] == {"type": "string", "default": "osworld"}
+def test_the_task_choice_picks_the_waa_job() -> None:
+    choice = _wf()[True]["workflow_dispatch"]["inputs"]["task"]
+    assert choice["type"] == "choice" and choice["default"] == "run"
+    assert choice["options"] == ["run", "build-image"]
     jobs = _wf()["jobs"]
-    # An empty benchmark (a caller that passes "") runs OSWorld too, so start-vm never starts the VM for nothing.
-    assert "(inputs.benchmark == 'osworld' || inputs.benchmark == '')" in jobs["bench"]["if"]
-    assert "inputs.benchmark == 'waa'" in jobs["waa"]["if"]
-    assert "inputs.benchmark == 'waa-image'" in jobs["waa_image"]["if"]
+    assert "inputs.task == 'run'" in jobs["waa"]["if"]
+    assert "inputs.task == 'build-image'" in jobs["waa_image"]["if"]
 
 
-@pytest.mark.parametrize("file", WAA_FILES)
 @pytest.mark.parametrize("job", ["waa", "waa_image"])
-def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(job: str, file: str) -> None:
-    spec = _wf(file)["jobs"][job]
-    assert spec["needs"] == ("start-vm" if file == "osworld-bench.yml" else ["check", "start-vm"])
+def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(job: str) -> None:
+    spec = _wf()["jobs"][job]
+    assert spec["needs"] == ["check", "start-vm"]
     assert spec["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
     assert spec["environment"] == "paid-runs"
     assert spec["permissions"] == {"contents": "read"}
@@ -83,82 +73,61 @@ def test_every_waa_job_runs_on_this_runs_runner_waits_for_approve_and_runs_main(
 
 
 def test_the_waa_job_takes_the_same_models_and_gates_the_keys_like_bench() -> None:
-    """The waa job keeps its own copy of the model allow-list and key gating; it must not drift from bench's (KAN-377)."""
-    jobs = _wf()["jobs"]
-    check = {name: next(s["run"] for s in jobs[name]["steps"] if s.get("name") == "Check the inputs") for name in ("bench", "waa")}
-    allowed = re.search(r'case "\$MODEL" in \(([^)]*)\)', check["bench"])
+    """WAA keeps its own copy of the model allow-list and key gating; it must not drift from OSWorld's (KAN-377)."""
+    osworld, own = _wf("osworld-bench.yml")["jobs"], _wf()["jobs"]
+    check = {name: next(s["run"] for s in jobs["check"]["steps"] if s.get("name") == "Check the inputs")
+             for name, jobs in (("osworld", osworld), ("waa", own))}
+    allowed = re.search(r'case "\$MODEL" in \(([^)]*)\)', check["osworld"])
     assert allowed and f'case "$MODEL" in ({allowed.group(1)})' in check["waa"]
+    mapped = "inputs.model != 'gemini' && inputs.model || ''"  # waa-bench.yml says "gemini" for Gemini
     for key in ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
-        assert jobs["waa"]["env"][key] == jobs["bench"]["env"][key]
+        assert own["waa"]["env"][key].replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model") \
+            == osworld["bench"]["env"][key]
 
 
-@pytest.mark.parametrize("file", WAA_FILES)
-def test_the_image_build_gets_no_model_key(file: str) -> None:
-    assert "secrets." not in json.dumps(_wf(file)["jobs"]["waa_image"])
+def test_the_image_build_gets_no_model_key() -> None:
+    assert "secrets." not in json.dumps(_wf()["jobs"]["waa_image"])
 
 
-@pytest.mark.parametrize("job", ["waa", "waa_image"])
-def test_the_waa_jobs_are_the_same_in_both_files(job: str) -> None:
-    old, new = _wf()["jobs"][job], _wf("waa-bench.yml")["jobs"][job]
-    same = [s for s in old["steps"] if s.get("name") not in ("Check the inputs", "Upload the report")]
-    assert [s for s in new["steps"] if s.get("name") != "Upload the report"] == same
-    # waa-bench.yml's model input says "gemini" for Gemini and maps it back to "".
-    mapped = "inputs.model != 'gemini' && inputs.model || ''"
-    env = {k: v.replace(mapped, "inputs.model") for k, v in new.get("env", {}).items()}
-    assert env == {k: v for k, v in old.get("env", {}).items() if k != "HYBRID"}
-    if job == "waa":
-        upload = next(s for s in new["steps"] if s.get("name") == "Upload the report")["with"]
-        before = next(s for s in old["steps"] if s.get("name") == "Upload the report")["with"]
-        assert upload == {**before, "name": "waa-report"}
+def test_the_waa_report_is_uploaded() -> None:
+    upload = next(s for s in _wf()["jobs"]["waa"]["steps"] if s.get("name") == "Upload the report")
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == "waa-report" and upload["with"]["retention-days"] == 14
+    assert upload["with"]["path"].split() == ["waa.log", ".var/bench/waa-*.json", ".var/bench/waa-runs/",
+                                              ".var/bench/waa-logs/"]
 
 
 def test_stop_vm_waits_for_every_job_on_the_vm() -> None:
     stop = _wf()["jobs"]["stop-vm"]
-    assert stop["needs"] == ["start-vm", "bench", "osworld_v2", "waa_image", "waa"]
+    assert stop["needs"] == ["start-vm", "waa_image", "waa"]
     assert stop["if"].startswith("${{ always()")
 
 
-@pytest.mark.parametrize(("benchmark", "hybrid", "ok"), [
-    ("", "off", True), ("osworld", "on", True), ("waa", "off", True), ("waa-image", "off", True),
-    ("waa", "on", False), ("windows", "off", False),
-])
-def test_start_vm_refuses_a_bad_benchmark_before_the_vm_starts(benchmark: str, hybrid: str, ok: bool) -> None:
-    done = _step("start-vm", "Check the keys (and the runner token outside a dry run)", BENCHMARK=benchmark,
-                 HYBRID=hybrid, MODEL="", DRY_RUN="true", GEMINI_API_KEY="fake-test-key", RUNNER_ADMIN_TOKEN_SET="true")
-    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+def test_waa_has_no_hybrid_switch() -> None:
+    assert "hybrid" not in _wf()[True]["workflow_dispatch"]["inputs"]
+    text = json.dumps(_wf()["jobs"])
+    assert "HYBRID" not in text and "--hybrid" not in text
 
 
 def test_the_waa_job_timeout_is_sized_from_the_waa_runner(tmp_path: Path) -> None:
-    out = tmp_path / "out"
-    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK="waa", LIMIT="5", ONLY="", GITHUB_OUTPUT=str(out))
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert out.read_text() == f"minutes={job_minutes(5) + 30}\n"
-    out.unlink()
-    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK="waa-image", LIMIT="5", ONLY="", GITHUB_OUTPUT=str(out))
-    assert done.returncode == 0 and out.read_text() == "minutes=200\n"
-
-
-def test_the_own_waa_workflow_sizes_its_jobs_from_the_waa_runner(tmp_path: Path) -> None:
     for task, expected in (("run", job_minutes(5) + 30), ("build-image", 200)):
         out = tmp_path / task
-        done = _step("check", "Size the bench job's timeout", "waa-bench.yml", TASK=task, LIMIT="5", ONLY="",
-                     GITHUB_OUTPUT=str(out))
+        done = _step("check", "Size the bench job's timeout", TASK=task, LIMIT="5", ONLY="", GITHUB_OUTPUT=str(out))
         assert done.returncode == 0 and out.read_text() == f"minutes={expected}\n", done.stdout + done.stderr
+
+
+def _check(file: str, only: str) -> subprocess.CompletedProcess[str]:
+    """The free check job's "Check the inputs" step, which gates the VM start."""
+    env = {"LIMIT": "5", "ONLY": only, "MAX_COST": "2", "MAX_STEPS": "50", "DONE_CHECK": "off", "MODEL": "",
+           "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash"}
+    env.update({"TASK": "run"} if file == "waa-bench.yml" else {"HYBRID": "off"})
+    return _step("check", "Check the inputs", file, **env)
 
 
 @pytest.mark.parametrize(("only", "ok"), [("91A30BE9-0E11", True), ("030eeff7", True), ("a;rm", False), ("a b", False)])
 def test_the_waa_job_accepts_waa_task_ids_and_nothing_else(only: str, ok: bool) -> None:
-    done = _step("waa", "Check the inputs", LIMIT="5", ONLY=only, MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
-                 HYBRID="off", MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.6-flash")
+    done = _check("waa-bench.yml", only)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
-
-
-@pytest.mark.parametrize(("hybrid", "message"), [("on", "vision only"), ("bogus", "hybrid must be on or off"),
-                                                 ("", "hybrid must be on or off")])
-def test_the_waa_job_refuses_hybrid(hybrid: str, message: str) -> None:
-    done = _step("waa", "Check the inputs", LIMIT="5", ONLY="", MAX_COST="2", MAX_STEPS="50", DONE_CHECK="off",
-                 HYBRID=hybrid, MODEL="", OSWORLD_GEMINI_MODEL="gemini-3.6-flash")
-    assert done.returncode != 0 and message in done.stdout
 
 
 def test_the_script_pins_waas_commit_image_and_iso() -> None:
@@ -443,8 +412,7 @@ def test_start_refuses_a_golden_image_near_the_end_of_its_90_day_evaluation(tmp_
     built = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     (data / "golden" / ".operon-golden").write_text(f"waa_commit=x\nbuilt={built}\n", encoding="utf-8")
     done = _waa_sh(tmp_path, "start")
-    refused = ("build the WAA image again (waa-bench.yml task=build-image, or osworld-bench.yml benchmark=waa-image)"
-               in done.stdout + done.stderr)
+    refused = "build the WAA image again (waa-bench.yml task=build-image)" in done.stdout + done.stderr
     assert refused is not ok, done.stdout + done.stderr
     booted = any(line.startswith("run -d") for line in (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()) \
         if (tmp_path / "docker.log").exists() else False
@@ -463,29 +431,24 @@ def test_start_refuses_a_golden_image_with_no_build_date(tmp_path: Path) -> None
     ("osworld", "030eeff7", True), ("osworld", "91A30BE9-0E11", True), ("osworld", "abc-WOS", False),
     ("waa", "91A30BE9-0E11-4374-8D43-41D4D097080A-WOS", True), ("waa", "a;b", False),
 ])
-def test_start_vm_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str, only: str, ok: bool,
-                                                                   tmp_path: Path) -> None:
-    done = _step("start-vm", "Size the bench job's timeout", BENCHMARK=benchmark, LIMIT="5", ONLY=only,
-                 GITHUB_OUTPUT=str(tmp_path / "out"))
+def test_check_keeps_osworld_ids_hex_and_lets_waa_ids_through(benchmark: str, only: str, ok: bool) -> None:
+    done = _check(f"{benchmark}-bench.yml", only)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
 def test_no_shellcheck_warning_is_switched_off() -> None:
     """Fable on #541: a new lint suppression is refused; fix the shell instead."""
-    for path in (SCRIPT, WORKFLOW, OWN_WORKFLOW):
+    for path in (SCRIPT, WORKFLOW, WORKFLOW.parent / "osworld-bench.yml"):
         assert "shellcheck disable" not in path.read_text(encoding="utf-8"), path
 
 
 def test_no_caller_starts_waa_through_workflow_call() -> None:
-    """WAA is started by hand only: batch cells and the gate's dry run call osworld-bench.yml without `benchmark`."""
-    callers = 0
+    """WAA is started by hand only: no workflow calls waa-bench.yml, and it cannot be called."""
+    assert set(_wf()[True]) == {"workflow_dispatch"}
     for path in (ROOT / ".github" / "workflows").glob("*.yml"):
         jobs = yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs", {})
         for job in jobs.values():
-            if str(job.get("uses", "")).endswith("osworld-bench.yml"):
-                callers += 1
-                assert "benchmark" not in (job.get("with") or {}), path
-    assert callers >= 2
+            assert not str(job.get("uses", "")).endswith("waa-bench.yml"), path
 
 
 def _build_run(tmp: Path) -> str:
@@ -598,9 +561,8 @@ def test_screenshots_are_taken_during_the_build_and_never_change_its_outcome(tmp
     assert shots() == first
 
 
-@pytest.mark.parametrize("file", WAA_FILES)
-def test_a_failed_build_uploads_its_screenshots_before_cleanup(file: str) -> None:
-    steps = _wf(file)["jobs"]["waa_image"]["steps"]
+def test_a_failed_build_uploads_its_screenshots_before_cleanup() -> None:
+    steps = _wf()["jobs"]["waa_image"]["steps"]
     names = [s.get("name") for s in steps]
     keep = steps[names.index("Keep the build screenshots")]
     assert names.index("Keep the build screenshots") < names.index("Stop WAA's containers and tidy up")
@@ -799,9 +761,8 @@ def test_a_start_whose_container_stopped_takes_no_screenshot(tmp_path: Path) -> 
     assert "exec operon-waa python3" not in (tmp_path / "docker.log").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("file", WAA_FILES)
-def test_a_failed_start_uploads_its_screenshots_before_cleanup(file: str) -> None:
-    steps = _wf(file)["jobs"]["waa"]["steps"]
+def test_a_failed_start_uploads_its_screenshots_before_cleanup() -> None:
+    steps = _wf()["jobs"]["waa"]["steps"]
     names = [s.get("name") for s in steps]
     keep = steps[names.index("Keep the start screenshots")]
     assert names.index("Name the screenshot folder") < names.index("Boot WAA's Windows VM from a copy of the golden image")
@@ -814,9 +775,8 @@ def test_a_failed_start_uploads_its_screenshots_before_cleanup(file: str) -> Non
     assert "$HOME/waa-data/run-shots" in next(s for s in steps if s.get("name") == "Name the screenshot folder")["run"]
 
 
-@pytest.mark.parametrize("file", WAA_FILES)
-def test_the_build_upload_also_runs_when_the_job_is_cancelled_and_survives_a_missing_folder_name(file: str) -> None:
-    keep = next(s for s in _wf(file)["jobs"]["waa_image"]["steps"] if s.get("name") == "Keep the build screenshots")
+def test_the_build_upload_also_runs_when_the_job_is_cancelled_and_survives_a_missing_folder_name() -> None:
+    keep = next(s for s in _wf()["jobs"]["waa_image"]["steps"] if s.get("name") == "Keep the build screenshots")
     assert keep["if"] == "failure() || cancelled()"
     assert keep["with"]["path"].startswith("${{ env.WAA_SHOTS ||")
 

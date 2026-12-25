@@ -25,7 +25,8 @@ and that variable is no longer read). Start a replay by hand with `probe_only` o
 A pull request that touches the workflow, `evals/osworld_free.py`, `evals/bench_runner.py`, the OSWorld 2.0 files
 (`evals/osworld_v2*`) or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the
 desktop and report. A manual run with `probe_only` off replays. The job has no secrets and no `environment:`, so it
-never waits for an Approve. Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting
+never waits for an Approve. A pull request runs only the jobs its files can affect (the workflow's first job holds the
+map; all of them run when it cannot tell). Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting
 tasks after that), plus one worst-case task of 68 minutes: 30 + 135 + 68 = 233, within 240.
 
 ## What the probe found (run 49661745015)
@@ -36,7 +37,7 @@ OSWorld docker desktop answers its screenshot endpoint 32 seconds after start, a
 
 ## The OSWorld 2.1 probe (KAN-497)
 
-A second job, `probe-v2`, runs on the same pull requests and on a manual run with `probe_only` on. It downloads the
+A second job, `probe-v2`, runs on pull requests that can affect it and on a manual run with `probe_only` on. It downloads the
 OSWorld 2.1 desktop image (pinned to a dataset commit, size and sha256), boots it in the same pinned container and
 uploads `osworld-free-probe-v2`; `--probe --qcow2 PATH` is the switch that boots an image already on disk. Its makers
 had not booted this image under Docker; it does boot on GitHub's free machine: the desktop was ready in 28.5 seconds
@@ -52,6 +53,8 @@ A third job, `setup-v2-debian`, runs the same setup script on a plain Debian 12 
 VM's startup script installs (`infra/gcp/startup.sh`), and stops after OSWorld 2.0's desktop code and Operon have loaded
 (`OSW2_PYTHON_ONLY=1`; KAN-512). It exists because GitHub's runner has a graphics library (`libGL.so.1`) that nothing
 in the VM's package list brings, so the job first fails if the container has it.
+It also sets `OSW2_FFMPEG_BACKUP=1`, so ffmpeg comes from the script's backup address and each run proves it works
+(KAN-525).
 
 ## What is pinned, and what is not
 

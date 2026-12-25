@@ -21,11 +21,11 @@ every session. It adds what used to live only in the cloud project's memory and 
 - Work in worktrees only when a coder subagent needs one.
 - Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
-  same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux and
-  Windows tests, lint, types, browser and desktop e2e) on the pushed branch.
+  same tests. GitHub also does it for free: the PR's own `ci.yml` run covers every free job (Linux and Windows
+  tests, lint, types, browser and desktop e2e).
 - Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
-  any benchmark in the session. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
-  tests" means open the PR only after the dispatch run above is green.
+  any benchmark in the session. CI runs them for $0. "Never open a PR with failing tests" refers to the tests run in the
+  session.
 - Any run that uses a real `GEMINI_API_KEY` is a paid run. Keep `GEMINI_API_KEY=fake-test-key` in every test command.
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
@@ -39,12 +39,14 @@ every session. It adds what used to live only in the cloud project's memory and 
    reviews; it does not code. The `lookalike` agent (Opus, read-only) lists other places that do the same kind of thing as the change; send each hit it says should be covered to a coder. The coder worktree has no `.venv`: use the main checkout's
    `.venv/bin/python` by absolute path with `PYTHONPATH=src`.
 3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
-   every changed test must fail on main's code. Put the lesson in `CLAUDE.md` "Lessons" (or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
-4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
-   `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end (Chromium)" or
-   "Desktop (Linux container)") of the head commit is the link for the "Real check:" line. Any new commit needs a new run.
-5. **Open the PR as a draft**, then mark it ready once tests and checks pass (the gate skips drafts and Codex reviews
-   only a ready PR). Fill `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
+   every changed test must fail on main's code. Put the lesson in the `CLAUDE.md` of the folder it is about (listed in the root `CLAUDE.md`, "Lessons"; or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
+4. **Real $0 check.** Run lint, types and the touched tests in the session, push, and open the PR as a draft straight
+   away. The PR's own `ci.yml` run is the check: link that run (or one of its jobs, e.g. "Browser end to end (Chromium)"
+   or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
+   the same jobs. Dispatch on a branch only when there is no PR, or no PR run for the head. Each new commit gets its
+   own PR run, and the "Real check:" link must be updated to it.
+5. **Mark the draft PR ready** once that run is green (the gate skips drafts and Codex reviews only a ready PR). Fill
+   `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
    any code block, and links a run of the head commit. Add a "Who did what" line (for example
    `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder
    such as "pending", "in progress", "running", "TBD", "WIP" or "queued" (the gate also refuses "todo", "waiting",
@@ -80,7 +82,7 @@ another story, and say so. The daily 7 AM list flags it when she is over.
 - If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
   ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
   the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it.
-- Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts in the CLAUDE.md Lessons list are common: keep both lines.
+- Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (the folder `CLAUDE.md` files) are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
   with no run link does not count (except with a carried review, above).
@@ -92,7 +94,7 @@ Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken 
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
 the failing workflow on main to check it is still red; never re-run the old run. One fix try per break. Give up when the
-cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a Lessons line.
+cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a Lessons line in the folder's `CLAUDE.md`.
 Open a `main-broken` issue only if one is not open already.
 
 ## Dependabot

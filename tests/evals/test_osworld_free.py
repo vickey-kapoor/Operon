@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -290,8 +291,6 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "oswo
 
 
 def test_the_budget_leaves_room_for_one_worst_case_task() -> None:
-    import re
-
     text = WORKFLOW.read_text(encoding="utf-8")
     budget = int(re.search(r"--budget-minutes (\d+)", text).group(1))
     timeout = int(re.search(r"timeout-minutes: (\d+)", text).group(1))
@@ -385,3 +384,19 @@ def test_a_change_to_what_the_v2_probe_runs_starts_it() -> None:
     triggers = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]["pull_request"]["paths"]
     for path in ("evals/bench_runner.py", "evals/osworld_v2_tasks.py", "evals/osworld_v2.py"):
         assert path in triggers
+
+
+# --- the load check on a plain Debian (KAN-512) -------------------------------------------------------------
+
+
+def test_the_debian_job_loads_osworld_2_with_only_the_vms_packages() -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = doc["jobs"]["setup-v2-debian"]
+    assert "environment" not in job and "secrets" not in job and "secrets." not in yaml.safe_dump(job)
+    assert job["permissions"] == {"contents": "read"} and job["if"] == doc["jobs"]["probe-v2"]["if"]
+    assert re.fullmatch(r"debian:12@sha256:[0-9a-f]{64}", job["container"])
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    assert script.index("infra/gcp/startup.sh") < script.index("libGL") < script.index("OSW2_PYTHON_ONLY=1")
+    assert "infra/gcp/startup.sh" in doc[True]["pull_request"]["paths"]
+    startup = (WORKFLOW.parents[2] / "infra/gcp/startup.sh").read_text(encoding="utf-8")
+    assert re.search(r"^PACKAGES=\(.+\)$", startup, re.MULTILINE)  # the line the job reads

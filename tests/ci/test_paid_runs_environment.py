@@ -570,6 +570,35 @@ def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_fifteen_tasks() ->
     assert worst <= run["timeout-minutes"] <= 360
 
 
+def test_a_rerun_of_the_sanity_test_never_pays_again() -> None:
+    jobs = _workflows()["sanity.yml"]["jobs"]
+    # "Re-run failed jobs" does not run check-inputs again, so the paid job refuses by itself. No status function, so a
+    # failed check-inputs still stops it.
+    assert jobs["run"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
+    step = next(s for s in jobs["check-inputs"]["steps"] if s["name"] == "Refuse to run again")
+    assert "if" not in step
+    assert "run_attempt" not in jobs["dry-run"]["if"]  # a dry run costs nothing and may be re-run
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("attempt", "ok"), [("1", True), ("2", False)])
+def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(attempt: str, ok: bool) -> None:
+    steps = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"]
+    script = next(s for s in steps if s["name"] == "Refuse to run again")["run"]
+    done = _bash(script, {"GITHUB_RUN_ATTEMPT": attempt, "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert ("Nothing ran" in done.stdout) is not ok
+
+
+def test_the_paid_sanity_run_installs_uv_as_the_free_check_does() -> None:
+    def install(file: str, job: str) -> dict:
+        return next(s for s in _workflows()[file]["jobs"][job]["steps"] if s.get("name") == "Install uv")
+
+    paid = install("sanity.yml", "run")
+    assert paid == install("sanity-free.yml", "check")
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", paid["uses"]) and paid["with"] == {"enable-cache": False}
+
+
 def test_sanity_refuses_a_cap_below_the_runners_reserve() -> None:
     from evals import sanity
 

@@ -466,7 +466,8 @@ def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[s
     report = {"benchmark": SPEC.benchmark, "model": args.model, "summary": bench_runner.summarize([]), "results": [],
               "tasks_planned": len(tasks), "suite_size": len(TASKS), "complete": True,
               "budget_stop": {"limit_usd": limit, "spent_usd": round(spent, 6), "tasks_run": 0,
-                              "tasks_planned": len(tasks)}}
+                              "tasks_planned": len(tasks)},
+              "gemini_base_url": args.gemini_base_url or None}
     target = out / f"sanity-{time.strftime('%Y%m%dT%H%M%S')}-no-money-left.json"
     target.write_text(json.dumps(report, indent=1), encoding="utf-8")
 
@@ -544,6 +545,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 
     def amend(report: dict[str, Any]) -> None:
         results[:] = report["results"]  # every save, so also the one after each task
+        report["gemini_base_url"] = args.gemini_base_url or None  # KAN-401: a stand-in endpoint is named
         if stopped:
             report["budget_stop"] = stopped
 

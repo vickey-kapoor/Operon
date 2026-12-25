@@ -581,6 +581,26 @@ def test_bad_run_settings_start_nothing(tmp_path: Path, argv: list[str]) -> None
                env_factory=lambda repo: pytest.fail("started"))
 
 
+@pytest.mark.parametrize("url", ["", "http://127.0.0.1:8123"])
+def test_every_report_names_a_stand_in_endpoint(tmp_path: Path, quick: None, url: str,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    extra = ["--gemini-base-url", url] if url else []
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 1.0)
+
+    def report(model: str) -> dict:
+        [path] = (tmp_path / "out" / model).glob("sanity-*.json")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    s.main(run_args(tmp_path, *extra), env_factory=lambda repo: FakeDesktop(), run=operon()[0])
+    assert report("gemini")["gemini_base_url"] == (url or None)
+    # The report of a model the shared cap left nothing for names it too.
+    write_report(tmp_path / "out" / "claude", "claude-sonnet-5-5", [row("typing", cost_usd=1.0)])
+    assert s.main(run_args(tmp_path, *extra, model="gpt-6.2-sol"),
+                  env_factory=lambda repo: pytest.fail("started")) == 0
+    assert report("gpt")["gemini_base_url"] == (url or None)
+
+
 def test_list_is_free(capsys) -> None:
     assert s.main(["--list"]) == 0 and "scroll" in capsys.readouterr().out
 

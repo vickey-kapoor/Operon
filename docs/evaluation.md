@@ -170,6 +170,7 @@ The one exception is the five-task sanity test (Vickey, 2026-12-24, KAN-526): "R
 (paid)" (`sanity.yml`), started by hand. It runs five tiny tasks of our own with Gemini, Claude and GPT on OSWorld's desktop
 and checks each with plain code. It is a stop sign before a paid benchmark, not a score: it is never on the leaderboard
 or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
+A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
 commit (PRs from forks are refused):

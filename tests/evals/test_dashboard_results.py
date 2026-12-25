@@ -12,7 +12,7 @@ import pytest
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
 FUNCTIONS = ("parseStamp", "suiteParts", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates", "headlineOf",
-             "routeFor", "goodNight", "nightlyHeadline")
+             "routeFor", "goodNight", "nightlyHeadline", "isUngraded", "hasNoScore", "passedText")
 CONSTANTS = ("BENCHMARKS", "NUMBER_WORDS", "TABS", "OLD_TABS", "dateFmt", "longDateFmt", "GROUNDING_PER_SET")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
@@ -59,6 +59,8 @@ def test_the_headline_comes_from_the_first_benchmark_with_a_score() -> None:
      "Dec 24 run was partial: 1 of 5 tasks"),
     ("run('mind2web', '20261224T000000Z', 0, 25, { flagged: 'ungraded: no grader key; imported for its cost only' })",
      "Dec 24 run was not graded: no grader key"),
+    ("run('osworld2', '20261224T000000Z', 0, 1, { flagged: 'no score: every task broke down before it could be scored' })",
+     "Dec 24 run had no score: every task broke down before it could be scored"),
     ("run('osworld', '20261224T000000Z', 3, 25, { flagged: 'stopped at its cost cap' })",
      "Dec 24 run was flagged: stopped at its cost cap"),
     ("run('webarena', '20261224T000000Z', 0, 25, {}, { error: 25 })", "Dec 24 run ended in errors only"),
@@ -69,6 +71,16 @@ def test_a_flagged_partial_or_failed_run_is_never_a_score_and_says_why(expressio
     picked = _run(f"pickRun([{expression}])")
     assert picked["score"] is None and picked["run"] is None
     assert picked["why"] == why
+
+
+@needs_node
+@pytest.mark.parametrize(("flagged", "text"), [
+    ("no score: every task broke down before it could be scored", "no score"),
+    ("ungraded: no grader key; imported for its cost only", "not graded"),
+    ("partial: 1 of 5 tasks", "0/1 passed"),
+])
+def test_kan_515_a_run_with_no_score_is_not_called_0_passed(flagged: str, text: str) -> None:
+    assert _run(f"passedText(run('osworld2', '20261224T000000Z', 0, 1, {{ flagged: '{flagged}' }}))") == text
 
 
 @needs_node

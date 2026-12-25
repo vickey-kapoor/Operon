@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from unittest import mock
@@ -74,7 +75,7 @@ def go(argv, repo, tmp_path, env=None, run=None):
         return the_env
 
     def fake_run(cmd, env=None, **kw):
-        if cmd[1:] == ["-c", "import operon"]:  # the pre-flight import check
+        if cmd[1:] == ["-c", bench_runner.OPERON_IMPORTS]:  # the pre-flight import check
             calls["preflight"] = calls.get("preflight", 0) + 1
             return Pre()
         calls["run"].append((cmd, env, kw))
@@ -205,10 +206,11 @@ def test_a_failed_reset_a_failed_evaluate_and_a_timeout_do_not_stop_the_run(repo
     code, calls, env = go(["--limit", "4"], repo, tmp_path, env=fake, run=run)
     assert code == 0 and env.closed
     rows = report(tmp_path)["results"]
-    assert [r["status"] for r in rows] == ["error", "error", "timed_out", "failed"]
+    # The task that timed out saved no run state: it hung before its first step.
+    assert [r["status"] for r in rows] == ["error", "error", "error", "failed"]
     assert "reset error" in rows[0]["note"] and "no observation" in rows[0]["error"]
     assert "evaluate error" in rows[1]["note"] and "checker blew up" in rows[1]["error"]
-    assert rows[2]["failure_cause"] == "timeout"
+    assert "did not start a run before the time limit" in rows[2]["error"]
     assert len(calls["run"]) == 3  # the task whose reset failed never ran Operon
 
 
@@ -259,7 +261,7 @@ def test_an_operon_that_cannot_be_imported_runs_nothing_and_builds_no_env(repo, 
     calls = {"factory": 0}
 
     def run(cmd, env=None, **kw):
-        assert cmd[1:] == ["-c", "import operon"], "nothing else may run"
+        assert cmd[1:] == ["-c", bench_runner.OPERON_IMPORTS], "nothing else may run"
         return Bad()
 
     with pytest.raises(SystemExit):
@@ -286,3 +288,88 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(repo, tmp_path, monkeypatc
     assert code == 0 and ran_with == ["gemini-3.6-flash"]
     rep = report(tmp_path)
     assert rep["model_id"] == "gemini-3.6-flash" and rep["label"] == "Gemini · Windows Agent Arena"
+
+
+def operon_with_state(state: dict):
+    """A fake operon run that saves ``state`` as the run's final state."""
+
+    def run(cmd, env, **kw):
+        run_id = "abcdef01"
+        folder = Path(env["OPERON_RUNS_ROOT"]) / run_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        done = Done()
+        done.stdout = f"Run {run_id} started"
+        return done
+
+    return run
+
+
+@pytest.mark.parametrize(("evaluate", "state", "code"), [
+    (0.0, {"status": "failed", "failure_cause": "api_error", "failure_detail": "401 bad key"}, 1),
+    (0.0, {"status": "succeeded", "stop_reason": "model_done"}, 0),
+])
+def test_kan_515_a_run_in_which_every_task_broke_down_fails(repo, tmp_path, capsys, evaluate, state, code) -> None:
+    got, _, _ = go(["--limit", "2"], repo, tmp_path, env=FakeEnv(evaluate=evaluate), run=operon_with_state(state))
+    assert got == code and len(report(tmp_path)["results"]) == 2
+    assert ("::error::Every task broke down" in capsys.readouterr().out) is (code == 1)
+
+
+def test_kan_515_one_real_failure_among_errors_is_a_score(repo, tmp_path) -> None:
+    code, _, _ = go(["--limit", "3"], repo, tmp_path, env=FakeEnv(evaluate=0.0, fail_evaluate_on={1, 2}))
+    assert code == 0 and [r["status"] for r in report(tmp_path)["results"]] == ["error", "error", "failed"]
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_kan_515_an_operon_that_crashed_at_start_is_an_error_not_a_fail(repo, tmp_path, capsys, saved) -> None:
+    """Exit 1 with no saved run state is a crash; with a saved state it is a failed run, scored as before."""
+    env = FakeEnv(evaluate=0.0)
+    failed_run = operon_with_state({"status": "failed", "stop_reason": "max_step_limit_reached"})
+
+    def run(cmd, env=None, **kw):
+        done = failed_run(cmd, env, **kw) if saved else Done()
+        done.returncode, done.stderr = 1, "Traceback: api key hidden-value"
+        return done
+
+    code, _, _ = go(["--limit", "2"], repo, tmp_path, env=env, run=run)
+    rows = report(tmp_path)["results"]
+    said = capsys.readouterr().out
+    if saved:
+        assert code == 0 and [r["status"] for r in rows] == ["failed", "failed"]
+        return
+    assert code == 1 and [r["status"] for r in rows] == ["error", "error"]
+    assert rows[0]["failure_cause"] == "bench_error"
+    assert rows[0]["note"] == ("operon error: RuntimeError: operon run exited 1 before the run ended; "
+                               "see the task log")
+    assert "hidden-value" not in said + json.dumps(rows) and "::error::Every task broke down" in said
+    assert "hidden-value" in Path(rows[0]["log"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("state", "how", "status"), [
+    ({"status": "pending"}, "exit", "error"),
+    ({"status": "running"}, "exit", "error"),
+    ({"status": "pending"}, "timeout", "error"),
+    ({"status": "running"}, "timeout", "timed_out"),
+])
+def test_kan_515_a_run_that_never_ended_broke_down(repo, tmp_path, state, how, status) -> None:
+    saves = operon_with_state(state)
+
+    def run(cmd, env=None, **kw):
+        done = saves(cmd, env, **kw)
+        if how == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout, stderr="")
+        done.returncode = 1
+        return done
+
+    code, _, _ = go(["--limit", "1"], repo, tmp_path, env=FakeEnv(evaluate=0.0), run=run)
+    assert report(tmp_path)["results"][0]["status"] == status and code == (1 if status == "error" else 0)
+
+
+def test_kan_515_every_load_check_names_the_same_operon_modules(repo, tmp_path) -> None:
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    scripts = ("waa-vm/waa.sh", "osworld-vm/setup.sh", "osworld-vm/setup-v2.sh")
+    for name in scripts:
+        text = (root / name).read_text(encoding="utf-8")
+        assert re.findall(r'-c "(import operon[^"]*)"', text) == [bench_runner.OPERON_IMPORTS], name
+    _, calls, _ = go(["--limit", "1"], repo, tmp_path)
+    assert calls["preflight"] == 1  # go() counts only a probe that loads exactly these modules

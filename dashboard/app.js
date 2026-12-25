@@ -291,6 +291,8 @@ function scoreOf(run) {
   if (flag) {
     const part = /^partial: (.*)/.exec(flag);
     const ungraded = /^ungraded: (.*?)(; imported for its cost only)?$/.exec(flag);
+    const none = /^no score: (.*)/.exec(flag);
+    if (none) return { why: `had no score: ${none[1]}` };
     return { why: part ? `was partial: ${part[1]}` : ungraded ? `was not graded: ${ungraded[1]}` : `was flagged: ${flag}` };
   }
   if (run.mode === "grounding") {
@@ -318,8 +320,12 @@ function counts(run) {
 function isUngraded(run) {
   return String((run.config && run.config.flagged) || "").startsWith("ungraded:");
 }
+// A run in which every task broke down before it could be scored (KAN-515).
+function hasNoScore(run) {
+  return String((run.config && run.config.flagged) || "").startsWith("no score:");
+}
 function passedText(run) {
-  return isUngraded(run) ? "not graded" : `${run.summary.success}/${run.summary.tasks} passed`;
+  return isUngraded(run) ? "not graded" : hasNoScore(run) ? "no score" : `${run.summary.success}/${run.summary.tasks} passed`;
 }
 
 // The run a row shows: the newest with a score. On its newest day a run with the default setup (pixels) comes
@@ -604,7 +610,7 @@ function runPanel(run, runs) {
   // Grounding errors are left out of its score.
   const errors = run.mode === "grounding" ? (s.grounding && s.grounding.error) || 0 : 0;
   const facts = [
-    ungraded ? "Not graded" : `${s.success} of ${s.tasks - errors} passed`,
+    ungraded ? "Not graded" : hasNoScore(run) ? "No score" : `${s.success} of ${s.tasks - errors} passed`,
     ...(ungraded ? [] : ["missed", "failure", "timeout", "error"].map((k) => (s[k] ? `${s[k]} ${OUTCOME_LABELS[k]}` : null))),
     s.mean_seconds != null ? `${fmtSec(s.mean_seconds)} a task` : null,
     s.seconds_per_step != null ? `${fmtSec(s.seconds_per_step)} a step` : null,

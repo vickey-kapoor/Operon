@@ -236,8 +236,9 @@ def test_a_timeout_and_a_crash_are_recorded_and_the_run_goes_on(tmp_path: Path) 
 
     m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o")], run=fake)
     report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
-    assert [r["status"] for r in report["results"]] == ["timed_out", "error"]
-    assert report["results"][0]["failure_cause"] == "timeout" and "no python" in report["results"][1]["error"]
+    # The first one saved no run state: it hung before its first step.
+    assert [r["status"] for r in report["results"]] == ["error", "error"]
+    assert "did not start a run" in report["results"][0]["error"] and "no python" in report["results"][1]["error"]
 
 
 def test_bad_model_settings_are_refused_before_anything_runs(tmp_path: Path) -> None:
@@ -772,7 +773,7 @@ def test_a_non_zero_exit_with_no_run_state_is_an_error_and_hides_keys(tmp_path: 
     result = m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path,
                        run=run_that_exits(2, "line one\nTraceback boom fake-test-key-value\nValueError: bad", False))
     assert result["status"] == "error" and result["failure_cause"] == "bench_error"
-    assert result["error"].startswith("operon run exited 2: ") and "ValueError: bad" in result["error"]
+    assert result["error"].startswith("operon run exited 2 before the run ended: ") and "ValueError: bad" in result["error"]
     assert "fake-test-key-value" not in result["error"]
 
 
@@ -1431,3 +1432,70 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path) -> None:
     assert [env["OPERON_BROWSER_MODEL"] for _, env in seen] == ["gemini-3.6-flash"]
     report = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · Mind2Web"
+
+
+# -- KAN-515: a run in which every task broke down has no score --------------------------------------------------
+
+
+def broken_key_operon(tmp_path: Path, seen: list):
+    """``operon run`` ran, and every task ended on the model API refusing the key."""
+    ran = fake_operon(tmp_path, seen)
+
+    def fake(cmd, env, **kw):
+        done = ran(cmd, env, **kw)
+        state = {"status": "failed", "failure_cause": "api_error", "failure_detail": "401 bad key"}
+        folder = Path(env["OPERON_RUNS_ROOT"]) / f"{len(seen):08x}-0000-0000-0000-000000000000"
+        (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        return done
+
+    return fake
+
+
+def test_kan_515_a_run_in_which_every_task_broke_down_fails(tmp_path: Path, capsys) -> None:
+    code = m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o"),
+                   "--max-cost-usd", "0"], run=broken_key_operon(tmp_path, []))
+    assert code == 1
+    assert "::error::Every task broke down" in capsys.readouterr().out
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert len(report["results"]) == 3 and report["complete"] is True
+
+
+def test_kan_515_grade_of_a_broken_run_calls_no_grader_and_needs_no_key(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    path, traj = report_for(tmp_path, ["pass1", "fail1"])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for row in data["results"]:
+        row.update(failure_cause="api_error", error="401 bad key", passed=True, score=1)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("no grader download or call for a run with no score")
+
+    monkeypatch.setattr(m, "prepare_grader", boom)
+    code = m.main(["grade", "--report", str(path), "--trajectories", str(traj), "--grader-dir", str(tmp_path / "g"),
+                   "--grader-python", sys.executable, "--fetch"], run=boom)
+    assert code == 1
+    assert "::error::Every task broke down" in capsys.readouterr().out
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["graded"] is False and saved["grader"] is None and len(saved["results"]) == 2
+    assert not any("passed" in row for row in saved["results"])
+
+
+@pytest.mark.parametrize(("saved", "how", "status"), [
+    ("pending", "exit", "error"),
+    ("running", "exit", "error"),
+    ("pending", "timeout", "error"),
+    ("running", "timeout", "timed_out"),
+])
+def test_kan_515_a_run_that_never_ended_broke_down(tmp_path: Path, saved: str, how: str, status: str) -> None:
+    def fake(cmd, env, **kw):
+        run_id = "00000001-0000-0000-0000-000000000000"
+        folder = Path(env["OPERON_RUNS_ROOT"]) / run_id
+        folder.mkdir(parents=True)
+        (folder / "state.json").write_text(json.dumps({"status": saved}), encoding="utf-8")
+        if how == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 1, output=f"Run {run_id} started", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, f"Run {run_id} started", "boom")
+
+    task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
+    assert m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=fake)["status"] == status

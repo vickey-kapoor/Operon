@@ -21,7 +21,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from evals.failure_cause import bench_cause, by_cause
+from evals.failure_cause import (
+    bench_cause,
+    broke_off,
+    by_cause,
+    no_score,
+    no_score_line,
+)
 
 # The OSWorld allow-lists come from osworld_models.json, generated from models.yaml (the one catalog of model ids,
 # prices and labels, KAN-377) by `python -m operon.models.catalog --write`. This file runs without Operon and
@@ -46,6 +52,10 @@ GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
 GEMINI_ALIASES: dict[str, str] = dict(_MODELS["gemini_aliases"])
 # A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
 GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
+# What "operon run" imports only when it runs: each benchmark's machine loads it once before anything is paid for.
+# The setup scripts under scripts/ name the same modules (tests/evals/test_waa.py keeps them in step).
+OPERON_IMPORTS = ("import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, "
+                  "operon.executor.tools")
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
 
 
@@ -432,16 +442,21 @@ def new_run_folder(base: Path, prefix: str) -> Path:
 def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, Any], *, url: Callable[[], str],
             task_env: Callable[[str], dict[str, str]], max_steps: int, timeout_s: float, python: str | None,
             runs_root: str | None, settle_s: float, logs_dir: str | None,
-            run: Callable[..., subprocess.CompletedProcess]) -> dict[str, Any]:
+            run: Callable[..., subprocess.CompletedProcess], needs_state: bool = True,
+            we_stopped: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     """One task. ``url`` is asked after the reset (a VM may only have its address then); ``task_env`` gives the
     environment of ``operon run`` for it. An ``Exception`` in reset, Operon or evaluate is recorded as an error result
-    (score 0, the cost and run id so far kept); ``BaseException`` (Ctrl+C) still propagates."""
+    (score 0, the cost and run id so far kept); ``BaseException`` (Ctrl+C) still propagates. So is an ``operon run``
+    that broke off (``failure_cause.broke_off``), and the evaluator is not asked. ``needs_state`` is off for a command
+    that is not ``operon run`` and saves no state (the OSWorld 2.0 demo's replay). ``we_stopped`` says the caller
+    ended the process itself, so its exit code is no crash."""
     started = time.monotonic()
     wall_started = time.time()
     phase = "reset"
     run_id, note, error = None, "", None
     out_text, err_text = "", ""
     timed_out, ran, score = False, False, 0.0
+    exit_code = 0
     log = None
     try:
         observation = env.reset(task_config=config)
@@ -456,7 +471,8 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
                        capture_output=True, text=True, timeout=timeout_s, check=False)
             out_text, err_text = done.stdout or "", done.stderr or ""
             run_id = parse_run_id(out_text + err_text)
-            note = f"operon exit {done.returncode}"
+            exit_code = done.returncode
+            note = f"operon exit {exit_code}"
         except subprocess.TimeoutExpired as exc:
             partial = [(x.decode("utf-8", "replace") if isinstance(x, bytes) else x or "")
                        for x in (exc.stdout, exc.stderr)]
@@ -466,6 +482,10 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             note = f"operon timed out after {timeout_s:.0f}s"
         log = write_task_log(logs_dir, task["id"], note, out_text, err_text)
         run_id = run_id or find_run_since(runs_root, wall_started)
+        if needs_state and runs_root:
+            why = broke_off(None if we_stopped() else exit_code, timed_out, run_state(run_id, runs_root)[0])
+            if why:  # the task log holds what it printed; stderr may hold a secret, so none of it is quoted here
+                raise RuntimeError(f"{why}; see the task log")
         phase = "evaluate"
         time.sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
         score = float(env.evaluate())  # the benchmark's own evaluator decides
@@ -582,12 +602,13 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
               model_id: str | None, env_factory: Callable[[], Any],
               run_task: Callable[..., dict[str, Any]],
               after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
-              reserve_usd: float = 0.0) -> int:
+              reserve_usd: float = 0.0, fail_without_score: bool = False) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
-    ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497)."""
+    ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497).
+    With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
     env = env_factory()
@@ -653,4 +674,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         if close:
             close()
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
+    if fail_without_score and no_score(results):
+        print(f"::error::{no_score_line(results)}")
+        return 1
     return 0

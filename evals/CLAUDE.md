@@ -34,7 +34,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 .venv\Scripts\python -m evals.webarena run --checker-python <venv with evals/webarena_checker_requirements.txt>/bin/python [--limit 5] [--only <task number>] [--max-cost-usd 3] [--model <profile> | --gemini-model <model>]
 # Needs Docker (a fresh copy of the site per task). Name it "Gemini · WebArena · 25 tasks · once, about $X". One site only:
 # compares only roughly with published scores over all 812 tasks. A crash, a refused key, a site or a recording problem
-# leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run.
+# leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run. A run with no
+# verdict at all exits 1.
 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
@@ -143,6 +144,22 @@ The dashboard import stores each OSWorld, OSWorld 2.0, Mind2Web, WebArena and gr
 unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web and WebArena, 5 grounding; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
+**A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
+site, or for a reason that is not the model's (API, machine, crash; `evals/failure_cause.py`). An empty or unusable model
+reply, a wrong result or a give-up is a real result, and so is a time limit reached after the run began. In OSWorld,
+OSWorld 2.0, WAA, Mind2Web and WebArena, an `operon run` that exits non-zero before its saved state shows an end (no
+state, `pending` or `running`), or reaches its time limit before its first step (no state or `pending`), is an error.
+A task stopped at its cost cap is not. A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
+is `needs_user`, a real result, and so is a score above 0 unless the task's status is an error. OSWorld 2.0's public rows
+drop the failure detail, so their `failure_cause` is settled before it is dropped.
+
+When every task broke down, or there are no results, the OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena and grounding
+runners print an `::error::` line and exit 1 (grounding: every sample is `error`; this wins over the cost cap's exit 3). In grounding every failed call counts as an error, an empty model reply too.
+WebArena also exits 1 when no task got a verdict for another reason (a lost network log, a checker crash), and says so.
+The free replay (`evals.osworld_free`) exits 1 when every recording ended in an error. The report is saved first.
+`mind2web grade` then leaves the report ungraded and calls no grader. The dashboard flags the run "no score", with no
+pass rate, and keeps its spend.
+
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
 
 ## Online-Mind2Web subset (KAN-263)
@@ -198,7 +215,7 @@ stops before the VM starts). The workflow downloads in one step (`--fetch`, the 
 keys; it refuses to start with `HF_TOKEN` set), then deletes the files (`--cleanup`). Each task stops at
 `max_task_cost_usd` (default $2) and a task starts only while `max_cost_usd` can still cover it (the default $2 covers
 one task). Step cap 150. The report holds task numbers, scores, costs, step counts, seconds and fixed words only
-(for an error also its exception type; a run in which every task errors is marked failed); a pass is a score of 1.0 and
+(for an error also its exception type; a run in which every task broke down is marked failed); a pass is a score of 1.0 and
 partial scores are kept. The dashboard shows it as its own "OSWorld 2.0" benchmark.
 
 `--demo` is free: one made-up task of ours through the same loader, desktop, evaluator and Operon loop with scripted
@@ -269,3 +286,5 @@ Mistakes already made in benchmarks, replays, the dashboard and its import (`eva
 - The first OSWorld 2.0 run on our VM ended in an error, most likely (not confirmed on the VM) because OSWorld-V2's lock, installed with no extras, brings `opencv-python`, which needs libGL, and GitHub's runner has libGL while nothing in our VM's package list brings it -> a free check of a machine's setup runs on that machine's OS and package list, and a setup loads the code it installed before anything is paid for (KAN-512) [guarded: `tests/evals/test_osworld_v2.py::test_setup_installs_the_pinned_things_and_is_safe_to_repeat`, `::test_setup_stops_before_the_image_when_the_code_does_not_load`, `tests/evals/test_osworld_free.py::test_the_debian_job_loads_osworld_2_with_only_the_vms_packages`].
 - OSWorld 2.0's setup had one download address for ffmpeg (johnvansickle.com), which now and then answers HTTP 415, so trying again could not help while it lasted -> a third-party download a setup needs gets a pinned backup with the same checksum, asked first once the original has failed (a fallback in second place is not asked when the original answers 200 with a web page), a free check takes the backup on every run, and a file uv rebuilds from is changed only when the backup is needed (KAN-525) [guarded: `tests/evals/test_osworld_v2.py::test_setup_adds_the_ffmpeg_backup_after_a_failed_sync_and_restores_the_file`, `::test_setup_leaves_builds_json_alone_when_the_first_sync_works`].
 - GitHub answered a grader file download with `503 Backend.max_conn reached` and the one try failed the required browser job twice on 2026-12-25 (runs 51721371603, 51729226925) -> a download from outside tries again on a busy or dropped connection, a few times with short waits, ends a stalled try, stops retrying after an overall time limit, and never downloads again after a hash mismatch; the grader download also never retries a refusal or a bad certificate (curl's `--retry-all-errors`, which the secrets scan needs for a cut-off download, does) [guarded: `tests/evals/test_mind2web.py::test_a_bad_certificate_fails_at_once`, `::test_no_retry_starts_after_the_overall_limit`, `::test_the_limit_covers_all_files_and_still_gives_each_its_first_try`, `tests/evals/test_mind2web.py::test_a_busy_or_dropped_download_is_tried_again`, `::test_a_download_that_stays_busy_raises_its_error_after_four_tries`, `::test_a_refused_download_fails_at_once`, `::test_a_wrong_file_is_refused_and_not_downloaded_again`, `tests/ci/test_ci_speed.py::test_the_gitleaks_download_retries_a_busy_github_and_still_checks_the_hash`].
+- A benchmark run in which every task broke down (a refused key, a dead machine) exited 0 and could read as a real 0% -> each runner and the dashboard import use the one rule in `evals/failure_cause.py` (`no_score`): exit 1, or flag "no score", keeping the report and its spend; a `| tee` step needs `set -o pipefail` (KAN-515) [guarded: `tests/evals/test_failure_cause.py::test_a_task_that_broke_down`, `tests/evals/test_osworld_model.py::test_kan_515_the_workflow_step_fails_when_the_runner_does`].
+- A fix for one reader of a broken run missed its copies (a saved `pending` or `running` state, a public row whose failure detail was dropped, an `import operon` load check, the free replay) -> judge how an `operon run` ended with `broke_off` and a row without its detail with `judged_cause`, keep every load check on `OPERON_IMPORTS`, and judge a saved state with `run_cause`, since a run `operon run` cancelled for want of a terminal needed a person (KAN-515) [guarded: `tests/evals/test_failure_cause.py::test_kan_515_an_operon_run_that_broke_off`, `tests/evals/test_waa.py::test_kan_515_every_load_check_names_the_same_operon_modules`, `tests/evals/test_failure_cause.py::test_kan_515_a_task_that_stopped_for_a_person_is_the_models_result`].

@@ -62,6 +62,7 @@ from typing import Any
 
 from evals import osworld_v2
 from evals import scorecard as free_scorecard
+from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
     DROP_POINTS,
     cell_name,
@@ -303,6 +304,9 @@ def grounding_as_run(report: dict) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
+    if not samples or s.get("error") == samples:  # every sample broke down: its spend counts, its 0% does not
+        config["flagged"] = no_score_flag("sample")
+        summary["success_rate"] = None
     return {
         "suite": "grounding",
         "mode": "grounding",
@@ -326,6 +330,14 @@ class UnusableReport(ValueError):
     with a warning; any other error in a report fails the import, as it did before KAN-287 (KAN-306)."""
 
 
+def _drop_score(config: dict, summary: dict) -> None:
+    """Flag a run in which every task broke down and take its score away. Its spend is still imported."""
+    config["flagged"] = no_score_flag()
+    summary.update({"passed": None, "success_rate": None})
+    if "mean_score" in summary:
+        summary["mean_score"] = None
+
+
 def osworld_outcome(result: dict) -> str:
     """The dashboard outcome of an OSWorld result: success, timeout, error or failure."""
     if result.get("passed"):
@@ -341,7 +353,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     before ``started_at`` was written. The Evals tab has an OSWorld environment for mode ``osworld``; the
     Gemini run is backend ``computer_use`` so the Leaderboard counts it, Claude/GPT keep their profile.
     A run of fewer than the full subset's tasks is flagged, so it never replaces the full run, and so is a run in
-    which every task ended in an error: it has no score, so its 0% is never a result or a baseline."""
+    which every task broke down: it has no score, so its 0% is never a result or a baseline."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
     if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
         raise UnusableReport("an OSWorld report needs a started_at, or a file name like osworld-<YYYYmmddTHHMMSS>.json")
@@ -382,12 +394,12 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
-    if results and counts["error"] == len(results):
-        config["flagged"] = "no score: every task ended in an error"
+    if no_score(report["results"]):
+        _drop_score(config, summary)
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # For a run not flagged here, prepare() flags a budget_stop or complete=False; check_alerts sends the Slack
-    # message for a budget_stop either way, so an all-error run cut at its cap keeps "no score" and still alerts.
+    # message for a budget_stop either way, so a run with no score cut at its cap keeps "no score" and still alerts.
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
             "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -474,6 +486,8 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
                         "ungraded": unlabelled or [r["task_id"] for r in report["results"]]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
+    if no_score(report["results"]):  # says more than "ungraded" or "partial"
+        _drop_score(config, summary)
     run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -542,6 +556,8 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
                         "ungraded": unscored or [r["task_id"] for r in report["results"]]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
+    if no_score(report["results"]):  # says more than "ungraded" or "partial"
+        _drop_score(config, summary)
     run = {"suite": "webarena", "mode": "webarena", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -1366,8 +1382,8 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     elif not report["results"]:
         return
     else:
-        ungraded = str((report.get("config") or {}).get("flagged") or "").startswith("ungraded")
-        rng = None if ungraded else score_range(report["results"])  # a cost-only Mind2Web run has no score
+        unscored = str((report.get("config") or {}).get("flagged") or "").startswith(("ungraded", "no score"))
+        rng = None if unscored else score_range(report["results"])  # a run with no score has no range
         if rng:
             summary.setdefault("score_range", rng)
         run, _ = to_rows(report)

@@ -288,7 +288,7 @@ def test_run_videos_are_kept_for_batch_osworld_cells_only() -> None:
 def test_the_osworld_workflow_can_be_called_and_keeps_its_vm_lock() -> None:
     wf = _workflow("osworld-bench.yml")
     assert set(wf[True]) == {"workflow_dispatch", "workflow_call"}
-    assert set(wf[True]["workflow_call"]["inputs"]) == {"benchmark", "limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
+    assert set(wf[True]["workflow_call"]["inputs"]) == {"limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check", "hybrid", "artifact_suffix", "publish_videos", "dry_run"}
     assert wf["concurrency"]["group"] == "gcp-osworld-vm"
 
 
@@ -377,7 +377,6 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "RUNNER_ADMIN_TOKEN",
-        "HF_TOKEN",  # OSWorld 2.0, started by hand: declared, but no batch cell passes it (see below)
     }
     bench = wf["jobs"]["bench"]
     env = bench["env"]
@@ -386,14 +385,16 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     assert env["OPENAI_API_KEY"] == "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
     steps = {s.get("name"): s.get("run", "") for s in bench["steps"]}
     assert 'args+=(--model "$MODEL")' in steps["Run the tasks"]
-    assert " | ".join(profiles) in steps["Check the inputs"], fix
+    check = next(s["run"] for s in wf["jobs"]["check"]["steps"] if s.get("name") == "Check the inputs")
+    assert " | ".join(profiles) in check, fix
+    assert wf["jobs"]["start-vm"]["with"]["model"] == "${{ inputs.model }}"
     assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
     assert 'args+=(--gemini-model "$OSWORLD_GEMINI_MODEL")' in steps["Run the tasks"] and '-z "$MODEL"' in steps["Run the tasks"]
     # The shell variable must not be named like Operon's own GEMINI_MODEL setting: it would leak into every `operon run`.
-    envs = [bench["env"], wf["jobs"]["start-vm"].get("env", {})]
-    for job in wf["jobs"].values():
+    envs = [bench["env"]]
+    for job in [*wf["jobs"].values(), *_workflow("osworld-vm-start.yml")["jobs"].values()]:
         envs.append(job.get("env", {}))
-        envs.extend(step.get("env", {}) for step in job["steps"])
+        envs.extend(step.get("env", {}) for step in job.get("steps", []))
     assert all("GEMINI_MODEL" not in e for e in envs)
     gem = wf[True]["workflow_dispatch"]["inputs"]["gemini_model"]
     assert gem["type"] == "choice" and gem["default"] == bench_runner.DEFAULT_GEMINI_MODEL, fix
@@ -402,7 +403,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     # The old names still pass where a model is typed or passed in: a pinned workflow_call here, and the text inputs
     # of Mind2Web and WebArena (KAN-510). This workflow's manual menu is a choice list without them.
     allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS, *bench_runner.GEMINI_ALIASES]) + ")"
-    assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 4, fix  # start-vm and the OSWorld, OSWorld 2.0 and WAA jobs
+    assert text.count(f'case "$OSWORLD_GEMINI_MODEL" in {allowed}') == 1, fix  # the free check job
     assert wf[True]["workflow_call"]["inputs"]["gemini_model"] == {"type": "string", "default": bench_runner.DEFAULT_GEMINI_MODEL}
     jobs = _workflow("benchmark.yml")["jobs"]
     assert jobs["batch-osworld"]["with"]["model"] == "${{ matrix.model }}"
@@ -529,16 +530,21 @@ def test_hybrid_with_a_registry_model_is_refused(model) -> None:
     assert parse_line(f"osworld model={model}", 1).model == model  # without hybrid it still parses
 
 
-def _check_the_inputs(**env: str) -> subprocess.CompletedProcess[str]:
-    """Run the bench job's "Check the inputs" step of osworld-bench.yml in bash with these inputs."""
+def _check_step(name: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run one step of osworld-bench.yml's free check job in bash with these inputs."""
     if sys.platform == "win32" or not shutil.which("bash"):
         pytest.skip("needs bash")
-    steps = _workflow("osworld-bench.yml")["jobs"]["bench"]["steps"]
-    script = next(step["run"] for step in steps if step.get("name") == "Check the inputs")
+    steps = _workflow("osworld-bench.yml")["jobs"]["check"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == name)
     inputs = {"LIMIT": "5", "ONLY": "", "MAX_COST": "3", "MAX_STEPS": "50", "DONE_CHECK": "off", "HYBRID": "off",
-              "MODEL": "", **env}
+              "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "GITHUB_OUTPUT": "/dev/null", **env}
     return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},
-                          capture_output=True, text=True, timeout=30, check=False)
+                          cwd=cwd or Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60,
+                          check=False)
+
+
+def _check_the_inputs(**env: str) -> subprocess.CompletedProcess[str]:
+    return _check_step("Check the inputs", **env)
 
 
 @pytest.mark.parametrize(("hybrid", "model", "ok"), [
@@ -552,50 +558,72 @@ def test_the_osworld_workflow_refuses_hybrid_with_a_model(hybrid, model, ok) -> 
         assert "::error::hybrid is Gemini only for now (KAN-276)" in done.stdout
 
 
-def _start_vm_step(name: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
-    """Run one step of osworld-bench.yml's start-vm job in bash, with the job's inputs as env."""
-    if sys.platform == "win32" or not shutil.which("bash"):
-        pytest.skip("needs bash")
-    steps = _workflow("osworld-bench.yml")["jobs"]["start-vm"]["steps"]
-    script = next(step["run"] for step in steps if step.get("name") == name)
-    inputs = {"LIMIT": "25", "ONLY": "", "HYBRID": "off", "MODEL": "", "DRY_RUN": "true", "GEMINI_API_KEY": "fake-test-key",
-              "RUNNER_ADMIN_TOKEN_SET": "true", "GITHUB_OUTPUT": "/dev/null", **env}
-    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **inputs},
-                          cwd=cwd or Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=60,
-                          check=False)
-
-
 @pytest.mark.parametrize(("hybrid", "model", "ok"), [
     ("off", "", True), ("on", "", True), ("on", "claude-sonnet-5-5", False), ("on", "openai-computer-use", False),
 ])
 def test_the_osworld_workflow_refuses_hybrid_with_a_model_before_the_vm_starts(hybrid, model, ok) -> None:
-    """KAN-276: the key check, the start-vm job's first step, refuses the pair, so the VM never starts for it."""
-    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", HYBRID=hybrid, MODEL=model)
+    """KAN-276: the free check job, which start-vm needs, refuses the pair, so the VM never starts for it."""
+    done = _check_the_inputs(HYBRID=hybrid, MODEL=model)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     if not ok:
         assert "::error::hybrid is Gemini only for now (KAN-276)" in done.stdout
+    assert _workflow("osworld-bench.yml")["jobs"]["start-vm"]["needs"] == "check"
 
 
 def test_the_start_vm_checks_get_the_hybrid_and_model_inputs() -> None:
     """KAN-276: the pre-VM checks read HYBRID and MODEL from the workflow, not only from the tests that run them."""
-    job = _workflow("osworld-bench.yml")["jobs"]["start-vm"]
-    assert job["env"]["HYBRID"] == "${{ inputs.hybrid }}"
-    key_check = next(s for s in job["steps"] if s.get("name") == "Check the keys (and the runner token outside a dry run)")
-    assert key_check["env"]["MODEL"] == "${{ inputs.model }}"
+    env = _workflow("osworld-bench.yml")["jobs"]["check"]["env"]
+    assert env["HYBRID"] == "${{ inputs.hybrid }}"
+    assert env["MODEL"] == "${{ inputs.model }}"
+    assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
 
 
 def test_the_osworld_workflow_stops_hybrid_before_the_vm_starts_without_kan_273(tmp_path) -> None:
-    """KAN-276: with no OSWorld tool runner on the default branch, a hybrid run fails before "Start the VM"."""
+    """KAN-276: with no OSWorld tool runner on the default branch, a hybrid run fails in the check start-vm needs."""
     step = "Check a hybrid run can use the OSWorld tool runner"
-    names = [s.get("name") for s in _workflow("osworld-bench.yml")["jobs"]["start-vm"]["steps"]]
-    assert names.index(step) < names.index("Start the VM")
-    missing = _start_vm_step(step, cwd=tmp_path, HYBRID="on")
+    assert _workflow("osworld-bench.yml")["jobs"]["start-vm"]["needs"] == "check"
+    missing = _check_step(step, cwd=tmp_path, HYBRID="on")
     assert missing.returncode != 0 and "hybrid needs KAN-273" in missing.stdout
-    assert _start_vm_step(step, cwd=tmp_path, HYBRID="off").returncode == 0
+    assert _check_step(step, cwd=tmp_path, HYBRID="off").returncode == 0
     tools = tmp_path / "src" / "operon" / "environments" / "osworld_tools.py"
     tools.parent.mkdir(parents=True)
     tools.write_text("", encoding="utf-8")
-    assert _start_vm_step(step, cwd=tmp_path, HYBRID="on").returncode == 0
+    assert _check_step(step, cwd=tmp_path, HYBRID="on").returncode == 0
+
+
+@pytest.mark.parametrize("odd", [
+    {"LIMIT": "5x"}, {"LIMIT": "$(id)"}, {"MAX_STEPS": "1.5"}, {"MAX_STEPS": "-1"}, {"MAX_COST": ""},
+    {"MAX_COST": "."}, {"MAX_COST": "1.2.3"}, {"MAX_COST": "nan"}, {"MAX_COST": "-1"}, {"MAX_COST": "2; echo x"},
+    {"ONLY": "abc-WOS"}, {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"DONE_CHECK": ""},
+    {"HYBRID": "bogus"}, {"HYBRID": ""}, {"MODEL": "claude-haiku-5-5"}, {"MODEL": "gemini"},
+    {"OSWORLD_GEMINI_MODEL": "gemini-9"}, {"HYBRID": "on", "MODEL": "claude-sonnet-5-5"},
+    {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
+])
+def test_the_osworld_check_job_refuses_odd_inputs(odd: dict[str, str]) -> None:
+    done = _check_the_inputs(**odd)
+    assert done.returncode != 0 and "::error::" in done.stdout, (odd, done.stdout, done.stderr)
+
+
+def test_the_osworld_check_job_accepts_every_value_a_batch_cell_can_pass() -> None:
+    """KAN-511: the parser's matrix, mapped to the check job's env as benchmark.yml and osworld-bench.yml map it."""
+    task = "3299584d-8f11-4457-bf4c-ce98f7600250"  # a task of evals/osworld_subset.json
+    lines = [f"osworld model={model}" for model in (*bench_runner.MODEL_LABELS, *bench_runner.GEMINI_MODELS,
+                                                    *bench_runner.GEMINI_ALIASES)]
+    lines += ["osworld", "osworld limit=0", "osworld limit=1 steps=1 cap=0.01", "osworld limit=25 steps=200 cap=999.99",
+              f"osworld only={task}", "osworld only=3299 cap=$1.5", "osworld donecheck hybrid",
+              "osworld model=gemini-4-carbon hybrid limit=7"]
+    cells = [cell for number, line in enumerate(lines) if (cell := parse_line(line, number))]
+    assert len(cells) == len(lines)
+    passed = _workflow("benchmark.yml")["jobs"]["batch-osworld"]["with"]
+    assert passed["max_cost_usd"] == "${{ matrix.cap }}" and passed["max_steps"] == "${{ matrix.steps }}"
+    for row in matrices(cells)["osworld"]["include"]:
+        env = {"LIMIT": row["limit"], "ONLY": row["only"], "MAX_COST": row["cap"], "MAX_STEPS": row["steps"],
+               "MODEL": row["model"], "OSWORLD_GEMINI_MODEL": row["gemini_model"] or bench_runner.DEFAULT_GEMINI_MODEL,
+               "DONE_CHECK": row["done_check"], "HYBRID": row["hybrid"]}
+        for step in ("Check the inputs", "Check a hybrid run can use the OSWorld tool runner",
+                     "Size the bench job's timeout"):
+            done = _check_step(step, **env)
+            assert done.returncode == 0, (row, step, done.stdout, done.stderr)
 
 
 def test_the_osworld_workflow_takes_and_checks_the_hybrid_input() -> None:
@@ -639,7 +667,7 @@ def test_a_line_with_two_model_words_is_refused() -> None:
 @pytest.mark.parametrize(("value", "ok"), [("", True), ("gemini-3.6-flash", True), ("gemini-3.5-flash", True),
                                            ("gemini-3.8-flash", True), ("gemini-4-carbon", True), ("gemini-9", False), ("gemini-3.8-flash ", False)])
 def test_start_vm_refuses_an_unknown_gemini_model_before_the_vm_starts(value, ok) -> None:
-    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", OSWORLD_GEMINI_MODEL=value)
+    done = _check_the_inputs(OSWORLD_GEMINI_MODEL=value)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     if not ok:
         assert "::error::gemini_model must be gemini-3.6-flash" in done.stdout
@@ -669,8 +697,7 @@ def test_the_osworld_workflow_checks_the_model_and_the_gemini_model(model, gemin
     ("", "gemini-3.8-flash", True), ("gpt-6.3-astra", "gemini-3.6-flash", True), ("claude-opus-5-5", "gemini-4-carbon", False),
 ])
 def test_a_gemini_model_with_a_registry_model_is_refused_before_the_vm_starts(model, gemini_model, ok) -> None:
-    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model,
-                          ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k")
+    done = _check_the_inputs(MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model)
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
     if not ok:
         assert "gemini_model is for Gemini runs" in done.stdout
@@ -678,9 +705,15 @@ def test_a_gemini_model_with_a_registry_model_is_refused_before_the_vm_starts(mo
 
 @pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.3-astra", "openai-computer-use"])
 def test_an_openai_profile_needs_the_openai_key_before_the_vm_starts(model) -> None:
-    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model)
+    start = _workflow("osworld-bench.yml")["jobs"]["start-vm"]
+    assert start["with"]["model"] == "${{ inputs.model }}"
+    assert start["secrets"]["OPENAI_API_KEY"] == "${{ secrets.OPENAI_API_KEY }}"
+    script = _workflow("osworld-vm-start.yml")["jobs"]["start-vm"]["steps"][0]["run"]
+    keys = {"MODEL": model, "DRY_RUN": "true", "GEMINI_API_KEY": "fake-test-key", "RUNNER_ADMIN_TOKEN_SET": "true",
+            "HF_TOKEN_SET": "false", "NEEDS_HF_TOKEN": "false"}
+    done = _bash(script, **keys)
     assert done.returncode != 0 and "OPENAI_API_KEY" in done.stdout
-    assert _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model, OPENAI_API_KEY="k").returncode == 0
+    assert _bash(script, **keys, OPENAI_API_KEY="k").returncode == 0
 
 
 def test_the_bench_workflow_passes_the_gemini_model_to_the_osworld_workflow() -> None:
@@ -858,12 +891,11 @@ def test_kan_510_a_cell_with_the_old_model_name_is_the_default_cell(kind: str) -
 def test_kan_510_the_old_default_name_next_to_a_registry_model_passes(model, gemini_model) -> None:
     done = _check_the_inputs(MODEL=model, OSWORLD_GEMINI_MODEL=gemini_model)
     assert done.returncode == 0, done.stdout + done.stderr
-    done = _start_vm_step("Check the keys (and the runner token outside a dry run)", MODEL=model,
-                          OSWORLD_GEMINI_MODEL=gemini_model, ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k")
-    assert done.returncode == 0, done.stdout + done.stderr
 
 
-_GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 4, 3), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
+_GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
+                     ("osworld-v2-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
+                     ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
                      ("webarena.yml", "GEMINI_MODEL_ID", 1, 1)]
 
 

@@ -21,11 +21,11 @@ every session. It adds what used to live only in the cloud project's memory and 
 - Work in worktrees only when a coder subagent needs one.
 - Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
-  same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux,
-  Windows and macOS tests, lint, types, browser and desktop e2e) on the pushed branch.
+  same tests. GitHub also does it for free: the PR's own `ci.yml` run covers every free job (Linux, Windows
+  and macOS tests, lint, types, browser and desktop e2e).
 - Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
-  any benchmark in the session. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
-  tests" means open the PR only after the dispatch run above is green.
+  any benchmark in the session. CI runs them for $0. "Never open a PR with failing tests" refers to the tests run in the
+  session.
 - Any run that uses a real `GEMINI_API_KEY` is a paid run. Keep `GEMINI_API_KEY=fake-test-key` in every test command.
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
@@ -40,11 +40,13 @@ every session. It adds what used to live only in the cloud project's memory and 
    `.venv/bin/python` by absolute path with `PYTHONPATH=src`.
 3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
    every changed test must fail on main's code. Put the lesson in the `CLAUDE.md` of the folder it is about (listed in the root `CLAUDE.md`, "Lessons"; or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
-4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
-   `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end (Chromium)" or
-   "Desktop (Linux container)") of the head commit is the link for the "Real check:" line. Any new commit needs a new run.
-5. **Open the PR as a draft**, then mark it ready once tests and checks pass (the gate skips drafts and Codex reviews
-   only a ready PR). Fill `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
+4. **Real $0 check.** Run lint, types and the touched tests in the session, push, and open the PR as a draft straight
+   away. The PR's own `ci.yml` run is the check: link that run (or one of its jobs, e.g. "Browser end to end (Chromium)"
+   or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
+   the same jobs. Dispatch on a branch only when there is no PR, or no PR run for the head. Each new commit gets its
+   own PR run, and the "Real check:" link must be updated to it.
+5. **Mark the draft PR ready** once that run is green (the gate skips drafts and Codex reviews only a ready PR). Fill
+   `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
    any code block, and links a run of the head commit. Add a "Who did what" line (for example
    `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`), with results and never a placeholder
    such as "pending", "in progress", "running", "TBD", "WIP" or "queued" (the gate also refuses "todo", "waiting",

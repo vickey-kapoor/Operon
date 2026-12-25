@@ -261,8 +261,12 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint
-    # KAN-319: every check that runs on a PR is required. Browser/desktop/live-server E2E and
-    # scripted evals run after merge and nightly; they remain in the nightly report.
+    # KAN-319: every check that runs on a PR is required.
+    "Desktop (Linux container)",
+    "Desktop (Windows runner)",
+    "Browser end to end (Chromium)",
+    "Live server tests",
+    "Scripted evals",
     "Secrets (gitleaks)",
     "Python dependencies (pip-audit)",
     "Dashboard dependencies (npm audit)",

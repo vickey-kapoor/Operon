@@ -1,11 +1,12 @@
 """KAN-388: every plan pattern takes linear time on adversarial text (Fable on #540, the verifier on e3045be).
 
-Each shape is 200 KB of one repeated unit, put in the places a plan reads: a bare line, inside a step, after the
-header, before a late header, after ANSWER. Every public reader runs on it in a child process with a hard
-timeout, with the flag off and on. The bar is one second of process CPU time for the slowest single call: the old
-patterns took 1.5 s on 20 KB of "*" and 37 s on 100 KB with the flag off, and the slowest call here takes about
-0.4 s. Wall time is the wrong clock once CI runs the suite in parallel: on fb7e842 the same call took 1.047 s of
-wall time on Linux and 1.426 s on Windows. Measured here, that call used 0.30 s of CPU time."""
+Each shape is 100 KB (200 KB for the shapes in _FULL_SIZE) of one repeated unit, put in the places a plan reads: a
+bare line, inside a step, after the header, before a late header, after ANSWER. Every public reader runs on it in a
+child process with a hard timeout, with the flag off and on. The bar is half a second of process CPU time for the
+slowest single call (one second at 200 KB): the old patterns took 1.5 s on 20 KB of "*" and 37 s on 100 KB with the
+flag off, and the slowest call at 200 KB takes about 0.4 s. Wall time is the wrong clock once CI runs the suite in
+parallel: on fb7e842 the same call took 1.047 s of wall time on Linux and 1.426 s on Windows. Measured here, that
+call used 0.30 s of CPU time."""
 
 from __future__ import annotations
 
@@ -54,6 +55,9 @@ _SHAPES = [
     "*-#>[]:", "** ", "- * ", "[ ]", "[x] ", "ANSWER:", "PLAN:", ". ", ".  A", " Tool call:", "\x0b\x0c",
     " " * 60 + "[", " " * 64 + "[ ]", " " * 63 + "x", " " * 65 + "[",
 ]
+# Kept at 200 KB and 1 s: the old code (PR #540, e8b118a and e3045be) takes only 0.3 to 0.8 s of CPU on 100 KB of
+# this one. Every other shape that failed there takes over 2 s on 100 KB, four times the 0.5 s bar.
+_FULL_SIZE = {" " * 63 + "x"}
 
 
 @pytest.mark.parametrize("flag", ["off", "on"])
@@ -61,14 +65,15 @@ _SHAPES = [
 def test_every_reader_runs_in_linear_time_on_a_long_repeated_unit(unit: str, flag: str) -> None:
     env = {**os.environ, "OPERON_RUNNING_PLAN": flag, "GEMINI_API_KEY": "fake-test-key", "PYTHONIOENCODING": "utf-8"}
     arg = _escaped(unit)
+    size, bar = (200_000, 1.0) if unit in _FULL_SIZE else (100_000, 0.5)
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _CODE, arg, "200000"], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
+            [sys.executable, "-c", _CODE, arg, str(size)], capture_output=True, text=True, timeout=60, env=env, encoding="utf-8"
         )
     except subprocess.TimeoutExpired:
-        pytest.fail(f"readers on 200 KB of {unit!r} (flag {flag}) took over 60 s")
+        pytest.fail(f"readers on {size // 1000} KB of {unit!r} (flag {flag}) took over 60 s")
     assert done.returncode == 0, done.stderr
-    assert float(done.stdout.strip()) < 1.0, (unit, flag, done.stdout)  # the slowest single call
+    assert float(done.stdout.strip()) < bar, (unit, flag, done.stdout)  # the slowest single call
 
 
 @pytest.mark.parametrize("unit", ["PLAN:\n", "PLAN:\n\n", "Plan:\nwords\n"], ids=repr)

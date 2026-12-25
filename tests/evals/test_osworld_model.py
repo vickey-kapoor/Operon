@@ -655,6 +655,8 @@ def test_operon_accepts_every_planner_model_the_runner_offers(planner) -> None:
     ([], ("off", "off", "off"), (False, ""), "Gemini · OSWorld"),
     (["--running-plan", "on", "--done-check", "on"], ("on", "off", "off"), (True, ""),
      "Gemini · OSWorld · running plan · done check"),
+    (["--planner", "claude-fable-5-2"], ("off", "on", "off"), (False, "claude-fable-5-2"),
+     "Gemini · OSWorld · planner Claude Fable 5.2"),
     (["--planner", "claude-opus-5-5", "--hybrid", "on", "--done-check", "on"], ("off", "on", "off"),
      (False, "claude-opus-5-5"), "Gemini · OSWorld · hybrid · planner Claude Opus 5.5 · done check"),
 ])

@@ -437,7 +437,15 @@ jobs:
               echo "Skipping superseded head $sha"
               continue
             fi
-            # update-branch starts no pull_request run, so only a dispatch of this head counts.
+            # The recorded head can be a person's push: its own pull_request runs (all three start together) cover it.
+            # The runs update-branch creates stop at action_required, so they do not count. A failed lookup dispatches.
+            if gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$sha" |
+                jq -e --arg sha "$sha" --arg branch "$branch" 'any(.workflow_runs[];
+                  .head_sha == $sha and .head_branch == $branch and .event == "pull_request" and
+                  (.status == "in_progress" or .status == "queued" or .conclusion == "success"))' >/dev/null; then
+              echo "PR checks already cover $sha"
+              continue
+            fi
             if ! gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$sha" |
                 jq -e --arg sha "$sha" --arg branch "$branch" 'any(.workflow_runs[];
                   .head_sha == $sha and .head_branch == $branch and .event == "workflow_dispatch" and

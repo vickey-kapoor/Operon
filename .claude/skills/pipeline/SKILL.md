@@ -53,7 +53,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Merge the coders' commits onto the story branch. Run lint, type check and the tests (commands in `CLAUDE.md`) on the
   combined result. The main session does not fix code itself: it sends any breakage back to a coder. It may only
   resolve merge conflicts. Under the light pipeline there is no coder, so the main session fixes it itself. Never open a
-  PR with failing tests. For a story that fixes a failure found in a paid run, check the PR body has its "Free guard:" line and that the named
+  PR with failing tests (the tests run in the session; open the draft right after the push). For a story that fixes a failure found in a paid run, check the PR body has its "Free guard:" line and that the named
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 4b. Look-alike check (every PR)

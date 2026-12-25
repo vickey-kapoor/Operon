@@ -5403,6 +5403,7 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
       case "$*" in
         "api "*"/actions/"*)
           # The server filters by the query, so a lookup that drops a filter finds nothing here.
+          if [ "${2#*\?}" = "$PR_QUERY" ]; then echo "$PR_RUNS"; [ "$FAIL" != pr ]; return; fi
           [ "${2#*\?}" = "$QUERY" ] || { echo "unexpected lookup: $2" >&2; return 2; }
           echo "$RUNS"; [ "$FAIL" != runs ] ;;
         "api "*) echo "$TIP"; [ "$FAIL" != sha ] ;;
@@ -5412,11 +5413,14 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
     }
     """
 
-    def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail=""):
+    def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail="", pr=None):
         run = dict(head_sha=sha, head_branch=ref, event=event, status=status, conclusion=conclusion)
         runs = json.dumps({"workflow_runs": [] if empty else [run]})
+        pr_run = dict(head_sha=HEAD, head_branch=branch, event="pull_request", status="completed", conclusion="success")
+        pr_runs = json.dumps({"workflow_runs": [] if pr is None else [{**pr_run, **pr}]})
         query = f"branch=main&head_sha={tip}" if branch == "main" else f"event=workflow_dispatch&head_sha={HEAD}"
         env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=runs, FAIL=fail, QUERY=query)
+        env.update(PR_RUNS=pr_runs, PR_QUERY=f"event=pull_request&head_sha={HEAD}")
         return subprocess.check_output(["bash", "-ec", fake + script], env=env, text=True).splitlines()
 
     assert "ci.yml" not in dispatch()
@@ -5436,3 +5440,18 @@ def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
         assert dispatch() == ["security.yml", "red-test.yml"]
         assert dispatch(tip=OLD) == [f"Skipping superseded head {HEAD}"]
         assert dispatch(tip=OLD, fail="sha") == ["security.yml", "red-test.yml"]
+        # A person's push has its own PR runs: none of the three workflows is dispatched.
+        every = ["ci.yml", "security.yml", "red-test.yml"]
+        covered = [f"PR checks already cover {HEAD}"]
+        for running in ({}, {"status": "queued", "conclusion": None}, {"status": "in_progress", "conclusion": None}):
+            assert dispatch(empty=True, pr=running) == covered, running
+        for other in (
+            {"conclusion": "action_required"},
+            {"conclusion": "cancelled"},
+            {"conclusion": "failure"},
+            {"head_sha": OLD},
+            {"head_branch": "another"},
+            {"event": "workflow_dispatch"},
+        ):
+            assert dispatch(empty=True, pr=other) == every, other
+        assert dispatch(empty=True, pr={}, fail="pr") == every  # the fake prints a matching run, then exits non-zero

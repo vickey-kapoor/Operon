@@ -532,8 +532,9 @@ npm audit and pip-audit run on every PR, because their results also depend on th
 not only on our files.
 
 The gate reuses queued, active or successful full CI for the same branch and commit. When it updates a PR
-branch, no pull request run starts there, so it dispatches CI on that head. Main pushes and dispatches
-supersede one another, while nightly runs stay independent. An explicit manual run remains available for retesting. If a reused
+branch, the pull request runs on the new head stop at `action_required`, so it dispatches CI there. It skips
+that when the head's own pull request run is queued, running or successful (a person's push). Main pushes and
+dispatches supersede one another, while nightly runs stay independent. An explicit manual run remains available for retesting. If a reused
 in-progress run on main is later cancelled or fails for infrastructure reasons, the nightly run is
 what covers that commit.
 

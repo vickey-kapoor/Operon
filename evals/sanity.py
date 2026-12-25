@@ -45,8 +45,11 @@ from evals.bench_runner import (
 from evals.failure_cause import EMPTY_REPLIES, NOT_THE_MODELS, OS_ERROR_NAMES
 from evals.osworld import make_env
 
+# A drawn desktop, by screenshot size: the blank screen after boot is about 9 KB. The benchmarks' 200 KB is too much
+# here: a plain web page or an empty sheet stays below it, and each such task waited 150 s for nothing.
+DESKTOP_MIN_BYTES = 20_000
 SPEC = BenchSpec(prog="sanity", benchmark="operon-sanity", title="Sanity test", environment="osworld",
-                 url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=200_000,
+                 url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=DESKTOP_MIN_BYTES,
                  hybrid=False, none_reset_is_error=True)
 # The three models, in the order they run; "" is Gemini (the catalog's default, DEFAULT_GEMINI_MODEL).
 MODELS: dict[str, str] = {

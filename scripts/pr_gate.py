@@ -315,7 +315,8 @@ class ChangedFile:
 
 
 # The Vercel project's Root Directory is dashboard/ (CLAUDE.md: don't move it). Its commit status only says
-# something about a PR that changes a file there (KAN-320).
+# something about a PR that changes a file there (KAN-320). Since KAN-382 dashboard/vercel.json turns off builds on
+# push (a daily workflow publishes main), so only branches made before that change still get the status.
 VERCEL_CONTEXT = "Vercel"
 DASHBOARD_DIR = "dashboard/"
 
@@ -2235,8 +2236,9 @@ def merge_ready(
     missing or ``unknown`` fails closed.
 
     ``files`` are the PR's changed files. When they are given and none can change the Vercel dashboard
-    (``touches_dashboard``), the Vercel commit status is left out (KAN-320): Vercel builds every push, and on its free
-    plan's daily deploy limit it fails that status on PRs that change no dashboard file. Without ``files`` it counts.
+    (``touches_dashboard``), the Vercel commit status is left out (KAN-320): a branch made before KAN-382 turned off
+    builds on push still gets one, and on the free plan's daily deploy limit it fails on PRs that change no dashboard
+    file. Without ``files`` it counts.
     """
     why: list[str] = []
     head = (pr.get("head") or {}).get("sha") or ""

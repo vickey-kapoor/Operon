@@ -38,6 +38,11 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # Its free check (ten scripted cases on the real desktop; workflow sanity-free.yml, needs KVM and Docker):
 #   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]
 
+# Small open model speed trial (Vickey, 2026-12-24, KAN-527; evals/open_model_speed.py, workflow open-model-speed.yml):
+# how long one Operon step takes on GUI-Owl 1.5 2B and Qwen3-VL 2B on a free GitHub runner, with and without the OSWorld
+# desktop running. A free trial that only measures: no key, not a PR check (it runs only when its two files change or by
+# hand), not a benchmark, and not a decision to use open models.
+
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
 .venv\Scripts\python -m evals.webarena run --list    # free
 .venv\Scripts\python -m evals.webarena run --checker-python <venv with evals/webarena_checker_requirements.txt>/bin/python [--limit 5] [--only <task number>] [--max-cost-usd 3] [--model <profile> | --gemini-model <model>]

@@ -170,6 +170,11 @@ The one exception is the five-task sanity test (Vickey, 2026-12-24, KAN-526): "R
 and checks each with plain code. It is a stop sign before a paid benchmark, not a score: it is never on the leaderboard
 or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 
+"Measure a small open model on the free runner (free)" (`open-model-speed.yml`) is a free trial (Vickey, 2026-12-24,
+KAN-527). It times one Operon step (read one screenshot, answer with one action) on two small open models, with and
+without the OSWorld desktop running, and says whether a step fits in 60 seconds. It only measures: it uses no key, is
+not a PR check, is not a benchmark, and is not a decision to use open models.
+
 Repository owners, members and collaborators can comment on a PR to benchmark its head
 commit (PRs from forks are refused):
 

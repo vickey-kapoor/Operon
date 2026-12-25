@@ -416,6 +416,7 @@ def test_fetch_builds_the_folder_and_passes_no_key_to_npm(site_dir: Path, tmp_pa
         monkeypatch.setenv(name, "kept")
     # Windows upper-cases the names in os.environ; npm reads them in any case.
     registry = "NPM_CONFIG_REGISTRY" if sys.platform == "win32" else "npm_config_registry"
+    monkeypatch.setenv("npm_config_cache", "shared-by-everyone")
     calls: list = []
     target = tmp_path / "built"
     body = (site_dir / w.TASKS_NAME).read_bytes()
@@ -424,6 +425,10 @@ def test_fetch_builds_the_folder_and_passes_no_key_to_npm(site_dir: Path, tmp_pa
     assert (target / "dist" / "index.html").read_text(encoding="utf-8") == "new page"
     assert w.load_site(target)["maze"] == WORD_B and (target / "LICENSE").is_file()
     assert ["npx", "--yes", "pnpm@10.28.0", "install", "--frozen-lockfile", "--ignore-scripts"] in [c for c, _ in calls]
+    caches = [[v for k, v in kwargs["env"].items() if k.lower() == "npm_config_cache"]
+              for cmd, kwargs in calls if cmd[0] == "npx"]  # install and build, twice
+    assert [len(names) for names in caches] == [1] * 4 and ["shared-by-everyone"] not in caches
+    assert caches[0] == caches[1] != caches[2] == caches[3], "two builds at once must not share an npm cache"
     assert all({"core.autocrlf=false", "core.eol=lf"} <= set(cmd) for cmd, _ in calls if "checkout" in cmd)
     for cmd, kwargs in calls:
         env = kwargs["env"]

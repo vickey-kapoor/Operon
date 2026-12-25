@@ -170,13 +170,14 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subprocess.CompletedProcess]) -> str:
+def _call(cmd: list[str], cwd: Path, timeout: float, run: Callable[..., subprocess.CompletedProcess],
+          env: dict[str, str] | None = None) -> str:
     program = shutil.which(cmd[0])
     if not program:
         raise WebGamesError(f"{cmd[0]} is not installed or not on PATH")
     shown = " ".join(cmd[:4])
     try:
-        done = run([program, *cmd[1:]], cwd=str(cwd), env=child_env(), capture_output=True, text=True,
+        done = run([program, *cmd[1:]], cwd=str(cwd), env=env or child_env(), capture_output=True, text=True,
                    timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         raise WebGamesError(f"'{shown}' did not finish in {timeout:.0f} s") from exc
@@ -221,6 +222,9 @@ def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] =
     pnpm = ["npx", "--yes", f"pnpm@{PNPM_VERSION}"]
     with tempfile.TemporaryDirectory(prefix="webgames-src-", ignore_cleanup_errors=True) as tmp:
         source = _fetch_source(Path(tmp), run)
+        # Two npx that fill one npm cache at the same time break each other ("pnpm: not found"), so each build has its own.
+        npm_env = {k: v for k, v in child_env().items() if k.lower() != "npm_config_cache"}
+        npm_env["npm_config_cache"] = str(Path(tmp) / "npm-cache")
         # Git for Windows would rewrite the line endings, and the task file would miss its pinned sha256.
         _call(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], source,
               GIT_TIMEOUT_S, run)
@@ -231,8 +235,8 @@ def fetch_site(site_dir: Path, run: Callable[..., subprocess.CompletedProcess] =
         if not tasks.is_file() or sha256_file(tasks) != TASKS_SHA256:
             raise WebGamesError(f"{TASKS_PATH} does not match its pinned sha256")
         app = source / "webgames"
-        _call([*pnpm, "install", "--frozen-lockfile", "--ignore-scripts"], app, INSTALL_TIMEOUT_S, run)
-        _call([*pnpm, "exec", "vite", "build"], app, BUILD_TIMEOUT_S, run)
+        _call([*pnpm, "install", "--frozen-lockfile", "--ignore-scripts"], app, INSTALL_TIMEOUT_S, run, npm_env)
+        _call([*pnpm, "exec", "vite", "build"], app, BUILD_TIMEOUT_S, run, npm_env)
         if not (app / "dist" / "index.html").is_file():
             raise WebGamesError("the build made no dist/index.html")
         stage = Path(tempfile.mkdtemp(prefix=".webgames-new-", dir=site_dir.parent))

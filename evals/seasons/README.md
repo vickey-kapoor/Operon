@@ -4,8 +4,8 @@ Each `season-<n>.json` here is a frozen season: the tasks Operon's yardstick run
 are scored on, with a SHA-256 of every task's definition (its data, its grader code
 and the fixture files it runs on). See `evals/leaderboard/season.py`.
 
-- Run a season: `--season <n>` on `evals.live_bench`, `evals.live_desktop_bench`
-  or `evals.grounding`. The run refuses to start when any task changed, appeared
+- Run a season: `--season <n>` on `evals.live_bench`, `evals.live_desktop_bench`,
+  `evals.live_hybrid_bench` or `evals.grounding`. The run refuses to start when any task changed, appeared
   or went missing.
 - Held-out tasks are not in this repo. The manifest only holds an opaque id and
   a hash for each. Their file is read from `$OPERON_SEASON_PRIVATE`, and reports
@@ -20,8 +20,8 @@ KAN-73): browser-core, desktop-core and hybrid-core (the category core sets in
 held-out), desktop (20 working + held-out), hybrid (10 working + 4 held-out), grounding,
 apps and safety. Frozen with
 `python -m evals.leaderboard.season freeze 1 --suite browser-core --suite desktop-core --suite hybrid-core --suite long --suite desktop --suite hybrid --suite grounding --suite apps --suite safety`
-and `$OPERON_SEASON_PRIVATE` set. In CI the held-out file comes from the
-`OPERON_SEASON_PRIVATE_PY` secret (base64).
+and `$OPERON_SEASON_PRIVATE` set. No workflow reads the held-out file
+now (KAN-184).
 
 Season 2 (KAN-78): harder core sets for the three categories, built to land at 40 to 70% for
 the reference model (Gemini 3.5 Flash) where Season 1's score 9 or 10 out of 10. Suites

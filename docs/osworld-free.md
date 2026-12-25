@@ -22,7 +22,8 @@ recordings yet" and exits 0.
 The workflow "Replay OSWorld tasks on a free desktop" (`.github/workflows/osworld-free.yml`) has no nightly schedule
 (removed to save runner time; it used to run at 03:41 UTC when the repo variable `OPERON_OSWORLD_FREE_REPLAY` was `on`,
 and that variable is no longer read). Start a replay by hand with `probe_only` off.
-A pull request that touches the workflow or `evals/osworld_free.py`, and a manual run with `probe_only` on, only boot the
+A pull request that touches the workflow, `evals/osworld_free.py`, `evals/bench_runner.py`, the OSWorld 2.0 files
+(`evals/osworld_v2*`) or `scripts/osworld-vm/setup-v2.sh`, and a manual run with `probe_only` on, only boot the
 desktop and report. A manual run with `probe_only` off replays. The job has no secrets and no `environment:`, so it
 never waits for an Approve. Its cap is 240 minutes: about 30 minutes of setup, plus the replay's 135-minute budget (it stops starting
 tasks after that), plus one worst-case task of 68 minutes: 30 + 135 + 68 = 233, within 240.

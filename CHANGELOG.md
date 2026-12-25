@@ -18,6 +18,16 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   `operon run --review-plan`, or `review_plan` in the API. OKing a plan approves no action (KAN-393).
 - Shorter requests on long runs: with `OPERON_SHORT_CONTEXT=on` the model is sent the task, a short record of
   the older turns and only the latest turns whole, and what you told the run is kept. Off by default (KAN-395).
+- WebArena-Verified (shop admin site) and OSWorld 2.0 benchmarks, scored by their official checkers (KAN-496,
+  KAN-497).
+- An optional planner model over the screen model, off by default (KAN-396).
+
+### Changed
+- The default Gemini model is named `gemini-3.6-flash`, with its own price (KAN-510).
+
+### Security
+- Stored secrets are masked in more places: run answers, run lists and artifacts, the saved run history, the
+  model-call files and model service errors (KAN-422, KAN-424, KAN-426, KAN-433, KAN-450).
 
 ## [0.2.0] - 2026-12-17
 

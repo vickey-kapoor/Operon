@@ -12,7 +12,7 @@ A real run is one of:
 It is never a paid run. Unit tests and reviews alone do not count. The gate checks the line, then checks the link
 against GitHub: it must be a successful workflow run or job of the pull request's head commit, or a comment that
 embeds one. A commit URL does not count. A run or job of an older commit does not count, even when the line also
-links the head. When the link names a job, that job is what counts, including when the workflow run was cancelled
+links the head (one exception: a carried review, below). When the link names a job, that job is what counts, including when the workflow run was cancelled
 (a cancelled run can contain a failed job). A comment that only describes a replay, with no run or job URL in it,
 does not count. If the run, the job or the mergeable state cannot be read, the gate does not merge. The verifier
 still opens the link and checks that the run really shows the change. A branch that conflicts with main
@@ -21,7 +21,8 @@ is not merged either; the sweep asks GitHub to update it with the expected head 
 per head. The token that updates the branch does not start pull_request workflows, so the sweep starts
 the free required workflows on the new head (`ci.yml` only unless a full run already covers that commit).
 A head already replaced by a newer push is skipped. The updated head is a new commit and needs its own
-Real check.
+Real check, unless Codex's clean review carries over to it: when the later commits leave the pull request's own
+changes unchanged (for example a clean merge of main), that review and its Real check still count (KAN-338).
 
 ## Where to put it
 
@@ -49,7 +50,7 @@ Real check: https://github.com/vickey-kapoor/Operon/actions/runs/12345678902 (dr
 - A line wrapped in backticks. The backtick before "Real" breaks the match.
 - A leftover placeholder such as `<id>` in the link. A bare `<word>` reads as raw HTML and stops the scan.
 - A link to a commit, for example `https://github.com/vickey-kapoor/Operon/commit/<sha>`. That is not a run.
-- A workflow run or job of an older commit than the pull request's head.
+- A workflow run or job of an older commit than the pull request's head (unless the review carried over, see above).
 - A comment whose embedded runs are of an older commit, or that embeds no workflow run at all.
 
 ## If it is missing

@@ -41,7 +41,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
    every changed test must fail on main's code. Put the lesson in `CLAUDE.md` "Lessons" (or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
 4. **Real $0 check.** Push the branch and dispatch the free CI on it: `gh workflow run ci.yml --ref <branch>`, then
-   `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end" or
+   `gh run list --workflow ci.yml --branch <branch>`. A green run (or job, e.g. "Browser end to end (Chromium)" or
    "Desktop (Linux container)") of the head commit is the link for the "Real check:" line. Any new commit needs a new run.
 5. **Open the PR as a draft**, then mark it ready once tests and checks pass (the gate skips drafts and Codex reviews
    only a ready PR). Fill `.github/pull_request_template.md`. The "Real check:" line goes at the top level, before
@@ -57,7 +57,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
    model and cost settings, every `.claude/` file): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
-   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on this PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
+   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
    on the new head; if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
    asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `CLAUDE.md` "Merging". Right before that,
    post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
@@ -72,7 +72,9 @@ At most 3 of your PRs wait on Vickey (a decision, or a paid-run PR's "merge") at
 another story, and say so. The daily 7 AM list flags it when she is over.
 
 ## Gate gotchas (learned the hard way)
-- Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha. Merge main in
+- Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha.
+  One exception, on PRs the gate merges: a clean Codex review and its Real check carry over when the later commits leave the PR's own
+  changes unchanged, such as a clean merge of main (KAN-338). Merge main in
   before the final reviews.
 - A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
 - If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
@@ -81,7 +83,7 @@ another story, and say so. The daily 7 AM list flags it when she is over.
 - Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts in the CLAUDE.md Lessons list are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
-  with no run link does not count.
+  with no run link does not count (except with a carried review, above).
 - While an open issue labelled `auto-work-paused` exists (`gh issue list --label auto-work-paused --state open`), the gate
   merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
 

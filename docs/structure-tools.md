@@ -74,7 +74,7 @@ A control of a frame or dialog that is not the active window is left out when it
 active window, because the active window covers it there; which window is active is part of the fingerprint,
 so bringing another window forward also makes the old ids stale. Popup menus and tooltips are always kept.
 The tree is parsed with `defusedxml` after refusing DOCTYPE and ENTITY text and anything over 8 MB.
-A VM without `/accessibility`, or one that errors or times out (20 s), gives a failed `read_controls` that says so.
+A VM without `/accessibility`, or one that errors or times out (15 s), gives a failed `read_controls` that says so.
 
 `act_on_controls` does not send input itself. `click` and `select` become a click on the control's centre, and
 `type` becomes one TYPE at the centre (focus and type together), on a text field only, since a TYPE clicks first, and only for text short enough to type well inside the 20 s action limit (about 250 plain characters; longer text goes through the normal type action), both through the OSWorld executor, so the visual
@@ -85,7 +85,7 @@ pixels, which are the screenshot's pixels.
 
 ## Guest machines (KAN-273)
 
-A machine reached through the guest agent has no structure backend. Its `ToolExecutor` still enables the
-structure tools, so when the host declares them the model gets "not available on this screen, use the
-screenshot", and nothing acts. A backend for it needs its own per-control gate because the host's check cannot
-run inside the guest; until then a control with no gate is refused.
+The Linux container's guest has the AT-SPI backend (KAN-272), so `read_controls` works there. The other guest
+machines have no structure backend: the model gets "not available on this screen, use the screenshot".
+`act_on_controls` is refused on every guest, because the host's per-control check cannot run inside it and a
+control with no gate is refused.

@@ -92,7 +92,7 @@ Approve), `~/.operon` and a local `.env`.
   secret still exists, delete it (the "Check the paid-run Approve gate" fails on purpose until then). `jit-runner.sh cleanup`
   removes the old `operon-osworld` runner at the next OSWorld run, and GitHub drops a runner offline for 14 days.
 - Multiple PRs a day are fine. `main` is protected: PR required, required checks, no force push.
-- Commit subjects: `Fix:`/`Feat:`/`Docs:`/`CI:`/`Chore:`/`Refactor:`, one line, with the Jira key when there is one.
+- Commit subjects: `Fix:`/`Feat:`/`Docs:`/`CI:`/`Chore:`/`Refactor:`/`Test:`, one line, with the Jira key when there is one.
 
 ### Planning and scope
 - Plans and docs go in Confluence (space OPERON), not Claude Docs; add new pages to the OPERON home page table of
@@ -109,7 +109,7 @@ Approve), `~/.operon` and a local `.env`.
   earlier "merge" is not enough.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
-  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key) and ScreenSpot grounding (`grounding.yml`).
+  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Never add a scheduled starter for paid runs.

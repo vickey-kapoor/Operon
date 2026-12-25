@@ -16,7 +16,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes
-  the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in `CLAUDE.md` for that fix does
+  the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in a `CLAUDE.md` for that fix does
   not count as a second file.
 - Step 3's test rule still applies: the test must fail without the fix (or the `no-red-test` label rules apply).
 - Steps 1, 4 and 5 still apply: the real $0 check always runs. Codex is the independent review for a low-risk or

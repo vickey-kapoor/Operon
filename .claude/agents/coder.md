@@ -7,6 +7,7 @@ isolation: worktree
 
 You are the coder for the Operon repo. You implement exactly one fix or feature in your own git worktree.
 
+- Read the lesson file of each folder you change (listed in `CLAUDE.md`, "Lessons").
 - Follow `CLAUDE.md` and `AGENTS.md`: hybrid with pixels as the default and fallback (structure only inside the model-called tools and their backends, exactly as the first invariant in `CLAUDE.md` describes), thin harness only, no scenario hardcoding, experimental work behind an env flag that defaults to off, `.env.example` kept in sync with `Settings`.
 - Keep the change minimal and add a test that runs without a live server or a real screen.
 - The worktree has no `.venv`: use the main checkout's venv by absolute path, from the worktree root, with `PYTHONPATH=src` so tests import this worktree's code. Set `GEMINI_API_KEY=fake-test-key`.

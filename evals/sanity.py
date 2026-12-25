@@ -60,10 +60,15 @@ MODELS: dict[str, str] = {
 MAX_STEPS = 15
 TASK_TIMEOUT_S = 420.0
 SETTLE_S = 5.0
-READY_TIMEOUT_S = 60.0
-# A task starts only while this much of the shared cap is left, so one more task cannot run far past it.
-RESERVE_USD = 0.10
+READY_TIMEOUT_S = 90.0
+READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
+# A task starts only while this much of the shared cap is left. A task is not stopped midway, so a run can end a
+# little over the cap, by at most one task. It is also what an earlier run with uncounted calls is charged extra.
+RESERVE_USD = 0.25
+# Run states that are an ending; a run still "pending" or "running" was cut off, whatever cut it off.
+FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "waiting_for_user")
 KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+KEY_RE = re.compile(r"\b(sk-|AIza)[A-Za-z0-9_-]{16,}")  # the table step holds no key, so also by shape
 LOOPBACK_URL_RE = re.compile(r"http://(127\.0\.0\.1|localhost):\d{1,5}")
 # Error types at the start of a perception_failed detail that are the desktop's or the network's, not the model's.
 TRANSPORT_ERRORS = frozenset({
@@ -216,14 +221,13 @@ def osworld_config(task_id: str, word: str) -> dict[str, Any]:
         steps = [_write_step({"server.py": SERVER_SCRIPT.encode()}),
                  _launch("python3", f"{VM_DIR}/server.py", str(SERVER_PORT), word), _sleep(2),
                  _launch("google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
-                         "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}/{task_id}"), _sleep(8)]
+                         "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}/{task_id}")]
     elif task_id == "typing":
-        steps = [_write_step({"notes.txt": b""}), _launch("gedit", f"{VM_DIR}/notes.txt"), _sleep(5)]
+        steps = [_write_step({"notes.txt": b""}), _launch("gedit", f"{VM_DIR}/notes.txt")]
     elif task_id == "cell":
-        steps = [_write_step({"sheet.ods": build_ods()}), _launch("soffice", "--calc", f"{VM_DIR}/sheet.ods"), _sleep(10)]
+        steps = [_write_step({"sheet.ods": build_ods()}), _launch("soffice", "--calc", f"{VM_DIR}/sheet.ods")]
     elif task_id == "rename":
-        steps = [_write_step({"old-name.txt": ORIGINAL}), _launch("nautilus", "--select", f"{VM_DIR}/old-name.txt"),
-                 _sleep(5)]
+        steps = [_write_step({"old-name.txt": ORIGINAL}), _launch("nautilus", "--select", f"{VM_DIR}/old-name.txt")]
     else:
         raise ValueError(f"unknown task {task_id}")
     instruction = next(t["instruction"] for t in TASKS if t["id"] == task_id)
@@ -233,7 +237,7 @@ def osworld_config(task_id: str, word: str) -> dict[str, Any]:
 # -- reading the VM -------------------------------------------------------------------------------
 
 PROBE_SCRIPT = f"""\
-import base64, json, os, urllib.request
+import base64, json, os, subprocess, urllib.request
 d = {VM_DIR!r}
 files = {{}}
 for name in (os.listdir(d) if os.path.isdir(d) else []):
@@ -247,13 +251,25 @@ try:
     server = opener.open('http://127.0.0.1:{SERVER_PORT}/ping', timeout=3).status == 200
 except OSError:
     pass
-print(json.dumps({{'files': files, 'server': server}}))
+windows, windows_error = [], None
+try:
+    env = dict(os.environ, DISPLAY=os.environ.get('DISPLAY') or ':0')
+    done = subprocess.run(['wmctrl', '-l'], capture_output=True, text=True, timeout=10, env=env)
+    if done.returncode != 0:
+        windows_error = 'exit %d: %s' % (done.returncode, done.stderr.strip()[:200])
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 3)  # id, desktop, host, title
+        if len(parts) == 4:
+            windows.append(parts[3])
+except (OSError, subprocess.SubprocessError) as exc:
+    windows_error = '%s: %s' % (type(exc).__name__, exc)
+print(json.dumps({{'files': files, 'server': server, 'windows': windows, 'windows_error': windows_error}}))
 """
 
 
 def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
-    """``{"files": {name: bytes}, "server": bool}`` read from the VM. A transport or guest error raises: it is the
-    setup's problem. A file that is not there is only missing."""
+    """``{"files": {name: bytes}, "server": bool, "windows": [title]}`` read from the VM. A transport or guest error,
+    or windows that cannot be listed, raise: it is the setup's problem. A file that is not there is only missing."""
     import httpx
 
     with httpx.Client(timeout=30, trust_env=False, transport=transport) as client:
@@ -263,15 +279,20 @@ def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
     if not isinstance(reply, dict) or reply.get("status") == "error" or reply.get("returncode", 0) != 0:
         raise RuntimeError(f"the probe failed on the VM: {str(reply)[:200]}")
     state = json.loads(reply["output"])
+    if state.get("windows_error"):
+        raise RuntimeError(f"cannot list the windows on the VM (wmctrl -l): {state['windows_error']}")
     return {"files": {name: base64.b64decode(data) for name, data in state["files"].items()},
-            "server": bool(state["server"])}
+            "server": bool(state["server"]), "windows": [str(title) for title in state["windows"]]}
 
 
 def ready(task_id: str, state: dict[str, Any]) -> bool:
-    """The setup is in place: the files are there and, where the task uses it, the page server answers."""
+    """The setup is in place: the files are there, the page server (where used) answers and the app's window is open."""
     needed = {"typing": "notes.txt", "button": "server.py", "cell": "sheet.ods", "scroll": "server.py",
               "rename": "old-name.txt"}[task_id]
-    return needed in state["files"] and (task_id not in ("button", "scroll") or state["server"])
+    window = {"typing": "notes.txt", "button": "Sanity button", "cell": "sheet.ods", "scroll": "Sanity page",
+              "rename": "sanity"}[task_id]
+    return (needed in state["files"] and (task_id not in ("button", "scroll") or state["server"])
+            and any(window in title for title in state["windows"]))
 
 
 def check(task_id: str, state: dict[str, Any], *, answer: str | None = None, word: str = "") -> bool:
@@ -336,10 +357,12 @@ class SanityEnv:
         if observation is None:
             return None
         deadline = self.clock() + READY_TIMEOUT_S
+        titles: list[str] = []
         while True:
             problem: Exception | None = None
             try:
                 state = self.probe(self.url)
+                titles = state["windows"]
                 if ready(self.task_id, state):
                     break
             except Exception as exc:  # not up yet; raised below if it never is
@@ -347,10 +370,12 @@ class SanityEnv:
             if self.clock() >= deadline:
                 if problem is not None:
                     raise problem
-                raise RuntimeError(f"the {self.task_id} task was not set up within {READY_TIMEOUT_S:.0f} s")
+                raise RuntimeError(f"the {self.task_id} task was not set up within {READY_TIMEOUT_S:.0f} s; "
+                                   f"windows seen: {titles}")
             self.sleep(2)
         if check(self.task_id, state, word=self.word):
             raise RuntimeError(f"the {self.task_id} task already passes right after its setup")
+        self.sleep(READY_SETTLE_S)
         self.since = time.time() - 1  # file times can lag the clock a little
         return observation
 
@@ -372,17 +397,27 @@ class SanityEnv:
 
 
 def spent_before(folder: Path) -> float:
-    """What the reports already in ``folder`` spent. An unreadable one raises ValueError: it is not zero."""
+    """What the reports already in ``folder`` spent. An unreadable one raises ValueError: it is not zero.
+
+    A model folder with calls that may not be counted (no report, so its process was killed; a report that is not
+    complete or has steps without usage) is charged ``RESERVE_USD`` more."""
     total = 0.0
+    unsure = {folder / name for name in MODELS
+              if (folder / name).is_dir() and not any((folder / name).glob("sanity-*.json"))}
     for path in sorted(folder.rglob("sanity-*.json")):
         try:
-            cost = json.loads(path.read_text(encoding="utf-8"))["summary"]["cost_usd"]
+            report = json.loads(path.read_text(encoding="utf-8"))
+            summary = report["summary"]
+            cost = summary["cost_usd"]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"cannot read the cost in {path.name}: {type(exc).__name__}") from exc
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
             raise ValueError(f"the cost in {path.name} is not a number")
         total += cost
-    return total
+        if (report.get("complete") is not True or summary.get("steps_without_usage")
+                or summary.get("unreadable_usage_files")):
+            unsure.add(path.parent)
+    return total + RESERVE_USD * len(unsure)
 
 
 def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
@@ -415,6 +450,8 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     if tasks is None:
         return 0
     check_model_flags(parser, args)
+    if args.done_check == "on":
+        parser.error("the sanity test has no done check; drop --done-check on. Nothing ran.")
     if args.model not in MODELS.values() or args.gemini_model not in ("", DEFAULT_GEMINI_MODEL):
         parser.error("the sanity test runs only Gemini's default and the profiles "
                      + " and ".join(m for m in MODELS.values() if m) + ". Nothing ran.")
@@ -459,6 +496,11 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 # -- the table ------------------------------------------------------------------------------------
 
 
+def no_finished_run(row: dict[str, Any]) -> bool:
+    """``operon run`` made no run (a missing key, a bad setting) or was cut off before the run ended."""
+    return not row.get("run_id") or row.get("run_status") not in FINAL_RUN_STATUSES
+
+
 def classify(row: dict[str, Any]) -> str:
     """Why a task that did not pass failed: "setup", "model" or "not clear" (the time limit ran out)."""
     status, cause, detail = row.get("status"), row.get("failure_cause"), str(row.get("error") or "")
@@ -470,6 +512,8 @@ def classify(row: dict[str, Any]) -> str:
         return "setup"
     if status == "timed_out" or cause == "timeout":
         return "not clear"
+    if no_finished_run(row):
+        return "setup"
     return "model"
 
 
@@ -477,11 +521,22 @@ _VERDICTS = {"setup": "looks like the setup", "model": "looks like the model", "
 
 
 def _clean(text: str) -> str:
-    """One short line for the table: no key value, no line break, no table bar."""
+    """One short line for the table: no key, no line break, no table bar."""
     for name in KEY_NAMES:
         if os.environ.get(name):
             text = text.replace(os.environ[name], "[key]")
+    text = KEY_RE.sub("[key]", text)
     return " ".join(text.split()).replace("|", "/")[:250]
+
+
+def last_log_line(log: Path) -> str:
+    """The last line Operon printed, from a task log of ``bench_runner.write_task_log``; "" when there is none."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    body = [line.strip() for line in lines[1:]]  # the first line is the note
+    return next((line for line in reversed(body) if line and not line.startswith("=== ")), "")
 
 
 def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
@@ -492,7 +547,7 @@ def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
             report = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(report["results"], list) or not isinstance(report["model"], str):
                 raise ValueError("not a sanity report")
-            reports.append(report)
+            reports.append({**report, "folder": path.parent})
         except (OSError, ValueError, KeyError, TypeError):
             bad.append(path.name)
     return reports, bad
@@ -512,6 +567,7 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
     for name in names:
         mine = [r for r in reports if r["model"] == MODELS[name]]
         rows = {row["id"]: row for r in mine for row in r["results"]}
+        folders = {row["id"]: r["folder"] for r in mine for row in r["results"]}
         stopped = any(r.get("budget_stop") for r in mine)
         for task in TASKS:
             row = rows.get(task["id"])
@@ -528,6 +584,9 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
                 ok = False
                 reason = (row.get("error") or row.get("failure_cause") or row.get("stop_reason") or row.get("note")
                           or "no reason saved")
+                if not row.get("error") and no_finished_run(row):
+                    last = last_log_line(folders[task["id"]] / f"{SPEC.prog}-logs" / f"{task['id']}.log")
+                    reason = f"{row.get('note')}: {last}" if last else str(row.get("note"))
                 notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}")
     lines = ["## Sanity test (five tasks of our own; a stop sign, not a score)", "",
              "| task | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]

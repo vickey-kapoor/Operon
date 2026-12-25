@@ -32,7 +32,7 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
 
 # Sanity test (KAN-526; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1, at most 2, shared
-# by the three models). Name it "Gemini, Claude and GPT · sanity · 5 tasks · once, about $X". Tasks: typing, button, cell,
+# by the three models; a task is not stopped midway, so a run can end a little over it, by at most one task). Name it "Gemini, Claude and GPT · sanity · 5 tasks · once, about $X". Tasks: typing, button, cell,
 # scroll, rename. The table says for each failure: looks like the setup, looks like the model, or not clear.
 .venv\Scripts\python -m evals.sanity --list    # free
 # Its free check (ten scripted cases on the real desktop; workflow sanity-free.yml, needs KVM and Docker):

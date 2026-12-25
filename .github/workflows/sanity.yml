@@ -19,7 +19,7 @@ on:
         options: ["all", "gemini", "claude", "gpt"]
         default: "all"
       max_cost_usd:
-        description: "The cap for the whole run, all models together, in USD (above 0, at most 2)"
+        description: "The cap for the whole run, all models together, in USD (above 0, at most 2); a run can end a little over, by at most one task"
         default: "1"
       dry_run:
         description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"

@@ -223,12 +223,15 @@ function pill(outcome) {
 
 // ---------- data selection ----------
 
+function suiteParts(run) {
+  return [run.mode, (run.suite || "").replace(/^(desktop|hybrid)-/, "")];
+}
 function suiteId(run) {
-  return `${run.mode}|${(run.suite || "").replace(/^(desktop|hybrid)-/, "")}`;
+  return suiteParts(run).join("|");
 }
 // "desktop|core" is the address "#desktop/core".
 function suitePath(run) {
-  return suiteId(run).replace("|", "/");
+  return suiteParts(run).join("/");
 }
 
 function byNewest(a, b) {

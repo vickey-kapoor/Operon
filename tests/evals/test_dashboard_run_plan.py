@@ -18,7 +18,7 @@ from tests.evals.test_dashboard_brief import (
     _function_source,
 )
 
-FUNCTIONS = ("isShownRun", "familyName", "suiteId", "hasCost", "listedSpend", "modelFamily", "harnessMode", "planCell", "harnessDelta", "scoreOf", "counts", "planGrid")
+FUNCTIONS = ("isShownRun", "familyName", "suiteParts", "suiteId", "hasCost", "listedSpend", "modelFamily", "harnessMode", "planCell", "harnessDelta", "scoreOf", "counts", "planGrid")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "RUN_PLAN", "PLAN_SEASON", "PLAN_CATEGORIES", "GROUNDING_PER_SET")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")

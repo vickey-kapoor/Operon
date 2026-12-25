@@ -11,7 +11,7 @@ import pytest
 
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
-FUNCTIONS = ("parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates", "headlineOf",
+FUNCTIONS = ("parseStamp", "suiteParts", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates", "headlineOf",
              "routeFor", "goodNight", "nightlyHeadline")
 CONSTANTS = ("BENCHMARKS", "NUMBER_WORDS", "TABS", "OLD_TABS", "dateFmt", "longDateFmt", "GROUNDING_PER_SET")
 

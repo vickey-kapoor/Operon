@@ -7,7 +7,7 @@ export default function handler(req, res) {
     if (!(await tablesExist())) return { tasks: [] };
     const { rows } = await db().query(
       `SELECT run_key, task, category, outcome, steps, seconds, cost_usd, judge_cost_usd,
-              result->>'stop_reason' AS stop_reason,
+              result->>'stop_reason' AS stop_reason, result->>'cut_off' AS cut_off,
               -- Only misses need a reason (the "likely cause" column).
               CASE WHEN outcome <> 'success' THEN result->>'judge_reason' END AS judge_reason,
               -- Read through the row so this works before the import adds the column.

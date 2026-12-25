@@ -308,6 +308,14 @@ def test_every_attempt_counts_once_and_a_bench_comment_has_no_commit() -> None:
     assert _record([_start()], status="in_progress", conclusion=None)["vm_seconds"] is None
 
 
+def test_a_paid_job_that_ran_again_in_a_later_attempt_expects_its_own_report() -> None:
+    first = _job("Run the web tasks", "10:00:00", "10:10:00")
+    listed = _job("Run the web tasks", "10:00:00", "10:10:00", attempt=2)  # the same execution, listed again
+    again = _job("Run the web tasks", "13:00:00", "13:10:00", attempt=2)
+    assert _gaps([first, listed], [_stored("k")], run_attempt=2) == []
+    assert _gaps([first, again], [_stored("k")], run_attempt=2) == ["cells_without_report"]
+    assert _gaps([first, again], [_stored("k1"), _stored("k2")], run_attempt=2) == []
+
 def test_a_run_without_a_report_is_saved_and_the_cost_of_reports_is_summed(tmp_path) -> None:
     run_file, jobs_file = tmp_path / "run.json", tmp_path / "jobs.json"
     run_file.write_text(json.dumps(_run()), encoding="utf-8")

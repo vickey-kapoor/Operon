@@ -11,6 +11,7 @@ each run of a cell this gives:
 
 A task counts as passed when its outcome is ``success``; a ``--repeat`` run's task
 scores the share of its attempts that passed. Tasks, not attempts, are the samples.
+A row marked ``cut_off`` was interrupted mid-task and is in neither side of the rate (KAN-521).
 
 With about 10 tasks and one pass each, the ranges are wide: a cell shows Improved or
 Regressed only when about 4 of 10 tasks flipped the same way and none flipped back.
@@ -34,9 +35,11 @@ ALL = "all"
 
 
 def task_pass_rates(results: Iterable[Mapping]) -> dict[str, float]:
-    """Each task's share of passed attempts (1.0 or 0.0 for a single-pass run)."""
+    """Each task's share of passed attempts (1.0 or 0.0 for a single-pass run), cut-off attempts left out."""
     attempts: dict[str, list[bool]] = {}
     for result in results:
+        if result.get("cut_off"):
+            continue
         attempts.setdefault(str(result["task"]), []).append(result.get("outcome") == "success")
     return {task: sum(passed) / len(passed) for task, passed in attempts.items()}
 

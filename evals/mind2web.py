@@ -475,7 +475,7 @@ def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, 
                     for lv in LEVEL_QUOTA}
         rate = round(passed / len(finished), 3) if finished else None if results else 0.0
         summary.update({"passed": passed, "success_rate": rate, "by_level": by_level,
-                        "by_cause": by_cause(r.get("failure_cause") for r in results if not r.get("passed")),
+                        "by_cause": by_cause(r.get("failure_cause") for r in finished if not r.get("passed")),
                         "ungraded": [r["task_id"] for r in results if r.get("ungraded")]})
     return summary
 
@@ -980,7 +980,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     s = report["summary"]
     rate = "no score" if s["success_rate"] is None else f"{s['success_rate']:.1%}"
-    print(f"graded {s['tasks']} tasks: {s['passed']} passed ({rate}), ungraded {len(s['ungraded'])}")
+    graded_tasks = s["tasks"] - sum(bool(r.get("cut_off")) for r in results)
+    print(f"graded {graded_tasks} tasks: {s['passed']} passed ({rate}), ungraded {len(s['ungraded'])}")
     return 0
 
 

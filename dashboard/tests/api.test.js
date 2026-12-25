@@ -172,3 +172,9 @@ test("no route builds its own connection or runs a write statement", () => {
     assert.ok(/server\/db\.js/.test(text), `${file} does not use server/db.js`);
   }
 });
+
+test("tasks: says which attempts were cut off, so the page leaves them out of the pass rate", async () => {
+  database(() => ({ rows: [] }));
+  assert.equal((await call("tasks")).status, 200);
+  assert.ok(calls.some((c) => /result->>'cut_off' AS cut_off/.test(c.sql)));
+});

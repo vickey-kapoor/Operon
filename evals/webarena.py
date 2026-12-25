@@ -585,7 +585,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "by_type": {k: {"tasks": sum(r["task_type"] == k for r in finished),
                             "passed": sum(r["task_type"] == k and r.get("passed") is True for r in finished)}
                         for k in TYPE_QUOTA},
-            "by_cause": by_cause(r.get("failure_cause") for r in results if r.get("passed") is not True),
+            "by_cause": by_cause(r.get("failure_cause") for r in finished if r.get("passed") is not True),
             "ungraded": ungraded}
 
 

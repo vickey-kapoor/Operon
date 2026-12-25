@@ -1496,8 +1496,9 @@ function renderTopTasks(runs) {
   const groups = new Map();
   for (const t of costTasks(runs)) {
     const id = `${t.run.mode}|${t.task}`;
-    const g = groups.get(id) || { task: t.task, mode: t.run.mode, attempts: 0, passed: 0, spend: 0, steps: 0 };
+    const g = groups.get(id) || { task: t.task, mode: t.run.mode, attempts: 0, finished: 0, passed: 0, spend: 0, steps: 0 };
     g.attempts += 1;
+    g.finished += t.cut_off ? 0 : 1; // a cut-off attempt cost money but is neither a pass nor a fail
     g.passed += t.outcome === "success" ? 1 : 0;
     g.spend += taskSpend(t);
     g.steps += t.steps || 0;
@@ -1509,7 +1510,8 @@ function renderTopTasks(runs) {
       .map((h, i) => el("th", { class: i >= 2 ? "num" : "" }, h)))),
     el("tbody", {}, rows.length ? rows.map((g) => el("tr", {},
       el("td", {}, g.task), el("td", {}, MODE_NAMES[g.mode] || g.mode),
-      el("td", { class: "num" }, String(g.attempts)), el("td", { class: "num" }, fmtPct(g.passed / g.attempts)),
+      el("td", { class: "num" }, String(g.attempts)),
+      el("td", { class: "num" }, g.finished ? fmtPct(g.passed / g.finished) : "–"),
       el("td", { class: "num" }, (g.steps / g.attempts).toFixed(1)),
       el("td", { class: "num" }, el("strong", {}, fmtUsd(g.spend / g.attempts))), el("td", { class: "num" }, fmtUsd(g.spend))))
       : el("tr", {}, el("td", { class: "empty", colspan: 7 }, "No per-task cost recorded yet."))));

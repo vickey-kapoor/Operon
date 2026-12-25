@@ -1614,6 +1614,7 @@ def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_pat
     report["results"][3]["cost_usd"] = 0.5
     report.update(complete=False, tasks_planned=25, summary=w.summarize(report["results"]))
     assert (report["summary"]["passed"], report["summary"]["success_rate"], report["summary"]["ungraded"]) == (3, 1.0, [])
+    assert report["summary"]["by_cause"] == {}  # the cut-off task is no failure of any cause
 
     run, tasks = to_rows(prepare(report, {}))
     assert run["flagged"] == "incomplete: the run ended after 4 of 25 tasks (crashed, timed out or cancelled)"
@@ -1621,6 +1622,19 @@ def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_pat
     assert (summary["tasks"], summary["success"], summary["error"], summary["success_rate"]) == (3, 3, 0, 1.0)
     assert summary["cost_usd"] == 0.8 and summary["incomplete"] is True and len(tasks) == 4
 
+
+def test_a_cut_off_task_is_left_out_of_the_stored_score_range() -> None:
+    from evals import mind2web
+
+    done = {"task_id": "t0", "level": "easy", "status": "ran", "passed": True, "cost_usd": 0.1}
+    cut = {**mind2web.stopped_result({"task_id": "t1", "level": "easy", "website": "w", "confirmed_task": "x"}, "r"),
+           "cut_off": True, "cost_usd": 0.5}
+    report = prepare({"benchmark": mind2web.BENCHMARK, "graded": True, "started_at": "20261224T101500Z",
+                      "complete": False, "tasks_planned": 25, "suite_size": 25,
+                      "summary": mind2web.summarize([done, cut], graded=True), "results": [done, cut]}, {})
+    add_change(_NoConn(), report)
+    assert report["summary"]["score_range"] == {"score": 1.0, "low": 1.0, "high": 1.0, "tasks": 1}
+    assert report["summary"]["by_cause"] == {}  # nor is it counted as a failure of any cause
 
 def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
     from evals import mind2web

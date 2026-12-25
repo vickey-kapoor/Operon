@@ -430,7 +430,10 @@ def test_grade_neither_passes_nor_fails_a_task_that_was_cut_off(tmp_path: Path, 
     data = json.loads(report.read_text(encoding="utf-8"))
     data["results"][1].update(status="error", cut_off=True, steps=0)
     report.write_text(json.dumps(data), encoding="utf-8")
-    assert grade(tmp_path, report, traj, grader, capsys) == 0
+    capsys.readouterr()
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable]) == 0
+    assert "graded 1 tasks: 1 passed (100.0%)" in capsys.readouterr().out
     data = json.loads(report.read_text(encoding="utf-8"))
     assert data["results"][1]["passed"] is None and "stopped" in data["results"][1]["grade_note"]
     s = data["summary"]

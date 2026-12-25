@@ -286,7 +286,7 @@ An implementation task is complete only when:
 - A bug fix adds a test that fails without the fix and passes with it. Where the bug shows through the real loop, put it in a free end-to-end suite (`tests/browser_e2e`, `tests/desktop_e2e`); otherwise an offline test.
 - Every PR has a "Real check:" line in its description whose link is a successful workflow run or job of the head commit, or a comment that embeds one (real end-to-end test run, GitHub dry run, or replay of real data). A commit URL does not count. The gate refuses to merge without it, and refuses a branch that conflicts with main (KAN-298).
 - A behavior change (anything under `src/`) shows its Proof in the PR (`.github/pull_request_template.md`): a named test that fails without the change, or the e2e evidence artifact.
-- A fix for a mistake caught in review, by Codex, or by a failed run adds its lesson: one line in `CLAUDE.md` "Lessons", or a guard in `tests/test_invariants.py` if code can check it.
+- A fix for a mistake caught in review, by Codex, or by a failed run adds its lesson: one line in the `CLAUDE.md` of the folder it is about (the list is in the root `CLAUDE.md`, "Lessons"; read a folder's file before changing or reviewing it), or a guard in `tests/test_invariants.py` if code can check it.
 - Applicable validation has passed, or unexecuted/failed checks are clearly documented.
 - No unrelated changes have been introduced.
 - Security and configuration implications have been considered.

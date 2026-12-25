@@ -255,6 +255,7 @@ PAID_RUN_EXEMPT = _patterns("exempt")
 REQUIRED_CHECKS: tuple[str, ...] = (
     "Test (Python 3.14)",
     "Test (Windows, Python 3.14)",
+    "Test (macOS, Python 3.14)",
     "Lint",
     "Type check",
     "Tests fail without the fix",

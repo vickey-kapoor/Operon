@@ -21,8 +21,8 @@ every session. It adds what used to live only in the cloud project's memory and 
 - Work in worktrees only when a coder subagent needs one.
 - Run lint (`ruff`), `mypy` and the tests for the touched area in the session. For the full offline suite run it alone;
   if it runs out of memory or disk, run it one folder at a time (`tests/agent`, `tests/api`, ...), which covers the
-  same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux and
-  Windows tests, lint, types, browser and desktop e2e) on the pushed branch.
+  same tests. Or let GitHub do it for free: `gh workflow run ci.yml --ref <branch>` runs every free job (Linux,
+  Windows and macOS tests, lint, types, browser and desktop e2e) on the pushed branch.
 - Never run Docker (the desktop container test), the browser e2e suite, `live_server` tests or
   any benchmark in the session. CI runs them for $0. The first push is fine before a PR exists: "never open a PR with failing
   tests" means open the PR only after the dispatch run above is green.

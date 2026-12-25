@@ -499,7 +499,7 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 
 | Layer | Where | Cost and gate |
 |---|---|---|
-| Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80` and on Windows (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
+| Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80`, on Windows and on macOS (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
 | Static invariants | `tests/test_invariants.py`, `tests/test_env_example_contract.py` | Free; part of the suite |
 | Scripted evals | `python -m evals` (`evals/harness.py`, `evals/scenarios.py`): the real loop with a scripted model and world | Free; CI after merge and nightly, not on every PR |
 | Replay recordings | `evals/replay.py`, `evals/recordings/*.json`, `tests/evals/test_replay.py` | Free; thin-harness runs only; checks the action sequence |
@@ -512,10 +512,10 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Paid benchmarks | `evals/osworld.py`, `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml` (both share `osworld-vm-start.yml` and `osworld-vm-stop.yml`), `mind2web.yml`, `webarena.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request. Until `infra/gcp` is applied again (its README, "After KAN-511"), OSWorld 2.0 and WAA start through `osworld-bench.yml` with `benchmark=` |
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
-Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so
-Windows-specific tooling regressions may first surface on the next full run.
-Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
-Pushes to main, nightly runs and manual dispatches run both full suites and all five deferred jobs,
+Windows and macOS repeat the runtime tests. They omit `tests/ci/` and `tests/evals/` on PRs, so
+tooling regressions specific to those systems may first surface on the next full run.
+All three jobs print the ten slowest pytest durations. Windows real input still runs separately.
+Pushes to main, nightly runs and manual dispatches run all three full suites and all five deferred jobs,
 including the dashboard Node tests in Scripted evals. Dispatch CI on the PR branch for pre-merge E2E evidence.
 
 Chromium and Linux desktop E2E each use two pytest workers on one runner. Each browser worker

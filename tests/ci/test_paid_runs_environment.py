@@ -673,6 +673,53 @@ def test_the_sanity_setup_pins_the_free_probes_osworld_commit() -> None:
     assert f"osworld_commit={commit}\n" in script
 
 
+SCRIPTS = WORKFLOWS.parents[1] / "scripts"
+
+
+def _setup_code() -> str:
+    """scripts/sanity-setup.sh without comment lines, each continued command on one line."""
+    script = (SCRIPTS / "sanity-setup.sh").read_text(encoding="utf-8").replace("\\\n", " ")
+    return "\n".join(line for line in script.split("\n") if not line.lstrip().startswith("#"))
+
+
+def test_the_sanity_lock_pins_every_package_by_hash_for_the_setups_osworld_commit() -> None:
+    lock = (SCRIPTS / "sanity-osworld.lock").read_text(encoding="utf-8")
+    commit = re.search(r"^osworld_commit=([0-9a-f]{40})$", _setup_code(), re.MULTILINE).group(1)
+    assert f"\n# osworld_commit={commit}\n" in lock
+    entries = [e for e in lock.replace("\\\n", " ").split("\n") if e and not e.startswith("#")]
+    assert len(entries) > 400
+    for entry in entries:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9.+!_-]+(\s+--hash=sha256:[0-9a-f]{64})+", entry), entry[:80]
+        # torch and torchvision come from PyTorch's CPU index; nvidia and triton only serve the CUDA torch.
+        assert not re.match(r"(torch|torchvision|triton|nvidia-[a-z0-9-]+)==", entry), entry[:80]
+
+
+def test_the_sanity_setup_installs_from_one_index_each_and_the_lock_by_hash() -> None:
+    code = _setup_code()
+    assert "unsafe-" not in code and "--extra-index-url" not in code and "--index-strategy" not in code
+    installs = [line for line in code.split("\n") if "uv pip install" in line and "--dry-run" not in line]
+    torch, rest = installs
+    for line in installs:
+        assert "--no-config" in line and "--no-deps" in line and line.count("--index-url") == 1
+    assert torch.split("--index-url ")[1] == ("https://download.pytorch.org/whl/cpu "
+                                              "torch==2.5.1+cpu torchvision==0.20.1+cpu")
+    assert "--require-hashes" in rest
+    assert rest.split("--index-url ")[1] == 'https://pypi.org/simple -r "$repo/scripts/sanity-osworld.lock"'
+    assert code.index("--dry-run") < code.index("docker pull")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the script's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("says", "status", "ok"), [
+    ("Would make no changes", 0, True), ("Would install 1 package", 0, False), ("No solution found", 1, False),
+])
+def test_the_sanity_setup_stops_when_the_lock_misses_osworlds_requirements(says: str, status: int, ok: bool) -> None:
+    check = re.search(r'^if ! check=.*?^fi$', _setup_code(), re.MULTILINE | re.DOTALL).group(0)
+    fake = f'set -euo pipefail\nuv() {{ echo "{says}"; return {status}; }}\n'
+    done = _bash(fake + check, {"osworld": "/nowhere", "osw_python": "/nowhere", "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert ok or (says in done.stdout and "::error::" in done.stdout)
+
+
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
     # CodeQL actions/untrusted-checkout-toctou on grounding.yml: the paid job checked out inputs.ref after the
     # Approve, so a push to that branch or PR in between changed the code the key ran with.

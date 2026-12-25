@@ -9,6 +9,7 @@ on:
       # Every eval module: the check imports several of them, and a list of names went stale.
       - evals/*.py
       - scripts/sanity-setup.sh
+      - scripts/sanity-osworld.lock
       - .github/workflows/sanity.yml
       - .github/workflows/sanity-free.yml
 

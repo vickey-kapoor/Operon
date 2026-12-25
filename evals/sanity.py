@@ -406,9 +406,10 @@ class SanityEnv:
 
 
 def cut_off(row: dict[str, Any]) -> bool:
-    """A task stopped at the time limit, or with its run still going: its model call in flight leaves no usage."""
+    """A task stopped at the time limit, or with its run still going ("pending" until its first model call is saved):
+    its model call in flight leaves no usage."""
     return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
-            or row.get("run_status") == "running" or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+            or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
 
 
 def uncounted_calls(report: dict[str, Any]) -> bool:

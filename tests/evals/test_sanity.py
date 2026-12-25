@@ -478,7 +478,8 @@ def test_an_earlier_run_with_uncounted_calls_is_charged_the_reserve(tmp_path: Pa
 
 CUT_OFF = [{"status": "timed_out", "failure_cause": "timeout", "run_status": "running"},
            {"status": "timed_out", "failure_cause": "timeout"},
-           {"status": "error", "failure_cause": "bench_error", "run_status": "running"}]
+           {"status": "error", "failure_cause": "bench_error", "run_status": "running"},
+           {"status": "error", "failure_cause": "bench_error", "run_status": "pending"}]
 
 
 @pytest.mark.parametrize("cut", CUT_OFF)

@@ -26,6 +26,7 @@
 # older ones; prices checked 2026-12-16). `gemini_model` picks another Gemini (per million tokens in/out):
 # 3.6 Flash $0.75/$3.75 until 2026-12-31 then $1.50/$7.50, 3.8 Flash $0.75/$3.75 until 2026-12-31 (intro price) then
 # $1.50/$7.50, 4 Carbon $4/$20.
+# A `planner` adds a Claude model's calls on top of the screen model's; what that costs a task is not measured yet.
 # The VM (n2-standard-4 and its address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month.
 # The cap is checked between tasks, so a run can overshoot by one task.
 name: Run OSWorld test tasks (own VM)
@@ -222,7 +223,7 @@ jobs:
       HYBRID: ${{ inputs.hybrid }}
       RUNNING_PLAN: ${{ inputs.running_plan }}
       PLANNER: ${{ inputs.planner }}
-      # Another provider's key reaches a run only when that run uses that provider's model.
+      # Another provider's key reaches a run only when that run uses that provider's model (for Anthropic, a planner too).
       ANTHROPIC_API_KEY: ${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}
       OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
       OPERON_TEST_SAFE_MODE: "false"

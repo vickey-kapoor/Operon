@@ -338,8 +338,10 @@ def test_the_first_step_of_start_vm_names_a_missing_model_key_together_with_the_
     ("gpt-6.2-sol", "claude-opus-5-5", "", False),
     ("claude-sonnet-5-5", "claude-opus-5-5", "", False),
     ("", "claude-opus-5-5", "k", True),
+    ("claude-sonnet-5-5", "", "", False),
+    ("claude-sonnet-5-5", "", "k", True),
 ])
-def test_a_planner_without_the_anthropic_key_fails_the_first_step_of_start_vm(
+def test_a_claude_model_or_planner_without_the_anthropic_key_fails_the_first_step_of_start_vm(
     file: str, model: str, planner: str, anthropic: str, ok: bool
 ) -> None:
     steps = _workflows()[file]["jobs"]["start-vm"]["steps"]

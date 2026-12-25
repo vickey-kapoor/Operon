@@ -27,6 +27,7 @@ import pytest
 from evals import osworld_free, replay
 from evals import osworld_v2 as runner
 from evals import osworld_v2_tasks as tool
+from evals.failure_cause import bench_cause, no_score
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="the runner needs Linux; process groups are POSIX")
@@ -858,6 +859,14 @@ def test_the_demo_goes_through_the_same_path(world: World, capfd: pytest.Capture
 def test_the_demo_recording_still_replays_through_the_real_loop() -> None:
     result = asyncio.run(replay.replay(json.loads(runner.DEMO_RECORDING.read_text(encoding="utf-8"))))
     assert result.ok, result.message
+
+
+def test_kan_515_the_public_row_keeps_a_wait_for_a_person() -> None:
+    cause = bench_cause(passed=False, bench_error=False, run_status="cancelled", stop_reason="waiting_for_user")
+    row = {"id": "001", "status": "failed", "score": 0.0, "run_status": "cancelled", "stop_reason": "waiting_for_user",
+           "failure_cause": cause}
+    public = runner.public_row(row, ["001"])
+    assert public is not None and public["failure_cause"] == "needs_user" and not no_score([public])
 
 
 def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:

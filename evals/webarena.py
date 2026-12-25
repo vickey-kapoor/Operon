@@ -64,7 +64,7 @@ from evals.failure_cause import (
     no_score,
     no_score_line,
     not_the_models_cause,
-    state_cause_value,
+    run_cause,
 )
 from operon.core.launch_env import launch_env
 
@@ -509,7 +509,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         har = find_har(har_dir, run_id)
         # A run that had already ended and then hung while shutting down did not run out of time.
         timed_out = timed_out and run_status not in ("succeeded", "failed")
-        ours = not_the_models_cause(state_cause_value(run_status, stop_reason, state_cause), state_detail)
+        ours = not_the_models_cause(run_cause(run_status, stop_reason, state_cause), state_detail)
         missing = "the task timed out" if timed_out else "the model gave no final answer" if answer is None else None
         if error or ours:
             detail = " ".join(scrub(state_detail or "").split())[:200]

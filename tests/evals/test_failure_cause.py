@@ -168,6 +168,30 @@ def test_the_bench_helpers_import_without_operon() -> None:
     subprocess.run([sys.executable, "-c", code], cwd=root, check=True)
 
 
+@pytest.mark.parametrize(("stored", "exit_code"), [(None, 1), ("cancelled", 1)])
+def test_kan_515_a_task_that_stopped_for_a_person_is_the_models_result(tmp_path, monkeypatch, stored, exit_code) -> None:
+    # No terminal: ``operon run`` cancels a run that waits for a person, so state.json says cancelled.
+    rid = "abc12345-0000-0000-0000-000000000000"
+    (tmp_path / rid).mkdir()
+    state = {"status": "cancelled", "stop_reason": "waiting_for_user", "failure_cause": stored}
+    (tmp_path / rid / "state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(bench_runner, "wait_for_desktop", lambda url, **kw: True)
+    monkeypatch.setattr(bench_runner.time, "sleep", lambda s: None)
+    env = SimpleNamespace(vm_ip="v", server_port=1, reset=lambda task_config: None, evaluate=lambda: 0.0)
+    ran = SimpleNamespace(stdout=f"Run {rid} started", stderr="", returncode=exit_code)
+    task = {"domain": "os", "id": "t", "instruction": "i"}
+    r = osworld.run_one(env, task, {}, max_steps=1, timeout_s=9, settle_s=0, runs_root=str(tmp_path), run=lambda *a, **k: ran)
+    assert r["failure_cause"] == "needs_user"
+    assert not failure_cause.no_score([r])
+
+
+def test_kan_515_only_a_wait_for_a_person_turns_a_cancel_into_needs_user() -> None:
+    assert failure_cause.run_cause("cancelled", None) == "cancelled"
+    assert failure_cause.run_cause("cancelled", "task_completed") == "cancelled"
+    assert failure_cause.run_cause("cancelled", "waiting_for_user", "api_error") == "api_error"
+    assert failure_cause.run_cause("failed", "waiting_for_user", "cancelled") == "cancelled"
+
+
 def test_model_only_talked_is_its_own_cause() -> None:
     assert state_cause_value("failed", "model_only_talked") == "model_only_talked"
     kw = {"passed": False, "bench_error": False, "run_status": "failed", "stop_reason": "model_only_talked"}
@@ -185,6 +209,14 @@ def test_model_only_talked_is_its_own_cause() -> None:
     {"status": "ran", "failure_cause": "run_crashed"},
     {"status": "ran", "failure_cause": "perception_failed", "error": "Error: BrowserType.launch: no chrome"},
     "not a row",
+    {"status": "failed", "score": 0.0, "failure_cause": "api_error"},
+    {"status": "error", "score": 0.5},
+    {"status": "site_error", "score": 1.0},
+    {"status": "failed", "score": True, "failure_cause": "api_error"},
+    {"status": "failed", "score": float("nan"), "failure_cause": "api_error"},
+    {"status": "failed", "score": float("inf"), "failure_cause": "api_error"},
+    {"status": "failed", "score": "0.5", "failure_cause": "api_error"},
+    {"status": "failed", "score": None, "failure_cause": "api_error"},
 ])
 def test_a_task_that_broke_down(result) -> None:
     assert failure_cause.broke_down(result)
@@ -201,6 +233,9 @@ def test_a_task_that_broke_down(result) -> None:
     {"status": "ran", "failure_cause": "api_error", "error": "Gemini response candidate content was missing."},
     {"status": ["odd"], "failure_cause": {"odd": 1}, "error": 7},
     {},
+    {"status": "failed", "passed": False, "score": 0.5, "failure_cause": "api_error"},
+    {"status": "timed_out", "passed": False, "score": 1, "failure_cause": "environment_error"},
+    {"status": "failed", "score": 10**400, "failure_cause": "api_error"},
 ])
 def test_a_real_result(result) -> None:
     assert not failure_cause.broke_down(result)

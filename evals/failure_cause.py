@@ -63,6 +63,15 @@ def state_cause_value(status: object, stop_reason: object, failure_cause: object
         return None
     return _CAUSE_BY_STOP_REASON.get(reason or "", "other")
 
+
+def run_cause(status: object, stop_reason: object, failure_cause: object = None) -> str | None:
+    """``state_cause_value`` for a benchmark run. It has no terminal, so ``operon run`` cancels a run that waits for a
+    person: that run needed a person, which is the model's own result, not a cancel."""
+    cause = state_cause_value(status, stop_reason, failure_cause)
+    if cause == "cancelled" and _value(status) == "cancelled" and _value(stop_reason) == "waiting_for_user":
+        return "needs_user"
+    return cause
+
 _STEP_DIR = re.compile(r"^step_(\d+)$")
 
 
@@ -84,7 +93,7 @@ def bench_cause(
         return "timeout"
     if _value(stop_reason) == "interrupted":
         return "interrupted"
-    cause = state_cause_value(run_status, stop_reason, state_cause)
+    cause = run_cause(run_status, stop_reason, state_cause)
     if cause:
         return cause
     if _value(run_status) == "succeeded":
@@ -147,14 +156,17 @@ def broke_off(exit_code: int | None, timed_out: bool, run_status: str | None) ->
 
 def broke_down(result: object) -> bool:
     """True when a task never got as far as a real result: it did not pass, and it ended in an error of the run or
-    the site, or for a reason that is not the model's doing. The result may come from a file another job wrote, so
-    a missing or odd field must not raise. ``error`` is the saved detail of the cause."""
+    the site, or with no score above 0 for a reason that is not the model's doing. The result may come from a file
+    another job wrote, so a missing or odd field must not raise. ``error`` is the saved detail of the cause."""
     if not isinstance(result, dict):
         return True
     if result.get("passed") is True:
         return False
     if result.get("status") in ("error", "site_error"):
         return True
+    score = result.get("score")
+    if isinstance(score, (int, float)) and not isinstance(score, bool) and 0 < score < float("inf"):
+        return False  # the grader scored part of the task, whatever ended the run afterwards
     cause, detail = result.get("failure_cause"), result.get("error")
     return not_the_models_cause(cause if isinstance(cause, str) else None,
                                 detail if isinstance(detail, str) else None) is not None

@@ -396,6 +396,14 @@ def test_an_unusable_model_reply_is_the_models_failure(tmp_path: Path, private_t
     assert report["graded"] is True and report["summary"]["success_rate"] == 0.0
 
 
+def test_kan_515_a_task_that_stopped_for_a_person_is_failed_as_the_models(tmp_path: Path, private_tmp: Path) -> None:
+    state = {"status": "cancelled", "stop_reason": "waiting_for_user"}
+    code, report, _ = run_main(tmp_path, FakeRun(answer=None, state=state, exit_code=1))
+    row = report["results"][0]
+    assert code == 0 and row["passed"] is False and row["ungraded"] is False and row["failure_cause"] == "needs_user"
+    assert report["graded"] is True and report["summary"]["success_rate"] == 0.0
+
+
 def test_an_answered_task_with_no_network_log_is_left_ungraded(tmp_path: Path, private_tmp: Path, capsys) -> None:
     fake = FakeRun(har=False)
     _, report, _ = run_main(tmp_path, fake)

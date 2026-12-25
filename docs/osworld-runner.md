@@ -145,7 +145,8 @@ merge, then step 7.
    a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by `osworld-v2-tasks.yml` (and by the download step of an `osworld-v2` run, below); `osworld-v2-tasks.yml` costs $0
    but also waits for Approve. It is never a repo secret.
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
-8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call, no machine start, no checkout.
+8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call and no machine start. No job written in that file checks out
+   code (real mode's OSWorld dry run checks out the default branch in its free settings check).
    Only Vickey starts the check; agents do not.
    - Before the merge: create both test environments first, then start the workflow (if a job names an environment that
      does not exist yet, GitHub creates it without protection). `dryrun-gate`: required reviewer Vickey, no branch

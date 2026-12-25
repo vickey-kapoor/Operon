@@ -37,6 +37,19 @@ def _runs(job: dict) -> str:
     return "\n".join(step.get("run", "") for step in job["steps"])
 
 
+def test_the_shared_start_and_stop_name_the_same_machine() -> None:
+    (start,) = _workflow("osworld-vm-start.yml")["jobs"].values()
+    (stop,) = _workflow("osworld-vm-stop.yml")["jobs"].values()
+    machine = {
+        "VM_NAME": "${{ vars.OSWORLD_VM_NAME || 'operon-osworld' }}",
+        "GCP_ZONE": "${{ vars.OSWORLD_GCP_ZONE || 'us-central1-a' }}",
+        "GCP_PROJECT": "${{ vars.GCP_PROJECT_ID || 'propane-cubist-479515-c5' }}",
+    }
+    for job in (start, stop):
+        assert {key: job["env"][key] for key in machine} == machine
+    assert (start["timeout-minutes"], stop["timeout-minutes"]) == (25, 15)
+
+
 @pytest.mark.parametrize("file", VM_FILES)
 def test_the_osworld_workflow_no_longer_uses_azure(file: str) -> None:
     text = (WORKFLOWS / file).read_text(encoding="utf-8")

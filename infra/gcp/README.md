@@ -89,8 +89,10 @@ runner) and then downloads OSWorld's image (about 11 GB), so it takes longer tha
 ## After KAN-511 (optional cleanup apply)
 
 The apply that trusted `osworld-vm-start.yml` and `osworld-vm-stop.yml` was done on 2026-12-24. `osworld-bench.yml`
-no longer signs in by itself, so one more apply, optional and free, removes its old permission. Nothing depends on it.
-Apply it only after that change is merged, from an up-to-date main (`git pull`):
+no longer signs in by itself, so one more apply, optional and free, removes its old permission. Nothing depends on applying it.
+Apply it only after that change is merged, from an up-to-date main (`git pull`). Do not apply it while an OSWorld run
+started before that merge is still running or waiting: that run's own stop job still signs in as `osworld-bench.yml`,
+would be refused, and the VM would keep billing.
 
 ```bash
 terraform -chdir=infra/gcp init

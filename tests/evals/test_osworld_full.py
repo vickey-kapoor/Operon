@@ -232,6 +232,31 @@ def test_resume_skips_only_scored_tasks(repo, tmp_path, capsys) -> None:
     assert "c" * 40 in capsys.readouterr().out
 
 
+def _listed(capsys, *extra: str) -> list[str]:
+    assert osworld_full.main(["run", "--list", "--part", "1/90", *extra]) == 0
+    return [line.split()[1] for line in capsys.readouterr().out.splitlines()]
+
+
+def test_the_free_list_leaves_out_scored_tasks(tmp_path, capsys) -> None:
+    # model_id is not compared: without an installed Operon it cannot be known.
+    done = _write(tmp_path, "a", [(0, "passed"), (90, "failed"), (180, "error")], model_id="gemini-3.8-flash")
+    assert _listed(capsys, "--resume", str(done)) == [TASKS[180]["id"], TASKS[270]["id"]]
+    assert osworld_full.main(["run", "--job-minutes", "--part", "1/90", "--resume", str(done)]) == 0
+    assert capsys.readouterr().out.strip() == str(bench_runner.job_minutes(2))
+    rest = _write(tmp_path, "b", [(180, "passed"), (270, "passed")])
+    assert _listed(capsys, "--resume", str(done), "--resume", str(rest)) == []
+
+
+@pytest.mark.parametrize("key, value", [
+    ("benchmark", "osworld-verified-subset"), ("model", "gpt-6.2-sol"), ("done_check", True), ("max_steps", 100),
+    ("task_timeout", 60.0), ("task_list_sha256", "0" * 64), ("osworld_commit", "d" * 40),
+])
+@pytest.mark.parametrize("free", ["--list", "--job-minutes"])
+def test_the_free_list_refuses_another_kind_of_run(tmp_path, capsys, free: str, key: str, value) -> None:
+    other = _write(tmp_path, "a", [(0, "passed")], **{key: value})
+    _refused(capsys, lambda: osworld_full.main(["run", free, "--resume", str(other)]), key, "Nothing ran")
+
+
 @pytest.mark.parametrize("key, value", [
     ("benchmark", "osworld-verified-subset"), ("model", "gpt-6.2-sol"), ("model_id", "gemini-3.8-flash"),
     ("done_check", True), ("max_steps", 100), ("task_timeout", 60.0), ("task_list_sha256", "0" * 64),

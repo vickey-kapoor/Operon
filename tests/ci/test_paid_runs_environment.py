@@ -367,6 +367,7 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("osworld-v2-bench.yml", "osworld_v2"),
         ("waa-bench.yml", "waa_image"),
         ("waa-bench.yml", "waa"),
+        ("osworld-full-bench.yml", "bench"),
         ("grounding.yml", "grounding"),
         ("grounding.yml", "dry-run"),
         ("mind2web.yml", "check-grader"),

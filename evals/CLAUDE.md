@@ -85,6 +85,7 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webarena cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 #   OSWorld 2.0 and Windows Agent Arena have their own: osworld-v2-bench.yml and waa-bench.yml (KAN-511).
+#   One part of the OSWorld full list: osworld-full-bench.yml (KAN-524).
 # Record and replay (KAN-167, evals/replay.py): --keep-screens also writes <report>/recordings/<task>.json for each
 # thin-harness run (Gemini's answers + the actions Operon ran). Copy one into evals/recordings/ and every PR
 # replays it through the real loop for $0 (tests/evals/test_replay.py); a changed action fails with the step.
@@ -121,10 +122,11 @@ $22 and a part of 90 about $5.50. One task may take up to 35 minutes at worst (2
 ```
 python -m evals.osworld_full make-list --osworld-repo <OSWorld checkout>     # free; only to remake the list
 python -m evals.osworld_full run --osworld-repo <checkout> --part 1/4 --max-cost-usd 8 [--max-minutes 330] [--resume <report.json> ...] [--videos]
-python -m evals.osworld_full run --part 1/4 --list                           # free
+python -m evals.osworld_full run --part 1/4 --list [--resume <report.json> ...]   # free: the tasks still without a score
 python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]   # free
 ```
 
+- From GitHub: `osworld-full-bench.yml`, one part per run, by hand (`docs/osworld-runner.md`).
 - `--part k/n` is `tasks[k-1::n]`; groups and domains are balanced when `n` divides 24.
 - `--resume` skips tasks with a score in a report of the same benchmark, model, done check, step limit, task timeout,
   list and OSWorld commit. A score (`is_score`, also used by `merge` and the dashboard flag) is a passed, failed or

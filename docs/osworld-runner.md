@@ -2,7 +2,8 @@
 
 `Actions > Run OSWorld test tasks (own VM) > Run workflow` runs Operon on a fixed 25-task subset of
 OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers. OSWorld 2.0 and Windows Agent
-Arena run on the same VM from their own workflows, `osworld-v2-bench.yml` and `waa-bench.yml` (sections below).
+Arena run on the same VM from their own workflows, `osworld-v2-bench.yml` and `waa-bench.yml`, and so does one part of
+OSWorld's full list, `osworld-full-bench.yml` (sections below).
 It is manual only: it spends Gemini credits (about $0.06 a task until 2026-12-31 and twice that from 2027, estimated as half of the last full 25-task run's saved $3.11, which used the old 3.5 Flash price; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
 pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can under-count by up to 25% of cache-written input. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.6-flash by default, whatever `gemini_model` the run uses.
@@ -21,7 +22,7 @@ stop-vm    (osworld-vm-stop.yml) gcloud compute instances stop operon-osworld (a
 ```
 
 `osworld-v2-bench.yml` and `waa-bench.yml` have the same `check`, `start-vm` and `stop-vm`, with their own task or image
-jobs in place of `bench`. All three share `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
+jobs in place of `bench`, and `osworld-full-bench.yml` has its own `bench`. All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
 under a label unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts
@@ -196,9 +197,30 @@ The first real approved run (with Vickey's OK for its cost) should go through th
 and confirm the "Check the secrets" step passes, which shows the keys arrive. A run left waiting holds its queue for
 up to 30 days, so Reject the runs you do not want.
 
-A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml` or `waa-bench.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
+A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml` or `osworld-full-bench.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
 a batch cell `grounding ref=<branch>` or `/bench grounding` on the PR. A batch needs two Approve clicks per OSWorld cell,
 and its cells run one after another.
+
+## One part of OSWorld's full list on the same VM (KAN-524)
+
+Start it by hand only: Actions > **Run OSWorld full list, one part (own VM)** (`osworld-full-bench.yml`) > Run workflow.
+It spends model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch. What the list,
+the parts and a score are is in `evals/CLAUDE.md`, "OSWorld full list".
+
+- **Inputs.** `part` (`k/n`, `n` at most 24), `resume_run_ids`, `limit` (default 5; 0 = all of the part),
+  `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),
+  `gemini_model`, `done_check`. No `only` and no hybrid.
+- **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
+  again. The free `check` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
+  VM starts if an id is not a run of this workflow on the default branch, a report is missing or expired, the runs
+  differ in model, done check, step limit, list or OSWorld commit, or nothing is left to run. It cannot compare the
+  model id (that needs Operon installed): another `gemini_model` is refused by the run itself, after the VM started and
+  before any task.
+- **Cost.** The cap is checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%:
+  type a lower number than the real ceiling.
+- **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
+  `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
+- **Dashboard.** `dashboard-data.yml` imports each run into the "OSWorld full" environment, flagged as partial.
 
 ## OSWorld 2.0 on the same VM (KAN-497)
 

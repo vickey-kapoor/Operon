@@ -239,6 +239,7 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     assert _workflow("osworld-bench.yml")["name"] in listed
     assert "Run OSWorld test tasks (own VM)" in listed
     assert _workflow("osworld-v2-bench.yml")["name"] in listed and _workflow("waa-bench.yml")["name"] in listed
+    assert _workflow("osworld-full-bench.yml")["name"] in listed
     assert "Run browser test tasks (engine)" not in listed and "Run desktop test tasks (engine)" not in listed
     downloads = [ln for ln in (WORKFLOWS / "dashboard-data.yml").read_text(encoding="utf-8").splitlines() if "gh run download" in ln and "--pattern" in ln]
     assert len(downloads) == 2
@@ -419,7 +420,7 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
     assert set(jobs["grounding"]["secrets"]) == {"GEMINI_API_KEY"}
 
 
-@pytest.mark.parametrize("name", ["osworld-v2-bench.yml", "waa-bench.yml"])
+@pytest.mark.parametrize("name", ["osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml"])
 def test_the_split_benchmark_workflows_take_the_catalogs_models(name: str) -> None:
     """KAN-511: each new workflow has its own choice lists and allow-lists, held to the catalog like osworld-bench.yml's."""
     wf = _workflow(name)
@@ -434,7 +435,7 @@ def test_the_split_benchmark_workflows_take_the_catalogs_models(name: str) -> No
     assert " | ".join(profiles) in check, fix
     allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS, *bench_runner.GEMINI_ALIASES]) + ")"  # KAN-510
     assert f'case "$OSWORLD_GEMINI_MODEL" in {allowed}' in check, fix
-    job = wf["jobs"]["osworld_v2" if name == "osworld-v2-bench.yml" else "waa"]
+    job = wf["jobs"][{"osworld-v2-bench.yml": "osworld_v2", "waa-bench.yml": "waa", "osworld-full-bench.yml": "bench"}[name]]
     run = next(s for s in job["steps"] if s.get("name") == "Run the tasks")
     env = {**job.get("env", {}), **run.get("env", {})}
     model = "inputs.model != 'gemini' && inputs.model || ''"  # these workflows say "gemini" for Gemini
@@ -895,7 +896,8 @@ def test_kan_510_the_old_default_name_next_to_a_registry_model_passes(model, gem
 
 _GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("osworld-v2-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
-                     ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
+                     ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
+                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
                      ("webarena.yml", "GEMINI_MODEL_ID", 1, 1)]
 
 

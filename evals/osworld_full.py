@@ -5,7 +5,7 @@
     python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]
 
 ``run`` works like ``evals.osworld`` (the same task VM, ``operon run`` and OSWorld evaluator) and costs real credits:
-only with Vickey's OK. The 25-task subset is ``evals.osworld`` and is not touched by this module.
+only with Vickey's OK (from GitHub: osworld-full-bench.yml). The 25-task subset is ``evals.osworld`` and is not touched by this module.
 It runs in OSWorld's own Python (3.11), so it never imports ``operon``.
 """
 
@@ -174,8 +174,9 @@ def read_report(path: str | Path) -> dict[str, Any]:
 
 
 def check_identity(report: dict[str, Any], wanted: dict[str, Any], path: str | Path) -> None:
+    """Refuse a report that differs from ``wanted`` in any of the ``IDENTITY`` fields that ``wanted`` holds."""
     differs = [f"{key} is {report.get(key)!r}, not {wanted[key]!r}" for key in IDENTITY
-               if report.get(key) != wanted[key]]
+               if key in wanted and report.get(key) != wanted[key]]
     if differs:
         raise Refused(f"{path} is from another kind of run: " + "; ".join(differs))
 
@@ -184,6 +185,18 @@ def is_score(row: dict[str, Any]) -> bool:
     """True when the row is a real result, never to be paid for again. A pass always is; a zero is only when the run
     did not die of an infrastructure cause (OSWorld's evaluator still judges the VM such a run left behind)."""
     return row.get("status") in SCORED and (bool(row.get("passed")) or row.get("failure_cause") not in INFRA_CAUSES)
+
+
+def read_resumed(paths: list[str], wanted: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    reports = [(path, read_report(path)) for path in paths]
+    for path, report in reports:
+        check_identity(report, wanted, path)
+    return reports
+
+
+def without_scored(tasks: list[dict[str, str]], reports: list[tuple[str, dict[str, Any]]]) -> list[dict[str, str]]:
+    done = {r["id"] for _, report in reports for r in report["results"] if is_score(r)}
+    return [t for t in tasks if t["id"] not in done]
 
 
 def by_group(rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -201,8 +214,14 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     listed: list[dict[str, str]] = data["tasks"]
     part = f"{args.part[0]}/{args.part[1]}" if args.part else None
     tasks = listed[args.part[0] - 1::args.part[1]] if args.part else listed
-    if args.list or args.job_minutes:  # free; --resume is not read, so the job time is for the whole part
-        bench_runner.pick_tasks(args, tasks)
+    done_check = args.done_check == "on"
+    # Everything but model_id, which only an installed Operon can name.
+    identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": done_check,
+                "max_steps": args.max_steps, "task_timeout": args.task_timeout,
+                "task_list_sha256": list_hash(listed)}
+    if args.list or args.job_minutes:  # free: no checkout, so the commit is the list's
+        reports = read_resumed(args.resume, {**identity, "osworld_commit": data["osworld_commit"]})
+        bench_runner.pick_tasks(args, without_scored(tasks, reports))
         return 0
     bench_runner.check_model_flags(parser, args)
     if not (math.isfinite(args.max_cost_usd) and args.max_cost_usd > 0):
@@ -220,22 +239,16 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     missing = [t["id"] for t in tasks if not (examples / t["domain"] / f"{t['id']}.json").is_file()]
     if missing:
         raise Refused(f"{len(missing)} task files are missing from the checkout, first {missing[0]}")
-    done_check = args.done_check == "on"
     model_id = bench_runner.read_model_id(
         args, operon_env("http://127.0.0.1", None, args.model, done_check, args.gemini_model), run,
         "OSWorld model id")
-    identity = {"benchmark": SPEC.benchmark, "model": args.model, "model_id": model_id, "done_check": done_check,
-                "max_steps": args.max_steps, "task_timeout": args.task_timeout,
-                "task_list_sha256": list_hash(listed), "osworld_commit": head}
+    identity.update(model_id=model_id, osworld_commit=head)
     git_sha = bench_runner.checkout_commit()
-    done: set[str] = set()
-    for path in args.resume:
-        report = read_report(path)
-        check_identity(report, identity, path)
+    reports = read_resumed(args.resume, identity)
+    for path, report in reports:
         if report.get("git_sha") != git_sha:
             print(f"::warning::{path} ran Operon at {report.get('git_sha')}, this run is at {git_sha}", flush=True)
-        done |= {r["id"] for r in report["results"] if is_score(r)}
-    remaining = [t for t in tasks if t["id"] not in done]
+    remaining = without_scored(tasks, reports)
     if args.resume:
         print(f"resume: {len(tasks) - len(remaining)} of {len(tasks)} tasks already have a score")
     chosen = bench_runner.pick_tasks(args, remaining) or []

@@ -1,5 +1,5 @@
 # The stop of the benchmark VM, operon-osworld on Google Cloud (KAN-224), shared by the benchmarks' own workflows
-# (KAN-511): osworld-bench.yml, osworld-v2-bench.yml and waa-bench.yml call it. It is only ever called, never started
+# (KAN-511): osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml call it. It is only ever called, never started
 # by itself.
 #
 # It takes no secret, waits for no Approve and checks out no code, so nothing can hold the stop back.

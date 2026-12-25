@@ -1,0 +1,286 @@
+# OSWorld full list (KAN-524): Operon on one part of OSWorld's 360 tasks without Google Drive
+# (evals/osworld_full.json), scored by OSWorld itself. Started by hand only, and it always runs the default branch.
+# It spends model credits, so nothing starts it for you. docs/osworld-runner.md has the setup.
+#
+# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then bench, then stop-vm.
+# start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
+# Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
+# on), the second for the model calls: press it right away, or Reject to stop the VM.
+#
+# A task is never paid for twice: give resume_run_ids the ids of the earlier runs of this workflow. `check` takes their
+# reports (kept 90 days) and passes on only what tells which tasks have a score; a run whose report is missing stops it.
+#
+# Cost: estimated, not measured on this list, about $5.50 for a part of 90 tasks on the default Gemini until 2026-12-31
+# and twice that from 2027 (evals/CLAUDE.md). The cap is checked between tasks, so a run can overshoot by one task, and
+# Claude cache writes and GPT input can be under-counted by up to 25%. The VM is about $0.20 an hour while it runs.
+# No task starts that might not end within max_minutes; Google stops the VM after 17 hours. No videos.
+name: Run OSWorld full list, one part (own VM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: "Which part: k/n, n at most 24 (1/4 = the first quarter, 90 tasks)"
+        default: "1/4"
+      resume_run_ids:
+        description: "Ids of earlier runs of this workflow, space-separated: tasks with a score there are not run again"
+        default: ""
+      limit:
+        description: "Run the first N tasks of the part still without a score. 0 = all of the part"
+        default: "5"
+      max_cost_usd:
+        description: "Stop starting tasks once this much is spent. Checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%: type a lower number than your real ceiling"
+        default: "2"
+      max_minutes:
+        description: "Start no task that might not end within this many minutes (45 to 870)"
+        default: "840"
+      max_steps:
+        description: "Step cap per task"
+        default: "50"
+      model:
+        description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, estimated from prices not measured)"
+        type: choice
+        default: gemini
+        options: [gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
+      gemini_model:
+        description: "Gemini model, used only when model is gemini. Per million tokens in/out: 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
+        type: choice
+        default: gemini-3.6-flash
+        options: [gemini-3.6-flash, gemini-3.8-flash, gemini-4-carbon]
+      done_check:
+        description: "OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; adds a small Gemini call per done"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
+      dry_run:
+        description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call"
+        type: choice
+        default: "false"
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+# One benchmark on the VM at a time, the same group as osworld-bench.yml: a finished run stops the VM, and the runner
+# cleanup deletes offline leftovers by name, which is safe only while no other run is starting its own runner.
+concurrency:
+  group: gcp-osworld-vm
+  cancel-in-progress: false
+
+jobs:
+  # Every setting is checked here, free and without a secret, before anyone is asked to Approve. Runs in a dry run too.
+  check:
+    name: Check the settings (free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read  # the reports of earlier runs
+    env:
+      PART: ${{ inputs.part }}
+      RESUME: ${{ inputs.resume_run_ids }}
+      LIMIT: ${{ inputs.limit }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_MINUTES: ${{ inputs.max_minutes }}
+      MAX_STEPS: ${{ inputs.max_steps }}
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+    outputs:
+      minutes: ${{ steps.minutes.outputs.minutes }}
+      resume: ${{ steps.resume.outputs.data }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check the inputs
+        run: |
+          bad_part() { echo "::error::part must be k/n with 1 <= k <= n <= 24, for example 2/4"; exit 1; }
+          case "$PART" in (*[!0-9/]* | */*/* | /* | */) bad_part;; (*/*) ;; (*) bad_part;; esac
+          if ! { [ "${PART%/*}" -ge 1 ] && [ "${PART%/*}" -le "${PART#*/}" ] && [ "${PART#*/}" -le 24 ]; }; then bad_part; fi
+          case "$RESUME" in (*[!0-9\ ]*) echo "::error::resume_run_ids must be run ids, separated by spaces"; exit 1;; esac
+          if [ -n "$RESUME" ] && [ -z "${RESUME// /}" ]; then echo "::error::resume_run_ids holds only spaces"; exit 1; fi
+          for number in "$LIMIT" "$MAX_STEPS"; do
+            case "$number" in (*[!0-9]* | "") echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
+          done
+          case "$MAX_COST" in (*[!0-9.]* | "" | . | *.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          if ! awk -v cost="$MAX_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+          case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac
+          if ! { [ "$MAX_MINUTES" -ge 45 ] && [ "$MAX_MINUTES" -le 870 ]; }; then echo "::error::max_minutes must be from 45 to 870"; exit 1; fi
+          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
+      # The reports are data from an earlier run: kept outside the workspace, read by jq, never executed. A report that
+      # cannot be had stops the run here, since leaving it out would pay for its tasks again.
+      - name: Get the reports of the earlier runs
+        id: resume
+        if: inputs.resume_run_ids != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -o pipefail
+          out="$RUNNER_TEMP/resume"
+          mkdir -p "$out"
+          for id in $RESUME; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id")" || { echo "::error::Could not read run $id"; exit 1; }
+            if ! printf '%s' "$run" | jq -e --arg branch "$DEFAULT_BRANCH" --arg repo "$GITHUB_REPOSITORY" \
+              '.path == ".github/workflows/osworld-full-bench.yml" and .head_branch == $branch and .head_repository.full_name == $repo' >/dev/null; then
+              echo "::error::Run $id is not a run of osworld-full-bench.yml on the default branch of this repository"; exit 1
+            fi
+            dir="$RUNNER_TEMP/artifacts/$id"
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name osworld-report-full --dir "$dir" || { echo "::error::Run $id has no osworld-report-full artifact to download (none uploaded, or it expired)"; exit 1; }
+            found=0
+            while IFS= read -r -d '' file; do
+              jq -c 'del(.summary) | .results |= map({id, status, passed, failure_cause})' "$file" > "$out/$id-${file##*/}"
+              found=1
+            done < <(find "$dir" -type f -path '*/.var/bench/osworld-*.json' ! -path '*/.var/bench/osworld-*/*' -print0)
+            if [ "$found" = 0 ]; then echo "::error::The artifact of run $id holds no report: take it out of resume_run_ids if it scored no task"; exit 1; fi
+          done
+          data="$(tar -C "$out" -czf - . | base64 -w0)"
+          # The bench job gets the reports as this output, which it reads through an environment variable.
+          if [ "${#data}" -gt 100000 ]; then echo "::error::Too many reports to pass on: name fewer runs"; exit 1; fi
+          echo "data=$data" >> "$GITHUB_OUTPUT"
+      # A part with nothing left, or a report of another kind of run, stops here, before the VM starts and bills.
+      - name: Check there is a task of this part left to run
+        run: |
+          args=(run --list --part "$PART" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK" --model "$MODEL")
+          if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          for report in "$RUNNER_TEMP"/resume/*.json; do
+            if [ -f "$report" ]; then args+=(--resume "$report"); fi
+          done
+          tasks="$(python3 -m evals.osworld_full "${args[@]}")"
+          if [ -z "$tasks" ]; then
+            echo "::error::Every task of part $PART already has a score: the VM was not started"; exit 1
+          fi
+      # 90 minutes for the setup and the last upload, on top of max_minutes. Google stops the VM 1020 minutes after it
+      # starts (max_run_duration in infra/gcp/main.tf): at most 870 + 90, plus 60 for the second Approve.
+      - name: Size the bench job's timeout
+        id: minutes
+        run: |
+          minutes="$(( 10#$MAX_MINUTES + 90 ))"
+          echo "bench job timeout: $minutes minutes"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+
+  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  start-vm:
+    name: Start the Google Cloud VM
+    needs: check
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-start.yml
+    with:
+      model: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+
+  bench:
+    name: Run one part of the OSWorld full list
+    needs: [check, start-vm]
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' }}
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    # max_minutes plus 90 (check sizes it); the fallback is the largest max_minutes.
+    timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '960') }}
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
+    environment: paid-runs
+    env:
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+      OPERON_TEST_SAFE_MODE: "false"
+      PART: ${{ inputs.part }}
+      RESUME: ${{ inputs.resume_run_ids }}
+      LIMIT: ${{ inputs.limit }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_MINUTES: ${{ inputs.max_minutes }}
+      MAX_STEPS: ${{ inputs.max_steps || '50' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Always the default branch, like OSWorld (KAN-184).
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set up the VM for the full list (idempotent)
+        run: scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"
+      - name: Put the earlier reports back
+        if: inputs.resume_run_ids != ''
+        env:
+          RESUME_REPORTS: ${{ needs.check.outputs.resume }}
+        run: |
+          set -o pipefail
+          rm -rf "$RUNNER_TEMP/resume"
+          mkdir -p "$RUNNER_TEMP/resume"
+          printf '%s' "$RESUME_REPORTS" | base64 -d | tar -xzf - -C "$RUNNER_TEMP/resume"
+      # The only step with model keys.
+      - name: Run the tasks
+        env:
+          GEMINI_API_KEY: ${{ ((inputs.model != 'gemini' && inputs.model || '') == '' || inputs.done_check == 'on') && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model != 'gemini' && inputs.model || '', 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model != 'gemini' && inputs.model || '', 'openai') || startsWith(inputs.model != 'gemini' && inputs.model || '', 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          set -o pipefail
+          ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
+          args=(run --osworld-repo "$HOME/OSWorld-full" --part "$PART" --max-minutes "$MAX_MINUTES"
+                --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS" --done-check "$DONE_CHECK"
+                --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
+          if [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          found=0
+          for report in "$RUNNER_TEMP"/resume/*.json; do
+            if [ -n "$RESUME" ] && [ -f "$report" ]; then args+=(--resume "$report"); found=1; fi
+          done
+          if [ -n "$RESUME" ] && [ "$found" = 0 ]; then echo "::error::The earlier reports are missing: nothing ran"; exit 1; fi
+          OPERON_DESKTOP_PLATFORM=linux "$HOME/osw-venv/bin/python" -m evals.osworld_full "${args[@]}" | tee osworld.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### OSWorld full list, part $PART"
+            echo
+            echo '```'
+            tail -n 25 osworld.log 2>/dev/null || echo "no log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Kept 90 days: a later part, or a re-run of this one, resumes from it weeks on.
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-report-full
+          path: |
+            osworld.log
+            .var/bench/osworld-*.json
+            .var/bench/osworld-runs/
+            .var/bench/osworld-logs/
+            .var/bench/recordings/
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Close any task machine left running
+        if: always()
+        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
+
+  # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
+  # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that
+  # Google trusts it. The memory log is shown only when the bench job did not succeed.
+  stop-vm:
+    name: Stop the Google Cloud VM
+    needs: [start-vm, bench]
+    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-stop.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
+      result: ${{ needs.bench.result }}
+      show_memory_log: ${{ needs.bench.result != 'success' && 'true' || 'false' }}

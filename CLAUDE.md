@@ -93,10 +93,10 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 .venv\Scripts\python -m evals.live_smoke
 
 # Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), grounding and Windows Agent Arena (osworld-v2-bench.yml and waa-bench.yml, by hand; until infra/gcp is applied again, both start from osworld-bench.yml). Benchmarks, judge check, /bench PR-comment syntax, repo secrets and the eval dashboard:
-# The one exception (Vickey, 2026-12-24, KAN-526): the sanity test, five tasks of our own on real models (sanity.yml, by
-# hand). It is that day's one paid run, needs Vickey's OK and Approve each time, and is never on the leaderboard.
 # see evals/CLAUDE.md. Benchmarks cost real credits: run only when asked, and name the run by cell
 # when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
+# The one exception (Vickey, 2026-12-24, KAN-526): the sanity test, five tasks of our own on real models (sanity.yml, by
+# hand). It is that day's one paid run, needs Vickey's OK and Approve each time, and is never on the leaderboard.
 
 # Lint (exactly what CI runs)
 .venv\Scripts\ruff check src tests evals --select E,F,W,I --ignore E501

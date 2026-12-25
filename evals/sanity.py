@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import builtins
 import io
 import json
 import math
@@ -43,7 +42,7 @@ from evals.bench_runner import (
     read_model_id,
     run_suite,
 )
-from evals.failure_cause import NOT_THE_MODELS
+from evals.failure_cause import EMPTY_REPLIES, NOT_THE_MODELS, OS_ERROR_NAMES
 from evals.osworld import make_env
 
 SPEC = BenchSpec(prog="sanity", benchmark="operon-sanity", title="Sanity test", environment="osworld",
@@ -67,7 +66,7 @@ LOOPBACK_URL_RE = re.compile(r"http://(127\.0\.0\.1|localhost):\d{1,5}")
 TRANSPORT_ERRORS = frozenset({
     "ConnectError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout", "ReadError", "WriteError",
     "RemoteProtocolError", "NetworkError", "HTTPStatusError", "EnvironmentUnavailableError", "UnidentifiedImageError",
-}) | {item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError)}
+}) | OS_ERROR_NAMES
 
 # -- the tasks ------------------------------------------------------------------------------------
 
@@ -460,6 +459,8 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 def classify(row: dict[str, Any]) -> str:
     """Why a task that did not pass failed: "setup", "model" or "not clear" (the time limit ran out)."""
     status, cause, detail = row.get("status"), row.get("failure_cause"), str(row.get("error") or "")
+    if cause == "api_error" and any(words in detail for words in EMPTY_REPLIES):
+        cause = "perception_failed"  # the model's unusable reply, as in evals.webarena
     if status == "error" or cause in NOT_THE_MODELS:
         return "setup"
     if cause == "perception_failed" and detail.split(":", 1)[0] in TRANSPORT_ERRORS:

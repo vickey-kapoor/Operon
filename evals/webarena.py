@@ -20,7 +20,6 @@ Running costs real credits (the agent model): it is started by hand and needs Vi
 from __future__ import annotations
 
 import argparse
-import builtins
 import hashlib
 import http.client
 import json
@@ -56,7 +55,14 @@ from evals.bench_runner import (
     run_usage_gaps,
     write_task_log,
 )
-from evals.failure_cause import NOT_THE_MODELS, bench_cause, by_cause, state_cause_value
+from evals.failure_cause import (
+    EMPTY_REPLIES,
+    NOT_THE_MODELS,
+    OS_ERROR_NAMES,
+    bench_cause,
+    by_cause,
+    state_cause_value,
+)
 from operon.core.launch_env import launch_env
 
 TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
@@ -100,14 +106,9 @@ INFRA_FAILURES_TO_STOP = 2
 # Pillow's error for a screenshot it cannot read. Every other type counts against the model, so a new kind of bad reply
 # is never excused.
 BROWSER_ERRORS = frozenset({"Error", "TargetClosedError", "TimeoutError", "ProfileError", "RuntimeError",
-                            "UnidentifiedImageError"}) | {
-    item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError)
-}
+                            "UnidentifiedImageError"}) | OS_ERROR_NAMES
 # The one RuntimeError of the browser executor that the run's own actions cause.
 NO_PAGE_LEFT = "no open page left"
-# The Gemini client's words for a reply that arrived with nothing in it. The cause is saved as api_error, but the
-# service answered: the model's reply is what was empty. An answer with no candidates at all stays the service's.
-EMPTY_REPLIES = ("candidate content was missing", "candidate parts were missing")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 

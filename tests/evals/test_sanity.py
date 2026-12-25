@@ -260,6 +260,9 @@ def failed(task_id: str, status: str = "failed", cause: str = "wrong_result", er
 @pytest.mark.parametrize(("result", "verdict"), [
     (failed("typing", status="error", cause="bench_error", error="RuntimeError: x"), "setup"),
     (failed("typing", cause="api_error"), "setup"),
+    (failed("typing", cause="api_error", error="GeminiClientError: candidate content was missing"), "model"),
+    (failed("typing", cause="api_error", error="GeminiClientError: candidate parts were missing"), "model"),
+    (failed("typing", cause="api_error", error="GeminiClientError: response had no candidates"), "setup"),
     (failed("typing", cause="environment_error"), "setup"),
     (failed("typing", cause="interrupted"), "setup"),
     (failed("typing", cause="perception_failed", error="ReadTimeout: slow"), "setup"),

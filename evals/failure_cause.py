@@ -7,6 +7,7 @@ agree for every run status and stop reason."""
 
 from __future__ import annotations
 
+import builtins
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -48,6 +49,12 @@ def state_cause_value(status: object, stop_reason: object, failure_cause: object
 # setup). Every other cause (max steps, gave up, only talked, blocked, unusable reply, waiting for a person) is the
 # model's failure.
 NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
+# The Gemini client's words for a reply that arrived with nothing in it. The cause is saved as api_error, but the
+# service answered: the model's reply is what was empty. An answer with no candidates at all stays the service's.
+EMPTY_REPLIES = ("candidate content was missing", "candidate parts were missing")
+# Python's own OSError types, by name, as they start a saved failure detail.
+OS_ERROR_NAMES = frozenset(
+    item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError))
 
 _STEP_DIR = re.compile(r"^step_(\d+)$")
 

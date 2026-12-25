@@ -161,9 +161,10 @@ def test_the_notes_ask_for_the_done_action_before_words_alone() -> None:
         assert "your fail or give-up action if you have one, otherwise with your done action, or in words only" in note
 
 
+@pytest.mark.parametrize("acted", [True, False], ids=["after-acting", "before-acting"])
 @pytest.mark.parametrize("model", ["claude", "gpt", "ui_tars"])
 async def test_a_model_with_no_fail_action_that_follows_the_note_is_read_as_giving_up(
-        tmp_path: Path, model: str) -> None:
+        tmp_path: Path, monkeypatch, model: str, acted: bool) -> None:
     # Claude and GPT have no fail action, and any other words from them after an action are a done.
     # UI-TARS is told of no fail action either, and must answer with an action.
     from tests.agent.backends import test_browser_claude_computer_use as claude
@@ -171,10 +172,12 @@ async def test_a_model_with_no_fail_action_that_follows_the_note_is_read_as_givi
     from tests.agent.backends.model_adapter import test_backend as adapter_tests
     from tests.agent.backends.model_adapter import test_openai_native as gpt
 
+    # The planner's notes name the opening, so it counts with the give-up line's own flag off (KAN-524).
+    monkeypatch.delenv("OPERON_GIVE_UP_LINE", raising=False)
     for note in (subtask_note("Click Save"), impossible_note("no such page")):
         opening = note.split('your text starting with "')[1].split('"')[0]
         words = f"{opening}the page is gone."
-        state = claude._state((ActionType.CLICK, True))
+        state = claude._state(*([(ActionType.CLICK, True)] if acted else []))
         if model == "claude":
             backend = claude._backend(claude.ScriptedClient([
                 claude._reply({"type": "text", "text": words}, stop_reason="end_turn")]))

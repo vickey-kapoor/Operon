@@ -45,6 +45,10 @@ uv pip install --python "$RUNNER_TEMP/osw-venv/bin/python" \
   -r "$osworld/requirements.txt"
 
 (cd "$repo" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/operon-venv" uv sync --locked --python 3.14)
+# Load what "operon run" imports only when it runs, before any step holds a key (bench_runner.OPERON_IMPORTS).
+(cd "$RUNNER_TEMP" && "$RUNNER_TEMP/operon-venv/bin/python" -B \
+  -c "import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, operon.executor.tools") \
+  || { echo "::error::Operon does not load on this runner (see the error above), so no task could start."; exit 1; }
 
 # The desktop container: the digest evals/osworld_free.py pins, under the name OSWorld's provider asks for.
 image="$(cd "$repo" && "$RUNNER_TEMP/osw-venv/bin/python" -c 'from evals import osworld_free; print(osworld_free.IMAGE)')"

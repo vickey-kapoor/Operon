@@ -1,6 +1,6 @@
-"""The two offline suites run in parallel (pytest-xdist), and the desktop image is cached between runs.
+"""The offline suites run in parallel (pytest-xdist), and the desktop image is cached between runs.
 
-Linux runs the full offline suite. Windows defers CI and evaluation tooling on PRs.
+Linux runs the full offline suite. Windows and macOS defer CI and evaluation tooling on PRs.
 """
 
 from __future__ import annotations
@@ -70,6 +70,23 @@ def test_the_windows_held_keys_module_runs_serially_after_the_parallel_step() ->
     assert f"pytest {HELD_KEYS} " in line
     assert " -n " not in line and "xdist" not in line and "--ignore" not in line
     assert len(_windows_lines()) == 2
+
+
+def test_macos_defers_only_ci_and_eval_tooling_on_prs() -> None:
+    job = JOBS["test-macos"]
+    assert job["name"] == "Test (macOS, Python 3.14)"
+    assert job["runs-on"] == "macos-latest"
+    assert "if" not in job and "continue-on-error" not in job
+    assert all("continue-on-error" not in step for step in job["steps"])
+    line = _pytest_line("test-macos")
+    assert line.rstrip() == (
+        "set --\n"
+        'if [ "$GITHUB_EVENT_NAME" = pull_request ]; then\n'
+        "  set -- --ignore=tests/ci --ignore=tests/evals\n"
+        "fi\n"
+        "uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 "
+        '--junitxml=test-results.xml "$@"'
+    )
 
 
 def test_the_linux_suite_keeps_its_coverage_gate() -> None:
@@ -194,6 +211,15 @@ def test_only_terraform_can_skip_on_unchanged_pr_inputs_and_npm_audit_always_run
     audit = security["jobs"]["npm-audit"]
     assert "if" not in audit and all("if" not in step for step in audit["steps"])
     assert "npm audit --package-lock-only --audit-level=high" in [step.get("run") for step in audit["steps"]]
+
+
+def test_the_gitleaks_download_retries_a_busy_github_and_still_checks_the_hash() -> None:
+    security = yaml.safe_load((ROOT / ".github/workflows/security.yml").read_text(encoding="utf-8"))
+    run = next(step["run"] for step in security["jobs"]["gitleaks"]["steps"] if step.get("name") == "Install gitleaks")
+    curl = next(line for line in run.splitlines() if line.startswith("curl "))
+    assert " --retry 5 --retry-all-errors --connect-timeout 30 " in curl
+    assert " --max-time 60 --retry-max-time 180 " in curl  # a stalled try ends, and the retries stop well inside the job's limit
+    assert run.index("curl ") < run.index('echo "${GITLEAKS_SHA256}') < run.index("sha256sum -c -") < run.index("tar -x")
 
 
 def test_a_push_and_a_dispatch_on_main_share_a_concurrency_group() -> None:

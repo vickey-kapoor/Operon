@@ -19,6 +19,7 @@ import pytest
 from evals import bench_runner
 from evals import sanity as s
 from evals.bench_runner import MODEL_LABELS
+from evals.failure_cause import NO_RUN_BEFORE_LIMIT
 
 CONTENTS = s.ORIGINAL
 
@@ -325,7 +326,8 @@ def failed(task_id: str, status: str = "failed", cause: str = "wrong_result", er
     (failed("typing", cause="api_error", error="GeminiClientError: response had no candidates"), "setup"),
     (failed("typing", cause="environment_error"), "setup"),
     (failed("typing", cause="interrupted"), "setup"),
-    (failed("typing", cause="cancelled"), "model"),  # Operon paused after the model got stuck; nobody can answer
+    # Operon paused after the model got stuck; nobody can answer, so it cancels the run.
+    ({**failed("typing", cause="cancelled"), "run_status": "cancelled", "stop_reason": "waiting_for_user"}, "model"),
     (failed("typing", cause="perception_failed", error="ReadTimeout: slow"), "setup"),
     (failed("typing", cause="perception_failed", error="ConnectionRefusedError: no"), "setup"),
     (failed("typing", cause="perception_failed", error="ValueError: bad reply"), "model"),
@@ -550,3 +552,38 @@ def test_list_is_free(capsys) -> None:
 def test_a_plain_page_counts_as_a_drawn_desktop() -> None:
     """At the benchmarks' 200 KB, the web page and spreadsheet tasks waited 150 s each (run 51734411969)."""
     assert 9_000 < s.SPEC.desktop_min_bytes <= 20_000
+
+
+# -- the shared rules of evals.failure_cause (KAN-515) ----------------------------------------------
+
+
+@pytest.mark.parametrize(("state_json", "code", "verdict"), [
+    # A stuck model: Operon pauses, and with no terminal ``operon run`` cancels the run.
+    ({"status": "cancelled", "stop_reason": "waiting_for_user"}, 0, "model"),
+    ({"status": "failed", "failure_cause": "environment_error"}, 1, "setup"),
+])
+def test_a_run_with_no_score_exits_one_and_a_stuck_model_has_one(tmp_path: Path, quick: None, state_json: dict,
+                                                                 code: int, verdict: str,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    stub, _, _ = operon()
+
+    def run(cmd, env=None, **kwargs):
+        done = stub(cmd, env=env, **kwargs)
+        if "-c" not in cmd:
+            run_dir = next(Path(env["OPERON_RUNS_ROOT"]).iterdir())
+            (run_dir / "state.json").write_text(json.dumps(state_json), encoding="utf-8")
+        return done
+
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 0.0)
+    assert s.main(run_args(tmp_path, "--only", "typing"), env_factory=lambda repo: FakeDesktop(), run=run) == code
+    report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
+    assert s.classify(report["results"][0]) == verdict
+
+
+def test_a_run_that_hung_before_it_started_is_not_clear_and_is_charged_the_reserve(tmp_path: Path) -> None:
+    hung = row("typing", passed=False, status="error", failure_cause="bench_error", run_id=None, run_status=None,
+               error=f"RuntimeError: {NO_RUN_BEFORE_LIMIT}; see the task log", cost_usd=0.0)
+    write_report(tmp_path / "gemini", "", [hung])
+    assert s.classify(hung) == "not clear"
+    assert s.spent_before(tmp_path) == pytest.approx(0.25)

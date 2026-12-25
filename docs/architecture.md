@@ -464,6 +464,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_CAPTURE_BACKEND` | `mss` | Windows: `dxgi` uses GPU Desktop Duplication for the burst screenshot and settle signature; falls back to `mss` (KAN-91) |
 | `OPERON_EXPECT_CHECK` | off | The model writes what it expects after the action; a mismatch is a note, never a retry (KAN-116) |
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
+| `OPERON_GIVE_UP_LINE` | off | One line telling the native Claude and GPT computer-use models how to give up in words; such a reply ends the run even before any action (KAN-524) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
 | `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
 | `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
@@ -499,7 +500,7 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 
 | Layer | Where | Cost and gate |
 |---|---|---|
-| Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80` and on Windows (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
+| Offline unit and integration suite | `tests/` (`pytest tests -q`, fake `GEMINI_API_KEY`) | Free; CI on Ubuntu with `--cov-fail-under=80`, on Windows and on macOS (`.github/workflows/ci.yml`), plus ruff and mypy jobs |
 | Static invariants | `tests/test_invariants.py`, `tests/test_env_example_contract.py` | Free; part of the suite |
 | Scripted evals | `python -m evals` (`evals/harness.py`, `evals/scenarios.py`): the real loop with a scripted model and world | Free; CI job "Scripted evals" on every PR |
 | Replay recordings | `evals/replay.py`, `evals/recordings/*.json`, `tests/evals/test_replay.py` | Free; thin-harness runs only; checks the action sequence |
@@ -511,14 +512,14 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Sanity tasks check | `python -m evals.sanity_free` (`evals/sanity_free.py`) | Free; needs KVM and Docker; workflow "Check the sanity tasks with scripted answers (free)" (KAN-526) |
 | Sanity test | `evals/sanity.py`, workflow `sanity.yml` | Real model credits; five tasks of our own, the one exception to public benchmarks only (Vickey, 2026-12-24, KAN-526); never a score |
 | WebArena site check | `python -m evals.webarena_free --checker-python PY` (`evals/webarena_free.py`) | Free; needs Docker and Playwright's Chromium; workflow "Check WebArena on the real site (free)" (KAN-496) |
-| Paid benchmarks | `evals/osworld.py`, `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml` (both share `osworld-vm-start.yml` and `osworld-vm-stop.yml`), `mind2web.yml`, `webarena.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request. Until `infra/gcp` is applied again (its README, "After KAN-511"), OSWorld 2.0 and WAA start through `osworld-bench.yml` with `benchmark=` |
+| Paid benchmarks | `evals/osworld.py`, `osworld_full.py` (the full list, in parts, KAN-524), `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` (all four OSWorld-VM ones share `osworld-vm-start.yml` and `osworld-vm-stop.yml`), `mind2web.yml`, `webarena.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
-Windows repeats the runtime tests. It omits `tests/ci/` and `tests/evals/` on PRs, so
-Windows-specific tooling regressions may first surface on the next full run. Every other job except "Nightly report" runs
+Windows and macOS repeat the runtime tests. They omit `tests/ci/` and `tests/evals/` on PRs, so
+tooling regressions specific to those systems may first surface on the next full run. Every other job except "Nightly report" runs
 on PRs, browser and desktop end to end, live server tests and scripted evals included; Terraform may skip steps (below).
-Both jobs print the ten slowest pytest durations. Windows real input still runs separately.
-Pushes to main, nightly runs and manual dispatches also run the full Windows suite. The PR's own run is the
+All three jobs print the ten slowest pytest durations. Windows real input still runs separately.
+Pushes to main, nightly runs and manual dispatches also run the full Windows and macOS suites. The PR's own run is the
 pre-merge E2E evidence, so there is no need to dispatch CI on a PR branch. The dashboard Node tests are part of
 Scripted evals.
 

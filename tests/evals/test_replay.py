@@ -920,6 +920,29 @@ def test_a_prompt_line_is_part_of_the_prompt_fingerprint(flag, sha_key, label):
     assert rp.model_view_changes(on, on) == []
 
 
+@pytest.mark.parametrize(
+    ("profile", "sends_it"),
+    [(None, False), ("claude-sonnet-5-5", True), ("openai-computer-use", True)],
+    ids=["gemini", "claude", "gpt"],
+)
+def test_the_give_up_line_is_fingerprinted_only_where_it_is_sent(profile, sends_it):
+    settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
+    if profile:
+        settings = {"OPERON_DESKTOP_BACKEND": "model", "OPERON_MODEL_PROFILE": profile}
+    with rp.loop_environment(settings):
+        off = rp.model_view("desktop", settings, (1280, 720))
+    with rp.loop_environment({**settings, "OPERON_GIVE_UP_LINE": "on"}):
+        on = rp.model_view("desktop", {**settings, "OPERON_GIVE_UP_LINE": "on"}, (1280, 720))
+    assert "give_up_sha256" not in off["prompt"]
+    assert ("give_up_sha256" in on["prompt"]) is sends_it
+    changes = rp.model_view_changes(off, on)
+    if sends_it:
+        assert changes and "give-up line" in changes[0]
+    else:
+        assert on["prompt"] == off["prompt"] and changes == []
+    assert rp.model_view_changes(on, on) == []
+
+
 def test_keep_screenshots_is_recorded_and_a_change_is_a_note():
     settings = {"OPERON_DESKTOP_BACKEND": "computer_use"}
     with rp.loop_environment(settings):

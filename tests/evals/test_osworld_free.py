@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 import yaml
 
 from evals import osworld_free, osworld_v2
+from tests.ci.test_sweep_condition import evaluate
 
 
 def _clock():
@@ -293,7 +295,7 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "oswo
 def test_the_budget_leaves_room_for_one_worst_case_task() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     budget = int(re.search(r"--budget-minutes (\d+)", text).group(1))
-    timeout = int(re.search(r"timeout-minutes: (\d+)", text).group(1))
+    timeout = yaml.safe_load(text)["jobs"]["probe"]["timeout-minutes"]
     worst_minutes = osworld_free.WORST_CASE_TASK_S / 60
     assert osworld_free.WORST_CASE_TASK_S == 2 * (300 + 150 + osworld_free.PLAY_TIMEOUT_S + 20 + 60)
     assert osworld_free.SETUP_MINUTES + budget + worst_minutes <= timeout
@@ -393,10 +395,175 @@ def test_the_debian_job_loads_osworld_2_with_only_the_vms_packages() -> None:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     job = doc["jobs"]["setup-v2-debian"]
     assert "environment" not in job and "secrets" not in job and "secrets." not in yaml.safe_dump(job)
-    assert job["permissions"] == {"contents": "read"} and job["if"] == doc["jobs"]["probe-v2"]["if"]
+    assert job["permissions"] == {"contents": "read"}
+    # Started like the v2 probe, except that each reads its own answer from the `changes` job.
+    assert job["if"] == doc["jobs"]["probe-v2"]["if"].replace("outputs.probe_v2", "outputs.setup_v2_debian")
     assert re.fullmatch(r"debian:12@sha256:[0-9a-f]{64}", job["container"])
     script = "\n".join(step.get("run", "") for step in job["steps"])
     assert script.index("infra/gcp/startup.sh") < script.index("libGL") < script.index("OSW2_PYTHON_ONLY=1")
     assert "infra/gcp/startup.sh" in doc[True]["pull_request"]["paths"]
+    # KAN-525: this job takes ffmpeg from the backup address, so each run proves it works; the VM's route is the usual one.
+    assert "OSW2_FFMPEG_BACKUP=1" in script and "OSW2_FFMPEG_BACKUP" not in yaml.safe_dump(doc["jobs"]["probe-v2"])
     startup = (WORKFLOW.parents[2] / "infra/gcp/startup.sh").read_text(encoding="utf-8")
     assert re.search(r"^PACKAGES=\(.+\)$", startup, re.MULTILINE)  # the line the job reads
+
+
+def test_kan_515_the_debian_job_also_loads_the_first_osworld_with_only_the_vms_packages() -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job, v2 = doc["jobs"]["setup-debian"], doc["jobs"]["setup-v2-debian"]
+    assert "environment" not in job and "secrets." not in yaml.safe_dump(job)
+    assert job["permissions"] == {"contents": "read"}
+    assert job["container"] == v2["container"]
+    assert job["steps"][:2] == v2["steps"][:2]  # the checkout and the VM's package list
+    assert job["env"] == {"UV_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu",
+                          "UV_INDEX_STRATEGY": "unsafe-best-match"}
+    assert job["steps"][-1]["run"] == 'OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"'
+    for path in ("scripts/osworld-vm/setup.sh", "scripts/osworld-vm/setup-full.sh", "evals/osworld_full.json"):
+        assert path in doc[True]["pull_request"]["paths"]
+
+
+@pytest.mark.parametrize(("rows", "code"), [
+    ([{"error": "a"}, {"error": "b"}], 1),
+    ([{"error": "a"}, {}], 0),
+    ([], 0),
+])
+def test_kan_515_a_replay_in_which_every_task_errored_fails(tmp_path: Path, capsys, rows, code) -> None:
+    got = osworld_free.main(["--osworld-repo", str(tmp_path), "--out", str(tmp_path / "r.json")],
+                            replay_fn=lambda *a, **k: {"rows": rows, "summary": {}})
+    assert got == code
+    assert ("::error::" in capsys.readouterr().out) is (code == 1)
+
+
+# --- which jobs a pull request runs (KAN-528) ----------------------------------------------------------------
+
+# path -> (probe, probe-v2, setup-v2-debian, setup-debian)
+TABLE = {
+    ".github/workflows/osworld-free.yml": (True, True, True, True),
+    "evals/osworld_free.py": (True, True, True, True),
+    "evals/bench_runner.py": (True, True, True, True),
+    "evals/osworld_v2.py": (False, True, True, False),
+    "evals/osworld_v2_tasks.py": (False, True, True, False),
+    "evals/osworld_v2_demo_task.py": (False, True, False, False),
+    "evals/osworld_v2_demo_recording.json": (False, True, False, False),
+    "scripts/osworld-vm/setup-v2.sh": (False, True, True, False),
+    "scripts/osworld-vm/setup.sh": (False, False, False, True),
+    "scripts/osworld-vm/setup-full.sh": (False, False, False, True),
+    "evals/osworld_full.json": (False, False, False, True),
+    "infra/gcp/startup.sh": (False, False, True, True),
+}
+ALL = (True, True, True, True)
+OUTPUTS = {"probe": "probe", "probe-v2": "probe_v2", "setup-v2-debian": "setup_v2_debian",
+           "setup-debian": "setup_debian"}
+
+FAKE_GH = """
+import json, os, subprocess, sys
+args = sys.argv[1:]
+assert args[:3] == ["api", "--paginate", "repos/o/r/pulls/7/files"], args
+expression = args[args.index("--jq") + 1]
+for page in json.loads(os.environ["FAKE_PAGES"]):
+    subprocess.run(["jq", "-r", expression], input=json.dumps(page), text=True, check=True)
+    sys.stdout.flush()
+sys.exit(int(os.environ["FAKE_EXIT"]))
+"""
+
+
+def _jobs() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+
+def _choose(tmp_path: Path, *pages: list, exit_code: int = 0, changed: str = "3") -> tuple[bool, ...]:
+    """Run the real step's script with a fake `gh`. A page is a list of file names or of API file objects."""
+    if sys.platform == "win32" or not shutil.which("bash") or not shutil.which("jq"):
+        pytest.skip("needs a Linux bash and jq")
+    step = _jobs()["changes"]["steps"][0]
+    (tmp_path / "gh").write_text(f"#!{sys.executable}\n{FAKE_GH}", encoding="utf-8")
+    (tmp_path / "gh").chmod(0o755)
+    out = tmp_path / "output"
+    out.write_text("", encoding="utf-8")
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "REPO": "o/r", "PR": "7",
+        "CHANGED_FILES": changed, "FAKE_EXIT": str(exit_code),
+        "FAKE_PAGES": json.dumps([[{"filename": f} if isinstance(f, str) else f for f in page] for page in pages]),
+    }
+    assert set(step["env"]) <= set(env) | {"GH_TOKEN"}
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, capture_output=True, text=True,
+                          timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    written = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    assert set(written) == set(OUTPUTS.values()) and set(written.values()) <= {"true", "false"}
+    return tuple(written[name] == "true" for name in OUTPUTS.values())
+
+
+@pytest.mark.parametrize("path", list(TABLE))
+def test_a_changed_file_runs_only_the_jobs_it_can_affect(tmp_path: Path, path: str) -> None:
+    assert _choose(tmp_path, [path, "docs/osworld-free.md"]) == TABLE[path]
+
+
+def test_every_path_that_starts_the_workflow_is_in_the_map(tmp_path: Path) -> None:
+    paths = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))[True]["pull_request"]["paths"]
+    assert sorted(paths) == sorted(TABLE)
+    # Beside a mapped file, so a path the script does not know cannot pass through the "run everything" rule.
+    for other in ("evals/osworld_v2_demo_task.py", "infra/gcp/startup.sh"):
+        for path in paths:
+            expected = tuple(a or b for a, b in zip(TABLE[path], TABLE[other]))
+            assert _choose(tmp_path, [path, other]) == expected, (path, other)
+
+
+def test_every_page_and_the_old_name_of_a_rename_count(tmp_path: Path) -> None:
+    assert _choose(tmp_path, ["infra/gcp/startup.sh"], ["evals/osworld_v2_demo_task.py"]) == (False, True, True, True)
+    renamed = {"filename": "evals/moved.py", "previous_filename": "evals/osworld_free.py"}
+    assert _choose(tmp_path, ["infra/gcp/startup.sh", renamed]) == ALL
+
+
+@pytest.mark.parametrize(
+    ("pages", "exit_code", "changed"),
+    [
+        ([], 1, "1"),  # the list cannot be read
+        ([["infra/gcp/startup.sh"]], 1, "200"),  # a later page failed
+        ([[]], 0, "0"),  # empty
+        ([["a/path/nobody/mapped.py"]], 0, "1"),
+        ([["infra/gcp/startup.sh"]], 0, "3000"),  # the API cuts the list at 3000 files
+        ([["infra/gcp/startup.sh"]], 0, ""),
+    ],
+)
+def test_every_job_runs_when_the_change_cannot_be_told(tmp_path: Path, pages: list, exit_code: int,
+                                                        changed: str) -> None:
+    assert _choose(tmp_path, *pages, exit_code=exit_code, changed=changed) == ALL
+
+
+def _runs(job: str, event: str, *, answer: str | None = None, probe_only: bool | None = None,
+          changes: str = "success", cancelled: bool = False) -> bool:
+    condition = _jobs()[job].get("if", "true").strip().removeprefix("${{").removesuffix("}}")
+    # Without a status function GitHub adds success(): a failed or skipped `changes` job would skip this one.
+    if "cancelled()" not in condition and (cancelled or changes != "success"):
+        return False
+    context = {
+        "github": {"event_name": event}, "inputs": {"probe_only": probe_only}, "job": {"cancelled": cancelled},
+        "needs": {"changes": {"outputs": {OUTPUTS[job]: answer}}},
+    }
+    return bool(evaluate(condition.replace("cancelled()", "job.cancelled"), context))
+
+
+@pytest.mark.parametrize("job", list(OUTPUTS))
+def test_a_job_is_skipped_on_a_pull_request_only_when_changes_says_so(job: str) -> None:
+    assert _jobs()[job]["needs"] == "changes"
+    assert _runs(job, "pull_request", answer="true")
+    assert not _runs(job, "pull_request", answer="false")
+    for result in ("failure", "skipped"):
+        assert _runs(job, "pull_request", answer="", changes=result)
+    assert not _runs(job, "pull_request", answer="true", cancelled=True)
+
+
+@pytest.mark.parametrize("job", list(OUTPUTS))
+def test_a_manual_run_starts_the_same_jobs_as_before(job: str) -> None:
+    assert _jobs()["changes"]["if"] == "github.event_name == 'pull_request'"
+    assert _runs(job, "workflow_dispatch", probe_only=True, changes="skipped")
+    assert _runs(job, "workflow_dispatch", probe_only=False, changes="skipped") == (job == "probe")
+    assert not _runs(job, "workflow_dispatch", probe_only=True, changes="skipped", cancelled=True)
+
+
+def test_the_changes_job_can_only_read_and_takes_pr_values_through_env() -> None:
+    job = _jobs()["changes"]
+    assert job["permissions"] == {"pull-requests": "read"} and job["timeout-minutes"] <= 5
+    assert "environment" not in job and "secrets." not in yaml.safe_dump(job)
+    assert "${{" not in job["steps"][0]["run"]

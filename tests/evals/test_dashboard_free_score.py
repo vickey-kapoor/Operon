@@ -1,4 +1,4 @@
-"""The Free score tab's helpers (dashboard/app.js, KAN-248), run in Node.
+"""The Nightly check tab's helpers (dashboard/app.js, KAN-248), run in Node.
 
 Like test_dashboard_brief.py, these take the functions out of app.js by name and run them with Node;
 they skip without Node."""

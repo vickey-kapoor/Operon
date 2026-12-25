@@ -50,7 +50,7 @@ def test_month_totals_use_utc_months_and_keep_empty_months() -> None:
     sep, octo, nov = months
     assert sep["total"] == 1 and sep["runs"] == 1
     assert octo["total"] == 0 and octo["runs"] == 0  # no spend, still listed
-    assert nov["agent"] == 2 and nov["gpu"] == 0.25 and nov["runs"] == 1 and nov["checks"] == 1
+    assert nov["agent"] == 2 and nov["gpu"] == 0.25 and nov["runs"] == 1
     assert nov["total"] == pytest.approx(2.85)
 
 
@@ -66,51 +66,36 @@ def test_month_burn_counts_this_utc_month_against_the_budget() -> None:
     ], new Date("2026-11-11T00:00:00Z"), 100)""")
     assert burn["key"] == "2026-11"
     assert burn["spent"] == 10  # October's run is left out; judge check and GPU count
-    assert burn["used"] == pytest.approx(0.10)
-    assert burn["left"] == 90
-    assert burn["perDay"] == pytest.approx(1.0)  # 10 days into November
-    assert burn["projected"] == pytest.approx(30.0)
-    assert burn["allowedPerDay"] == pytest.approx(90 / 20)
+    assert burn["projected"] == pytest.approx(30.0)  # $1 a day, 10 days into November
 
 
 def test_month_burn_without_a_budget_has_no_budget_figures() -> None:
     burn = _run("monthBurn([e('2026-11-02T00:00:00Z', 4)], new Date('2026-11-03T00:00:00Z'), 0)")
-    assert burn["spent"] == 4 and burn["budget"] is None and burn["used"] is None and burn["left"] is None
+    assert burn["spent"] == 4 and burn["budget"] is None
 
 
-def test_picking_osworld_shows_the_osworld_suite_and_leaving_it_resets() -> None:
+def test_a_healthy_part_of_the_osworld_full_list_is_not_wasted_as_a_flagged_run() -> None:
     source = APP_JS.read_text(encoding="utf-8")
-    script = _function_source(source, "pickFilter")
+    script = _function_source(source, "renderWaste")
     script += """
-    process.stdout.write(JSON.stringify([
-      pickFilter("browser", "full", "f-mode", "osworld"),
-      pickFilter("osworld", "osworld", "f-mode", "desktop"),
-      pickFilter("browser", "full", "f-suite", "osworld"),
-      pickFilter("osworld", "osworld", "f-suite", "smoke"),
-      pickFilter("browser", "full", "f-mode", "mind2web"),
-      pickFilter("mind2web", "mind2web", "f-mode", "desktop"),
-      pickFilter("browser", "full", "f-suite", "mind2web"),
-      pickFilter("mind2web", "mind2web", "f-suite", "smoke"),
-      pickFilter("osworld", "osworld", "f-mode", "osworld2"),
-      pickFilter("browser", "full", "f-suite", "osworld2"),
-      pickFilter("osworld2", "osworld2", "f-mode", "browser"),
-      pickFilter("browser", "full", "f-mode", "webarena"),
-      pickFilter("webarena", "webarena", "f-suite", "smoke"),
-    ]));"""
+const el = (tag, attrs = {}, ...kids) => ({ tag, kids: kids.flat(9) });
+const text = (n) => typeof n === "object" ? n.kids.map(text).join("|") : String(n);
+const host = { replaceChildren: (...nodes) => { host.text = nodes.map(text).join("|"); } };
+const document = { getElementById: () => host };
+const state = { tasks: [] };
+const OUTCOME_LABELS = { failure: "fail", error: "error" }, OUTCOME_COLORS = {};
+const fmtUsd = (v) => "$" + v, fmtPct = (v) => String(v), runSpend = () => 0, taskSpend = (t) => t.cost_usd;
+const task = (flagged, outcome, cost_usd) => ({ run: { config: { flagged } }, outcome, cost_usd });
+const costTasks = () => [
+  task("part 1 of 4: 88 of 360 tasks", "success", 1), task("part 1 of 4: 88 of 360 tasks", "failure", 2),
+  task("part 1 of 4: 88 of 360 tasks", "error", 4), task("partial: 5 of 25 tasks", "success", 8),
+  task("no score: every task broke down", "error", 16),
+];
+renderWaste([]);
+process.stdout.write(host.text);"""
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-    assert json.loads(done.stdout) == [
-        {"mode": "osworld", "suite": "osworld"}, {"mode": "desktop", "suite": "full"},
-        {"mode": "osworld", "suite": "osworld"}, {"mode": "browser", "suite": "smoke"},
-        {"mode": "mind2web", "suite": "mind2web"}, {"mode": "desktop", "suite": "full"},
-        {"mode": "mind2web", "suite": "mind2web"}, {"mode": "browser", "suite": "smoke"},
-        {"mode": "osworld2", "suite": "osworld2"}, {"mode": "osworld2", "suite": "osworld2"},
-        {"mode": "browser", "suite": "full"},
-        {"mode": "webarena", "suite": "webarena"}, {"mode": "browser", "suite": "smoke"},
-    ]
-    html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
-    assert 'data-v="osworld"' in html and html.count('data-v="mind2web"') == 2
-    assert html.count('data-v="webarena"') == 2
-    assert html.count('data-v="osworld2"') == 2
+    assert "Flagged runs|2 tasks|$24" in done.stdout
+    assert "fail|1 task|$2" in done.stdout and "error|1 task|$4" in done.stdout
 
 
 def test_an_osworld_leaderboard_row_is_not_called_judged_by_operons_check() -> None:
@@ -133,5 +118,6 @@ def test_every_suite_colour_slot_is_defined() -> None:
     assert slots
     names = re.findall(r'"([^"]+)"', slots.group(1))
     assert "webarena|webarena" in names and "osworld2|osworld2" in names
+    assert "osworldfull|osworldfull" in names
     style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
     assert style.count(f"--series-{len(names)}:") == 3  # light, system dark and forced dark

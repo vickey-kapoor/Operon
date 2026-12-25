@@ -42,7 +42,13 @@ from evals.bench_runner import (
     read_model_id,
     run_suite,
 )
-from evals.failure_cause import EMPTY_REPLIES, NOT_THE_MODELS, OS_ERROR_NAMES
+from evals.failure_cause import (
+    NO_RUN_BEFORE_LIMIT,
+    NOT_THE_MODELS,
+    OS_ERROR_NAMES,
+    run_cause,
+    unusable_reply_cause,
+)
 from evals.osworld import make_env
 
 # A drawn desktop, by screenshot size: the blank screen after boot is about 9 KB. The benchmarks' 200 KB is too much
@@ -404,7 +410,8 @@ def may_cost_more(report: dict[str, Any]) -> bool:
     return (report.get("complete") is not True
             or bool(summary.get("steps_without_usage") or summary.get("unreadable_usage_files"))
             or any(row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
-                   or row.get("run_status") == "running" for row in report.get("results") or []))
+                   or row.get("run_status") == "running" or NO_RUN_BEFORE_LIMIT in str(row.get("error") or "")
+                   for row in report.get("results") or []))
 
 
 def killed_runs(folder: Path) -> set[Path]:
@@ -505,7 +512,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             settle_s=SETTLE_S, logs_dir=logs_dir, run=run)
 
     return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
-                     run_task=run_task, reserve_usd=RESERVE_USD)
+                     run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True)
 
 
 # -- the table ------------------------------------------------------------------------------------
@@ -517,12 +524,14 @@ def no_finished_run(row: dict[str, Any]) -> bool:
 
 
 def classify(row: dict[str, Any]) -> str:
-    """Why a task that did not pass failed: "setup", "model" or "not clear" (the time limit ran out)."""
-    status, cause, detail = row.get("status"), row.get("failure_cause"), str(row.get("error") or "")
-    if cause == "api_error" and any(words in detail for words in EMPTY_REPLIES):
-        cause = "perception_failed"  # the model's unusable reply, as in evals.webarena
-    if cause == "cancelled" and row.get("run_id"):
-        return "model"  # nobody stops a sanity run: Operon paused to ask a person after the model's own actions
+    """Why a task that did not pass failed: "setup", "model" or "not clear" (the time limit ran out). The cause is
+    read by the shared rules of ``evals.failure_cause``: a run Operon cancelled to wait for a person (nobody can
+    answer here) needed a person, and an empty reply is the model's unusable reply."""
+    status, detail = row.get("status"), str(row.get("error") or "")
+    cause = run_cause(row.get("run_status"), row.get("stop_reason"), row.get("failure_cause"))
+    cause = unusable_reply_cause(cause, detail)
+    if NO_RUN_BEFORE_LIMIT in detail:
+        return "not clear"
     if status == "error" or cause in NOT_THE_MODELS:
         return "setup"
     if cause == "perception_failed" and detail.split(":", 1)[0] in TRANSPORT_ERRORS:
@@ -546,14 +555,15 @@ def _clean(text: str) -> str:
     return " ".join(text.split()).replace("|", "/")[:250]
 
 
-def last_log_line(log: Path) -> str:
-    """The last line Operon printed, from a task log of ``bench_runner.write_task_log``; "" when there is none."""
+def log_ending(log: Path) -> tuple[str, str]:
+    """A task log of ``bench_runner.write_task_log``: its note (how ``operon run`` ended) and the last line Operon
+    printed; "" for what is not there."""
     try:
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return ""
+        return "", ""
     body = [line.strip() for line in lines[1:]]  # the first line is the note
-    return next((line for line in reversed(body) if line and not line.startswith("=== ")), "")
+    return (lines[0] if lines else ""), next((x for x in reversed(body) if x and not x.startswith("=== ")), "")
 
 
 def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
@@ -601,9 +611,10 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
                 ok = False
                 reason = (row.get("error") or row.get("failure_cause") or row.get("stop_reason") or row.get("note")
                           or "no reason saved")
-                if not row.get("error") and no_finished_run(row):
-                    last = last_log_line(folders[task["id"]] / f"{SPEC.prog}-logs" / f"{task['id']}.log")
-                    reason = f"{row.get('note')}: {last}" if last else str(row.get("note"))
+                error = str(row.get("error") or "")
+                if no_finished_run(row) and (not error or bench_runner.SEE_TASK_LOG in error):
+                    note, last = log_ending(folders[task["id"]] / f"{SPEC.prog}-logs" / f"{task['id']}.log")
+                    reason = f"{note}: {last}" if last else error or str(row.get("note"))
                 notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}")
     lines = ["## Sanity test (five tasks of our own; a stop sign, not a score)", "",
              "| task | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]

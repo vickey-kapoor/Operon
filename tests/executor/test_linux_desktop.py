@@ -129,9 +129,10 @@ async def test_takeover_input_maps_page_ratios_to_screen_pixels(executor, gui, m
     if sys.platform == "win32":
         gui.moveTo.assert_called_once_with(0, 0)
     else:
-        gui.moveTo.assert_not_called()  # X11 presses each wheel button at the spot
-    # Three notches: Windows (where CI also runs this file) takes 120 a notch in one call, Linux one click a call.
-    turns = [-3 * WIN_WHEEL_DELTA] if sys.platform == "win32" else [-1] * 3
+        gui.moveTo.assert_not_called()  # the scroll call itself takes the spot
+    # Three notches (CI runs this file on all three systems): Windows takes 120 a notch in one call, macOS all three
+    # in one call, Linux one click a call.
+    turns = {"win32": [-3 * WIN_WHEEL_DELTA], "darwin": [-3]}.get(sys.platform, [-1] * 3)
     assert gui.scroll.call_args_list == [call(n, x=0, y=0) for n in turns]
 
     assert await executor.user_input("run-1", input_type="key", key="ctrl+a")

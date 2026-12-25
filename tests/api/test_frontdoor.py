@@ -3,6 +3,7 @@ hand back, stop and report, over HTTP against a real loop with scripted model ca
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from evals.failure_cause import run_cause
 from operon.api import frontdoor, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
@@ -214,6 +216,21 @@ async def test_stop_and_report(monkeypatch, tmp_path, scheduled) -> None:
     assert report["permission_mode"] == "risky"
     assert report["max_steps"] == 25 and report["start_url"] is None  # what Run again restores
     assert report["duration_s"] is not None
+
+
+async def test_kan_515_stopping_a_waiting_run_saves_a_state_that_reads_as_needs_user(monkeypatch, tmp_path) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [PURCHASE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))  # purchase waits
+        await client.post(f"/app/api/runs/{run_id}/stop")  # what ``operon run`` does with no terminal
+    await bg_writer.flush()
+
+    path = loop.run_store.run_log_path(run_id).parent / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert state["status"] == "cancelled"
+    assert run_cause(state["status"], state["stop_reason"], state.get("failure_cause")) == "needs_user"
 
 
 async def test_report_duration_comes_from_the_saved_timestamps_after_a_restart(monkeypatch, tmp_path) -> None:

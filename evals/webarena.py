@@ -13,7 +13,7 @@ login header and cookies: it lives in a private temp folder and is deleted after
 One site only, so the result compares only roughly with published scores over all 812 tasks.
 A task that fails for a reason that is not the model's (site, start, crash, browser, API key or machine, missing recording, checker)
 is left ungraded; two such failures in a row (not a missing recording or a checker crash)
-stop the run.
+stop the run. A run in which no task got a verdict exits 1: it has no score.
 Running costs real credits (the agent model): it is started by hand and needs Vickey's OK.
 """
 
@@ -56,12 +56,15 @@ from evals.bench_runner import (
     write_task_log,
 )
 from evals.failure_cause import (
-    EMPTY_REPLIES,
     NOT_THE_MODELS,
-    OS_ERROR_NAMES,
     bench_cause,
+    broke_off,
     by_cause,
-    state_cause_value,
+    no_score,
+    no_score_line,
+    not_the_models_cause,
+    run_cause,
+    unusable_reply_cause,
 )
 from operon.core.launch_env import launch_env
 
@@ -100,16 +103,6 @@ DEMO_LOGIN = "admin:" + DEMO_PASSWORD
 EXTRA_HEADERS = json.dumps({"X-M2-Admin-Auto-Login": DEMO_LOGIN})
 TASK_TIMEOUT_S = 480.0
 INFRA_FAILURES_TO_STOP = 2
-# The loop saves any error while it reads the screen as perception_failed: an unusable or badly formed model reply, but
-# also a browser that did not start or died. The saved detail starts with the error's type. Only these types are the
-# browser's or the machine's: Playwright's own, the browser executor's RuntimeError, Python's own OSError types, and
-# Pillow's error for a screenshot it cannot read. Every other type counts against the model, so a new kind of bad reply
-# is never excused.
-BROWSER_ERRORS = frozenset({"Error", "TargetClosedError", "TimeoutError", "ProfileError", "RuntimeError",
-                            "UnidentifiedImageError"}) | OS_ERROR_NAMES
-# The one RuntimeError of the browser executor that the run's own actions cause.
-NO_PAGE_LEFT = "no open page left"
-
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
@@ -454,14 +447,6 @@ def final_words(run_dir: Path | None) -> str | None:
     return answer
 
 
-def not_the_models_cause(cause: str | None, detail: str | None) -> str | None:
-    """The run's cause when the failure is not the model's doing, else None."""
-    detail = detail or ""
-    if cause == "perception_failed" and detail.split(":", 1)[0] in BROWSER_ERRORS and NO_PAGE_LEFT not in detail:
-        return "run_crashed"
-    return cause if cause in NOT_THE_MODELS else None
-
-
 def _result_base(task: dict[str, Any]) -> dict[str, Any]:
     return {"task_id": str(task["task_id"]), "task_type": task["task_type"], "intent": task["intent"],
             "website": start_urls(task)[0]}
@@ -514,19 +499,16 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         run_id = run_id or find_run_since(runs_root, wall)
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
-        if state_cause == "api_error" and any(words in (state_detail or "") for words in EMPTY_REPLIES):
-            state_cause = "perception_failed"  # as for any other unusable reply of the model
-        # A non-zero exit that no finished run explains: it crashed at start, or in the middle of the run.
-        if exit_code and not error and run_status in (None, "pending", "running"):
-            error = f"operon run exited {exit_code}: {scrub(m._stderr_tail(err_text or out_text))}"
-        elif timed_out and run_status in (None, "pending"):  # it hung before its first step
-            error = "operon run did not start a run before the time limit"
+        state_cause = unusable_reply_cause(state_cause, state_detail)
+        why = broke_off(exit_code, timed_out, run_status)
+        if why and not error:
+            error = f"{why}: {scrub(m._stderr_tail(err_text or out_text))}" if exit_code else why
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)
         # A run that had already ended and then hung while shutting down did not run out of time.
         timed_out = timed_out and run_status not in ("succeeded", "failed")
-        ours = not_the_models_cause(state_cause_value(run_status, stop_reason, state_cause), state_detail)
+        ours = not_the_models_cause(run_cause(run_status, stop_reason, state_cause), state_detail)
         missing = "the task timed out" if timed_out else "the model gave no final answer" if answer is None else None
         if error or ours:
             detail = " ".join(scrub(state_detail or "").split())[:200]
@@ -662,6 +644,10 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             m.save_task_videos([{**r, "level": r["task_type"]} for r in results], out, args.operon_python,
                                videos_dir=base / "videos")
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
+    if not state["graded"]:  # no task got a verdict, so the run has no score
+        why = no_score_line(results) if no_score(results) else "No task got a verdict, so this run has no score."
+        print(f"::error::{why}")
+        return 1
     return 1 if infra_failures >= INFRA_FAILURES_TO_STOP else 0
 
 

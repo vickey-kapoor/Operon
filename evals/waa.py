@@ -28,6 +28,7 @@ from typing import Any
 
 from evals import bench_runner
 from evals.bench_runner import (
+    OPERON_IMPORTS,
     BenchSpec,
     add_list_flag,
     add_run_flags,
@@ -115,7 +116,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path, str], An
     if importlib.util.find_spec("httpx") is None:
         parser.error("httpx is not installed in this Python (run this inside WAA's client container). Nothing ran.")
     try:
-        probe = run([args.operon_python, "-c", "import operon"], capture_output=True, text=True, timeout=60, check=False)
+        probe = run([args.operon_python, "-c", OPERON_IMPORTS], capture_output=True, text=True, timeout=60, check=False)
         importable = probe.returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
         importable = False
@@ -133,7 +134,8 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path, str], An
                        run=run)
 
     return run_suite(SPEC, args, tasks, suite_size=len(subset), model_id=model_id,
-                     env_factory=lambda: env_factory(repo, args.emulator_ip), run_task=run_task)
+                     env_factory=lambda: env_factory(repo, args.emulator_ip), run_task=run_task,
+                     fail_without_score=True)
 
 
 if __name__ == "__main__":

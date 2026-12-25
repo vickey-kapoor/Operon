@@ -1,12 +1,12 @@
 """Read a benchmark batch: many paid cells, one GitHub Actions run (KAN-105, KAN-184).
 
-Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web (KAN-263) and WebGames
-(KAN-483). Operon's own
-suites no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
+Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web (KAN-263), WebArena-Verified (KAN-496)
+and WebGames (KAN-483).
+Operon's own suites no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 Runs are queued during the day and run together once Vickey approves the batch. The batch
 workflow (``.github/workflows/benchmark.yml``: a manual run or a ``/bench batch`` PR comment)
 passes its cell list here; this module checks every line and turns it into the job matrices
-the workflow runs: grounding, Mind2Web and WebGames cells on hosted runners, OSWorld cells one after
+the workflow runs: grounding, Mind2Web, WebArena and WebGames cells on hosted runners, OSWorld cells one after
 another (one VM).
 
 One cell per line (or separated by ``;``), plus where to run it and its cost cap::
@@ -19,6 +19,8 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
     osworld model=gemini-3.8-flash limit=5
     mind2web limit=5
     mind2web only=3e5a model=claude-sonnet-5-5 cap=2
+    webarena limit=5
+    webarena only=344 cap=1
     webgames limit=5
     webgames only=tic-tac-toe model=claude-sonnet-5-5 cap=1
 
@@ -30,7 +32,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
 ``model=<name>`` (a registry profile through the model adapter, KAN-168: ``claude-sonnet-5-5``,
 ``claude-opus-5-5``, ``claude-fable-5-2``, ``openai-computer-use`` (gpt-6.1-sol), ``gpt-6.2-sol`` or
-``gpt-6.3-astra``; or a Gemini model, KAN-361: ``gemini-3.5-flash`` (the default), ``gemini-3.8-flash`` or
+``gpt-6.3-astra``; or a Gemini model, KAN-361: ``gemini-3.6-flash`` (the default), ``gemini-3.8-flash`` or
 ``gemini-4-carbon``; no ``model=`` is Gemini's default), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
 default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
 default off, Gemini only for now, needs KAN-273), ``cap=<USD>`` (default 3). OSWorld runs the default branch on its own VM, so ``pr=`` and ``ref=`` are refused.
@@ -40,6 +42,12 @@ graded by the benchmark's own WebJudge): ``limit=<0..25>`` (the first N tasks; 0
 ``only=<task id prefix>`` (hex digits), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (the same
 registry profiles and Gemini models as osworld), ``cap=<USD>`` (default 4). Mind2Web always runs the default branch
 (running a PR's code there could poison the default branch's cache), so ``pr=`` and ``ref=`` are refused. ``donecheck`` and ``hybrid`` are refused on a mind2web cell.
+
+``webarena`` words (KAN-496: a fixed list of 25 WebArena-Verified tasks on the shop admin site, each on a fresh local copy
+of the site, graded by the benchmark's official checker): ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs
+all 25), ``only=<task number>`` (one of the 25 frozen in ``evals/webarena_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (as osworld), ``cap=<USD>``
+(default 3). WebArena always runs the default branch (as Mind2Web does), so ``pr=`` and ``ref=`` are refused, and so are
+``donecheck`` and ``hybrid``.
 
 ``webgames`` words (KAN-483: 52 fixed browser puzzles built from upstream WebGames, each passed only by naming the
 password it shows when solved): ``limit=<0..52>`` (the first N tasks; 0 or leaving it out runs all 52),
@@ -68,33 +76,42 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,  # the Gemini allow-list (KAN-361)
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
+    current_gemini_model,
 )
 
-KINDS = ("grounding", "osworld", "mind2web", "webgames")
+KINDS = ("grounding", "osworld", "mind2web", "webarena", "webgames")
 # Words that name one of Operon's own suites (or its per-suite switches): refused since KAN-184.
 # On an osworld line, "hybrid" is that cell's switch instead (KAN-276).
 OWN_SUITE_WORDS = {
     "browser", "desktop", "hybrid", "core", "smoke", "all", "safety", "apps", "hard", "long", "dynamic",
     "tools", "settle", "note", "planner", "expect", "x2", "x3", "x5",
 }
-OWN_SUITE_MESSAGE = "Operon's own suites no longer run on paid runs (KAN-184); use osworld, mind2web, webgames or grounding cells."
+OWN_SUITE_MESSAGE = "Operon's own suites no longer run on paid runs (KAN-184); use osworld, mind2web, webarena, webgames or grounding cells."
 DEFAULT_CAP_USD = 3.0
 DEFAULT_MAX_TOTAL_USD = 10.0
 DEFAULT_PER_SET = 100
 MAX_PER_SET = 500
 OSWORLD_TASKS = 25
 MIND2WEB_TASKS = 25
+WEBARENA_TASKS = 25
 WEBGAMES_TASKS = 52
 DEFAULT_STEPS = 50
 MIND2WEB_STEPS = 30
 MIND2WEB_CAP_USD = 4.0
+WEBARENA_STEPS = 30
+WEBARENA_CAP_USD = 3.0
 WEBGAMES_STEPS = 30
 WEBGAMES_CAP_USD = 2.0
+# Cells that run a task list in a headless browser on the default branch only: (tasks, default steps, default cap, name).
+BROWSER_KINDS = {"mind2web": (MIND2WEB_TASKS, MIND2WEB_STEPS, MIND2WEB_CAP_USD, "Mind2Web"),
+                 "webarena": (WEBARENA_TASKS, WEBARENA_STEPS, WEBARENA_CAP_USD, "WebArena"),
+                 "webgames": (WEBGAMES_TASKS, WEBGAMES_STEPS, WEBGAMES_CAP_USD, "WebGames")}
 MAX_STEPS = 200
 MAX_CELLS = 20
 
@@ -105,63 +122,54 @@ _CAP = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,2})?$")
 _NUMBER = re.compile(r"^[0-9]{1,4}$")
 _TASK_PREFIX = re.compile(r"^[0-9a-f][0-9a-f-]{0,35}$")
 _WEBGAMES_PREFIX = re.compile(r"^[a-z0-9-]{1,40}$")
-
-
-@dataclass(frozen=True)
-class TaskKind:
-    """A benchmark that is a fixed list of tasks: every kind but grounding."""
-
-    name: str
-    tasks: int
-    steps: int
-    cap: float
-    only: re.Pattern[str]
-    only_help: str
-
-
-TASK_KINDS = {
-    "osworld": TaskKind("OSWorld", OSWORLD_TASKS, DEFAULT_STEPS, DEFAULT_CAP_USD, _TASK_PREFIX, "hex digits and dashes"),
-    "mind2web": TaskKind("Mind2Web", MIND2WEB_TASKS, MIND2WEB_STEPS, MIND2WEB_CAP_USD, _TASK_PREFIX, "hex digits and dashes"),
-    "webgames": TaskKind("WebGames", WEBGAMES_TASKS, WEBGAMES_STEPS, WEBGAMES_CAP_USD, _WEBGAMES_PREFIX,
-                         "letters, digits and dashes"),
-}
-# The kinds that run the default branch on hosted runners, with a matrix of their own.
-HOSTED_KINDS = ("mind2web", "webgames")
+# The frozen WebArena list. Read here, not from evals.webarena, which needs Operon installed.
+_WEBARENA_TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
 
 
 class BatchError(ValueError):
     """A batch line that can't run; the message names the line."""
 
 
+def webarena_task_ids() -> set[str]:
+    document = json.loads(_WEBARENA_TASKS_FILE.read_text(encoding="utf-8"))
+    return {str(task["task_id"]) for task in document["tasks"]}
+
+
 @dataclass
 class Cell:
-    kind: str  # "grounding" or a key of TASK_KINDS
+    kind: str  # "grounding", "osworld", "mind2web", "webarena" or "webgames"
     zoom: str = "off"  # grounding only
     per_set: int = DEFAULT_PER_SET  # grounding only
-    limit: int = OSWORLD_TASKS  # task kinds; 0 is read as all
-    only: str = ""  # task kinds: a task id prefix, overrides limit
-    steps: int = DEFAULT_STEPS  # task kinds (each starts at its TaskKind's steps)
-    model: str = ""  # task kinds: a registry profile; empty is Gemini
-    gemini_model: str = ""  # task kinds: a non-default Gemini model (KAN-361); empty is Operon's default
+    limit: int = OSWORLD_TASKS  # every kind but grounding; 0 is read as all
+    only: str = ""  # every kind but grounding: a task id prefix (webarena: the whole number), overrides limit
+    steps: int = DEFAULT_STEPS  # every kind but grounding (a mind2web, webarena or webgames cell starts at its own default)
+    model: str = ""  # every kind but grounding: a registry profile; empty is Gemini
+    gemini_model: str = ""  # every kind but grounding: a non-default Gemini model (KAN-361); empty is Operon's default
     done_check: bool = False  # osworld only: OPERON_DONE_CHECK (KAN-208)
     hybrid: bool = False  # osworld only: structure plus file and shell tools (KAN-276)
     pr: str = ""
     ref: str = ""
-    cap: float = DEFAULT_CAP_USD  # a task kind starts at its TaskKind's cap
+    cap: float = DEFAULT_CAP_USD  # a mind2web, webarena or webgames cell starts at its own default
 
     @property
     def label(self) -> str:
         """The cell's name the way runs are named in chat: "Gemini · OSWorld · 25 tasks"."""
-        if self.kind in TASK_KINDS:
-            task_kind = TASK_KINDS[self.kind]
+        if self.kind == "osworld":
             name = MODEL_LABELS.get(self.model) or (GEMINI_MODELS[self.gemini_model] if self.gemini_model else "Gemini")
-            label = f"{name} · {task_kind.name} · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
-            if self.steps != task_kind.steps:
+            label = f"{name} · OSWorld · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
+            if self.steps != DEFAULT_STEPS:
                 label += f" · {self.steps} steps"
             if self.hybrid:
                 label += " · hybrid"
             if self.done_check:
                 label += " · done check"
+            return label
+        if self.kind in BROWSER_KINDS:
+            _, steps, _, title = BROWSER_KINDS[self.kind]
+            name = MODEL_LABELS.get(self.model) or (GEMINI_MODELS[self.gemini_model] if self.gemini_model else "Gemini")
+            label = f"{name} · {title} · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
+            if self.steps != steps:
+                label += f" · {self.steps} steps"
             return label
         label = "Gemini · Grounding"
         if self.zoom != "off":
@@ -199,13 +207,12 @@ def parse_line(line: str, number: int) -> Cell | None:
             raise BatchError(f"{where}: {OWN_SUITE_MESSAGE}")
     kinds = [w for w in words if w in KINDS]
     if not kinds:
-        raise BatchError(f"{where}: start with the kind: osworld, mind2web, webgames or grounding.")
+        raise BatchError(f"{where}: start with the kind: osworld, mind2web, webarena, webgames or grounding.")
     if len(kinds) > 1:
-        raise BatchError(f"{where}: name one kind (osworld, mind2web, webgames or grounding).")
+        raise BatchError(f"{where}: name one kind (osworld, mind2web, webarena, webgames or grounding).")
     cell = Cell(kind=kinds[0])
-    task_kind = TASK_KINDS.get(cell.kind)
-    if task_kind:
-        cell.steps, cell.cap, cell.limit = task_kind.steps, task_kind.cap, task_kind.tasks
+    if cell.kind in BROWSER_KINDS:
+        cell.limit, cell.steps, cell.cap, _ = BROWSER_KINDS[cell.kind]
     if sum(1 for w in words if w.startswith("model=")) > 1:
         raise BatchError(f"{where}: give one model= per line (a second one would set both a registry model and a Gemini model).")
     for word in words:
@@ -213,8 +220,8 @@ def parse_line(line: str, number: int) -> Cell | None:
             continue
         if word.startswith("model="):
             if cell.kind == "grounding":
-                raise BatchError(f"{where}: model= is for osworld, mind2web and webgames cells; grounding calls Gemini's API directly.")
-            name = word.removeprefix("model=")
+                raise BatchError(f"{where}: model= is for osworld, mind2web, webarena and webgames cells; grounding calls Gemini's API directly.")
+            name = current_gemini_model(word.removeprefix("model="))
             if name in GEMINI_MODELS:
                 # The default model is the same as no model=, so the two cells are the same cell.
                 cell.gemini_model = "" if name == DEFAULT_GEMINI_MODEL else name
@@ -237,13 +244,22 @@ def parse_line(line: str, number: int) -> Cell | None:
             cell.zoom = "always" if word == "zoom=always" else "dense"
         elif cell.kind == "grounding" and word.startswith("per_set="):
             cell.per_set = _number(word, "per_set", 1, MAX_PER_SET, where)
-        elif task_kind and word.startswith("limit="):
-            cell.limit = _number(word, "limit", 0, task_kind.tasks, where) or task_kind.tasks
-        elif task_kind and word.startswith("only="):
+        elif cell.kind != "grounding" and word.startswith("limit="):
+            total = OSWORLD_TASKS if cell.kind == "osworld" else BROWSER_KINDS[cell.kind][0]
+            cell.limit = _number(word, "limit", 0, total, where) or total
+        elif cell.kind == "webarena" and word.startswith("only="):
             cell.only = word.removeprefix("only=")
-            if not task_kind.only.match(cell.only):
-                raise BatchError(f"{where}: only= needs the start of a {task_kind.name} task id ({task_kind.only_help}).")
-        elif task_kind and word.startswith("steps="):
+            if cell.only not in webarena_task_ids():
+                raise BatchError(f"{where}: only= needs a WebArena task number from evals/webarena_tasks.json, such as 344.")
+        elif cell.kind == "webgames" and word.startswith("only="):
+            cell.only = word.removeprefix("only=")
+            if not _WEBGAMES_PREFIX.match(cell.only):
+                raise BatchError(f"{where}: only= needs the start of a WebGames task id (letters, digits and dashes).")
+        elif cell.kind in ("osworld", "mind2web") and word.startswith("only="):
+            cell.only = word.removeprefix("only=")
+            if not _TASK_PREFIX.match(cell.only):
+                raise BatchError(f"{where}: only= needs the start of a {'Mind2Web' if cell.kind == 'mind2web' else 'OSWorld'} task id (hex digits and dashes).")
+        elif cell.kind != "grounding" and word.startswith("steps="):
             cell.steps = _number(word, "steps", 1, MAX_STEPS, where)
         elif word.startswith("pr="):
             cell.pr = word.removeprefix("pr=")
@@ -268,9 +284,12 @@ def parse_line(line: str, number: int) -> Cell | None:
                          f"{cell.model} the tools or screen structure. Drop model= or hybrid.")
     if cell.kind == "osworld" and (cell.pr or cell.ref):
         raise BatchError(f"{where}: OSWorld runs the default branch on its own VM; pr= and ref= are for grounding cells.")
-    if cell.kind in HOSTED_KINDS and (cell.pr or cell.ref):
-        raise BatchError(f"{where}: {TASK_KINDS[cell.kind].name} runs only the default branch (a PR's code could poison its cache); "
-                         "pr= and ref= are for grounding cells.")
+    if cell.kind == "webarena" and (cell.pr or cell.ref):
+        raise BatchError(f"{where}: WebArena runs only the default branch (a PR's code could poison its cache); pr= and ref= are for grounding cells.")
+    if cell.kind == "mind2web" and (cell.pr or cell.ref):
+        raise BatchError(f"{where}: Mind2Web runs only the default branch (a PR's code could poison its cache); pr= and ref= are for grounding cells.")
+    if cell.kind == "webgames" and (cell.pr or cell.ref):
+        raise BatchError(f"{where}: WebGames runs only the default branch (a PR's code could poison its cache); pr= and ref= are for grounding cells.")
     return cell
 
 
@@ -280,7 +299,7 @@ def parse_batch(text: str, max_total_usd: float = DEFAULT_MAX_TOTAL_USD) -> list
     lines = text.replace(";", "\n").splitlines()
     cells = [cell for n, line in enumerate(lines, 1) if (cell := parse_line(line, n))]
     if not cells:
-        raise BatchError("The batch has no cells. Put one per line, e.g. 'grounding zoom pr=242', 'osworld limit=5', 'mind2web limit=5' or 'webgames limit=5'.")
+        raise BatchError("The batch has no cells. Put one per line, e.g. 'grounding zoom pr=242', 'osworld limit=5', 'mind2web limit=5', 'webarena limit=5' or 'webgames limit=5'.")
     if len(cells) > MAX_CELLS:
         raise BatchError(f"The batch has {len(cells)} cells; the most is {MAX_CELLS}.")
     seen: set[tuple] = set()
@@ -331,32 +350,30 @@ def matrices(cells: list[Cell]) -> dict:
     """The workflow's job matrices; each cell gets its own artifact suffix so names never clash."""
     grounding: list[dict] = []
     osworld: list[dict] = []
-    hosted: dict[str, list[dict]] = {kind: [] for kind in HOSTED_KINDS}
+    browser: dict[str, list[dict]] = {kind: [] for kind in BROWSER_KINDS}
     for index, cell in enumerate(cells, 1):
         cap, suffix = f"{cell.cap:g}", f"-cell{index}"
         if cell.kind == "grounding":
             grounding.append(
                 {"label": cell.label, "ref": cell.ref, "zoom": cell.zoom, "per_set": str(cell.per_set), "cap": cap, "suffix": suffix}
             )
-        elif cell.kind in HOSTED_KINDS:
-            hosted[cell.kind].append(
+        elif cell.kind in BROWSER_KINDS:
+            browser[cell.kind].append(
                 {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "cap": cap, "suffix": suffix}
             )
         else:
             osworld.append(
                 {"label": cell.label, "limit": str(cell.limit), "only": cell.only, "steps": str(cell.steps), "model": cell.model, "gemini_model": cell.gemini_model, "done_check": "on" if cell.done_check else "off", "hybrid": "on" if cell.hybrid else "off", "cap": cap, "suffix": suffix}
             )
-    out: dict = {
+    return {
         "grounding": {"include": grounding},
         "osworld": {"include": osworld},
         "has_grounding": bool(grounding),
         "has_osworld": bool(osworld),
+        **{kind: {"include": rows} for kind, rows in browser.items()},
+        **{f"has_{kind}": bool(rows) for kind, rows in browser.items()},
+        "total_cap": f"{total_cap(cells):g}",
     }
-    for kind, items in hosted.items():
-        out[kind] = {"include": items}
-        out[f"has_{kind}"] = bool(items)
-    out["total_cap"] = f"{total_cap(cells):g}"
-    return out
 
 
 def summary_markdown(cells: list[Cell], max_total_usd: float) -> str:
@@ -365,7 +382,7 @@ def summary_markdown(cells: list[Cell], max_total_usd: float) -> str:
         "",
         f"{len(cells)} cells; cost caps add up to ${total_cap(cells):.2f}"
         + (f" (batch cap ${max_total_usd:.2f})." if max_total_usd > 0 else " (no batch cap)."),
-        "Grounding, Mind2Web and WebGames cells run on hosted runners; OSWorld cells run one after another on the OSWorld VM.",
+        "Grounding, Mind2Web, WebArena and WebGames cells run on hosted runners; OSWorld cells run one after another on the OSWorld VM.",
         "",
         "| # | Cell | Code | Cap |",
         "|---|---|---|---|",
@@ -400,9 +417,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.github_output:
         out = matrices(cells)
         with open(args.github_output, "a", encoding="utf-8") as fh:
-            for key in ("grounding", "osworld", *HOSTED_KINDS):
+            for key in ("grounding", "osworld", *BROWSER_KINDS):
                 fh.write(f"{key}={json.dumps(out[key], separators=(',', ':'))}\n")
-            for key in ("has_grounding", "has_osworld", *(f"has_{kind}" for kind in HOSTED_KINDS)):
+            for key in ("has_grounding", "has_osworld", *(f"has_{kind}" for kind in BROWSER_KINDS)):
                 fh.write(f"{key}={str(out[key]).lower()}\n")
             fh.write(f"total_cap={out['total_cap']}\n")
     return 0

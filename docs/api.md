@@ -6,7 +6,7 @@ The API is a FastAPI app (`operon.api.server:app`). Start it with:
 python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
 ```
 
-Every HTTP route except `/health` needs an `X-API-Key` header, and `/ws/stream` takes the key
+Every HTTP route except `/health`, the Run room page files (`/app`, `/app/runs/{run_id}`, `/app/static/...`) and the generated API docs (`/docs`, `/redoc`, `/openapi.json`) needs an `X-API-Key` header, and `/ws/stream` takes the key
 as an `x-api-key` subprotocol (never in the URL, which is logged). The key is one of `API_KEYS`,
 or, when that is unset, the one the server generates on first start: `~/.operon/api-key` when
 Operon is installed with pip, `.var/api-key` in a source checkout (see `OPERON_RUNTIME_ROOT`):
@@ -29,7 +29,9 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
 - **Live view.** Browser runs stream frames over `/ws/stream`; desktop runs stream the screen
   when their executor can, and otherwise each step's screenshot.
 - **Approvals.** When the run pauses, its status says why. `approve` runs the paused action
-  once. `decline` refuses it, and an optional note tells the model what to do instead.
+  once. `decline` refuses it, and an optional note tells the model what to do instead. While there is no
+  question to answer yet (it is still being written, or an approved start page is opening), `waiting.kind` is
+  `asking`: no yes and no note is taken.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
@@ -43,8 +45,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   folder's subfolders.
 - **Take over.** `takeover` pauses the run. While you are in control, Operon takes no
   screenshots and makes no model calls. A step already in flight finishes its action first.
-  For a browser run, `input` sends clicks, scrolls and keys to the browser. For a desktop run,
-  you use the real mouse and keyboard. `handback` resumes the run, and the model is told the
+  For a browser run, a Linux desktop or a machine reached through the guest agent, `input` sends
+  clicks, scrolls and keys. On your own Windows desktop, you use the real mouse and keyboard. `handback` resumes the run, and the model is told the
   screen may have changed. Handing back never approves an action that was waiting before you
   took over.
 - **Permission modes.** `ask` approves every action that does something. `risky` (the
@@ -93,7 +95,7 @@ The active FastAPI routes are registered from `src/operon/api/routes/`.
 # Browser run lifecycle
 POST /run-task
 POST /step
-POST /resume
+POST /resume                            # optional question: waiting.question from GET /app/api/runs/{run_id}
 POST /stop
 POST /run/{run_id}/stop
 POST /run/{run_id}/pause
@@ -105,7 +107,7 @@ GET  /health
 # Desktop run lifecycle
 POST /desktop/run-task
 POST /desktop/step
-POST /desktop/resume
+POST /desktop/resume                            # optional question, as for POST /resume
 POST /desktop/stop
 POST /desktop/run/{run_id}/stop
 POST /desktop/run/{run_id}/resume-interrupted   # OPERON_CHECKPOINTS
@@ -121,26 +123,32 @@ GET  /observer/api/runs
 GET  /observer/api/run/{run_id}
 GET  /observer/api/artifact
 GET  /observer/api/usage
-GET  /observer/api/settings          # {"trust_gate": "on"|"off"}, read by the benchmarks
+GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off"}, read by the benchmarks
 GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, files, work_folder}
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder}
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report
-POST /app/api/runs/{run_id}/approve
-POST /app/api/runs/{run_id}/decline    # {note}
+GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
+POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
+POST /app/api/runs/{run_id}/decline    # {note, question}
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback   # {note}
-POST /app/api/runs/{run_id}/input      # your click/keys during a takeover (browser)
+POST /app/api/runs/{run_id}/input      # your click/keys during a takeover (browser, Linux desktop, guest machine)
 POST /app/api/runs/{run_id}/stop
 POST /app/api/stream-token             # {scope: view|control}
+
+# Run room page (no key needed; its API calls need it)
+GET  /app
+GET  /app/runs/{run_id}
+GET  /app/static/{name}
 
 # Live stream
 WS   /ws/stream
@@ -177,7 +185,8 @@ curl -X POST http://127.0.0.1:8080/desktop/step \
 ```
 
 Request fields for both `run-task` routes: `intent` (required), `start_url`, `headless`,
-`mode` (`batch` or `observable`) and `max_steps` (1 to 200).
+`mode` (`batch` or `observable`), `max_steps` (1 to 200), `permission_mode` (`ask`, `risky` or `auto`),
+`review_plan`, `files` and `work_folder` (with `OPERON_TASK_FILES` on), `clear_desktop` and `benchmark`.
 
 ## Parallel browser runs (OPERON_PARALLEL_RUNS, KAN-81)
 

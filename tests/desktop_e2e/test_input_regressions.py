@@ -212,6 +212,55 @@ def test_no_wheel_click_is_lost_on_a_window_that_is_not_active(desktop, window, 
     assert json.loads(ran.stdout.splitlines()[-1]) == [3] * SCROLL_ROUNDS
 
 
+# A borderless window over the top-left corner that logs each wheel notch, and one scroll each way at (0, 0).
+CORNER_WINDOW_SOURCE = '''\
+import tkinter as tk
+
+root = tk.Tk()
+root.overrideredirect(True)
+root.geometry("300x200+0+0")
+root.attributes("-topmost", True)
+# Tk 8.6 has no button 6 (wheel left): it reports one as button 4 (wheel up) with Shift held.
+root.bind("<Button-5>", lambda e: open("/tmp/inp-events.log", "a").write("down\\n"))
+root.bind("<Shift-Button-4>", lambda e: open("/tmp/inp-events.log", "a").write("left\\n"))
+root.mainloop()
+'''
+CORNER_SCROLLS = '''\
+import pyautogui
+
+from operon.executor.desktop import _hscroll, _vscroll
+
+try:
+    for scroll in (_vscroll, _hscroll):
+        pyautogui.platformModule._moveTo(600, 400)
+        scroll(-300, 0, 0)
+finally:  # a pointer left in the corner would stop the input of every later test
+    pyautogui.platformModule._moveTo(600, 400)
+'''
+
+
+def test_a_scroll_in_the_top_left_corner_sends_every_click(desktop, window):
+    """Regression for KAN-475: pyautogui's emergency stop refused every click after the one that put the pointer
+    in the corner."""
+    stop_window(desktop)
+    for name, source in (("inp.py", CORNER_WINDOW_SOURCE), ("inp-scroll.py", CORNER_SCROLLS)):
+        written = subprocess.run(
+            ["docker", "exec", "-i", desktop.container, "sh", "-c", f"cat > /tmp/{name}"],
+            input=source.encode(), capture_output=True, timeout=30, check=False,
+        )
+        assert written.returncode == 0, written.stderr.decode(errors="replace")
+    sh(desktop, "DISPLAY=:1 nohup python3 /tmp/inp.py >/dev/null 2>&1 &")
+    time.sleep(2)
+    ran = subprocess.run(
+        ["docker", "exec", "-e", "DISPLAY=:1", "-e", "PYTHONPATH=/opt/operon-src", desktop.container,
+         "python", "/tmp/inp-scroll.py"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    time.sleep(0.3)
+    assert events(desktop) == ["down"] * 3 + ["left"] * 3
+
+
 def _drag_script(start: list[int], end: list[int]) -> list[dict]:
     s, e = grid(start), grid(end)
     return [

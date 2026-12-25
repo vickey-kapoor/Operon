@@ -43,7 +43,10 @@ from evals.bench_runner import (
     benchmark_env,
     checkout_commit,
     checkout_version,
+    cost_cap,
+    current_gemini_model,
     find_run_since,
+    new_run_folder,
     parse_run_id,
     run_cost,
     run_failure,
@@ -296,7 +299,8 @@ def final_answer(row: dict[str, Any]) -> str | None:
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:
     """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
     try:
-        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
+        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         return []
     rows = []
@@ -488,27 +492,12 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         parser.error(f"--gemini-model is for Gemini runs; --model {args.model} does not read it. Nothing ran.")
     if not tasks:
         parser.error("no task matches --only/--limit. Nothing ran.")
-    cap = args.max_cost_usd
-    if cap is None:
-        try:
-            cap = float(os.environ.get("MAX_RUN_COST_USD") or 0.0)
-        except ValueError:
-            parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
+    cap = cost_cap(parser, args.max_cost_usd)
     model_id = None if args.model else (args.gemini_model or DEFAULT_GEMINI_MODEL)
     git_sha = checkout_commit()
     base = Path(args.out_dir)
-    base.mkdir(parents=True, exist_ok=True)
-    # Each run gets its own folder, so a second run into the same out dir cannot overwrite this one's trajectories.
-    stamp = time.strftime("%Y%m%dT%H%M%S")
-    name, n = f"mind2web-{stamp}", 1
-    while True:
-        try:
-            (base / name).mkdir()
-            break
-        except FileExistsError:
-            n += 1
-            name = f"mind2web-{stamp}-{n}"
-    out = base / name
+    out = new_run_folder(base, "mind2web")  # its own folder, so a second run cannot overwrite these trajectories
+    name = out.name
     target = out / f"{name}.json"
     started_at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     run_uid = uuid.uuid4().hex[:12]  # two runs that start in the same second (parallel batch cells) stay apart
@@ -552,7 +541,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 # -- the official grader -------------------------------------------------------------------------
 
 
-GRADER_COST_NOTE = "not measured: the official grader reports no usage (README estimate about $0.002 a task)"
+GRADER_COST_NOTE = "not measured: the official grader reports no usage (its README lists about $0.002 as GPT-6 Luna's cost, with no unit)"
 
 
 class GraderError(Exception):
@@ -602,14 +591,41 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # It also drops the working folder from sys.path, so the grader imports only from its own src/ and its packages.
 # The grader hands its OpenAI client to multiprocessing workers, which works only with the fork start method:
 # keep its venv on Python 3.12 (the workflows and the e2e test use `uv venv --python 3.12`; 3.14 uses forkserver).
-GRADER_LAUNCHER = (
-    "import os, runpy, sys\n"
-    "argv = sys.argv[1:]\n"
-    "argv[argv.index('--api_key') + 1] = os.environ['OPENAI_API_KEY']\n"
-    "sys.argv = argv\n"
-    "sys.path[:] = [os.path.dirname(os.path.abspath(argv[0]))] + [p for p in sys.path if p not in ('', os.getcwd())]\n"
-    "runpy.run_path(argv[0], run_name='__main__')\n"
-)
+#
+# It also changes how the grader calls GPT-6, in memory only: the pinned files, prompts and scoring stay the official
+# ones (KAN-508). Upstream's ``generate`` sends max_tokens=512 and temperature=0. GPT-6 refuses max_tokens (Actions run
+# 51585437490) and, at any reasoning effort but "none", temperature
+# (https://developers.openai.com/api/docs/guides/latest-model). The effort stays the model's default, medium, which is
+# what upstream measured GPT-6 Luna with (its README). Thinking counts against the new limit, so 512 could leave no
+# answer: 25,000 is what OpenAI says to reserve (https://developers.openai.com/api/docs/guides/reasoning). Upstream reads
+# an empty, cut-off or filtered verdict as a failed task (and such an answer about one screenshot as score 0 for that
+# screenshot), so any such answer raises instead: the task gets no label and
+# ``grade`` asks again. A task still without a label is marked ``ungraded``, and the dashboard then imports the run as
+# cost only, with no score for the run. Any other model is called exactly as upstream does.
+GRADER_LAUNCHER = """\
+import os, runpy, sys
+argv = sys.argv[1:]
+argv[argv.index('--api_key') + 1] = os.environ['OPENAI_API_KEY']
+sys.argv = argv
+sys.path[:] = [os.path.dirname(os.path.abspath(argv[0]))] + [p for p in sys.path if p not in ('', os.getcwd())]
+from openai.resources.chat.completions import Completions
+official_create = Completions.create
+def create(self, **settings):
+    if not str(settings.get('model')).startswith('gpt-6'):
+        return official_create(self, **settings)
+    settings.pop('temperature', None)
+    if settings.pop('max_tokens', None) is not None:
+        settings['max_completion_tokens'] = 25000
+    reply = official_create(self, **settings)
+    for choice in reply.choices:
+        if choice.finish_reason != 'stop' or not choice.message.content:
+            raise RuntimeError(f'no complete answer from the grader model (finish_reason {choice.finish_reason})')
+    return reply
+Completions.create = create
+runpy.run_path(argv[0], run_name='__main__')
+"""
+GPT_6_CALL_CHANGE = ("max_completion_tokens 25000 and no temperature, in place of max_tokens 512 and temperature 0; "
+                     "an empty, cut-off or filtered answer gives no label")
 KEY_PLACEHOLDER = "from-OPENAI_API_KEY"
 
 
@@ -910,6 +926,8 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
     report["grader_base_url"] = args.grader_base_url or None
     report["grader"] = {"name": GRADER_MODE, "model": args.grader_model, "commit": GRADER_COMMIT,
                         "score_threshold": SCORE_THRESHOLD}
+    if args.grader_model.startswith("gpt-6"):  # how GRADER_LAUNCHER's calls differ from upstream's
+        report["grader"]["call_change"] = GPT_6_CALL_CHANGE
     # The official grader returns no token usage, so its cost is a gap and never $0 (KAN-177).
     report["grader_cost_usd"] = None
     report["grader_cost_note"] = GRADER_COST_NOTE
@@ -999,7 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--steps", type=int, default=30)
     runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
-    runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
+    runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")
     runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
     runp.add_argument("--operon-python", default=sys.executable)

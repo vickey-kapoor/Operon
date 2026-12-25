@@ -1,13 +1,13 @@
 # Run and benchmark cost
 
-How much an Operon run costs, where it goes, and the levers to cut it. Operon runs
-Gemini only, so every figure here is Gemini's.
+How much an Operon run costs, where it goes, and the levers to cut it. Gemini is
+the default model, and every figure here is Gemini's.
 
 ## Measuring
 
 Every model call writes a `*_usage.json` next to its step in `.var/runs/<run_id>/step_N/`
 (`~/.operon/runs/<run_id>/` when installed with pip)
-(`computer_use_usage.json`, `verification_usage.json`, ...). `estimate_usage_cost`
+(`computer_use_usage.json`, `model_usage.json`, `done_check_usage.json`, ...). `estimate_usage_cost`
 (`src/operon/models/usage.py`) prices each call from the list prices in `src/operon/agent/backends/model_adapter/models.yaml`, the one catalog of model ids, prices and labels (KAN-377): cached prompt
 tokens at the cached rate, the rest of the prompt at the input rate, and output with the
 thinking tokens (which Gemini bills as output).
@@ -33,19 +33,18 @@ usage file, so a run's total can be slightly low.
 
 On the Season 1 core sets, Gemini 3.5 Flash costs about $0.03 to $0.14 per task: one
 10-task cell ran $0.30 to $1.40, depending on the category and the harness
-([Season 1 grid](reports/season-1-grid.md)). Hybrid tasks are the longest and cost the
+([Season 1 grid](reports/season-1-grid.md)). Costs saved as Gemini 3.5 Flash since 2026-10-08 are most
+likely about twice too high (see [evaluation.md](evaluation.md)). Hybrid tasks are the longest and cost the
 most. There is no per-step critic call: the thin harness is the only harness.
 
 ## Levers, cheapest to try first
 
-1. **Run fewer benchmarks.** Paid runs are OSWorld, Online-Mind2Web, WebGames, grounding and Windows Agent Arena only (KAN-184) and happen only on a `/bench` comment, a batch or a run started by hand (WAA is by hand only).
+1. **Run fewer benchmarks.** Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-483, KAN-497) and happen only on a `/bench` comment, a batch or a run started by hand (OSWorld 2.0 and WAA are by hand only).
    Use a small `limit=` or `per_set=` for a quick check and the full set only before a decision.
-2. **Thin harness.** No per-step critic call. Compare both harnesses on the grid before
-   choosing: the critic can save failed tasks, which lowers cost per success.
-3. **Fewer steps.** Each extra turn adds a screenshot and output. Steps per task is
+2. **Fewer steps.** Each extra turn adds a screenshot and output. Steps per task is
    already on the report.
-4. **Thinking level.** `OPERON_*_THINKING` (`low` by default); `minimal` cuts output
+3. **Thinking level.** `OPERON_*_THINKING` (`low` by default); `minimal` cuts output
    tokens. Benchmark before switching, since it can cost accuracy.
 
-Already in place: thinking `low` for the agent and the critic; screenshots downscaled before
+Already in place: thinking `low` for the agent; screenshots downscaled before
 they are sent.

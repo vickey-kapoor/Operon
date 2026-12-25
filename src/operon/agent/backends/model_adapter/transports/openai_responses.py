@@ -11,6 +11,7 @@ from operon.agent.backends.model_adapter.transports.openai_compat import (
     ModelTransportError,
 )
 from operon.clients.retry import RetrySchedule, pause
+from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.usage import ModelUsage
 
@@ -82,14 +83,14 @@ class OpenAIResponsesClient:
                     await pause(delay)
                     continue
             if response.status_code >= 400:
-                raise ModelTransportError(f"OpenAI HTTP {response.status_code}: {response.text[:300]}")
+                raise ModelTransportError(f"OpenAI HTTP {response.status_code}: {mask_then_cut(response.text, 300)}")
             break
         try:
             body = response.json()
         except ValueError as exc:
-            raise ModelTransportError(f"OpenAI reply is not JSON: {response.text[:300]}") from exc
+            raise ModelTransportError(f"OpenAI reply is not JSON: {mask_then_cut(response.text, 300)}") from exc
         if not isinstance(body, dict) or not isinstance(body.get("output"), list) or not body.get("id"):
-            raise ModelTransportError(f"OpenAI reply has no output: {str(body)[:300]}")
+            raise ModelTransportError(f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}")
         self._last_usage = self._usage(body.get("usage") or {})
         return body
 

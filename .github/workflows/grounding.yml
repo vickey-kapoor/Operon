@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       model:
-        description: "Gemini model (empty: gemini-3.5-flash)"
+        description: "Gemini model (empty: gemini-3.6-flash)"
         default: ""
       per_set:
         description: "Samples per set (v2-desktop, v2-web, pro)"

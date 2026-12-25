@@ -43,6 +43,7 @@ from evals.bench_runner import (
     check_model_flags,
     checkout_commit,
     checkout_version,
+    current_gemini_model,
     find_run_since,
     parse_run_id,
     run_cost,
@@ -564,7 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--steps", type=int, default=DEFAULT_STEPS)
     runp.add_argument("--task-timeout", type=float, default=TASK_TIMEOUT_S, help="seconds per task")
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
-    runp.add_argument("--gemini-model", default="", help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
+    runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=m.checked_base_url,
                       help="Gemini endpoint for the task runs; empty = Google's. Plain http only for loopback")
     runp.add_argument("--max-cost-usd", type=float, default=None,

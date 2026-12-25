@@ -21,6 +21,7 @@ import json
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
@@ -38,12 +39,23 @@ FIX_IT = "run python -m operon.models.catalog --write"
 @dataclass(frozen=True)
 class Catalog:
     # Read-only views: the catalog is cached and shared, so nothing may change it.
+    # The price tables hold the list price before any dated change; ``price`` gives the price on a day.
     anthropic_prices: Mapping[str, Prices]
     gemini_prices: Mapping[str, Prices]
+    later_prices: Mapping[tuple[str, str], tuple[date, Prices]]  # (provider, id) -> (first day, price)
     osworld_profiles: Mapping[str, str]  # profile name -> label, in models.yaml order
     dashboard_profiles: Mapping[str, str]  # the same profiles -> the dashboard's name
     osworld_gemini: Mapping[str, str]  # gemini id -> label, default first
     default_gemini: str
+    gemini_aliases: Mapping[str, str]  # an old gemini id -> the model Google serves for it
+
+    def price(self, provider: str, model: str, on: date) -> Prices | None:
+        """The list price of ``model`` (lower case) on the day ``on``; None for an unknown model. Chosen per call,
+        not when the catalog is built, so a process that runs over a price change is right."""
+        later = self.later_prices.get((provider, model))
+        if later is not None and on >= later[0]:
+            return later[1]
+        return (self.anthropic_prices if provider == "anthropic" else self.gemini_prices).get(model)
 
     @property
     def model_ids(self) -> list[str]:
@@ -80,10 +92,21 @@ def build_catalog(path: Path) -> Catalog:
         if anthropic.get(key, prices) != prices:
             raise ModelRegistryError(f"profile {name}: model {profile.model!r} is also priced differently by another profile")
         anthropic[key] = prices
+    later: dict[tuple[str, str], tuple[date, Prices]] = {}
+    aliases: dict[str, str] = {}
+    by_id = {model_id.lower(): entry for model_id, entry in entries.items()}
     for model_id, entry in entries.items():
-        price = entry.pricing
+        priced = by_id[entry.alias_of.lower()] if entry.alias_of else entry
+        if entry.alias_of and entry.provider == "gemini":
+            aliases[model_id.lower()] = entry.alias_of.lower()
+        price = priced.pricing
+        assert price is not None  # the registry refuses an entry without pricing that is not an alias
         (anthropic if entry.provider == "anthropic" else gemini)[model_id.lower()] = (
             price.input_per_mtok, price.output_per_mtok, price.cached_input_per_mtok)
+        if priced.price_change is not None:
+            new = priced.price_change.pricing
+            later[(entry.provider, model_id.lower())] = (
+                priced.price_change.from_date, (new.input_per_mtok, new.output_per_mtok, new.cached_input_per_mtok))
     osworld = {name: p for name, p in profiles.items() if p.osworld}
     default = next((model_id for model_id, entry in entries.items() if entry.osworld_default), None)
     if default is None:
@@ -96,6 +119,8 @@ def build_catalog(path: Path) -> Catalog:
     return Catalog(
         anthropic_prices=MappingProxyType(anthropic),
         gemini_prices=MappingProxyType(gemini),
+        later_prices=MappingProxyType(later),
+        gemini_aliases=MappingProxyType(aliases),
         osworld_profiles=MappingProxyType({name: p.label or name for name, p in osworld.items()}),
         dashboard_profiles=MappingProxyType({name: p.dashboard_label or p.label or name for name, p in osworld.items()}),
         osworld_gemini=MappingProxyType(gemini_labels),
@@ -111,6 +136,7 @@ def osworld_json_text(cat: Catalog | None = None) -> str:
         "profiles": dict(cat.osworld_profiles),
         "gemini": dict(cat.osworld_gemini),
         "default_gemini": cat.default_gemini,
+        "gemini_aliases": dict(cat.gemini_aliases),
     }
     return json.dumps(body, indent=2, ensure_ascii=False) + "\n"
 

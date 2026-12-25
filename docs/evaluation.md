@@ -8,6 +8,11 @@ suite, a grounding eval, repeated runs for flakiness, and a check of the benchma
 As of 2026-11-11. Season 1 core sets, 10 tasks per cell, graded from state; one pass each.
 Triage of every miss is in [reports/season-1-grid.md](reports/season-1-grid.md).
 
+Google has served `gemini-3.5-flash` as `gemini-3.6-flash` since 2026-10-08, so runs since then saved as Gemini 3.5 Flash
+were most likely Gemini 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left as they
+are (KAN-510). The default is now `gemini-3.6-flash` ($0.75/$3.75 per million tokens in/out until 2026-12-31, then
+$1.50/$7.50).
+
 | Model | Browser Thin | Browser Full | Desktop Thin | Desktop Full | Hybrid Thin | Hybrid Full |
 |---|---|---|---|---|---|---|
 | Gemini 3.5 Flash | 10/10 | 10/10 | 9/10 | 10/10 | 9/10 | 7/10 |
@@ -85,7 +90,7 @@ Every live suite spends real model credits, so none of them run on pushes or mer
 | Local apps suite | `python -m evals.live_bench --suite apps` | 11 tasks on local fake shop, mail, account and form apps, graded from the apps' state |
 | Long multi-app suite | `python -m evals.live_bench --suite long` | 21 tasks that chain the local apps from a workspace page (an email asks for an order, a registration or a support request, then a reply with its number or total), 20 to 50 steps each, graded from state |
 | Hard subset, repeated | `python -m evals.live_bench --suite hard --repeat 3` | 20 of the harder app, live and safety tasks, each run 3 times: pass@1 with a 95% CI, pass^3, flaky tasks |
-| Grounding | `python -m evals.grounding [--per-set 100] [--set v2-web] [--backend computer_use]` | 300 ScreenSpot-v2 and ScreenSpot-Pro samples (one screenshot and instruction each) through Operon's own backend; scores whether the first click lands in the target's box |
+| Grounding | `python -m evals.grounding [--per-set 100] [--set v2-web] [--zoom off\|dense\|always]` | 300 ScreenSpot-v2 and ScreenSpot-Pro samples (one screenshot and instruction each) through Operon's own backend; scores whether the first click lands in the target's box |
 | Hybrid benchmark | `python -m evals.live_hybrid_bench [--suite core\|smoke\|full]` | 10 tasks in desktop mode that each use a stock Windows app (Notepad, Command Prompt, PowerShell) and Edge on the local apps site, which the benchmark serves on `127.0.0.1` on the same machine (2 in smoke). Graded from the site's state and request log and the files under `Documents\OperonFiles` the task was given or saved (`evals/hybrid_tasks.py`, `evals/hybrid_state.py`); **drives the real mouse and keyboard** |
 | Desktop benchmark | `python -m evals.live_desktop_bench [--suite core\|smoke\|full\|safety\|long]` | 20 tasks on stock Windows apps (10 in core, the default; 3 in smoke), graded from the machine's state (windows, their text, files saved under `Documents\OperonFiles` or a task's seeded folder under `Documents\OperonDesk`; `evals/desktop_state.py`), not by a judge; **drives the real mouse and keyboard** |
 | Judge check | `python -m evals.judge_check template <report.json> > labels.jsonl`, then `judge_check run labels.jsonl [--repeat 3] [--save]` | Compares the benchmark judge with hand labels; `--save` records it for the dashboard (needs `DATABASE_URL`) |
@@ -126,7 +131,7 @@ A scripted model cannot see, so the pages come from `tests/browser_e2e/site.py`:
 1000x800 viewport and absolutely positioned elements, mounted on `evals/fixture_site.py` as an
 app with its own state. Scripted clicks are computed from that layout in the 0-999 grid Gemini
 uses. Every task is graded from the site's `GET /state` or its request log, never from what the
-run claims. Twelve scenarios: link navigation, a form, one button among several, scroll then
+run claims. The scenarios include link navigation, a form, one button among several, scroll then
 click, a dropdown and a modal, content that appears after a delay, recovery from a click that
 misses, a sign-in/cart/checkout workflow, a file written through the tool channel, completion
 detection, an impossible task (must end `failed`), and a repeated useless click (the loop stops
@@ -143,13 +148,22 @@ Chromium is not installed. The whole run takes about three minutes.
 ## Cost
 
 Each model call records its token usage next to its step, and the benchmarks report cost per
-task, cost per success and a per-model breakdown. A run stops once it has spent
-`--max-cost-usd` (`MAX_RUN_COST_USD`, default **$3** per backend; `0` = no cap; grounding keeps its own $5) and exits
-with code 3. Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).
+task, cost per success and a per-model breakdown. A run stops starting tasks once
+it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd`; by hand the default is:
+
+| Tool | Default cap | Notes |
+|---|---|---|
+| Operon's own suites (`live_bench` and the desktop and hybrid benches) | $3 per backend | reads `MAX_RUN_COST_USD`; `0` = no cap; exits with code 3 when capped |
+| `evals.grounding` | $5 | reads `MAX_RUN_COST_USD`; `0` = no cap |
+| `evals.osworld`, `evals.waa` | $8 | |
+| `evals.osworld_v2` | $10 | `0` is refused |
+| `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
+
+ Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, Online-Mind2Web and WebGames. Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head
@@ -164,13 +178,15 @@ commit (PRs from forks are refused):
 |---|---|
 | `/bench grounding` | Grounding eval, 300 samples on Gemini |
 | `/bench grounding zoom` | The same with `OPERON_ZOOM=dense` (KAN-82) |
-| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web and WebGames cells in one run |
+| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web, WebArena and WebGames cells in one run |
 
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
-`/bench osworld` is an error too: OSWorld runs the default branch on its own VM, so start it as a batch cell or with the workflow below.
+`/bench osworld`, `/bench mind2web`, `/bench webarena` and `/bench webgames` are errors too: they run only the default branch, so start them as a batch cell or with their own workflow below.
+OSWorld 2.0 (KAN-497) has its own workflow, **Run OSWorld 2.0 test tasks (own VM)**, started by hand only, with no batch cell: see
+[osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
 
-The **Run click-accuracy test (engine)** and **Run OSWorld test tasks (own VM)** workflows can also be started by hand,
+The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)**, **Run WebArena-Verified web tasks (engine)** and **Run WebGames browser puzzles (engine)** workflows can also be started by hand,
 with inputs for cost cap (`max_cost_usd`).
 
 ## Benchmark batch
@@ -189,20 +205,30 @@ osworld only=2c1ebcd7 cap=1
 
 `grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
-(overrides limit) and `steps=<1..200>` (default 50), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.5-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 4.4x to 5.3x the per-token price of gemini-3.5-flash ($1.50/$9), claude-opus-5-5 and gemini-4-carbon ($4/$20) about 2.2x to 2.7x: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
-`mind2web` cells (KAN-263) take `limit=<0..25>`, `only=`, `steps=` (default 30), `model=` and `cap=` (default $4). `webgames` cells (KAN-483, 52 fixed
-browser puzzles, a task passes only when the answer names the password the solved page shows) take `limit=<0..52>`, `only=<task id prefix>`,
-`steps=` (default 30), `model=` and `cap=` (default $2). Both run the default branch only, on hosted runners. What a WebGames run costs is not measured yet.
-`grounding` and `osworld` cells take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
+(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck` and `hybrid`, plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.6-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
+Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
 (the OSWorld workflow starts and stops the Google Cloud VM). `evals/bench_batch.py` reads and checks the cells.
 
+`webgames` cells (KAN-483, 52 fixed browser puzzles, a task passes only when the answer names the password the solved page
+shows) take `limit=<0..52>`, `only=<task id prefix>`, `steps=<1..200>` (default 30), `model=` (as `osworld`) and `cap=<USD>`
+(default $2), and run the default branch only, on hosted runners (`webgames.yml`). What a WebGames run costs is not measured yet.
+
+`mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers), `steps=<1..200>` (default 30),
+`model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted
+runners (`mind2web.yml`, `webarena.yml`). WebArena-Verified runs 25 fixed tasks on one site (shop admin), each on a fresh
+local copy of the site, graded by the benchmark's official checker, which calls no model. One site (shop admin) only:
+compares only roughly with published scores over all 812 tasks. A WebArena task that failed for a reason that is not the
+model's (the site, a crash, the API key or machine, a missing network log, the checker) is left ungraded, and the report
+is then imported for its cost only; two site, crash, API or machine failures in a row stop the run.
+
 ## Adding models later
 
-Claude, GPT and the cross-model adapter were removed on 2026-11-11 so that model onboarding
-can be rebuilt clean and simple. Their earlier benchmark runs stay in the dashboard's database:
-the Evals and Leaderboard tabs show Gemini runs, and the Cost tab still counts every run's spend.
+Claude, GPT and the first cross-model adapter were removed on 2026-11-11 and came back through the model
+adapter (KAN-168, KAN-361). To add a model, edit `src/operon/agent/backends/model_adapter/models.yaml` and
+run `python -m operon.models.catalog --write` (KAN-377). The Evals and Leaderboard tabs show Gemini and the
+listed model profiles, and the Cost tab counts every run's spend.
 
 ## Leaderboard machinery
 
@@ -270,9 +296,8 @@ in a Python file whose path is `$OPERON_SEASON_PRIVATE`; it defines
 (a held-out Hybrid task carries its own files and grader), and for held-out
 desktop tasks `CHECKS`, `OUTPUTS`, `INSPECT` and `CLOSE_FIRST` like the ones in
 `evals/desktop_state.py`, and `WORKSPACES` like the one in `evals/desktop_workspace.py`. The manifest records only an opaque id (`h-...`)
-and a hash for each, and reports give their results as counts only. In CI the file comes from
-the `OPERON_SEASON_PRIVATE_PY` repo secret (the file, base64-encoded): the benchmark
-workflows write it to the runner's temp folder and set `$OPERON_SEASON_PRIVATE` to it.
+and a hash for each, and reports give their results as counts only. No workflow
+reads the file now (KAN-184): set `$OPERON_SEASON_PRIVATE` to it yourself.
 
 ```powershell
 .venv\Scripts\python -m evals.leaderboard.season freeze 1 --suite browser-core --suite desktop-core --suite hybrid-core --suite long --suite desktop --suite hybrid --suite grounding --suite apps --suite safety
@@ -299,8 +324,7 @@ logs it in the manifest with the date and reason, for every model, and later run
 Season 1 was frozen on 2026-11-10 (`evals/seasons/season-1.json`, season hash
 `423cd257962f...`; KAN-65, with the core sets from KAN-72, KAN-73 and KAN-74); it stays for
 history and still checks. The
-benchmark workflows load the held-out file from the secret, but they still upload `uvicorn.log`
-with the report, and that log can name held-out tasks.
+server's own log can name held-out tasks, so do not publish it with a report.
 
 ### Season 2
 
@@ -354,7 +378,8 @@ uploads screenshots and traces to a private Vercel Blob store (the dashboard sho
 tasks that did not pass), adds each run's score range and change vs the previous run of its
 cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), comments that table on the PR
 for a `/bench` run, and posts a Slack alert only for critical problems: a run that hit its
-cost cap, a benchmark run that failed, or the import itself failing. There is no daily summary.
+cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
+benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. The Cost tab shows this month's spend against
 the `MONTHLY_BUDGET_USD` budget (Vercel env) and spend by month (UTC), counting every
 benchmark run (incomplete and partial ones too), grounding evals and judge checks. See
@@ -362,20 +387,19 @@ benchmark run (incomplete and partial ones too), grounding evals and judge check
 
 ## Azure desktop runner
 
-The desktop benchmark runs on GitHub's hosted `windows-latest` runner or, with the workflow's
-`runner: azure` input (no paid trigger since KAN-184; local and free only), on an on-demand Windows Server 2022 VM
-that the workflow starts before the run and deallocates after. Setup is in
-[azure-desktop-runner.md](azure-desktop-runner.md).
+No workflow runs the desktop benchmark now (KAN-184, KAN-287): run `evals.live_desktop_bench` by hand. The old
+on-demand Azure VM is described in [azure-desktop-runner.md](azure-desktop-runner.md).
 
 ## Repository secrets and variables
 
-The three model keys and `RUNNER_ADMIN_TOKEN` are not repo secrets: set up the `paid-runs` environment as described in
+The three model keys, `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` are not repo secrets: set up the `paid-runs` environment as described in
 [osworld-runner.md](osworld-runner.md#paid-runs-environment-setup).
 
 | Name | Kind | Used by |
 |---|---|---|
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | secrets of the `paid-runs` environment | Every model call. Every paid job waits for Vickey's Approve on that environment (KAN-282) |
 | `RUNNER_ADMIN_TOKEN` | secret of the `paid-runs` environment | OSWorld start-vm only: removes leftover runners and mints the one-job runner (KAN-195, KAN-289) |
+| `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Used by `osworld-v2-tasks.yml` ($0, still waits for Approve) and by the download step of a paid `osworld-v2` run (KAN-497) |
 | `DATABASE_URL` | secret | Save run results to dashboard import (also set in the Vercel project) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |

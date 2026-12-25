@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Windows Agent Arena on the OSWorld VM, operon-osworld on Google Cloud (KAN-184). The "Run OSWorld test tasks
-# (own VM)" workflow calls it on the VM's one-job runner, as the runner user, with benchmark=waa-image or waa.
+# (own VM)" workflow calls it on the VM's one-job runner, as the runner user, with
+# benchmark=waa-image or waa; waa-bench.yml (KAN-511) does the same with task=build-image or run.
 #
 #   waa.sh build-image   one-time: download Microsoft's Windows 11 Enterprise evaluation ISO (pinned URL, size and
 #                        sha256), then let WAA's own container install Windows and WAA's apps into a golden image
@@ -584,20 +585,23 @@ PY
   echo "Golden image ready in $DATA/golden"
 }
 
+# Both ways a run can start (KAN-511).
+HOW_TO_BUILD="waa-bench.yml task=build-image, or osworld-bench.yml benchmark=waa-image"
+
 start() {
   fresh_shots run-shots
   prepare
   fresh_shots run-shots
-  [ -f "$DATA/golden/.operon-golden" ] || die "no golden WAA image on the VM: run the workflow once with benchmark=waa-image"
+  [ -f "$DATA/golden/.operon-golden" ] || die "no golden WAA image on the VM: build the WAA image once first ($HOW_TO_BUILD)"
   cat "$DATA/golden/.operon-golden"
   # The image is Windows' 90-day evaluation: past that, Windows shuts itself down every hour and every task would fail
   # after the model calls were paid for. Refuse it a few days early, before anything else starts.
   local built built_s age_days
   built="$(sed -n 's/^built=//p' "$DATA/golden/.operon-golden")"
-  [ -n "$built" ] || die "the golden image has no readable build date: rebuild it with benchmark=waa-image"
-  built_s="$(date -u -d "$built" +%s 2>/dev/null)" || die "the golden image has no readable build date: rebuild it with benchmark=waa-image"
+  [ -n "$built" ] || die "the golden image has no readable build date: build the WAA image again ($HOW_TO_BUILD)"
+  built_s="$(date -u -d "$built" +%s 2>/dev/null)" || die "the golden image has no readable build date: build the WAA image again ($HOW_TO_BUILD)"
   age_days=$(( ($(date -u +%s) - built_s) / 86400 ))
-  [ "$age_days" -le 85 ] || die "the golden image is $age_days days old and Windows' 90-day evaluation ends soon: rebuild it with benchmark=waa-image"
+  [ "$age_days" -le 85 ] || die "the golden image is $age_days days old and Windows' 90-day evaluation ends soon: build the WAA image again ($HOW_TO_BUILD)"
   need_space "$NEED_GB_RUN" "this run's copy of the golden image"
   as_root "$DATA:/data" bash -c 'rm -rf /data/run && cp -a --sparse=always /data/golden /data/run'
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true

@@ -229,7 +229,7 @@ class ModelAdapterBackend(AgentBackend):
     def refuse_last_call(self, run_id: str, reason: str) -> None:
         run = self._runs.get(run_id)
         if run is not None and run.turns:
-            run.refused_reason = reason.strip()[:300]
+            run.refused_reason = cut_without_fragment(reason.strip(), 300)
 
     def invalid_reply_counts(self, run_id: str) -> tuple[int, int]:
         """(invalid replies, all replies) so far in a run."""
@@ -379,13 +379,15 @@ class ModelAdapterBackend(AgentBackend):
         return decision.model_copy(update={"running_plan": plan})
 
 
-def _stop(rationale: str, answer: str | None, proof_steps: list[int] | None = None) -> PolicyDecision:
+def _stop(
+    rationale: str, answer: str | None, proof_steps: list[int] | None = None, *, limit: int = 2000
+) -> PolicyDecision:
     # KAN-388: with the running plan on, the PLAN block is cut out BEFORE the text is shortened, so a long plan
     # cannot push the done words out; the plan travels on the decision for the loop to save.
     plan = parse_plan_block(rationale) if running_plan_on() else None
     return PolicyDecision(
         action=AgentAction(action_type=ActionType.STOP, text=answer, proof_steps=proof_steps or None),
-        rationale=mask_then_cut(visible_words(rationale), 2000),
+        rationale=mask_then_cut(visible_words(rationale), limit),
         running_plan=plan,
         confidence=0.7,
         active_subgoal="complete task",

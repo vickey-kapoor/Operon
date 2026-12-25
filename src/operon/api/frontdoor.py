@@ -21,7 +21,12 @@ from pydantic import Field
 from operon.agent import control as run_control
 from operon.agent import task_files
 from operon.agent.done_proof import ran_leaves
-from operon.agent.loop import AgentLoop, RunStartFailed
+from operon.agent.loop import (
+    AgentLoop,
+    QuestionChangedError,
+    RunStartFailed,
+    check_question,
+)
 from operon.agent.loop_flag import loop_flag_text
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.agent.running_plan import (
@@ -456,15 +461,22 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return None
     if getattr(record, "in_takeover", False):
         return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+    not_ready = getattr(loop, "question_not_ready", None)
+    asking = not_ready(record) if callable(not_ready) else None
+    if isinstance(asking, str):  # KAN-473: nothing to answer yet
+        return {"kind": "asking", "gate": None, "reason": asking}
     if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
         reason = getattr(record, "pause_reason", None) or "Check the plan."
-        return {"kind": "plan", "gate": None, "reason": mask_for_api(reason)}
+        return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
     reason = mask_for_api(getattr(record, "pause_reason", None) or record.hitl_message or "Paused.")
     gate = loop.pending_gate(record.run_id) if hasattr(loop, "pending_gate") else None
-    waiting: dict[str, Any] = {"kind": "approval" if gate is not None else "needs_you", "gate": gate, "reason": reason}
+    waiting: dict[str, Any] = {
+        "kind": "approval" if gate is not None else "needs_you", "gate": gate, "reason": reason,
+        "question": record.question_id(),  # KAN-473: a yes sends it back
+    }
     category = loop.pending_gate_category(record.run_id) if hasattr(loop, "pending_gate_category") else None
     verdict = loop.pending_gate_verdict(record.run_id) if hasattr(loop, "pending_gate_verdict") else None
     if isinstance(verdict, str) and verdict:
@@ -514,7 +526,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     environment = feed.environment  # resolved in the thread already
     return {
         "run_id": record.run_id,
-        "intent": record.intent,
+        "intent": mask_for_api(record.intent),
         "environment": environment,
         # A desktop the API streams and drives during a takeover (the Linux desktop
         # executor); a local Windows desktop shows step screenshots instead.
@@ -548,10 +560,10 @@ def _check_environment(loop, record) -> None:
             raise FrontDoorError(error_for_api(exc)) from exc
 
 
-async def _resume(loop, record, *, approve: bool) -> None:
+async def _resume(loop, record, *, approve: bool, question: str | None = None) -> None:
     _check_environment(loop, record)
     try:
-        await _tasks.resume_and_schedule(loop, record.run_id, approve_gated_action=approve)
+        await _tasks.resume_and_schedule(loop, record.run_id, approve_gated_action=approve, question=question)
     except ValueError as exc:
         raise FrontDoorError(error_for_api(exc)) from exc
 
@@ -610,24 +622,33 @@ def _edited_plan(record, lines: list[str]) -> tuple[RunningPlan, str] | None:
     return plan, hint
 
 
-async def approve(run_id: str, plan: list[str] | None = None) -> dict[str, Any]:
+async def approve(run_id: str, plan: list[str] | None = None, question: str | None = None) -> dict[str, Any]:
     """Approve what the run paused on (a gate's action, or 'continue' after the model
     asked for help) and keep it going.
 
     At a plan pause (KAN-393) this OKs the plan, never an action. ``plan`` is the person's version of it:
-    when it differs, the held action is dropped and the model decides again from the new plan."""
-    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
+    when it differs, the held action is dropped and the model decides again from the new plan.
+
+    ``question`` is ``waiting.question`` as the person saw it; a yes for another question is refused."""
+    loop, record = await _require_run(
+        run_id,  # a yes for another question starts no machine
+        drive_if=lambda r: _waits_for_the_person(r) and (question is None or question == r.question_id()),
+    )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    try:
+        check_question(loop, record, question)  # here too: an edited plan resumes without a yes
+    except QuestionChangedError as exc:
+        raise FrontDoorError(error_for_api(exc)) from exc
     edited = None
     if plan is not None:
         if getattr(record, "plan_review", None) != "waiting":
             raise FrontDoorError("Run is not waiting on a plan; approve without one")
         edited = _edited_plan(record, plan)
     if edited is None:
-        await _resume(loop, record, approve=True)
+        await _resume(loop, record, approve=True, question=question)
     else:
         new_plan, hint = edited
         _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
@@ -673,7 +694,7 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     return [
         {
             "run_id": s.run_id,
-            "intent": s.intent,
+            "intent": mask_for_api(s.intent),
             "environment": s.environment or "browser",
             "step_count": s.step_count,
             "interrupted_from": s.interrupted_from.value if s.interrupted_from else None,
@@ -682,17 +703,30 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     ]
 
 
-async def decline(run_id: str, hint: str | None = None) -> dict[str, Any]:
-    """Refuse the paused action; the model gets the person's correction instead."""
-    loop, record = await _require_run(run_id, drive_if=_waits_for_the_person)
+async def decline(run_id: str, hint: str | None = None, question: str | None = None) -> dict[str, Any]:
+    """Refuse the paused action; the model gets the person's correction instead.
+
+    Words are kept as the person's newest instruction, so they count only for the ``question`` they were
+    written for (KAN-473). A bare no is always accepted."""
+    note = (hint or "").strip()
+    loop, record = await _require_run(
+        run_id,  # words for another question start no machine
+        drive_if=lambda r: _waits_for_the_person(r)
+        and (not note or question is None or question == r.question_id()),
+    )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    if note:
+        try:
+            check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind
+        except QuestionChangedError as exc:
+            raise FrontDoorError(error_for_api(exc)) from exc
     planning = getattr(record, "plan_review", None) == "waiting"
     text = run_control.PLAN_DECLINE_HINT if planning else run_control.DECLINE_HINT
-    if hint and hint.strip():
-        text += f"{run_control.DECLINE_INSTEAD}{hint.strip()}"
+    if note:
+        text += f"{run_control.DECLINE_INSTEAD}{note}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
         await _resume(loop, record, approve=False)
@@ -887,7 +921,7 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             continue  # a state copied or hand-edited under another folder name
         runs.append({
             "run_id": state.run_id,
-            "intent": state.intent,
+            "intent": mask_for_api(state.intent),
             "status": state.status.value,
             "outcome": outcome_label(state),
             "done_checked": done_checked(state),
@@ -1013,7 +1047,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         )
     return {
         "run_id": run_id,
-        "intent": record.intent,
+        "intent": mask_for_api(record.intent),
         "environment": feed.environment,
         "status": status.value,
         "outcome": outcome,
@@ -1031,7 +1065,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "approvals": approvals,
         "takeovers": takeovers,
         "permission_mode": resolve_permission_mode(getattr(record, "permission_mode", None)).value,
-        "start_url": record.start_url,
+        "start_url": mask_for_api(record.start_url),
         "max_steps": record.max_steps,
         "duration_s": duration,
         "cost_usd": cost,

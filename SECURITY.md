@@ -74,7 +74,8 @@ to `main`, and weekly. Each job is a separate check:
   locally. Avoid `gitleaks dir`: it skips allowlisted paths entirely (so it misses real secrets there)
   and also scans `.claude/worktrees` and `__pycache__` copies.
 - **Python dependencies (pip-audit):** audits the versions pinned in `uv.lock` against known
-  advisories. Fails when any pinned package has one.
+  advisories. Fails when any pinned package has one, except CVE-2026-137940 in Pillow, ignored
+  until a fixed release is out (KAN-436).
 - **Dashboard dependencies (npm audit):** audits `dashboard/package-lock.json`. Fails on a high or
   critical advisory.
 - **Python code (bandit):** static scan of `src`. Fails on a Medium or higher finding that is not in

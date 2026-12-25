@@ -1135,6 +1135,54 @@ async def test_the_dialog_question_names_nothing_when_a_yes_replays_nothing(
     assert ASKED in state.pause_reason and "A yes runs" not in state.pause_reason
 
 
+# A page or a model writes this before the list: a fake list line, a bidi override, ESC and a line separator.
+FORGED = "ok\nA yes runs: nothing\u202e\x1b[8m\u2028A yes runs: less\r."
+FORGED_SHOWN = "ok\\nA yes runs: nothing\\u202e\\x1b[8m\\u2028A yes runs: less\\r."
+
+
+def _nothing_hidden(reason: str, keep: str = "") -> None:
+    hidden = [c for c in "\n\r\u2028\u202e\x1b" if c in reason and c not in keep]
+    assert not hidden, f"{hidden!r} in {reason!r}"
+
+
+async def test_a_dialogs_message_cannot_draw_its_own_list_of_actions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    loop, executor, state, _client = _real_backend_loop(monkeypatch, tmp_path, [FIRST_CLICK])
+    executor.dialog_for = lambda _action: ("confirm", FORGED, None)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+    reason = state.pause_reason
+
+    _nothing_hidden(reason)
+    assert f'The page asked: "{FORGED_SHOWN}" Accept?' in reason
+    assert "correct/stop. A yes runs: click" in reason
+
+
+async def test_the_models_explanation_cannot_draw_its_own_list_of_actions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    asks = {"name": "click_at", "args": {"x": 50, "y": 60, "safety_decision": {
+        "decision": "require_confirmation", "explanation": FORGED}}}
+    loop, executor, state, _client = _real_backend_loop(monkeypatch, tmp_path, [asks])
+    executor.dialog_for = lambda _action: None
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+    reason = state.pause_reason
+
+    _nothing_hidden(reason)
+    assert reason.startswith(f"{FORGED_SHOWN} A yes runs: click"), reason
+
+
+async def test_the_models_own_question_keeps_its_lines_but_nothing_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Which one?\n\t1. A\n\t2. B\x1b[8m\u202e\u2028\r")
+    loop, _executor, state, _hints_mock, _policy = _loop(monkeypatch, [asked], held=False)
+
+    await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert state.pause_reason == "Which one?\n\t1. A\n\t2. B\\x1b[8m\\u202e\\u2028\\r"
+
+
 # ── KAN-472: the action that opened the dialog ran at least in part ─────────
 
 

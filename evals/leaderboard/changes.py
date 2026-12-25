@@ -88,12 +88,12 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
 
 
 # A drop worth flagging, in percentage points of the pass rate or grounding accuracy (KAN-258). OSWorld has 25
-# tasks (so does Mind2Web, KAN-263), so one task is 4 points and two tasks (8) is the smallest move that is not one task's luck; grounding
+# tasks (so do Mind2Web, KAN-263, and WebArena, KAN-496), so one task is 4 points and two tasks (8) is the smallest move that is not one task's luck; grounding
 # scores hundreds of samples, so 5 points is a real move. ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets both.
 # WebGames (KAN-483) has 52, so 8 points is about four tasks.
-DROP_POINTS = {"osworld": 8.0, "mind2web": 8.0, "webgames": 8.0, "grounding": 5.0}
+DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "mind2web": 8.0, "webarena": 8.0, "webgames": 8.0, "grounding": 5.0}
 # The benchmarks whose name is not just the mode capitalised.
-CATEGORY_NAMES = {"osworld": "OSWorld", "mind2web": "Mind2Web", "webgames": "WebGames"}
+CATEGORY_NAMES = {"osworld": "OSWorld", "osworld2": "OSWorld 2.0", "mind2web": "Mind2Web", "webgames": "WebGames", "webarena": "WebArena"}
 
 
 def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:

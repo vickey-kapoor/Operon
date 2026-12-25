@@ -225,3 +225,155 @@ def test_a_snapshot_with_an_unreadable_secret_holds_no_free_text(run: Path, tmp_
     assert snapshot["run"]["status"] == "failed" and snapshot["run"]["run_id"] == RUN_ID
     assert snapshot["steps"] == [] and snapshot["current_step"] is None
     assert snapshot["progress_state"]["recent_failures"] == []
+
+# KAN-422: the artifact route and the run lists follow the export and mask_for_api.
+
+SECRET_INTENT = f"log in to the bank with {SECRET}"
+SECRET_URL = f"https://bank.example/?token={SECRET}"
+
+
+def _save_state(run: Path, **fields) -> AgentState:
+    values = {"run_id": RUN_ID, "intent": SECRET_INTENT, "status": RunStatus.SUCCEEDED, "step_count": 3, "start_url": SECRET_URL}
+    state = AgentState(**{**values, **fields})
+    (run / "state.json").write_text(state.model_dump_json(), encoding="utf-8")
+    return state
+
+
+async def _artifact(run: Path, name: str) -> httpx.Response:
+    async with _client() as client:
+        return await client.get("/observer/api/artifact", params={"path": str(run / name)}, headers={"X-API-Key": "s3cret"})
+
+
+async def test_the_artifact_route_masks_text_and_json_of_a_run_with_a_secret(run: Path, monkeypatch) -> None:
+    monkeypatch.setenv("API_KEYS", "s3cret")
+    _secret_run(run)
+    (run / "step_2" / "perception_raw.txt").write_text(f"the page says {SECRET}", encoding="utf-8")
+    (run / "step_2" / "notes.json").write_text(json.dumps({"seen": f"value {SECRET}", "n": 1}), encoding="utf-8")
+    (run / "step_2" / "events.jsonl").write_text(json.dumps({"line": SECRET}) + "\n", encoding="utf-8")
+    before = sorted(p.name for p in (run / "step_2").iterdir())
+
+    text = await _artifact(run, "step_2/perception_raw.txt")
+    assert text.status_code == 200 and SECRET not in text.text and "[secret]" in text.text
+    as_json = await _artifact(run, "step_2/notes.json")
+    assert as_json.status_code == 200 and SECRET not in as_json.text and as_json.json()["n"] == 1
+    as_jsonl = await _artifact(run, "step_2/events.jsonl")
+    assert as_jsonl.status_code == 200 and SECRET not in as_jsonl.text
+    log = await _artifact(run, "run.jsonl")
+    assert log.status_code == 200 and SECRET not in log.text
+    # the cleaned bytes are returned; nothing is written into the run folder, and the file on disk is untouched
+    assert sorted(p.name for p in (run / "step_2").iterdir()) == before
+    assert SECRET in (run / "step_2" / "perception_raw.txt").read_text(encoding="utf-8")
+
+
+async def test_the_artifact_route_refuses_a_binary_the_export_drops_in_a_run_with_a_secret(run: Path, monkeypatch) -> None:
+    monkeypatch.setenv("API_KEYS", "s3cret")
+    _secret_run(run)
+    (run / "step_1" / "blob.bin").write_bytes(b"\x00\x01" + SECRET.encode())
+    assert (await _artifact(run, "step_1/blob.bin")).status_code == 404
+    assert (await _artifact(run, "step_2/before.png")).status_code == 404  # the KAN-409 image refusal stays
+    assert (await _artifact(run, "step_1/after.png")).content == b"after"
+
+
+async def test_the_artifact_route_serves_text_and_binary_unchanged_in_a_run_with_no_secret(run: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("API_KEYS", "s3cret")
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "other-config"))  # an empty vault
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    (run / "step_1" / "perception_raw.txt").write_text("a plain page", encoding="utf-8")
+    (run / "step_1" / "blob.bin").write_bytes(b"\x00\x01data")
+    text = await _artifact(run, "step_1/perception_raw.txt")
+    assert text.status_code == 200 and text.text == "a plain page"
+    blob = await _artifact(run, "step_1/blob.bin")
+    assert blob.status_code == 200 and blob.content == b"\x00\x01data"
+
+
+async def test_the_artifact_route_serves_no_raw_text_when_a_stored_secret_cannot_be_read(run: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("API_KEYS", "s3cret")
+    leak = "leak-me-7731"
+    _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
+    (run / "step_1" / "perception_raw.txt").write_text(f"the page says {leak}", encoding="utf-8")
+    (run / "step_1" / "blob.bin").write_bytes(b"\x00\x01")
+    _unreadable_secret(tmp_path, monkeypatch)
+    assert (await _artifact(run, "step_1/perception_raw.txt")).status_code == 404
+    assert (await _artifact(run, "step_1/blob.bin")).status_code == 404
+
+
+def _assert_no_raw_intent(shown: object) -> None:
+    dumped = json.dumps(shown, default=str)
+    assert SECRET not in dumped
+
+
+def test_list_runs_masks_the_intent_and_keeps_a_plain_one(run: Path, tmp_path: Path, monkeypatch) -> None:
+    _save_state(run)
+    runs = observer.list_runs()
+    _assert_no_raw_intent(runs)
+    assert runs[0]["intent"] == f"log in to the bank with {vault.REDACTED}"
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "other-config"))  # an empty vault
+    assert observer.list_runs()[0]["intent"] == SECRET_INTENT
+
+
+async def test_run_status_masks_the_intent(run: Path, monkeypatch) -> None:
+    state = _save_state(run)
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=run.parent))
+
+    async def require(run_id: str, *, drive: bool = True):
+        return loop, state
+
+    monkeypatch.setattr(frontdoor, "_require_run", require)
+    status = await frontdoor.run_status(RUN_ID)
+    _assert_no_raw_intent(status)
+    assert status["intent"] == f"log in to the bank with {vault.REDACTED}"
+
+
+async def test_build_report_masks_the_intent_and_start_url(run: Path, monkeypatch) -> None:
+    shown = [_save_state(run)]
+    loop = SimpleNamespace(run_store=SimpleNamespace(root_dir=run.parent))
+
+    async def require(run_id: str, *, drive: bool = True):
+        return loop, shown[0]
+
+    async def settle(run_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(frontdoor, "_require_run", require)
+    monkeypatch.setattr(frontdoor, "settle_run", settle)
+    report = await frontdoor.build_report(RUN_ID)
+    _assert_no_raw_intent(report)
+    _assert_no_raw_intent(frontdoor.format_report(report))
+    assert report["intent"] == f"log in to the bank with {vault.REDACTED}"
+    assert "[secret]" in report["start_url"]
+    # a run with no start_url keeps None
+    shown[0] = _save_state(run, start_url=None)
+    assert (await frontdoor.build_report(RUN_ID))["start_url"] is None
+
+
+def test_recent_runs_and_interrupted_runs_mask_the_intent(run: Path, monkeypatch) -> None:
+    from operon.models.common import StopReason
+
+    monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    _save_state(run, status=RunStatus.WAITING_FOR_USER, stop_reason=StopReason.INTERRUPTED)
+    recent = frontdoor.recent_runs(root=run.parent)
+    interrupted = frontdoor.interrupted_runs(run.parent)
+    assert recent and interrupted  # the interrupted listing must hold the run, or the check below proves nothing
+    _assert_no_raw_intent([recent, interrupted])
+    assert recent[0]["intent"] == interrupted[0]["intent"] == f"log in to the bank with {vault.REDACTED}"
+
+
+def test_the_usage_view_masks_the_intent_and_keeps_a_plain_one(run: Path, tmp_path: Path, monkeypatch) -> None:
+    from operon.api.run_usage import usage_dashboard
+
+    _save_state(run)
+    shown = usage_dashboard()
+    _assert_no_raw_intent(shown)
+    assert shown["runs"][0]["intent"] == f"log in to the bank with {vault.REDACTED}"
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "other-config"))  # an empty vault
+    assert usage_dashboard()["runs"][0]["intent"] == SECRET_INTENT
+
+
+def test_the_run_lists_hold_no_intent_when_a_stored_secret_cannot_be_read(run: Path, tmp_path: Path, monkeypatch) -> None:
+    from operon.api.run_usage import usage_dashboard
+
+    _save_state(run, intent="use leak-me-7731")
+    _unreadable_secret(tmp_path, monkeypatch)
+    assert observer.list_runs()[0]["intent"] == ""
+    assert frontdoor.recent_runs(root=run.parent)[0]["intent"] == ""
+    assert usage_dashboard()["runs"][0]["intent"] == ""

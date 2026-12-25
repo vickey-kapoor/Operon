@@ -10,7 +10,7 @@ Without it, or off Windows, reading controls fails with a clear "unavailable" er
 What it reads: the foreground window's labelled controls (buttons, fields, links, checkboxes,
 combo boxes, menu items, tabs...), with state, screen-pixel bounds and options. It skips
 offscreen nodes and nodes with no name and no value, and stops at 200 controls (marked
-truncated). Password fields never report their value.
+truncated) or after 2,000 tree nodes (not marked). Password fields never report their value.
 
 What it does: click calls the control's Invoke pattern, type sets its value, select picks a
 named option. If a control has no such pattern, the result says so and the model falls back to

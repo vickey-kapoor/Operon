@@ -3,7 +3,6 @@
 import pytest
 from pydantic import ValidationError
 
-from operon.agent.policy import parse_policy_output
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
 from operon.models.execution import ExecutedAction
@@ -77,15 +76,6 @@ def test_policy_decision_confidence_bounds() -> None:
     )
     with pytest.raises(ValidationError):
         PolicyDecision(action=action, rationale="wait", confidence=1.5, active_subgoal="wait for inbox")
-
-
-def test_parse_policy_output_normalizes_zero_wait_ms() -> None:
-    decision = parse_policy_output(
-        '{"action":{"action_type":"wait","wait_ms":0},"rationale":"Wait for the page to settle.","confidence":0.2,"active_subgoal":"wait","expected_change":"none"}'
-    )
-    assert decision.action.action_type is ActionType.WAIT
-    assert decision.action.wait_ms == 1
-
 
 
 def test_executed_action_wraps_strict_agent_action() -> None:

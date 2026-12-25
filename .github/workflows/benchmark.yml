@@ -4,8 +4,9 @@ run-name: >-
   || 'Paid run · started by hand' }}
 
 # The one place paid runs start. Every run spends model credits, so nothing runs on a push.
-# Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web and WebGames. Operon's own
-# suites (browser, desktop, hybrid) no longer run on paid runs; they stay free (offline evals, replay, e2e tests).
+# Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, Online-Mind2Web,
+# WebArena-Verified and WebGames. Operon's own suites (browser, desktop, hybrid) no longer run on paid runs; they stay free
+# (offline evals, replay, e2e tests).
 #
 # 1. By hand (Actions > Run Operon on test tasks (paid) > Run workflow): give cells to run a batch (KAN-105).
 # 2. A comment on a pull request by someone with write access:
@@ -22,26 +23,29 @@ run-name: >-
 # A batch (manual or "/bench batch") is a list of cells, one per line or separated by
 # ";" (evals/bench_batch.py):
 #
-#   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1; mind2web limit=5 cap=1; webgames limit=5 cap=1
+#   grounding zoom per_set=50 pr=242; osworld limit=5 cap=1; mind2web limit=5 cap=1; webarena limit=5 cap=1; webgames limit=5 cap=1
 #
 # grounding cells take zoom, per_set=<n>, pr=<n> (that PR's head; forks refused) or ref=<branch|tag|commit>
 # and cap=<USD> (default $3). osworld cells take limit=<0..25>, only=<task id prefix>, steps=<n>,
 # model=claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra, or a Gemini
-# model gemini-3.5-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.5-flash; raise cap=, e.g. cap=6, for a
+# model gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon (default gemini-3.6-flash; raise cap=, e.g. cap=6, for a
 # 25-task Claude/GPT cell, more for claude-fable-5-2 and gpt-6.3-astra),
 # donecheck (KAN-208: OPERON_DONE_CHECK on for that cell), hybrid (KAN-276: screen structure, file and shell
 # tools on the task VM, http_get from the runner, for that cell; off by default, Gemini only, needs KAN-273) and
 # cap=<USD>. mind2web cells (KAN-263, Online-Mind2Web, 25 fixed tasks on live sites, graded by its official
 # grader, mind2web.yml) take limit=<0..25>, only=<task id prefix>, steps=<n>, model=<as osworld> and
 # cap=<USD> (default $4), and always run the default branch (pr= and ref= are refused); they run on hosted runners and need the OPENAI_API_KEY of the paid-runs
-# environment for the grader. webgames cells (KAN-483, 52 fixed browser puzzles, passed by naming the solved page's
-# password, webgames.yml) take limit=<0..52>, only=<task id prefix>, steps=<n> (default 30), model=<as osworld> and
-# cap=<USD> (default $2), always run the default branch (pr= and ref= are refused) and run on hosted runners.
-# Grounding cells run side by side on hosted runners; OSWorld cells run one after another
+# environment for the grader. webarena cells (KAN-496, WebArena-Verified, 25 fixed shop admin tasks on a local copy of
+# the site, graded by its official checker, webarena.yml) take limit=<0..25>, only=<task number>, steps=<n>,
+# model=<as osworld> and cap=<USD> (default $3), and always run the default branch (pr= and ref= are refused); they
+# run on hosted runners and need only the model's key. webgames cells (KAN-483, 52 fixed browser puzzles, passed by
+# naming the solved page's password, webgames.yml) take limit=<0..52>, only=<task id prefix>, steps=<n> (default 30),
+# model=<as osworld> and cap=<USD> (default $2), always run the default branch (pr= and ref= are refused) and run on
+# hosted runners. Grounding cells run side by side on hosted runners; OSWorld cells run one after another
 # on the OSWorld VM (the OSWorld workflow starts and stops it). The batch is refused before anything
 # starts when the cells' caps add up to more than the batch cap, so the most it can spend is known up front.
 #
-# The engines it calls (grounding.yml, osworld-bench.yml, mind2web.yml, webgames.yml) are also startable by hand. PRs from forks
+# The engines it calls (grounding.yml, osworld-bench.yml, mind2web.yml, webarena.yml, webgames.yml) are also startable by hand. PRs from forks
 # are refused: the run has the repository's API key.
 
 on:
@@ -51,7 +55,7 @@ on:
   workflow_dispatch:
     inputs:
       cells:
-        description: "Cells, separated by ';', e.g. grounding zoom pr=242; osworld limit=5 cap=1; mind2web limit=5; webgames limit=5"
+        description: "Cells, separated by ';', e.g. grounding zoom pr=242; osworld limit=5 cap=1; mind2web limit=5; webarena limit=5; webgames limit=5"
         required: true
       max_total_usd:
         description: "Batch cost cap: refuse the batch if its cells' caps add up to more (0: no cap)"
@@ -99,7 +103,7 @@ jobs:
             exit 0
           fi
           target='' zoom=off
-          usage="Use: /bench grounding [zoom|zoom=always], or /bench batch with grounding, osworld, mind2web and webgames cells."
+          usage="Use: /bench grounding [zoom|zoom=always], or /bench batch with grounding, osworld, mind2web, webarena and webgames cells."
           own="Operon's own suites no longer run on paid runs (KAN-184). $usage"
           # Only the first line is the command; words after it are ignored.
           for word in $(printf '%s\n' "$BODY" | head -n 1 | tr '[:upper:]' '[:lower:]'); do
@@ -109,6 +113,9 @@ jobs:
               thin|gemini) ;;  # the only harness and model; accepted so earlier commands still parse
               full|same-critic) echo "::error::The Full harness was removed (KAN-183); '$word' no longer exists. Runs are thin."; exit 1 ;;
               osworld) echo "::error::OSWorld runs the default branch on its own VM; start it as a batch cell (Actions > this workflow) or with the OSWorld workflow."; exit 1 ;;
+              mind2web) echo "::error::Mind2Web runs only the default branch; start it as a batch cell (Actions > this workflow) or with the Mind2Web workflow."; exit 1 ;;
+              webarena) echo "::error::WebArena runs only the default branch; start it as a batch cell (Actions > this workflow) or with the WebArena workflow."; exit 1 ;;
+              webgames) echo "::error::WebGames runs only the default branch; start it as a batch cell (Actions > this workflow) or with the WebGames workflow."; exit 1 ;;
               browser|desktop|hybrid|core|smoke|all|safety|apps|hard|long|dynamic|x2|x3|x5|tools|azure|season=*|model=*) echo "::error::$own"; exit 1 ;;
               zoom|zoom=dense) zoom=dense ;;  # KAN-82: OPERON_ZOOM; dense needs a screen side >= 2000 px
               zoom=always) zoom=always ;;
@@ -179,6 +186,8 @@ jobs:
       has_osworld: ${{ steps.read.outputs.has_osworld }}
       mind2web: ${{ steps.read.outputs.mind2web }}
       has_mind2web: ${{ steps.read.outputs.has_mind2web }}
+      webarena: ${{ steps.read.outputs.webarena }}
+      has_webarena: ${{ steps.read.outputs.has_webarena }}
       webgames: ${{ steps.read.outputs.webgames }}
       has_webgames: ${{ steps.read.outputs.has_webgames }}
     steps:
@@ -238,7 +247,7 @@ jobs:
       artifact_suffix: ${{ matrix.suffix }}
       max_steps: ${{ matrix.steps }}
       model: ${{ matrix.model }}
-      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       done_check: ${{ matrix.done_check }}
       hybrid: ${{ matrix.hybrid }}
       publish_videos: "false"  # publish-videos below keeps every cell's videos in one release
@@ -272,11 +281,38 @@ jobs:
       only: ${{ matrix.only }}
       steps: ${{ matrix.steps }}
       model: ${{ matrix.model }}
-      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       max_cost_usd: ${{ matrix.cap }}
       artifact_suffix: ${{ matrix.suffix }}
     # Named, never inherited. Passed by name (a called job gets an empty secret otherwise); the values come from the
     # paid-runs environment of the called jobs (KAN-282), and each called job reads only the key it needs.
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+  # WebArena-Verified (KAN-496): 25 fixed shop admin tasks on a local copy of the site, graded by the official checker.
+  # Cells run side by side on hosted runners; the called workflow's job waits for Vickey's Approve.
+  batch-webarena:
+    name: ${{ matrix.label }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_webarena == 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.webarena) }}
+    uses: ./.github/workflows/webarena.yml
+    with:
+      limit: ${{ matrix.limit }}
+      only: ${{ matrix.only }}
+      steps: ${{ matrix.steps }}
+      model: ${{ matrix.model }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
+      max_cost_usd: ${{ matrix.cap }}
+      artifact_suffix: ${{ matrix.suffix }}
+    # Named, never inherited. Passed by name (a called job gets an empty secret otherwise); the values come from the
+    # paid-runs environment of the called job (KAN-282), which reads only the key its model needs.
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -301,7 +337,7 @@ jobs:
       only: ${{ matrix.only }}
       steps: ${{ matrix.steps }}
       model: ${{ matrix.model }}
-      gemini_model: ${{ matrix.gemini_model || 'gemini-3.5-flash' }}
+      gemini_model: ${{ matrix.gemini_model || 'gemini-3.6-flash' }}
       max_cost_usd: ${{ matrix.cap }}
       artifact_suffix: ${{ matrix.suffix }}
     # Named, never inherited, as for Mind2Web above.
@@ -327,8 +363,8 @@ jobs:
   publish-videos:
     name: Keep the run videos
     # WebGames is left out on purpose: it makes no videos, because a solved page shows its password.
-    needs: [batch-osworld, batch-mind2web]
-    # Only when an OSWorld or Mind2Web cell ran (grounding makes no videos): skipped jobs must not turn every comment into a successful run
+    needs: [batch-osworld, batch-mind2web, batch-webarena]
+    # Only when an OSWorld, Mind2Web or WebArena cell ran (grounding makes no videos): skipped jobs must not turn every comment into a successful run
     # (dashboard-data.yml starts on any run that did not conclude 'skipped').
     if: ${{ !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure')) }}
     runs-on: ubuntu-latest

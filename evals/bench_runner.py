@@ -33,13 +33,15 @@ MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
-DONE_CHECK_MODEL = "gemini-3.5-flash"
+DONE_CHECK_MODEL = "gemini-3.6-flash"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
-INTENT_CHECK_MODEL = "gemini-3.5-flash"  # KAN-407: Operon's own default, never the runner's
+INTENT_CHECK_MODEL = "gemini-3.6-flash"  # KAN-407: Operon's own default, never the runner's
 SUBTASK_PLANNER_MODEL = "claude-opus-5-5"  # KAN-396: Operon's own default, never the runner's
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
+# Old Gemini ids Google now serves as another model (KAN-510).
+GEMINI_ALIASES: dict[str, str] = dict(_MODELS["gemini_aliases"])
 # A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
 GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
@@ -71,10 +73,19 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
     "OPERON_SHORT_CONTEXT": "off",
+    # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
+    "OPERON_BROWSER_HAR_DIR": "",
+    "OPERON_BROWSER_EXTRA_HEADERS": "",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
 _KIND_SETTINGS: dict[str, dict[str, str]] = {"desktop": {"OPERON_ALLOWED_FILE_ROOTS": ""}, "browser": {}}
+
+
+def current_gemini_model(name: str) -> str:
+    """The model a run asking for ``name`` really gets (KAN-510). Every runner applies it where it reads its model
+    argument, so the environment, the report's model id and label, and the default-model checks name that model."""
+    return GEMINI_ALIASES.get(name, name)
 
 
 def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, model: str, gemini_model: str,
@@ -84,7 +95,7 @@ def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, mo
     Gemini run forces computer_use and an empty profile. ``gemini_model`` empty is the default model.
     ``gemini_base_url`` empty is Google's endpoint. ``extra`` is the runner's own settings and wins."""
     prefix = _KIND_PREFIX[kind]
-    chosen = gemini_model or DEFAULT_GEMINI_MODEL
+    chosen = current_gemini_model(gemini_model) or DEFAULT_GEMINI_MODEL
     env = {**os.environ, **({"OPERON_RUNS_ROOT": runs_root} if runs_root else {}),
            **SHARED_SETTINGS, **_KIND_SETTINGS[kind],
            f"{prefix}_BACKEND": "model" if model else "computer_use",
@@ -378,6 +389,31 @@ def checkout_version() -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def cost_cap(parser: argparse.ArgumentParser, value: float | None) -> float:
+    """``--max-cost-usd``, or else MAX_RUN_COST_USD; 0 means no cap. Used by the browser benchmarks."""
+    if value is not None:
+        return value
+    try:
+        return float(os.environ.get("MAX_RUN_COST_USD") or 0.0)
+    except ValueError:
+        parser.error("MAX_RUN_COST_USD is not a number. Nothing ran.")
+
+
+def new_run_folder(base: Path, prefix: str) -> Path:
+    """``<base>/<prefix>-<timestamp>[-n]``, made now: a second run into the same out dir cannot overwrite an earlier
+    one's files."""
+    base.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    name, n = f"{prefix}-{stamp}", 1
+    while True:
+        try:
+            (base / name).mkdir()
+            return base / name
+        except FileExistsError:
+            n += 1
+            name = f"{prefix}-{stamp}-{n}"
+
+
 def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, Any], *, url: Callable[[], str],
             task_env: Callable[[str], dict[str, str]], max_steps: int, timeout_s: float, python: str | None,
             runs_root: str | None, settle_s: float, logs_dir: str | None,
@@ -458,7 +494,7 @@ def add_run_flags(parser: argparse.ArgumentParser, spec: BenchSpec, *, limit_hel
                         help="Python that has Operon installed (3.14); default: this one")
     parser.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS)
                         + "); empty = Gemini. Spends that provider's credits: needs Vickey's OK")
-    parser.add_argument("--gemini-model", default="", help="Gemini model for a run without --model ("
+    parser.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model ("
                         + ", ".join(GEMINI_MODELS) + "); empty = Operon's default")
     parser.add_argument("--done-check", choices=("on", "off"), default="off",
                         help="OPERON_DONE_CHECK: one independent check of the model's done (KAN-208)")
@@ -500,22 +536,29 @@ def check_model_flags(parser: argparse.ArgumentParser, args: argparse.Namespace,
 def read_model_id(args: argparse.Namespace, env: dict[str, str], run: Callable[..., subprocess.CompletedProcess],
                   what: str) -> str | None:
     """KAN-306: asked once, before any task, of the Operon interpreter (this process may have no Operon).
-    With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked."""
-    model_id = None if args.model else operon_model_id(args.operon_python, env, run)
-    if model_id is None and not args.model:
+    With --model the profile is already in "model" and the dashboard ignores model_id then, so it is not asked.
+    A Gemini run that cannot be asked records the model ``benchmark_env`` sets for it (KAN-510): a report with no
+    model id is read by the dashboard as an old run of the old default."""
+    if args.model:
+        return None
+    model_id = operon_model_id(args.operon_python, env, run)
+    if model_id is None:
+        model_id = args.gemini_model or DEFAULT_GEMINI_MODEL
         print(f"::warning::Could not read the {what} from the Operon interpreter; "
-              "the dashboard will show the default model.")
+              f"the report records {model_id}, the model this run sets.")
     return model_id
 
 
 def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, str]], *, suite_size: int,
               model_id: str | None, env_factory: Callable[[], Any],
               run_task: Callable[..., dict[str, Any]],
-              after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None) -> int:
+              after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
+              reserve_usd: float = 0.0) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
-    end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C."""
+    end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
+    ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497)."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
     env = env_factory()
@@ -547,7 +590,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     finished = False  # True only when the loop ends by itself or at the cap; a crash or Ctrl+C leaves it False
     try:
         for task in tasks:
-            if args.max_cost_usd and spent >= args.max_cost_usd:
+            if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
                 print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
                 stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(spent, 6), "tasks_run": len(results),
                            "tasks_planned": planned}

@@ -1,0 +1,242 @@
+# OSWorld 2.0 (KAN-497; its own workflow since KAN-511): Operon on the fixed task list in evals/osworld_v2_subset.json
+# (release osworld-v2.1), each task scored by its own evaluator. Started by hand only, and it always runs the default
+# branch. It spends model credits, so nothing starts it for you. docs/osworld-runner.md has the setup.
+#
+# Jobs: `check` (free, no secret, checks every setting before any click), then start-vm, then the task job, then
+# stop-vm. start-vm and stop-vm are shared with the other benchmarks: osworld-vm-start.yml and osworld-vm-stop.yml.
+# Two Approve clicks in the `paid-runs` environment (KAN-282). The first pays for the VM (about $0.20 an hour from then
+# on), the second for the model calls: press it right away, or Reject to stop the VM.
+#
+# Cost: each task's Operon is stopped at max_task_cost_usd, and a task starts only while max_cost_usd can still cover it
+# (the OSWorld 2.0 paper is quoted as $2.40 to $75 per task by model, not checked here). The VM (n2-standard-4 and its
+# address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month. The job allows about 130
+# minutes a task, and Google stops the VM after 17 hours, so at most 6 tasks fit in one run.
+#
+# The task files are gated and secret while this repo's logs are public, so the download step gets HF_TOKEN (a
+# paid-runs environment secret) and no model key, and the run step gets the model keys and no HF_TOKEN. Task code runs
+# as the same user as the run step, so it could read the model keys from that step's processes; the task files are
+# pinned by hash to the released ones. Only the report of numbers and fixed words is uploaded. Vision only, no videos.
+#
+# Until infra/gcp is applied again (infra/gcp/README.md, "After KAN-511"), Google refuses the shared start, and
+# osworld-bench.yml with benchmark=osworld-v2 is the working path.
+name: Run OSWorld 2.0 test tasks (own VM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Run the first N tasks of the list. 0 = all. A task starts only while its whole cap still fits in max_cost_usd, so for five tasks at the default $2 each set max_cost_usd to 10"
+        default: "5"
+      only:
+        description: "Run only the task whose number starts with this (optional, overrides limit; give all three digits, such as 040, because 04 picks every task that starts with 04)"
+        default: ""
+      max_cost_usd:
+        description: "Stop starting tasks once this much is spent"
+        default: "2"
+      max_task_cost_usd:
+        description: "Stop a task's Operon at this spend. A task starts only while max_cost_usd can still cover it, so raise both"
+        default: "2"
+      max_steps:
+        description: "Step cap per task"
+        default: "150"
+      model:
+        description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, estimated from prices not measured)"
+        type: choice
+        default: gemini
+        options: [gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
+      gemini_model:
+        description: "Gemini model, used only when model is gemini. Per million tokens in/out: 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
+        type: choice
+        default: gemini-3.6-flash
+        options: [gemini-3.6-flash, gemini-3.8-flash, gemini-4-carbon]
+      done_check:
+        description: "OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; adds a small Gemini call per done"
+        type: choice
+        default: "off"
+        options: ["off", "on"]
+      dry_run:
+        description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call"
+        type: choice
+        default: "false"
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+
+# One benchmark on the VM at a time, the same group as osworld-bench.yml: a finished run stops the VM, and the runner
+# cleanup deletes offline leftovers by name, which is safe only while no other run is starting its own runner.
+concurrency:
+  group: gcp-osworld-vm
+  cancel-in-progress: false
+
+jobs:
+  # Every setting is checked here, free and without a secret, before anyone is asked to Approve. Runs in a dry run too.
+  check:
+    name: Check the settings (free)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
+      MAX_STEPS: ${{ inputs.max_steps }}
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+    outputs:
+      minutes: ${{ steps.minutes.outputs.minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check the inputs
+        run: |
+          case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
+          for cost in "$MAX_COST" "$MAX_TASK_COST"; do
+            case "$cost" in (*[!0-9.]*|""|*.*.*) echo "::error::max_cost_usd and max_task_cost_usd must be numbers"; exit 1;; esac
+          done
+          if ! awk -v run="$MAX_COST" -v task="$MAX_TASK_COST" 'BEGIN { exit !(task + 0 > 0 && task + 0 <= run + 0) }'; then
+            echo "::error::max_task_cost_usd must be above 0 and at most max_cost_usd"; exit 1
+          fi
+          case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
+          case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
+      # An empty task list (or an --only that matches nothing) stops here, before the VM starts and bills.
+      - name: Check there is an OSWorld 2.0 task to run
+        run: |
+          case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
+          case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
+          args=(--list)
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          numbers="$(python3 -m evals.osworld_v2 "${args[@]}")"
+          if [ -z "$numbers" ]; then
+            echo "::error::There is no OSWorld 2.0 task to run (evals/osworld_v2_subset.json is empty, or only matches nothing): the VM was not started"; exit 1
+          fi
+      - name: Size the bench job's timeout
+        id: minutes
+        run: |
+          case "$LIMIT" in (*[!0-9]*) echo "::error::limit must be a whole number"; exit 1;; esac
+          case "$ONLY" in (*[!0-9]*) echo "::error::only must be the start of a task number"; exit 1;; esac
+          args=(--job-minutes)
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          # evals.osworld_v2: 30 min + 130 min a task, plus 90 for the setup and the 15 GB image download. Read on its
+          # own line: inside $(( )) a failed command would be lost.
+          base="$(python3 -m evals.osworld_v2 "${args[@]}")"
+          minutes="$(( base + 90 ))"
+          # Google stops the VM 1020 minutes after it starts (max_run_duration in infra/gcp/main.tf), and the second
+          # Approve may take up to 60 of them. A run that cannot end in time is refused before the VM starts.
+          if [ "$(( minutes + 60 ))" -gt 1020 ]; then
+            echo "::error::This run needs $minutes minutes and Google stops the VM after 17 hours: at most $(( (1020 - 60 - 90 - 30) / 130 )) OSWorld 2.0 tasks fit in one run. Lower limit; the VM was not started."
+            exit 1
+          fi
+          echo "bench job timeout: $minutes minutes"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+
+  # Shared (osworld-vm-start.yml): waits for the first Approve, then starts the VM, which bills from then on.
+  start-vm:
+    name: Start the Google Cloud VM
+    needs: check
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-start.yml
+    with:
+      model: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      # A quoted "true" reads as a bool to actionlint; the input is a string.
+      needs_hf_token: ${{ 'true' }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+  # OSWorld 2.0 (KAN-497): Operon on the fixed V2 tasks, scored by each task's own evaluator. Nothing but the report
+  # of numbers and fixed words leaves the VM: the task files, screenshots and logs are secret and stay in a private
+  # folder that is deleted at the end. No key or token is in the job's env; each step gets only what it needs.
+  osworld_v2:
+    name: Run the OSWorld 2.0 tasks
+    needs: [check, start-vm]
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' }}
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    # evals.osworld_v2's 30 min + 130 min a task, plus 90 (check sizes it); the fallback is the 25-task worst case.
+    timeout-minutes: ${{ fromJSON(needs.check.outputs.minutes || '3370') }}
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282). The keys and HF_TOKEN are secrets of this environment, not of the repo.
+    environment: paid-runs
+    env:
+      MODEL: ${{ inputs.model != 'gemini' && inputs.model || '' }}
+      OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
+      DONE_CHECK: ${{ inputs.done_check }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
+      MAX_STEPS: ${{ inputs.max_steps || '150' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Always the default branch, like OSWorld (KAN-184).
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set up the VM for OSWorld 2.0 (idempotent)
+        run: scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
+      # The only step with HF_TOKEN. It has no model key and runs no task code. -S: no installed package is loaded.
+      - name: Download and check the task files
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          args=(--fetch --osworld-repo "$HOME/OSWorld-V2")
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          "$HOME/osw2-venv/bin/python" -S -m evals.osworld_v2 "${args[@]}"
+      # The only step with model keys. It refuses to start if HF_TOKEN is in its environment.
+      - name: Run the tasks
+        env:
+          GEMINI_API_KEY: ${{ ((inputs.model != 'gemini' && inputs.model || '') == '' || inputs.done_check == 'on') && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model != 'gemini' && inputs.model || '', 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model != 'gemini' && inputs.model || '', 'openai') || startsWith(inputs.model != 'gemini' && inputs.model || '', 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          image="$HOME/osworld-v2-data/$(python3 -m evals.osworld_v2 --pins | sed -n 's/^IMAGE_FILE=//p')"
+          args=(--osworld-repo "$HOME/OSWorld-V2" --vm-image "$image" --operon-python "$HOME/operon-venv/bin/python"
+                --max-cost-usd "$MAX_COST" --max-task-cost-usd "$MAX_TASK_COST" --max-steps "$MAX_STEPS"
+                --done-check "$DONE_CHECK" --out "$PWD/.var/bench")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
+          "$HOME/osw2-venv/bin/python" -m evals.osworld_v2 "${args[@]}"
+      - name: Delete the task files and close the task machines
+        if: always()
+        run: python3 -m evals.osworld_v2 --cleanup
+      # The report only: no log, screenshot, trajectory, recording or video leaves the VM.
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-report-v2
+          path: .var/bench/osworld_v2-*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
+  # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that
+  # Google trusts it. The memory log is shown only when no job on the VM succeeded.
+  stop-vm:
+    name: Stop the Google Cloud VM
+    needs: [start-vm, osworld_v2]
+    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-stop.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
+      result: ${{ needs.osworld_v2.result }}
+      show_memory_log: ${{ needs.osworld_v2.result != 'success' && 'true' || 'false' }}

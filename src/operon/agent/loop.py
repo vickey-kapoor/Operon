@@ -8,12 +8,13 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple, TypeVar, cast
+from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
@@ -79,7 +80,11 @@ from operon.agent.planner import (
 )
 from operon.agent.policy import PolicyService
 from operon.agent.policy.click_text import make_click_reader, read_click_text
-from operon.agent.policy.file_guard import FILE_PATH_ACTIONS, blocked_file_path
+from operon.agent.policy.file_guard import (
+    FILE_PATH_ACTIONS,
+    blocked_file_path,
+    writes_run_record,
+)
 from operon.agent.policy.progress_tracker import (
     ProgressTracker,
     apply_no_progress_detection,
@@ -121,6 +126,7 @@ from operon.agent.subtask_planner import (
     subtask_note,
 )
 from operon.agent.task_note import build_task_note
+from operon.agent.tools import FILE_TOOLS, RUN_SHELL, WRITE_FILE
 from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
@@ -252,6 +258,26 @@ def _in_run_log_scope(method: _MethodT) -> _MethodT:
     return cast(_MethodT, wrapper)
 
 
+_PauseP = ParamSpec("_PauseP")
+
+
+def _writes_question(method: Callable[_PauseP, Awaitable[RunResponse]]) -> Callable[_PauseP, Awaitable[RunResponse]]:
+    """Mark the run as writing its question for as long as ``method`` runs (KAN-473)."""
+
+    @functools.wraps(method)
+    async def wrapper(*args: _PauseP.args, **kwargs: _PauseP.kwargs) -> RunResponse:
+        loop: Any = args[0]
+        record: Any = kwargs["record"]
+        scratch = loop._scratch(record.run_id)
+        scratch.writing_question = True
+        try:
+            return await method(*args, **kwargs)
+        finally:
+            scratch.writing_question = False
+
+    return wrapper
+
+
 def _trace(stage: str, detail: str = "") -> None:
     if not get_settings().trace:
         return
@@ -316,11 +342,15 @@ def _masked_or_withheld(text: str) -> str:
 
 
 def _masked_fields(action: AgentAction) -> AgentAction:
-    """A copy of ``action`` with its typed text, URL and key masked, for a description only. Masked field by
-    field and before the description cuts them, so a mask never swallows the next thing named (KAN-407)."""
-    updates = {
+    """A copy of ``action`` with its typed text, URL, key and shell command or file path masked, for a description only.
+    Masked field by field and before the description cuts them, so a mask never swallows the next thing
+    named (KAN-407)."""
+    updates: dict[str, Any] = {
         name: _masked_or_withheld(value) for name in ("text", "url", "key") if (value := getattr(action, name))
     }
+    name, value = _exact_argument(action)
+    if value:
+        updates["tool_args"] = {**(action.tool_args or {}), name: _masked_or_withheld(value)}
     return action.model_copy(update=updates) if updates else action
 
 
@@ -426,11 +456,31 @@ def _shows_phrase(leaf: AgentAction, leaves: list[AgentAction], matched: dict[in
 _APPROVAL_TEXT_LIMIT = 500
 
 
+def _exact_argument(action: AgentAction) -> tuple[str, str]:
+    """The name and exact value of the argument a person reads for a tool call: a shell command or a file
+    path; ("", "") for anything else."""
+    name = "command" if action.tool == RUN_SHELL else "path" if action.tool in FILE_TOOLS else ""
+    value = (action.tool_args or {}).get(name)
+    return (name, value) if isinstance(value, str) else ("", "")
+
+
+def _content_not_shown(action: AgentAction) -> str:
+    """What a ``write_file`` question says about the text it leaves out; "" for anything else (KAN-486)."""
+    content = (action.tool_args or {}).get("content") if action.tool == WRITE_FILE else None
+    if not isinstance(content, str):
+        return ""
+    if not content:
+        return "(with no content: the file will be empty)"
+    return f"({len(content)} character{'' if len(content) == 1 else 's'} of content not shown)"
+
+
 def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
     """One line a person can approve: the action type, its target and everything it does.
 
     ``full`` is the start of the intent check's line: the whole typed text, and nothing that line adds itself
-    (a drag's end, Enter). A person's line cuts long text and escapes line breaks; mask ``action`` first."""
+    (a drag's end, Enter). A person's line cuts long text and escapes line breaks and hidden characters; mask
+    ``action`` first. It shows a shell command or file path itself, not ``action.text``: that summary, which the
+    gates judge, joins whitespace, so a second command can read as part of a comment (KAN-486)."""
     if is_control_action(action):
         return _control_summary(action)
     parts = [action.action_type.value]
@@ -445,10 +495,17 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         forward, back = ("right", "left") if action.horizontal else ("up", "down")
         parts.append(f"{forward if amount > 0 else back} {abs(amount)}")
     if action.text:
-        text = action.text
-        if not full and len(text) > _APPROVAL_TEXT_LIMIT:
-            text = f"{text[:_APPROVAL_TEXT_LIMIT]}… ({len(text) - _APPROVAL_TEXT_LIMIT} more characters)"
-        parts.append(f"text '{text}'")
+        text, limit, head = action.text, _APPROVAL_TEXT_LIMIT, ""
+        if not full and (exact := _exact_argument(action)[1]):
+            count = len(exact.splitlines())
+            # As much as the intent check may read: an argument cut short could hide what a yes runs.
+            text, limit = exact, _INTENT_ARG_CAP
+            head = f"{action.tool}{f' ({count} lines)' if count > 1 else ''}: "
+        if not full and len(text) > limit:
+            text = f"{text[:limit]}… ({len(text) - limit} more characters)"
+        parts.append(f"text '{head}{text}'")
+        if not full and (note := _content_not_shown(action)):
+            parts.append(note)
     if action.key:
         parts.append(f"key {action.key}")
     if action.x is not None and action.y is not None and not name:
@@ -462,7 +519,19 @@ def _describe_for_approval(action: AgentAction, *, full: bool = False) -> str:
         # A shift-click is not the click a person approves without it (KAN-292).
         parts.append("holding " + held_keys_label(action.modifiers))
     line = " ".join(parts)
-    return line if full else _one_line(line)
+    return line if full else _show_hidden(_one_line(line))
+
+
+def _show_hidden(text: str, *, keep: str = "") -> str:
+    """``text`` with control, invisible format and line or paragraph separator characters (Unicode Cc, Cf, Zl and
+    Zp) written as escapes, so ESC, backspace or a bidi override cannot erase or reorder what a person reads
+    (KAN-486). The characters in ``keep`` stay as they are."""
+    return "".join(
+        c.encode("unicode_escape").decode("ascii")
+        if c not in keep and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+        else c
+        for c in text
+    )
 
 
 def _in_checker_image_frame(action: AgentAction, frame: CaptureFrame | None) -> AgentAction:
@@ -705,6 +774,23 @@ class TakeoverActiveError(ValueError):
     """The run is under the person's control: only a hand-back resumes it (KAN-172)."""
 
 
+class QuestionChangedError(ValueError):
+    """A yes that does not answer what the run asks now (KAN-473)."""
+
+
+def check_question(loop: Any, record: Any, question: str | None) -> None:
+    """Refuse an answer given while there is no question to see, or one for another question.
+    ``question`` None (an older client) only fails the first. A saved-run view has no ``question_not_ready``."""
+    not_ready = getattr(loop, "question_not_ready", None)
+    reason = not_ready(record) if callable(not_ready) else None
+    if isinstance(reason, str):
+        raise QuestionChangedError(reason)
+    if question is not None and question != record.question_id():
+        raise QuestionChangedError(
+            "Operon is now asking something else, so your answer was not used. Read the new question and answer again."
+        )
+
+
 class _DialogPause(NamedTuple):
     """A run paused on a page dialog the executor cancelled (KAN-172)."""
 
@@ -795,6 +881,8 @@ class RunScratch:
     # A human paused the run by hand (UI Pause, POST /run/{id}/pause). A step already in
     # flight finishes its action but ends WAITING_FOR_USER instead of RUNNING.
     pause_requested: bool = False
+    # KAN-473: ``_pause_for_user`` is running, so the person cannot have seen its question yet.
+    writing_question: bool = False
     # KAN-197: the start URL a new run is paused on, opened when the person approves.
     pending_start_url: str | None = None
     # The approved start page is opening right now: a second answer waits its turn.
@@ -1333,6 +1421,30 @@ class AgentLoop:
             record = await self.run_store.set_status(run_id, RunStatus.WAITING_FOR_USER)
         return record
 
+    def question_not_ready(self, record) -> str | None:
+        """Why a paused run has no question to answer now (KAN-473), or None when it has one: the approved
+        start page is opening, the pause is still running, or a gate or dialog is held that the saved state
+        does not name yet. Not for a takeover, which drops the saved approval while the gate is still held."""
+        scratch = self._peek(record.run_id)
+        if scratch.opening_start_url:
+            return "Operon is opening the start page you approved."
+        writing = "Operon is still writing its question; look again in a moment."
+        if scratch.writing_question:
+            return writing
+        saved = record.pending_approval
+        if scratch.pending_gate is not None:
+            fingerprint, gate = scratch.pending_gate[:2]
+            if (
+                saved is None
+                or saved.gate != gate
+                or _saved_fingerprint(saved.fingerprint or "") != _saved_fingerprint(fingerprint)
+            ):
+                return writing
+        dialog = scratch.dialog_pause
+        if dialog is not None and (saved is None or saved.dialog_kind != dialog.kind):
+            return writing
+        return None
+
     def pending_gate(self, run_id: str) -> str | None:
         """The gate a paused run waits on for approval (``trust``, ``confidence``,
         ``coordinate_thrash``), or None when its pause is not an approvable gate."""
@@ -1426,13 +1538,18 @@ class AgentLoop:
             return await self.resume_run(run_id, approve_gated_action=False)
 
     @_in_run_log_scope
-    async def resume_run(self, run_id: str, *, approve_gated_action: bool = True) -> RunResponse:
+    async def resume_run(
+        self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None
+    ) -> RunResponse:
         """Resume a run that was paused waiting for user input.
 
         ``approve_gated_action``: when the pause came from the confidence or trust
         gate or the coordinate-thrash guard, resuming is the human's approval of that
         action, so the next step may run it once. Pass False when resuming with a
         correction instead (override).
+
+        ``question``: the ``question_id`` the person answered. A yes for another question, or one given
+        while the question is being written, is refused with nothing changed (KAN-473).
         """
         record = await self.run_store.get_run(run_id)
         if record is None:
@@ -1446,6 +1563,8 @@ class AgentLoop:
         if self._peek(run_id).opening_start_url:
             # An approval is already opening the start page (KAN-197); that resume finishes the job.
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")
+        if approve_gated_action:
+            check_question(self, record, question)
         self._set_person_driving(run_id, False)
         self.check_resume_environment(record)
         # KAN-393: read before anything changes; answering a plan pause is not approving an action.
@@ -1560,6 +1679,7 @@ class AgentLoop:
                 )
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
+        record.hitl_message = None  # KAN-473: answered; a later pause with no reason of its own must not show it
         if reviewing:
             # A no, a correction or a hand back means the next decision is reviewed again (KAN-393).
             record.plan_review = "done" if approve_gated_action else "wanted"
@@ -2553,7 +2673,8 @@ class AgentLoop:
         if held is None:
             return decision
         held = self._apply_monitor_origin(held, ctx.perception)
-        text = f"{_masked_or_withheld(decision.action.text or '')} {_yes_runs(self._named_actions(ctx.run_id, held))}"
+        # The model's words stay on one line, so they cannot draw a list of their own (KAN-486).
+        text = f"{_one_line(_masked_or_withheld(decision.action.text or ''))} {_yes_runs(self._named_actions(ctx.run_id, held))}"
         return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
 
     @staticmethod
@@ -3253,7 +3374,8 @@ class AgentLoop:
             return response
         self._hint_cancelled_dialog(ctx, asked=True)
         kind, message, child_index = ctx.cancelled_dialog
-        shown = _masked_or_withheld(message)  # a page can echo what was typed; masked before the cut
+        # A page can echo what was typed, so masked before the cut; on one line, so it cannot draw a list (KAN-486).
+        shown = _show_hidden(_one_line(_masked_or_withheld(message)))
         shown = shown if len(shown) <= 300 else shown[:300] + "..."
         question = f'The page asked: "{shown}" Accept?' if shown else f"The page showed a {kind} dialog. Accept?"
         children = ctx.decision.action.actions if ctx.decision.action.action_type is ActionType.BATCH else None
@@ -3621,7 +3743,8 @@ class AgentLoop:
             reader=reader,
         )
         if text:
-            _trace("  3 POLICY -> CLICK_TEXT", repr(text))
+            # Length only: this screen text is lowercased and cut, so the log masker cannot recognise a secret in it.
+            _trace("  3 POLICY -> CLICK_TEXT", f"{len(text)} characters")
         return text
 
     async def _current_url_for_trust_gate(
@@ -3716,7 +3839,8 @@ class AgentLoop:
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
-           the run dir and OPERON_ALLOWED_FILE_ROOTS.
+           the run dir and OPERON_ALLOWED_FILE_ROOTS. It also refuses any write over
+           Operon's own record of the run, which naming the path does not lift.
 
         Gates 1-2 (and the coordinate-thrash pause in step) can be approved by
         resuming (see ``resume_run``); the file guard cannot, since its fix is
@@ -3845,12 +3969,19 @@ class AgentLoop:
         for leaf in leaves:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
+            run_dir = safe_run_dir(self.run_store.root_dir, run_id)
             blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=safe_run_dir(self.run_store.root_dir, run_id),
+                leaf, intent=intent, run_dir=run_dir,
                 work_folder=Path(work_folder) if work_folder else None,
             )
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
+                if writes_run_record(leaf, run_dir=run_dir) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is Operon's own record of this run, which a run may not change. "
+                        "Correct it to write to another folder, or stop the run."
+                    )
                 return (
                     f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "
@@ -4371,6 +4502,7 @@ class AgentLoop:
             except Exception as exc:  # never block a resume on it
                 self._recovered(run_id, "discard_held_actions", exc)
 
+    @_writes_question
     async def _pause_for_user(
         self,
         *,
@@ -4413,7 +4545,8 @@ class AgentLoop:
             reason = getattr(decision.action, "text", None)
             if reason and (step_ctx is None or decision is step_ctx.decision):
                 reason = _masked_or_withheld(reason)
-            state.pause_reason = reason or hitl_message
+            # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
+            state.pause_reason = _show_hidden(reason or hitl_message, keep="\n\t")
 
         if log_step:
             executed_action = ExecutedAction(

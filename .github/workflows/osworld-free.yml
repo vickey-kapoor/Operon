@@ -4,6 +4,17 @@
 # osworld-free-probe.json with the boot timings, plus the container's full log. A pull request and a manual run with
 # probe_only on do only that. A manual run with probe_only off replays every evals/recordings/osw_*.json on a fresh desktop and upload
 # osworld-free-report. No secrets, no model call, no `environment:`, so it never waits for Vickey's Approve.
+# The second job, probe-v2 (KAN-497), asks the same question for the OSWorld 2.1 desktop image, whose makers have not
+# booted it under Docker: on a pull request and a manual probe_only run it downloads the pinned image from Hugging Face,
+# checks its size and sha256 (scripts/osworld-vm/setup-v2.sh, the script the paid VM runs, with the pins in
+# evals/osworld_v2.py), boots it and uploads osworld-free-probe-v2.json with the container's log. Then it runs
+# `python -m evals.osworld_v2 --demo`: one made-up task of ours through OSWorld-V2's DesktopEnv and evaluator and the
+# Operon loop with scripted answers, and uploads its report as osworld-free-v2-demo. No key and no token: the demo
+# needs no gated file. It replays no recording. A desktop with only our task holds nothing secret, so the demo prints
+# its private log when it fails.
+# The third job, setup-v2-debian (KAN-512), runs the same setup script on a plain Debian 12 container with only the
+# package list of the paid VM's startup script (infra/gcp/startup.sh), because GitHub's runner has libraries that
+# nothing in that list brings. It stops after OSWorld 2.0's desktop code and Operon have loaded: no image, no Docker, no key.
 name: Replay OSWorld tasks on a free desktop
 
 on:
@@ -17,6 +28,13 @@ on:
     paths:
       - '.github/workflows/osworld-free.yml'
       - 'evals/osworld_free.py'
+      - 'evals/osworld_v2.py'
+      - 'evals/osworld_v2_tasks.py'
+      - 'evals/bench_runner.py'
+      - 'evals/osworld_v2_demo_task.py'
+      - 'evals/osworld_v2_demo_recording.json'
+      - 'scripts/osworld-vm/setup-v2.sh'
+      - 'infra/gcp/startup.sh'
 
 permissions: {}
 
@@ -105,7 +123,7 @@ jobs:
           echo "step seconds: $(( $(date +%s) - start ))"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install what OSWorld's docker provider needs (Python 3.11, CPU-only torch)
         run: |
@@ -181,3 +199,167 @@ jobs:
           # OSWorld's own provider names its containers itself; remove any that are left.
           docker ps -aq | xargs -r docker rm -f -v || true
           docker ps -a
+
+  probe-v2:
+    name: Probe whether the OSWorld 2.1 desktop boots here, and run the demo task
+    if: github.event_name == 'pull_request' || inputs.probe_only
+    runs-on: ubuntu-latest
+    # The image download and unpack, the probe (20 minutes at most), the installs and one demo task.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      PYTHONUNBUFFERED: "1"
+      CONTAINER_NAME: osworld-free-probe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Enable KVM for every user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # The desktop container forwards the guest's ports with iptables NAT. GitHub's runner does not load
+      # those modules, so the container falls back to usermode networking and the screenshot port is never
+      # reachable (run 49655959398: "The 'ip_tables' kernel module is not loaded").
+      - name: Load the NAT modules the desktop container needs
+        run: |
+          sudo modprobe ip_tables
+          sudo modprobe iptable_nat
+          lsmod | grep -E '^(ip_tables|iptable_nat)' || { echo "::error::NAT modules did not load"; exit 1; }
+
+      - name: Report the machine
+        run: |
+          nproc
+          free -g
+          df -h
+          ls -l /dev/kvm || true
+          if command -v kvm-ok >/dev/null; then kvm-ok || true; fi
+          python3 - <<'PY'
+          import os, sys
+          try:
+              os.close(os.open("/dev/kvm", os.O_RDWR))
+          except OSError as exc:
+              print(f"::error::/dev/kvm does not open read-write: {exc}")
+              sys.exit(1)
+          print("/dev/kvm opens read-write")
+          PY
+
+      # The zip is 15 GB and the image in it is bigger, so more goes than in the job above.
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          docker image prune -af
+          if [ -f /mnt/swapfile ]; then sudo swapoff /mnt/swapfile && sudo rm -f /mnt/swapfile; fi
+          df -h
+
+      - name: Install OSWorld 2.0, Operon and the desktop image (the paid VM's script)
+        run: |
+          start=$(date +%s)
+          avail() { df --output=avail -B1 "$1" | tail -n 1 | tr -d ' '; }
+          dir="$RUNNER_TEMP/osworld-v2"
+          if [ -d /mnt ] && [ "$(avail /mnt)" -gt "$(avail "$RUNNER_TEMP")" ]; then
+            dir=/mnt/osworld-v2
+          fi
+          sudo mkdir -p "$dir"
+          sudo chown "$(id -u):$(id -g)" "$dir"
+          OSW2_DATA_DIR="$dir" OSW2_MIN_RUN_FREE_GB=5 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"
+          echo "IMAGE=$dir/$(python3 -m evals.osworld_v2 --pins | sed -n 's/^IMAGE_FILE=//p')" >> "$GITHUB_ENV"
+          df -h
+          echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Boot the OSWorld 2.1 docker desktop (the probe)
+        env:
+          PROBE_OUT: ${{ runner.temp }}/osworld-free-probe-v2.json
+        run: |
+          start=$(date +%s)
+          # The runner's own Python: this mode needs only the standard library.
+          /usr/bin/python3 -m evals.osworld_free --probe \
+            --qcow2 "$IMAGE" --boot-timeout 1200 --out "$PROBE_OUT"
+          echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Keep the desktop container's log
+        if: always()
+        run: |
+          docker logs "$CONTAINER_NAME" > "$RUNNER_TEMP/osworld-free-v2-container.log" 2>&1 || echo "no container log"
+          docker ps -a
+          df -h
+
+      - name: Upload the probe result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-free-probe-v2
+          path: |
+            ${{ runner.temp }}/osworld-free-probe-v2.json
+            ${{ runner.temp }}/osworld-free-probe-v2-docker-tail.log
+            ${{ runner.temp }}/osworld-free-v2-container.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # The probe's desktop goes first: the demo boots its own, and the runner has room for one.
+      - name: Remove the desktop container
+        if: always()
+        run: |
+          docker rm -f -v "$CONTAINER_NAME" || true
+          docker ps -a
+
+      - name: Run the made-up demo task (scripted answers, no key)
+        run: |
+          start=$(date +%s)
+          "$HOME/osw2-venv/bin/python" -m evals.osworld_v2 --demo --osworld-repo "$HOME/OSWorld-V2" --vm-image "$IMAGE" \
+            --operon-python "$HOME/operon-venv/bin/python" --out "$RUNNER_TEMP/osworld-v2-demo"
+          echo "step seconds: $(( $(date +%s) - start ))"
+
+      - name: Upload the demo report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: osworld-free-v2-demo
+          path: ${{ runner.temp }}/osworld-v2-demo/osworld_v2-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Delete the private folder and any desktop container left
+        if: always()
+        run: python3 -m evals.osworld_v2 --cleanup
+
+  setup-v2-debian:
+    name: Check that OSWorld 2.0 loads on a plain Debian 12, like our VM
+    if: github.event_name == 'pull_request' || inputs.probe_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the paid VM's packages (the list in infra/gcp/startup.sh)
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          read -ra packages <<<"$(sed -n 's/^PACKAGES=(\(.*\))$/\1/p' infra/gcp/startup.sh)"
+          [ "${#packages[@]}" -gt 0 ] || { echo "::error::no PACKAGES=(...) line in infra/gcp/startup.sh"; exit 1; }
+          apt-get -o DPkg::Lock::Timeout=600 update -q
+          apt-get -o DPkg::Lock::Timeout=600 install -y -q "${packages[@]}"
+
+      - name: Check that the VM's package list brought no libGL
+        shell: bash
+        run: |
+          libs=$(ldconfig -p)
+          if grep -q 'libGL\.so\.1' <<<"$libs"; then
+            echo "::error::libGL.so.1 is on this machine, so this check would prove nothing"
+            exit 1
+          fi
+
+      - name: Install OSWorld 2.0's Python code and Operon and load both (the paid VM's script)
+        shell: bash
+        run: OSW2_PYTHON_ONLY=1 scripts/osworld-vm/setup-v2.sh "$GITHUB_WORKSPACE"

@@ -131,7 +131,6 @@ assert not any("secrets." in REAL_WF[n] or "environment:" in REAL_WF[n] for n in
         ([CF("src/operon/agent/actions/new_thing.py", "copied")], False, "risky"),
         ([CF("src/other/mod.py")], False, "risky"),
         ([CF("src/operon/agent/perception/service.py")], False, "risky"),
-        ([CF("src/operon/agent/actions/grounding.py")], False, "risky"),
         ([CF("docs/notes.txt")], False, "risky"),
         ([CF("docs/run.sh")], False, "risky"),
         ([CF("docs/shot.PNG"), CF("docs/a.svg"), CF("docs/b.webp")], False, "low-risk"),
@@ -1341,7 +1340,12 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/benchmark.yml",
         ".github/workflows/grounding.yml",
         ".github/workflows/osworld-bench.yml",
+        ".github/workflows/osworld-v2-bench.yml",
+        ".github/workflows/waa-bench.yml",
+        ".github/workflows/osworld-vm-start.yml",
+        ".github/workflows/osworld-vm-stop.yml",
         ".github/workflows/mind2web.yml",
+        ".github/workflows/webarena.yml",
         ".github/workflows/webgames.yml",
         ".github/workflows/pr-gate.yml",
         ".github/workflows/gate-dryrun-called.yml",
@@ -1541,7 +1545,6 @@ def test_safety_gate_modules_are_listed_explicitly() -> None:
         "src/operon/api/runtime/events.py",
         "src/operon/store/run_store.py",
         "src/operon/agent/perception/service.py",
-        "src/operon/agent/actions/grounding.py",
         "src/operon/agent/app_catalog.py",
         "src/operon/agent/actions/zoom.py",
         "src/operon/agent/hitl.py",
@@ -1603,7 +1606,10 @@ def test_dashboard_import_names_current_paid_workflows() -> None:
         "Run click-accuracy test (engine)",
         "Run OSWorld test tasks (own VM)",
         "Run Online-Mind2Web web tasks (engine)",
+        "Run WebArena-Verified web tasks (engine)",
         "Run WebGames browser puzzles (engine)",
+        "Run OSWorld 2.0 test tasks (own VM)",
+        "Run Windows Agent Arena test tasks (own VM)",
     ):
         assert banned not in line, banned
 
@@ -1723,7 +1729,7 @@ def test_sweep_checks_the_pause_before_it_merges_or_notes() -> None:
     assert _wf()["jobs"]["sweep"]["permissions"]["issues"] == "read"
     # Reading a workflow run needs actions: read. Write stays on start-main-ci, which is what starts ci.yml (KAN-283).
     assert _wf()["jobs"]["sweep"]["permissions"]["actions"] == "read"
-    assert _wf()["jobs"]["start-main-ci"]["permissions"] == {"actions": "write"}
+    assert _wf()["jobs"]["start-main-ci"]["permissions"] == {"actions": "write", "contents": "read"}
 
 
 def test_sweep_starts_from_events_and_keeps_the_timers() -> None:
@@ -1908,11 +1914,11 @@ def test_sweep_reports_a_merge_and_a_separate_job_starts_ci_on_main() -> None:
     assert run.count("merged=0") == 1
     assert run.index("gh pr merge") < run.index("merged=1") < run.index('done < "$work/prs"')
     assert "${{" not in run
-    assert start["permissions"] == {"actions": "write"}
+    assert start["permissions"] == {"actions": "write", "contents": "read"}
     assert start["needs"] == "sweep"
     assert "needs.sweep.outputs.merged == '1'" in start["if"]
     assert start["runs-on"] == "ubuntu-latest" and start["timeout-minutes"] == 5
-    assert len(start["steps"]) == 1 and start["steps"][0]["run"] == START_CI
+    assert len(start["steps"]) == 1 and start["steps"][0]["run"].count(START_CI) == 1
     assert not any("uses" in x for x in start["steps"])
     assert "${{" not in start["steps"][0]["run"]
 
@@ -3228,6 +3234,8 @@ def test_no_paid_entry_point_runs_pytest() -> None:
         "evals/app_tasks.py",
         "evals/hybrid_state.py",
         "evals/safety_tasks.py",
+        "evals/webarena_free.py",
+        "evals/webarena_prompt.txt",  # KAN-496: a paid run reads it, so it is not a .md (docs under evals/ are risky)
     ],
 )
 def test_eval_modules_a_paid_job_imports_wait_for_vickey(path: str) -> None:
@@ -3294,7 +3302,11 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 
 # Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
 # only notice a listed workflow starting to look like a paid one.
-_PAID_WORKFLOWS = ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webgames.yml", "gate-dryrun.yml", "gate-dryrun-called.yml")
+_PAID_WORKFLOWS = (
+    "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
+    "gate-dryrun.yml", "gate-dryrun-called.yml", "osworld-v2-tasks.yml",
+    "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
+)
 _PAID_WORDS = (
     "paid-runs",
     "environment:",
@@ -3495,7 +3507,7 @@ def test_workflow_lint_is_a_required_check_and_runs_on_every_pr() -> None:
             None,
         ),
         (
-            "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
+            "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
             None,
             {"enable-cache": True, "cache-dependency-glob": "uv.lock"},
             None,
@@ -3819,7 +3831,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert sweep["outputs"]["updated"] == "${{ steps.%s.outputs.updated }}" % step["id"]
     job = jobs["start-updated-checks"]
     assert job["name"] == "Start checks on the updated head"
-    assert job["permissions"] == {"actions": "write"}
+    assert job["permissions"] == {"actions": "write", "contents": "read"}
     assert job["needs"] == "sweep"
     assert job["timeout-minutes"] == 5
     assert job["if"] == "always() && needs.sweep.outputs.updated != ''"
@@ -3829,7 +3841,8 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run ci.yml --repo "$REPO" --ref "$branch"' in run
     assert 'gh workflow run security.yml --repo "$REPO" --ref "$branch" -f "base=$base" -f "head=$sha"' in run
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
-    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webgames.yml"):
+    for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
+                   "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
     for needle in ("-*", "/*", "*..*"):
@@ -5369,3 +5382,53 @@ def test_no_root_or_docs_codeowners_file_is_tracked() -> None:
     tracked = set(_git_tracked_paths())
     assert ".github/CODEOWNERS" in tracked
     assert not tracked & {"CODEOWNERS", "docs/CODEOWNERS"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the gate's bash steps")
+@pytest.mark.parametrize("job", ["start-main-ci", "start-updated-checks"])
+def test_gate_dispatches_only_missing_full_runs(job: str) -> None:
+    import os
+    import shutil
+
+    if not shutil.which("jq") or not shutil.which("bash"):
+        pytest.skip("needs bash and jq")
+    branch = "main" if job == "start-main-ci" else "feature/test"
+    script = _wf()["jobs"][job]["steps"][0]["run"]
+    fake = r"""
+    gh() {
+      case "$*" in
+        "api "*"/actions/"*)
+          # The server filters by the query, so a lookup that drops a filter finds nothing here.
+          [ "${2#*\?}" = "$QUERY" ] || { echo "unexpected lookup: $2" >&2; return 2; }
+          echo "$RUNS"; [ "$FAIL" != runs ] ;;
+        "api "*) echo "$TIP"; [ "$FAIL" != sha ] ;;
+        "workflow run "*) echo "$3" ;;
+        *) exit 2 ;;
+      esac
+    }
+    """
+
+    def dispatch(event="workflow_dispatch", conclusion="success", sha=HEAD, ref=branch, tip=HEAD, status="completed", empty=False, fail=""):
+        run = dict(head_sha=sha, head_branch=ref, event=event, status=status, conclusion=conclusion)
+        runs = json.dumps({"workflow_runs": [] if empty else [run]})
+        query = f"branch=main&head_sha={tip}" if branch == "main" else f"event=workflow_dispatch&head_sha={HEAD}"
+        env = dict(os.environ, REPO="o/r", UPDATED=f"5:{HEAD}:{OLD}:{branch}", TIP=tip, RUNS=runs, FAIL=fail, QUERY=query)
+        return subprocess.check_output(["bash", "-ec", fake + script], env=env, text=True).splitlines()
+
+    assert "ci.yml" not in dispatch()
+    assert "ci.yml" not in dispatch(status="queued", conclusion=None)
+    assert "ci.yml" not in dispatch(status="in_progress", conclusion=None)
+    assert "ci.yml" in dispatch(conclusion="failure")
+    assert "ci.yml" in dispatch(conclusion="cancelled")
+    assert "ci.yml" in dispatch(fail="runs")  # the fake still prints a matching run, then exits non-zero
+    assert "ci.yml" in dispatch(empty=True)
+    assert "ci.yml" in dispatch(sha=OLD)
+    assert "ci.yml" in dispatch(ref="another")
+    assert "ci.yml" in dispatch(event="pull_request")
+    if branch == "main":
+        assert "ci.yml" not in dispatch(event="push")
+        assert "ci.yml" in dispatch(fail="sha")
+    else:
+        assert dispatch() == ["security.yml", "red-test.yml"]
+        assert dispatch(tip=OLD) == [f"Skipping superseded head {HEAD}"]
+        assert dispatch(tip=OLD, fail="sha") == ["security.yml", "red-test.yml"]

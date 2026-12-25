@@ -118,9 +118,11 @@ With the trust gate off (`OPERON_TRUST_GATE=off`, as in the benchmarks) a secret
 
 `GET /observer/api/export/{run_id}` returns a cleaned zip by default. In every text file, each stored vault value
 (read even when `OPERON_SECRETS` is off), the values of the secret settings (model keys, `API_KEYS`, the webhook
-URL), `Authorization` and `Bearer` values, `user:pass@host` URLs and common key shapes become `[secret]`.
+URL, and each header value in `OPERON_BROWSER_EXTRA_HEADERS`; a header value under 6 characters is not masked),
+`Authorization` and `Bearer` values, `user:pass@host` URLs and common key shapes become `[secret]`.
 Screenshots of a step that typed a `{{secret:NAME}}` placeholder, and the before screenshot of the step after it,
-are left out, and so is every recording. `export_manifest.json` at the zip root lists each dropped file with the
+are left out, and so are every recording, files you gave the task and other binary files. If a stored secret cannot
+be read, the download is refused (409). `export_manifest.json` at the zip root lists each dropped file with the
 reason. The `after` screenshot of the step right after a secret step is kept (only its before shot is dropped), so it can still show what the typing left on screen. The limit above still holds: other screenshots can show a value that an app displayed, so look before you
 share. `?raw=true` returns the unfiltered bundle for your own use.
 

@@ -4,7 +4,7 @@ Instructions for AI coding agents and contributors working on Operon.
 
 ## 1. Purpose and Instruction Priority
 
-Operon is a vision-based computer-use agent designed to perceive interfaces, plan actions, execute them, and verify outcomes.
+Operon is a vision-first computer-use agent designed to perceive interfaces, plan actions, execute them, and verify outcomes.
 
 When working in this repository:
 
@@ -24,9 +24,11 @@ Operon uses a Python `src/` layout.
 | `src/operon/agent/` | Core orchestration, actions, artifacts, backends, perception, and policy |
 | `src/operon/api/routes/` | API endpoints |
 | `src/operon/api/runtime/` | Shared API runtime construction |
+| `src/operon/core/` | Settings, paths, run-time state, secrets and logging |
+| `src/operon/environments/` | Where a desktop run happens (this PC, a container, a VM) |
 | `src/operon/browser/` | CDP-based browser observation |
 | `src/operon/executor/` | Action execution |
-| `src/operon/clients/` | Gemini model clients |
+| `src/operon/clients/` | Gemini and Anthropic model clients |
 | `src/operon/models/` | Shared data schemas |
 | `src/operon/store/` | Persistence |
 | `src/operon/prompts/` | Packaged model prompts |
@@ -34,6 +36,8 @@ Operon uses a Python `src/` layout.
 | `tests/evals/` | Evaluation-tool tests |
 | `evals/` | Benchmarks and evaluation tooling |
 | `docs/` | Documentation and benchmark reports |
+| `dashboard/` | Eval dashboard (Vercel; don't move it) |
+| `infra/` | Terraform for the benchmark VM |
 | `scripts/` | Maintenance and developer utilities |
 
 Tests should generally mirror the structure of the modules they validate.
@@ -72,7 +76,7 @@ Run lint checks:
 .\.venv\Scripts\python -m ruff check src tests evals --select E,F,W,I --ignore E501
 ```
 
-The default pytest configuration excludes `live_server` tests through `pyproject.toml`.
+The default pytest configuration excludes the `live_server`, `desktop_container`, `windows_runner` and `browser_e2e` tests through `pyproject.toml`.
 
 Do not modify test selection settings merely to obtain a passing result.
 
@@ -100,11 +104,10 @@ Do not modify test selection settings merely to obtain a passing result.
 
 Read `CLAUDE.md#invariants` before modifying:
 
-- Spatial buffer lifetimes and TTLs
-- Verification state transitions
+- Verification states
 - Atomic `TYPE` behavior
 - Visual servo behavior
-- Observable-mode import rules
+- The lazy `ws_stream` import
 - Action execution and retry semantics
 
 Do not alter these contracts without explicit justification, targeted tests, and approval for an intentional architectural change.

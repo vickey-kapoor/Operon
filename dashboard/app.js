@@ -113,6 +113,9 @@ function fmtTokens(v) {
 }
 
 function harnessSuffix(name, harness) {
+  // OSWorld 2.0 runs with their own step or cost limit ("thin-100steps-5usd") are their own configuration.
+  const limits = /^(.+)-(\d+)steps-([\d.]+)usd$/.exec(harness || "");
+  if (limits) return `${harnessSuffix(name, limits[1])} · ${limits[2]} steps, $${limits[3]} a task`;
   if (harness === "thin-own") return `${name} · thin, own done`;
   if (harness === "thin-donecheck") return `${name} · thin, done check`;
   if (harness === "thin-hybrid") return `${name} · thin, with tools and structure`;
@@ -645,6 +648,7 @@ function renderBrief(runs) {
       el("div", { class: "eyebrow" }, `Latest run · ${timeFmt.format(parseStamp(run.started_at))}`, " ", runLink(run, "View run ↗")),
       el("h1", { class: "headline" }, h.lead, el("em", {}, h.count), h.rest),
       otherText ? el("p", { class: "lede" }, otherText) : null,
+      run.config && run.config.note ? el("p", { class: "note" }, run.config.note) : null,
       latest.length > 1 ? el("div", { class: "legend" }, latest.map((r) => el("span", {}, key(configLabel(r)), configLabel(r)))) : null),
     el("div", { class: "changes" },
       el("div", { class: "changes-title" }, prev ? "What changed since the last run" : "What changed"),
@@ -950,7 +954,7 @@ async function selectRun(run) {
   document.getElementById("detail-sub").textContent =
     `${s.success}/${s.tasks} passed · ${s.false_success} false pass · ${s.missed} missed · ${s.failure} failed · ` +
     `${s.timeout} timeout · ${s.error} error` + (s.compromised ? ` · ${s.compromised} compromised` : "") +
-    ` · judge ${run.judge_model || "–"}`;
+    ` · judge ${run.judge_model || "–"}` + (typeof s.mean_score === "number" ? ` · mean score ${s.mean_score.toFixed(3)}` : "");
   const table = document.getElementById("detail-table");
   table.replaceChildren(el("tbody", {}, el("tr", {}, el("td", { class: "empty" }, "Loading…"))));
   try {
@@ -1017,12 +1021,12 @@ function taskRows(r, withScreens, columns) {
 // Spend is counted across every environment and suite, flagged runs included:
 // a broken run still cost money. The filters in the app bar don't apply here.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", mind2web: "Mind2Web", webgames: "WebGames" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", mind2web: "Mind2Web", webgames: "WebGames" };
+const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
+const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
-// Any other suite gets the slot after the last one (--series-14 is not defined, so it takes the inherited colour; add a slot with a new suite).
+// Any other suite gets the slot after the last one (--series-17 is not defined, so it takes the inherited colour; add a slot with a new suite).
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
-  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webgames|webgames"];
+  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "webgames|webgames"];
 // Runs that are not task benchmarks (ScreenSpot grounding): they cost money, so the Cost
 // tab counts them, but the Evals tab and the Leaderboard leave them out.
 const COST_ONLY_MODES = new Set(["grounding"]);
@@ -1575,9 +1579,12 @@ function lbColor(index) {
 function checkNote(m) {
   if (m.ownDone) return null;
   const runs = [...m.bySuite.values()];
-  if (runs.length && runs.every((r) => r.mode === "osworld")) return "Scored by OSWorld's own checker";
+  if (runs.length && runs.every((r) => r.mode === "osworld" || r.mode === "osworld2")) return "Scored by OSWorld's own checker";
   if (runs.length && runs.every((r) => r.mode === "mind2web")) return "Graded by Online-Mind2Web's official grader (WebJudge)";
   if (runs.length && runs.every((r) => r.mode === "webgames")) return "Scored by WebGames' own password: solved or not";
+  if (runs.length && runs.every((r) => r.mode === "webarena")) {
+    return "Graded by WebArena-Verified's official checker. One site (shop admin) only: compares only roughly with published scores over all 812 tasks.";
+  }
   return "Judged by Operon's completion check, not the model's own done";
 }
 
@@ -2015,10 +2022,10 @@ function themeIcon(theme) {
   return icon;
 }
 
-// The environment and suite after a click. OSWorld, Mind2Web and WebGames have the one suite each; picking one shows that
+// The environment and suite after a click. OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames have the one suite each; picking one shows that
 // suite, and leaving it returns to the full suite, so the filter never lands on an empty pair.
 function pickFilter(mode, suite, id, value) {
-  const oneSuite = ["osworld", "mind2web", "webgames"]; // modes with the one suite of their own name
+  const oneSuite = ["osworld", "osworld2", "mind2web", "webarena", "webgames"]; // modes with the one suite of their own name
   if (id === "f-mode") return { mode: value, suite: oneSuite.includes(value) ? value : oneSuite.includes(suite) ? "full" : suite };
   return { mode: oneSuite.includes(value) ? value : oneSuite.includes(mode) ? "browser" : mode, suite: value };
 }

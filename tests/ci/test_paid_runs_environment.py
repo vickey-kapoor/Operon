@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from evals import bench_runner, osworld_v2
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 KEYS = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -93,38 +96,41 @@ def _is_caller(job: dict) -> bool:
     return "uses" in job
 
 
-# KAN-289: the runner admin token is a secret of the paid-runs environment, so only a job that waits for Approve reads it.
-# A read is secrets.RUNNER_ADMIN_TOKEN, secrets['RUNNER_ADMIN_TOKEN'], secrets["RUNNER_ADMIN_TOKEN"], a computed index
-# (secrets[format(...)], secrets[inputs.x]: it could name the token), secrets.*, or the whole context (toJSON(secrets)).
+# KAN-289, KAN-497: the runner admin token and the Hugging Face token are secrets of the paid-runs environment, so only
+# a job that waits for Approve reads them. A read is secrets.NAME, secrets['NAME'], secrets["NAME"], a computed index
+# (secrets[format(...)], secrets[inputs.x]: it could name a token), secrets.*, or the whole context (toJSON(secrets)).
+GUARDED_TOKENS = ("RUNNER_ADMIN_TOKEN", "HF_TOKEN")
+_NAMES = "|".join(GUARDED_TOKENS)
 TOKEN_REF = re.compile(
-    r"secrets\.RUNNER_ADMIN_TOKEN\b"
+    rf"secrets\.(?:{_NAMES})\b"
     r"|secrets\.\*"
-    r"|secrets\[\s*(?!\\?['\"](?!RUNNER_ADMIN_TOKEN\\?['\"]))"
+    rf"|secrets\[\s*(?!\\?['\"](?!(?:{_NAMES})\\?['\"]))"
     r"|toJSON\(\s*secrets\s*\)",
     re.IGNORECASE,
 )
-# The one read allowed outside the environment: gate-dryrun.yml's real-no-env job asks only whether the repo secret is
+# The one read allowed outside the environment: gate-dryrun.yml's real-no-env job asks only whether each repo secret is
 # set (true or false, never the value) and fails when it is, which proves the repo secret is deleted.
-TOKEN_SET_CHECK = "${{ secrets.RUNNER_ADMIN_TOKEN != '' }}"
+TOKEN_SET_CHECKS = tuple(f"${{{{ secrets.{name} != '' }}}}" for name in GUARDED_TOKENS)
 TOKEN_SET_EXEMPT_JOBS = {("gate-dryrun.yml", "real-no-env")}
 
 
-def _reads_the_admin_token(node: dict, allow_set_check: bool = False) -> bool:
+def _reads_a_guarded_token(node: dict, allow_set_check: bool = False) -> bool:
     text = json.dumps(node, default=str)
     if allow_set_check:
-        text = text.replace(TOKEN_SET_CHECK, "")
+        for check in TOKEN_SET_CHECKS:
+            text = text.replace(check, "")
     return bool(TOKEN_REF.search(text))
 
 
 def _token_readers_without_the_environment(name: str, wf: dict) -> list[str]:
     # A read at workflow level (env: ...) reaches every job. A caller job only passes the secret by name (and
     # _token_passed_outside_the_repo checks to whom); the called workflow's own jobs are checked when that file is.
-    workflow_wide = _reads_the_admin_token({k: v for k, v in wf.items() if k != "jobs"})
+    workflow_wide = _reads_a_guarded_token({k: v for k, v in wf.items() if k != "jobs"})
     return [
         f"{name}:{job_id}"
         for job_id, job in wf["jobs"].items()
         if not _is_caller(job)
-        and (workflow_wide or _reads_the_admin_token(job, allow_set_check=(name, job_id) in TOKEN_SET_EXEMPT_JOBS))
+        and (workflow_wide or _reads_a_guarded_token(job, allow_set_check=(name, job_id) in TOKEN_SET_EXEMPT_JOBS))
         and _environment_name(job) != "paid-runs"
     ]
 
@@ -135,40 +141,44 @@ def _token_passed_outside_the_repo(name: str, wf: dict) -> list[str]:
         f"{name}:{job_id}"
         for job_id, job in wf["jobs"].items()
         if _is_caller(job)
-        and _reads_the_admin_token({"secrets": job.get("secrets")})
+        and _reads_a_guarded_token({"secrets": job.get("secrets")})
         and not str(job["uses"]).startswith("./.github/workflows/")
     ]
 
 
-def test_every_job_that_reads_the_runner_admin_token_uses_the_paid_runs_environment() -> None:
+def test_every_job_that_reads_a_guarded_token_uses_the_paid_runs_environment() -> None:
     missing = [m for name, wf in _workflows().items() for m in _token_readers_without_the_environment(name, wf)]
-    assert not missing, f"jobs that read RUNNER_ADMIN_TOKEN without environment: paid-runs: {missing}"
+    assert not missing, f"jobs that read {GUARDED_TOKENS} without environment: paid-runs: {missing}"
 
 
-def test_no_caller_passes_the_runner_admin_token_outside_this_repo() -> None:
+def test_no_caller_passes_a_guarded_token_outside_this_repo() -> None:
     outside = [m for name, wf in _workflows().items() for m in _token_passed_outside_the_repo(name, wf)]
-    assert not outside, f"callers that pass RUNNER_ADMIN_TOKEN to a workflow of another repo: {outside}"
+    assert not outside, f"callers that pass {GUARDED_TOKENS} to a workflow of another repo: {outside}"
 
 
 def test_the_token_pattern_catches_every_spelling() -> None:
-    for text in (
-        "${{ secrets.RUNNER_ADMIN_TOKEN }}",
-        "${{ secrets['RUNNER_ADMIN_TOKEN'] }}",
-        '${{ secrets["RUNNER_ADMIN_TOKEN"] }}',
+    computed = (
         "${{ secrets[format('RUNNER_{0}', 'ADMIN_TOKEN')] }}",
         "${{ secrets[inputs.name] }}",
         "${{ join(secrets.*, '') }}",
         "${{ toJSON(secrets) }}",
-    ):
-        assert _reads_the_admin_token({"env": {"X": text}}), text
+    )
+    named = [
+        text
+        for name in ("RUNNER_ADMIN_TOKEN", "HF_TOKEN")
+        for text in (f"${{{{ secrets.{name} }}}}", f"${{{{ secrets['{name}'] }}}}", f'${{{{ secrets["{name}"] }}}}')
+    ]
+    for text in (*named, *computed):
+        assert _reads_a_guarded_token({"env": {"X": text}}), text
     for text in ("${{ secrets.GEMINI_API_KEY }}", "${{ secrets['GEMINI_API_KEY'] }}", '${{ secrets["OPENAI_API_KEY"] }}'):
-        assert not _reads_the_admin_token({"env": {"X": text}}), text
+        assert not _reads_a_guarded_token({"env": {"X": text}}), text
     # Only the exact true/false check is allowed in the exempt job, and only there.
-    check = {"env": {"X": TOKEN_SET_CHECK}}
-    assert _reads_the_admin_token(check) and not _reads_the_admin_token(check, allow_set_check=True)
-    assert _reads_the_admin_token({"env": {"X": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}}, allow_set_check=True)
-    gate = {"jobs": {"real-no-env": dict(check), "other": dict(check)}}
-    assert _token_readers_without_the_environment("gate-dryrun.yml", gate) == ["gate-dryrun.yml:other"]
+    for name, set_check in zip(GUARDED_TOKENS, TOKEN_SET_CHECKS, strict=True):
+        check = {"env": {"X": set_check}}
+        assert _reads_a_guarded_token(check) and not _reads_a_guarded_token(check, allow_set_check=True), name
+        assert _reads_a_guarded_token({"env": {"X": f"${{{{ secrets.{name} }}}}"}}, allow_set_check=True), name
+        gate = {"jobs": {"real-no-env": dict(check), "other": dict(check)}}
+        assert _token_readers_without_the_environment("gate-dryrun.yml", gate) == ["gate-dryrun.yml:other"], name
     # A caller that passes the token outside this repo is flagged; one that passes it to a local workflow is not.
     token = {"RUNNER_ADMIN_TOKEN": "${{ secrets.RUNNER_ADMIN_TOKEN }}"}
     callers = {"jobs": {"a": {"uses": "other/repo/.github/workflows/x.yml@main", "secrets": token},
@@ -190,9 +200,14 @@ def test_the_token_pattern_catches_every_spelling() -> None:
         }
     }
     assert _token_readers_without_the_environment("x.yml", one) == ["x.yml:b"]
+    hf = {"env": {"T": "${{ secrets.HF_TOKEN }}"}}
+    assert _token_readers_without_the_environment("x.yml", {"jobs": {"a": dict(hf)}}) == ["x.yml:a"]
+    outside = {"jobs": {"a": {"uses": "other/repo/.github/workflows/x.yml@main", "secrets": {"HF_TOKEN": hf["env"]["T"]}}}}
+    assert _token_passed_outside_the_repo("x.yml", outside) == ["x.yml:a"]
 
 
-@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webgames.yml"])
+@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
+                                    "osworld-vm-start.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
     callers = [
@@ -204,8 +219,13 @@ def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> N
     assert not callers, f"callers of {callee} that do not pass GEMINI_API_KEY: {callers}"
 
 
-def test_start_vm_checks_the_model_keys_before_anything_that_costs_money() -> None:
-    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+# Both copies of the VM's start: osworld-bench.yml's own and the shared one (KAN-511).
+START_VM_FILES = ["osworld-bench.yml", "osworld-vm-start.yml"]
+
+
+@pytest.mark.parametrize("file", START_VM_FILES)
+def test_start_vm_checks_the_model_keys_before_anything_that_costs_money(file: str) -> None:
+    steps = _workflows()[file]["jobs"]["start-vm"]["steps"]
     check = next(i for i, s in enumerate(steps) if "secrets.GEMINI_API_KEY" in json.dumps(s))
     step = steps[check]
     assert check == 0  # the first step
@@ -221,9 +241,10 @@ def test_start_vm_checks_the_model_keys_before_anything_that_costs_money() -> No
     assert check < auth < start
 
 
-def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_its_value_in_the_step() -> None:
+@pytest.mark.parametrize("file", START_VM_FILES)
+def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_its_value_in_the_step(file: str) -> None:
     # KAN-289: a missing token must fail before the sign-in and the VM start (the VM bills), not at the runner step.
-    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    steps = _workflows()[file]["jobs"]["start-vm"]["steps"]
     check = steps[0]
     assert check["name"] == "Check the keys (and the runner token outside a dry run)"
     # Only whether it is set reaches the step, never the value; a dry run (gate-dryrun.yml passes no token) skips it.
@@ -240,10 +261,11 @@ def test_start_vm_checks_the_runner_token_before_the_vm_starts_without_putting_i
     assert '-z "$GH_ADMIN_TOKEN"' in runner["run"]
 
 
-def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after() -> None:
+@pytest.mark.parametrize("file", START_VM_FILES)
+def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after(file: str) -> None:
     # KAN-289: the cleanup lists the runners and asks for a registration token (dropped unread), so an expired token or one without Administration write fails
     # before the VM starts and bills. The token is on that step and the runner step only.
-    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    steps = _workflows()[file]["jobs"]["start-vm"]["steps"]
     names = [s.get("name") for s in steps]
     cleanup = names.index("Check the runner token and remove leftover runners")
     start_vm = names.index("Start the VM")
@@ -264,11 +286,12 @@ def test_start_vm_proves_the_token_works_before_the_vm_starts_and_mints_after() 
     ("token_set", "dry_run", "exit_code"),
     [("true", "false", 0), ("false", "false", 1), ("true", "true", 0), ("false", "true", 0)],
 )
+@pytest.mark.parametrize("file", START_VM_FILES)
 def test_the_first_step_of_start_vm_runs_as_bash_and_checks_the_token_only_outside_a_dry_run(
-    token_set: str, dry_run: str, exit_code: int
+    file: str, token_set: str, dry_run: str, exit_code: int
 ) -> None:
     # The step's own `run` text, executed the way Actions does (bash -e): the token check and its error text really work.
-    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+    steps = _workflows()[file]["jobs"]["start-vm"]["steps"]
     env = {
         "PATH": os.environ["PATH"],
         "GEMINI_API_KEY": "k",
@@ -287,8 +310,9 @@ def test_the_first_step_of_start_vm_runs_as_bash_and_checks_the_token_only_outsi
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash (KAN-195)")
-def test_the_first_step_of_start_vm_names_a_missing_model_key_together_with_the_token() -> None:
-    steps = _workflows()["osworld-bench.yml"]["jobs"]["start-vm"]["steps"]
+@pytest.mark.parametrize("file", START_VM_FILES)
+def test_the_first_step_of_start_vm_names_a_missing_model_key_together_with_the_token(file: str) -> None:
+    steps = _workflows()[file]["jobs"]["start-vm"]["steps"]
     env = {
         "PATH": os.environ["PATH"],
         "GEMINI_API_KEY": "",
@@ -340,12 +364,19 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
     [
         ("osworld-bench.yml", "start-vm"),
         ("osworld-bench.yml", "bench"),
+        ("osworld-bench.yml", "osworld_v2"),
+        ("osworld-vm-start.yml", "start-vm"),
+        ("osworld-v2-bench.yml", "osworld_v2"),
+        ("waa-bench.yml", "waa_image"),
+        ("waa-bench.yml", "waa"),
         ("grounding.yml", "grounding"),
         ("grounding.yml", "dry-run"),
         ("mind2web.yml", "check-grader"),
         ("mind2web.yml", "run"),
         ("mind2web.yml", "grade"),
         ("mind2web.yml", "dry-run"),
+        ("webarena.yml", "run"),
+        ("webarena.yml", "dry-run"),
         ("webgames.yml", "run"),
         ("webgames.yml", "dry-run"),
     ],
@@ -468,7 +499,7 @@ def test_webgames_runs_the_default_branch_only_and_checks_the_settings_first() -
 )
 def test_the_webgames_settings_check_runs_as_bash(limit: str, only: str, ok: bool) -> None:
     script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
-    env = {"PATH": os.environ["PATH"], "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.5-flash", "LIMIT": limit, "ONLY": only,
+    env = {"PATH": os.environ["PATH"], "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.6-flash", "LIMIT": limit, "ONLY": only,
            "STEPS": "30", "MAX_RUN_COST_USD": "2"}
     result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
     assert (result.returncode == 0) is ok, result.stdout + result.stderr
@@ -483,6 +514,43 @@ def test_the_webgames_report_artifact_never_holds_a_run_folder_and_no_video_is_m
     assert uploads["webgames-report"] == ["webgames.txt", "webgames-out/webgames-*/webgames-*.json"]
     assert uploads["webgames-run"] == ["webgames-out"]
     assert "--videos" not in json.dumps(steps)
+
+
+def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() -> None:
+    # KAN-496: one job runs the agent and the key-free official checker.
+    workflow = _workflows()["webarena.yml"]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    run = jobs["run"]
+    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest" and run["timeout-minutes"] == 360
+    steps = run["steps"]
+    keyed = [s for s in steps if "secrets." in json.dumps(s)]
+    assert [s["name"] for s in keyed] == ["Check the key before anything is installed", "Run the web tasks"]
+    assert "secrets." not in json.dumps(run["env"]) and "secrets" not in json.dumps(workflow.get("env") or {})
+    for env in (s["env"] for s in keyed):  # never in a step that installs or pulls something (Fable on #642)
+        assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+        assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+        assert env["OPENAI_API_KEY"] == (
+            "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+        )
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    # The checker (hash-pinned) and the site image are in place before the step that calls a model.
+    names = [s.get("name") for s in steps]
+    at_run = names.index("Run the web tasks")
+    assert names.index("Make the checker's Python environment") < at_run and names.index("Pull the site image") < at_run
+    install = steps[names.index("Make the checker's Python environment")]["run"]
+    assert "--require-hashes -r evals/webarena_checker_requirements.txt" in install
+    assert "@sha256:" in run["env"]["SITE_IMAGE"]
+    uploads = [s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert [u["name"] for u in uploads] == ["webarena-report${{ inputs.artifact_suffix }}",
+                                            "run-videos-webarena${{ inputs.artifact_suffix }}"]
+    assert uploads[0]["path"].split() == ["webarena.txt", "webarena-out/**/webarena-*.json"]
+    assert uploads[1]["path"] == "webarena-out/videos/*.mp4"
 
 
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:
@@ -529,3 +597,259 @@ def test_the_grounding_ref_check_accepts_plain_refs_and_refuses_the_rest(ref: st
     script = f'if {match.group(1)}; then exit 1; fi\nexit 0\n'
     result = subprocess.run(["bash", "-c", script], env={**os.environ, "REF": ref}, capture_output=True, text=True, check=False)
     assert (result.returncode == 0) is accepted, (ref, result.stderr)
+
+
+# --- KAN-497: the OSWorld 2.0 job -------------------------------------------------------------------
+
+REPO = Path(__file__).resolve().parents[2]
+FETCH_STEP = "Download and check the task files"
+RUN_STEP = "Run the tasks"
+
+
+# OSWorld 2.0 runs from both files until osworld-bench.yml drops it (KAN-511).
+V2_FILES = ["osworld-bench.yml", "osworld-v2-bench.yml"]
+
+
+def _osworld_job(job: str = "osworld_v2", file: str = "osworld-bench.yml") -> dict:
+    return _workflows()[file]["jobs"][job]
+
+
+def _step(job: str, name: str, file: str = "osworld-bench.yml") -> dict:
+    return next(s for s in _osworld_job(job, file)["steps"] if s.get("name") == name)
+
+
+@pytest.mark.parametrize("file", V2_FILES)
+def test_osworld_v2_gives_the_token_to_the_fetch_step_only_and_the_keys_to_the_run_step_only(file: str) -> None:
+    job = _osworld_job(file=file)
+    assert "secrets." not in json.dumps(job["env"])
+    reads = {s.get("name"): set(re.findall(r"secrets\.(\w+)", json.dumps(s))) for s in job["steps"]}
+    assert {name: found for name, found in reads.items() if found} == {
+        FETCH_STEP: {"HF_TOKEN"}, RUN_STEP: set(KEYS)}
+    names = [s.get("name") for s in job["steps"]]
+    assert names.index("Set up the VM for OSWorld 2.0 (idempotent)") < names.index(FETCH_STEP) < names.index(RUN_STEP)
+    # No other job of this workflow downloads with the token; start-vm only asks whether it is set.
+    for job_id, other in _workflows()[file]["jobs"].items():
+        if job_id not in ("osworld_v2", "start-vm") or (job_id == "start-vm" and "uses" not in other):
+            assert "secrets.HF_TOKEN }}" not in json.dumps(other), job_id
+
+
+@pytest.mark.parametrize(("file", "suffix"), [("osworld-bench.yml", "${{ inputs.artifact_suffix }}"),
+                                              ("osworld-v2-bench.yml", "")])
+def test_osworld_v2_uploads_the_report_only_and_always_cleans_up(file: str, suffix: str) -> None:
+    job = _osworld_job(file=file)
+    uploads = [s["with"] for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert [(u["name"], u["path"]) for u in uploads] == [
+        (f"osworld-report-v2{suffix}", ".var/bench/osworld_v2-*.json")]
+    script = "\n".join(s.get("run", "") for s in job["steps"])
+    assert "tee " not in script and "GITHUB_STEP_SUMMARY" not in script and "--keep-private" not in script
+    cleanup = _step("osworld_v2", "Delete the task files and close the task machines", file)
+    assert cleanup["if"] == "always()" and cleanup["run"] == "python3 -m evals.osworld_v2 --cleanup"
+    checkout = job["steps"][0]["with"]
+    assert checkout == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    assert job["permissions"] == {"contents": "read"}
+    assert ("inputs.benchmark == 'osworld-v2'" in job["if"]) is (file == "osworld-bench.yml")
+    assert "inputs.dry_run != 'true'" in job["if"]
+    stop = _workflows()[file]["jobs"]["stop-vm"]
+    assert "osworld_v2" in stop["needs"]
+    assert "needs.osworld_v2.result" in (stop.get("env", {}).get("BENCH_RESULT") or stop["with"]["result"])
+
+
+def test_the_osworld_v2_job_is_the_same_in_both_files() -> None:
+    old, new = _osworld_job(file="osworld-bench.yml"), _osworld_job(file="osworld-v2-bench.yml")
+    same = [s for s in old["steps"] if s.get("name") not in ("Check the inputs", "Upload the report")]
+    # osworld-v2-bench.yml's model input says "gemini" for Gemini and maps it back to "".
+    mapped = "inputs.model != 'gemini' && inputs.model || ''"
+
+    def unmapped(value: object) -> object:
+        return json.loads(json.dumps(value).replace(f"({mapped})", "inputs.model").replace(mapped, "inputs.model"))
+
+    assert unmapped([s for s in new["steps"] if s.get("name") != "Upload the report"]) == same
+    assert unmapped(new["env"]) == {k: v for k, v in old["env"].items() if k != "HYBRID"}
+
+
+def test_each_benchmark_keeps_its_own_step_cap() -> None:
+    wf = _workflows()["osworld-bench.yml"]
+    assert wf[True]["workflow_dispatch"]["inputs"]["max_steps"]["default"] == ""
+    assert wf[True]["workflow_call"]["inputs"]["max_steps"]["default"] == "50"
+    caps = {job: wf["jobs"][job]["env"]["MAX_STEPS"] for job in ("bench", "waa", "osworld_v2")}
+    assert caps == {"bench": "${{ inputs.max_steps || '50' }}", "waa": "${{ inputs.max_steps || '50' }}",
+                    "osworld_v2": "${{ inputs.max_steps || '150' }}"}
+
+
+def _bash(script: str, env: dict[str, str], cwd: Path = REPO) -> subprocess.CompletedProcess[str]:
+    if sys.platform == "win32" or not shutil.which("bash"):
+        pytest.skip("needs bash")
+    return subprocess.run(["bash", "-e", "-c", script], env={"PATH": "/usr/bin:/bin", **env}, cwd=cwd,
+                          capture_output=True, text=True, timeout=60, check=False)
+
+
+V2_GOOD = {"BENCHMARK": "osworld-v2", "LIMIT": "5", "ONLY": "", "HYBRID": "off", "MAX_COST": "10",
+           "MAX_TASK_COST": "2", "MAX_STEPS": "", "MODEL": "", "DONE_CHECK": "off"}
+ODD = [{"MAX_TASK_COST": v} for v in ("0", "-1", "nan", "inf", "", "1.2.3", ".", "11", "2; echo x", "$(id)")] + [
+    {"MAX_COST": "nan"}, {"MAX_COST": ""}, {"LIMIT": "5x"}, {"LIMIT": "$(id)"}, {"MAX_STEPS": "1.5"},
+    {"ONLY": "0a"}, {"ONLY": "0 0"}, {"HYBRID": "on"}]
+
+
+def _start_vm_keys(**env: str) -> subprocess.CompletedProcess[str]:
+    script = _step("start-vm", "Check the keys (and the runner token outside a dry run)")["run"]
+    base = {"DRY_RUN": "false", "GEMINI_API_KEY": "fake-test-key", "RUNNER_ADMIN_TOKEN_SET": "true",
+            "HF_TOKEN_SET": "true"}
+    return _bash(script, {**base, **V2_GOOD, **env})
+
+
+def _v2_check(**env: str) -> subprocess.CompletedProcess[str]:
+    """The free check job of osworld-v2-bench.yml, which gates its start and its job."""
+    return _bash(_step("check", "Check the inputs", "osworld-v2-bench.yml")["run"], {**V2_GOOD, **env})
+
+
+def _job_checks(**env: str) -> subprocess.CompletedProcess[str]:
+    values = {**V2_GOOD, "MAX_STEPS": "150", **env}  # the job's env has already filled an empty step cap
+    return _bash(_step("osworld_v2", "Check the inputs")["run"], values)
+
+
+def test_osworld_v2_good_inputs_pass_both_checks() -> None:
+    for done in (_start_vm_keys(), _job_checks(), _v2_check()):
+        assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("odd", ODD)
+def test_osworld_v2_odd_inputs_are_refused_before_the_vm_and_again_in_the_job(odd: dict[str, str]) -> None:
+    checks = [_start_vm_keys(**odd), _job_checks(**odd)]
+    if "HYBRID" not in odd:  # osworld-v2-bench.yml has no hybrid input
+        checks.append(_v2_check(**odd))
+    for done in checks:
+        assert done.returncode != 0 and "::error::" in done.stdout, (odd, done.stdout, done.stderr)
+
+
+def test_osworld_v2_needs_the_hugging_face_token_to_be_set_before_the_vm_starts() -> None:
+    for dry_run in ("false", "true"):
+        done = _start_vm_keys(HF_TOKEN_SET="false", DRY_RUN=dry_run)
+        assert done.returncode == 1 and "HF_TOKEN" in done.stdout
+    env = _step("start-vm", "Check the keys (and the runner token outside a dry run)")["env"]
+    assert env["HF_TOKEN_SET"] == "${{ secrets.HF_TOKEN != '' }}"  # only true or false, never the value
+    # The other benchmarks do not need it.
+    assert _start_vm_keys(BENCHMARK="osworld", HF_TOKEN_SET="false").returncode == 0
+
+
+# Where each OSWorld 2.0 pre-start step lives: osworld-bench.yml's own start-vm job, and the free check job of
+# osworld-v2-bench.yml, which its start-vm needs.
+V2_PRE_START = [("start-vm", "osworld-bench.yml"), ("check", "osworld-v2-bench.yml")]
+
+
+def _assert_runs_before_the_vm(step: dict, job: str, file: str) -> None:
+    if job == "start-vm":
+        steps = _osworld_job(job, file)["steps"]
+        assert steps.index(step) < next(i for i, s in enumerate(steps) if s.get("name") == "Start the VM")
+    else:
+        assert job in _osworld_job("start-vm", file)["needs"]
+
+
+@pytest.mark.parametrize(("job", "file"), V2_PRE_START)
+def test_an_osworld_v2_run_with_no_task_stops_before_the_vm_starts(job: str, file: str) -> None:
+    step = _step(job, "Check there is an OSWorld 2.0 task to run", file)
+    if job == "start-vm":
+        assert step["if"] == "inputs.dry_run != 'true' && inputs.benchmark == 'osworld-v2'"
+    else:
+        assert "if" not in step
+    _assert_runs_before_the_vm(step, job, file)
+    done = _bash(step["run"], {"LIMIT": "5", "ONLY": ""})
+    assert done.returncode == 0, done.stdout + done.stderr
+    done = _bash(step["run"], {"LIMIT": "5", "ONLY": "999"})
+    assert done.returncode == 1 and "no OSWorld 2.0 task to run" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("job", "file"), V2_PRE_START)
+def test_the_osworld_v2_job_timeout_is_sized_by_the_runner(tmp_path: Path, job: str, file: str) -> None:
+    out = tmp_path / "output"
+    done = _bash(_step(job, "Size the bench job's timeout", file)["run"],
+                 {"BENCHMARK": "osworld-v2", "LIMIT": "5", "ONLY": "", "GITHUB_OUTPUT": str(out)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    tasks = len(json.loads((REPO / "evals/osworld_v2_subset.json").read_text(encoding="utf-8"))["tasks"][:5])
+    assert out.read_text(encoding="utf-8") == f"minutes={30 + 130 * tasks + 90}\n"
+
+
+@pytest.mark.parametrize(("job", "file"), V2_PRE_START)
+@pytest.mark.parametrize(("tasks", "fits"), [(1, True), (6, True), (7, False), (25, False)])
+def test_an_osworld_v2_run_that_outlasts_the_vm_is_refused_before_it_starts(tmp_path: Path, tasks: int,
+                                                                            fits: bool, job: str, file: str) -> None:
+    seconds = re.search(r"max_run_duration\s*{\s*seconds\s*=\s*(\d+)",
+                        (REPO / "infra/gcp/main.tf").read_text(encoding="utf-8"))
+    assert seconds
+    limit = int(seconds.group(1)) // 60
+    step = _step(job, "Size the bench job's timeout", file)
+    assert f"-gt {limit} ]" in step["run"] and f"({limit} - 60 - 90 - 30) / 130" in step["run"]
+    # The stand-in prints what evals.osworld_v2 would for this many tasks, at its own defaults.
+    args = osworld_v2.build_parser().parse_args([])
+    printed = bench_runner.job_minutes(tasks, args.task_timeout + args.setup_timeout + args.evaluate_timeout)
+    stub = tmp_path / "python3"
+    stub.write_text(f"#!/bin/sh\necho {printed}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    out = tmp_path / "output"
+    done = _bash(step["run"], {"BENCHMARK": "osworld-v2", "LIMIT": str(tasks), "ONLY": "", "GITHUB_OUTPUT": str(out),
+                               "PATH": f"{tmp_path}:/usr/bin:/bin"})
+    if fits:
+        assert done.returncode == 0 and out.read_text(encoding="utf-8") == f"minutes={printed + 90}\n", done.stdout
+        assert printed + 90 + 60 <= limit
+    else:
+        assert done.returncode == 1 and "at most 6 OSWorld 2.0 tasks fit" in done.stdout, done.stdout + done.stderr
+        assert not out.exists()
+    _assert_runs_before_the_vm(step, job, file)
+
+
+@pytest.mark.parametrize(("name", "extra"), [(FETCH_STEP, {}), (RUN_STEP, {"MODEL": "claude-sonnet-5-5"})])
+def test_the_osworld_v2_steps_pass_the_inputs_to_the_runner(name: str, extra: dict[str, str],
+                                                            tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    stub = tmp_path / "osw2-venv/bin/python"
+    stub.parent.mkdir(parents=True)
+    stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{calls}"\n', encoding="utf-8")
+    stub.chmod(0o755)
+    env = {**V2_GOOD, "HOME": str(tmp_path), "MAX_STEPS": "150", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash",
+           "LIMIT": "3", **extra}
+    done = _bash(_step("osworld_v2", name)["run"], env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    args = calls.read_text(encoding="utf-8").splitlines()
+    assert args[args.index("--limit") + 1] == "3" and "--demo" not in args
+    if name == FETCH_STEP:
+        assert args[:4] == ["-S", "-m", "evals.osworld_v2", "--fetch"]  # -S: no installed package sees the token
+    else:
+        assert args[:2] == ["-m", "evals.osworld_v2"] and "--fetch" not in args
+        assert args[args.index("--model") + 1] == "claude-sonnet-5-5" and "--gemini-model" not in args
+        assert args[args.index("--max-task-cost-usd") + 1] == "2" and args[args.index("--max-steps") + 1] == "150"
+        assert args[args.index("--vm-image") + 1] == f"{tmp_path}/osworld-v2-data/osworld-v2-ubuntu-x86.qcow2"
+
+
+def test_webarena_workflow_names_the_runners_site_image() -> None:
+    """The workflow pulls the image before the run; it must be the one evals/webarena.py starts (KAN-496)."""
+    from evals import webarena
+
+    assert _workflows()["webarena.yml"]["jobs"]["run"]["env"]["SITE_IMAGE"] == webarena.IMAGE
+
+
+def test_webarena_workflow_only_list_is_the_frozen_tasks() -> None:
+    """check-inputs has no checkout, so it repeats the frozen task numbers; they must stay the file's (KAN-496)."""
+    from evals import webarena
+
+    script = _workflows()["webarena.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    match = re.search(r'case "\$ONLY" in \(([^)]*)\)', script)
+    assert match, "the only check changed shape: update this test with it"
+    listed = [word.strip() for word in match.group(1).split("|") if word.strip() != '""']
+    frozen = json.loads(webarena.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+    assert listed == [str(task["task_id"]) for task in frozen]
+
+
+def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
+    """Every flag the workflow's run step can add is one ``evals.webarena run`` parses (KAN-496)."""
+    from evals import webarena
+
+    steps = _workflows()["webarena.yml"]["jobs"]["run"]["steps"]
+    script = next(s["run"] for s in steps if "python -m evals.webarena run" in s.get("run", ""))
+    values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "344", "$MODEL": "gpt-6.3-astra",
+              "$GEMINI_MODEL_ID": "gemini-3.5-flash"}
+    argv = ["run"]
+    for group in re.findall(r"args\+?=\((.*?)\)", script):
+        argv += [values.get(word, word) for word in shlex.split(group)]
+    flags = {word for word in argv if word.startswith("--")}
+    assert flags == set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", script.replace("set -o pipefail", "")))
+    args = webarena.build_parser().parse_args(argv)
+    assert args.only == "344" and args.checker_python == ".checker-venv/bin/python"

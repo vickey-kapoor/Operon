@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 # What the stream serves from (subscriber queues, executors, the active run, the
 # CDP browser manager) lives on the process runtime (KAN-156): ``_stream()``.
-# Confidence threshold, disabled rules and override hints live in
+# Confidence threshold and override hints live in
 # operon.agent.control, which the loop reads; this module only writes them.
 
 
@@ -154,13 +154,15 @@ async def _receiver(ws: WebSocket, scope: str = "control") -> None:
             )
 
 
-async def _resume_active_run(*, approve_gated_action: bool = True) -> None:
+async def _resume_active_run(*, approve_gated_action: bool = True, question: str | None = None) -> None:
     # Local import: runtime.tasks imports this module at load time.
     from operon.api.runtime.tasks import resume_and_schedule
     run_id = _stream().active_run_id
     if run_id is None:
         raise ValueError("no active run to resume")
-    await resume_and_schedule(_control_loop(), run_id, approve_gated_action=approve_gated_action)
+    await resume_and_schedule(
+        _control_loop(), run_id, approve_gated_action=approve_gated_action, question=question
+    )
 
 
 async def _handle_control(msg: dict) -> None:
@@ -210,7 +212,8 @@ async def _handle_control(msg: dict) -> None:
         # Resume a HITL-paused run from the UI "Proceed" button.
         if _control_loop() is not None and _stream().active_run_id is not None:
             try:
-                await _resume_active_run()
+                question = msg.get("question")
+                await _resume_active_run(question=question if isinstance(question, str) else None)
                 publish_event({"type": "control_ack", "action": "resume"})
             except Exception as exc:
                 publish_event({"type": "control_ack", "action": "resume", "error": error_for_api(exc)})

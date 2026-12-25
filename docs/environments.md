@@ -41,8 +41,8 @@ alone unless the request asks. The live desktop and hybrid benchmarks send `"cle
 | `live` | built | This machine's own screen, mouse and keyboard (today's behavior and the default). `OPERON_DESKTOP_PLATFORM=linux` still switches it to an X11 Linux desktop, as in the Linux container. |
 | `windows-sandbox` | built, being tried on a real PC | A clean, throwaway Windows on a Windows 10/11 Pro PC, wiped on close (below) |
 | `linux-container` | built, being tried on a real PC | A Linux (XFCE) desktop in a Docker container on this machine (below) |
-| `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
-| `waa` | built (KAN-184), not yet run against a real WAA VM | A Windows Agent Arena task VM (Windows 11) reached at `OPERON_WAA_URL`; the OSWorld executor with a Windows guest (below). Vision-only: screenshots in, pyautogui input out |
+| `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow (OSWorld 2.0 has its own, `osworld-v2-bench.yml`), see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). Vision-only: screenshots in, pyautogui input out |
+| `waa` | built (KAN-184), not yet run against a real WAA VM | A Windows Agent Arena task VM (Windows 11) reached at `OPERON_WAA_URL`; the OSWorld executor with a Windows guest (below); benchmark runs are started with `waa-bench.yml` (until `infra/gcp` is applied again, with `osworld-bench.yml` and `benchmark=waa`, see `infra/gcp/README.md`). Vision-only: screenshots in, pyautogui input out |
 | `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
 | `windows365` | built, EXPERIMENTAL (KAN-80 part 3) | A Windows 365 Cloud PC, reached through a loopback forward to its guest agent (below). Microsoft's agent-oriented Cloud PC APIs are in preview, so the Graph calls are unverified |
@@ -63,7 +63,8 @@ host: API, loop, Gemini calls, run files          machine: operon guest (token-g
 
 The Gemini key, the model calls and the run artifacts stay on the host; screenshots and
 traces travel back as bytes and are written under the host's artifact folder. The guest
-holds only a one-time token. The live view and takeover go through the guest too, and so does the extra screenshot of the fresh look (`OPERON_FRESH_LOOK`); OSWorld takes it from the VM.
+holds only a one-time token. It has no stored secrets to mask with, so it cuts no long tool or control text itself:
+it returns the longer text and its true length, and the host masks, then cuts (`guest_cuts.py`). The live view and takeover go through the guest too, and so does the extra screenshot of the fresh look (`OPERON_FRESH_LOOK`); OSWorld takes it from the VM.
 
 ## Windows 365 Cloud PC (`windows365`, experimental)
 
@@ -160,7 +161,7 @@ Needs Docker Desktop (or any Docker engine) running. `operon envs` shows `linux-
 once Docker answers.
 
 The first start builds the image from `docker/linux-desktop/Dockerfile` (Debian trixie with
-Python 3.14, Xvfb, XFCE, Mousepad, Galculator, Thunar, Ristretto, Chromium, Firefox ESR, and
+Python 3.14, Xvfb, XFCE, Mousepad, Galculator, Thunar, Ristretto, LibreOffice Calc, Chromium, Firefox ESR, and
 Operon's dependencies), which takes a few minutes. Later starts take seconds. The image tag
 is a hash of the Dockerfile, the entrypoint and `pyproject.toml`, so a dependency change
 builds a new image by itself. Each start runs one fresh container (`docker run --rm`):
@@ -171,8 +172,8 @@ builds a new image by itself. Each start runs one fresh container (`docker run -
 - not `.env`, not `~/.operon`: the Gemini key stays on the host.
 
 `stop()` removes the container, so every run starts from a clean desktop. The screen is
-1280x800. LibreOffice is not in the image (it would add about 600 MB), so the `spreadsheet`
-and `document` apps cannot be launched there.
+1280x800. Of LibreOffice only Calc is in the image, so `spreadsheet` can be launched there
+but `document` (Writer) cannot.
 
 Settings: `OPERON_CONTAINER_IMAGE` (use a prebuilt image), `OPERON_CONTAINER_START_TIMEOUT`
 (120 seconds), `OPERON_CONTAINER_CA_BUNDLE` (a CA bundle for pip during the build, behind a
@@ -313,7 +314,9 @@ when a setting decides, for a machine that bills while it runs: it is then not s
 (`windows` or `linux`) and `build_executor()`, and override `check()`, `start()` and
 `stop()` when the machine needs them (`start` and `stop` must be safe to call twice).
 Register it in `registry._PROVIDERS` with a factory that imports lazily, so an unused
-provider's dependencies are never loaded. Add offline tests under `tests/environments/`.
+provider's dependencies are never loaded. For a machine reached through the guest agent, subclass `GuestProvider`
+instead: it owns the token, the wait for the guest and `build_executor()`. Override `start_budget_s` (the longest
+`start()` may take) when the machine has to boot. Add offline tests under `tests/environments/`.
 
 ## Checkpoints and resume
 
@@ -338,4 +341,5 @@ place in the tree, so a list that shifts cannot point it at a look-alike), and `
 object is gone or changed. When there is no helper, no tree or a crash, `read` returns an empty
 `no-accessibility-tree` snapshot and `act` a failed result; an `act` that times out raises a timeout, so the
 structure runner tells the model the outcome is uncertain and to check the screen. The Linux desktop
-container installs the packages and starts one session bus shared with the guest agent. Off by default.
+container installs the packages and starts one session bus shared with the guest agent. In the container only
+reading works: `act_on_controls` is refused there (see `docs/structure-tools.md`). Off by default.

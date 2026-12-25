@@ -40,7 +40,7 @@ file cannot be brought back, so only a list a person approved is ever deleted. `
 --blob-cleanup`` runs the same check at the end of an import.
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
-problems: a run that stopped at its cost cap, or an OSWorld, Mind2Web, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
+problems: a run that stopped at its cost cap, or an OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
 
 from __future__ import annotations
@@ -60,6 +60,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from evals import osworld_v2
 from evals import scorecard as free_scorecard
 from evals.leaderboard.changes import (
     DROP_POINTS,
@@ -76,7 +77,7 @@ from evals.osworld import load_subset
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
 # Free-text fields of a result that can echo what was on screen or typed; cleaned before they go to the database.
-FREE_TEXT_RESULT_FIELDS = ("log", "error", "note", "judge_reason")
+FREE_TEXT_RESULT_FIELDS = ("log", "error", "note", "judge_reason", "grade_note")
 TASK_COLUMNS = (
     "task", "category", "outcome", "steps", "seconds", "cost_usd", "input_tokens",
     "output_tokens", "cache_read_tokens", "cache_write_tokens", "judge_cost_usd", "attempt",
@@ -164,10 +165,26 @@ def is_osworld_report(data: object) -> bool:
     )
 
 
+def is_osworld_v2_report(data: object) -> bool:
+    """A report from ``evals.osworld_v2`` (KAN-497): OSWorld 2.0 tasks, numbers and fixed words only."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == osworld_v2.SPEC.benchmark
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_mind2web_report(data: object) -> bool:
     """A report from ``evals.mind2web`` (KAN-263): tasks graded by Online-Mind2Web's WebJudge."""
     return (
         isinstance(data, dict) and data.get("benchmark") == "online-mind2web-subset"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
+def is_webarena_report(data: object) -> bool:
+    """A report from ``evals.webarena`` (KAN-496): tasks graded by WebArena-Verified's official checker."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "webarena-verified-subset"
         and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
     )
 
@@ -181,7 +198,8 @@ def is_webgames_report(data: object) -> bool:
 
 
 def is_report(data: object) -> bool:
-    if is_grounding_report(data) or is_osworld_report(data) or is_mind2web_report(data) or is_webgames_report(data):
+    if (is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
+            or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
 
@@ -195,6 +213,8 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
     for path in paths:
         candidates = [path] if path.is_file() else sorted(path.rglob("*.json"))
         for candidate in candidates:
+            if candidate.suffix.lower() == ".har":  # a browser network log holds cookies and sign-in headers: never read
+                continue
             if candidate.name.startswith("partial-") and not include_partial:
                 continue
             try:
@@ -204,6 +224,34 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
             if is_report(data):
                 found.append(candidate)
     return found
+
+
+# The artifacts of the other benchmarks that the dashboard-data workflow downloads (``mind2web-*`` has its own rule).
+OTHER_ARTIFACTS = ("bench-", "grounding-", "osworld-report", "mind2web-")
+# The one artifact an OSWorld 2.0 run uploads its report in (osworld-v2-bench.yml); its name starts like OSWorld's own.
+OSWORLD_V2_ARTIFACT = "osworld-report-v2"
+
+
+def artifact_folders(path: Path, roots: list[Path]) -> list[str]:
+    """The folders of ``path`` below the imported one. The artifact is any of them, not only the last: an artifact keeps
+    the folders it was uploaded with, such as ``.var/bench/``. A file or an artifact folder that a person names by hand
+    is not judged: the import workflow always names the folder above."""
+    return [part for root in roots if root.is_dir() and path.is_relative_to(root)
+            for part in path.relative_to(root).parts[:-1]]
+
+
+def from_another_benchmarks_artifact(path: Path, roots: list[Path]) -> bool:
+    """Whether ``path`` lies in an artifact that no WebArena run uploads."""
+    return any(part.startswith(OTHER_ARTIFACTS) for part in artifact_folders(path, roots))
+
+
+def crosses_the_osworld_v2_artifact(path: Path, roots: list[Path], is_v2: bool) -> bool:
+    """Whether an OSWorld 2.0 report lies in another benchmark's artifact, or another report in OSWorld 2.0's."""
+    folders = artifact_folders(path, roots)
+    if not is_v2:
+        return any(part.startswith(OSWORLD_V2_ARTIFACT) for part in folders)
+    others = (*OTHER_ARTIFACTS, "webarena-report")
+    return any(part.startswith(others) and not part.startswith(OSWORLD_V2_ARTIFACT) for part in folders)
 
 
 def from_a_mind2web_run_artifact(path: Path) -> bool:
@@ -228,7 +276,7 @@ def run_key(report: dict) -> str:
         *([config["model_profile"]] if config.get("model_profile") else []),
         report["started_at"],
     ]
-    if report["suite"] in ("mind2web", "webgames"):  # KAN-263, KAN-483: Gemini variants have no profile, and parallel cells can share a second
+    if report["suite"] in ("mind2web", "webarena", "webgames"):  # KAN-263, KAN-483: Gemini variants have no profile, and parallel cells can share a second
         parts[-1:-1] = [config.get("model") or "unknown"] if not config.get("model_profile") else []
         parts += [config["run_uid"]] if config.get("run_uid") else []
     return "-".join(str(part).replace("/", "_") for part in parts)
@@ -281,9 +329,9 @@ def grounding_as_run(report: dict) -> dict:
     }
 
 
-# For reports from before evals/osworld.py wrote ``model_id`` (KAN-306), and for a run that could not record its
-# model (the Operon interpreter could not be asked): the model such a run used. This names the model those runs really
-# ran, so it must NOT follow a later change of the default (models.yaml's osworld_default); it is not tied to a test.
+# For reports with no ``model_id``: those from before evals/osworld.py wrote one (KAN-306), and those from before
+# KAN-510 whose run could not ask the Operon interpreter (a newer run records the model it set instead). This names
+# the model those runs really ran, so it must NOT follow a later change of the default (models.yaml's osworld_default); it is not tied to a test.
 OSWORLD_DEFAULT_MODEL = "gemini-3.5-flash"
 
 
@@ -293,7 +341,7 @@ class UnusableReport(ValueError):
 
 
 def result_outcome(result: dict) -> str:
-    """The dashboard outcome of an OSWorld, Mind2Web or WebGames result: success, timeout, error or failure."""
+    """The dashboard outcome of an OSWorld, Mind2Web, WebArena or WebGames result: success, timeout, error or failure."""
     if result.get("passed"):
         return "success"
     status = result.get("status")
@@ -315,7 +363,7 @@ def mean_seconds(report: dict) -> float:
 
 
 def plain_budget_stop(run: dict, report: dict, results: list[dict]) -> None:
-    """Mind2Web and WebGames record ``budget_stop`` as a plain flag; prepare() reads the cap, spend and task counts of
+    """Mind2Web, WebArena and WebGames record ``budget_stop`` as a plain flag; prepare() reads the cap, spend and task counts of
     the OSWorld form. A False flag is dropped."""
     stop = run.get("budget_stop")
     if stop is True:
@@ -332,7 +380,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     ``stamp`` (the ``osworld-<stamp>.json`` file-name stamp, local time) stands in for reports from
     before ``started_at`` was written. The Evals tab has an OSWorld environment for mode ``osworld``; the
     Gemini run is backend ``computer_use`` so the Leaderboard counts it, Claude/GPT keep their profile.
-    A run of fewer than the full subset's tasks is flagged, so it never replaces the full run."""
+    A run of fewer than the full subset's tasks is flagged, so it never replaces the full run, and so is a run in
+    which every task ended in an error: it has no score, so its 0% is never a result or a baseline."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
     if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
         raise UnusableReport("an OSWorld report needs a started_at, or a file name like osworld-<YYYYmmddTHHMMSS>.json")
@@ -364,12 +413,41 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
         **(report.get("config") or {}),
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
-    if s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
+    if results and summary["error"] == len(results):
+        config["flagged"] = "no score: every task ended in an error"
+    elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
-    # prepare() turns budget_stop and complete=False into their own flags and Slack alerts.
+    # For a run not flagged here, prepare() flags a budget_stop or complete=False; check_alerts sends the Slack
+    # message for a budget_stop either way, so an all-error run cut at its cap keeps "no score" and still alerts.
     return {"suite": "osworld", "mode": "osworld", "started_at": started_at, "judge_model": None,
             "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
             **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
+
+
+OSWORLD_V2_LIMITS = (150, 2.0)  # evals.osworld_v2's own --max-steps and --max-task-cost-usd
+
+
+def osworld_v2_as_run(report: dict, stamp: str | None = None) -> dict:
+    """An OSWorld 2.0 report as a run of its own (mode and suite ``osworld2``), never mixed with OSWorld-Verified.
+
+    Each task row is rebuilt from the runner's allow-list, so nothing but numbers and fixed words is stored."""
+    rows = []
+    for result in report["results"]:
+        number = result.get("id") if isinstance(result, dict) else None
+        if isinstance(number, str) and re.fullmatch(r"[0-9]{3}", number):
+            rows.append(osworld_v2.public_row(result, [number]))
+    run = osworld_as_run({**report, "results": rows}, stamp)
+    config = run["config"]
+    steps, cap = report.get("max_steps"), report.get("max_task_cost_usd")
+    if isinstance(steps, int) and isinstance(cap, (int, float)):
+        config["max_steps"], config["max_task_cost_usd"] = steps, cap
+        # Other limits are another cell, like a done check: scores under them cannot be compared.
+        if (steps, cap) != OSWORLD_V2_LIMITS:
+            config["harness_profile"] += f"-{steps}steps-{cap:g}usd"
+    # Which tasks this run was about: add_change compares runs over the same list only.
+    numbers = ",".join(sorted(row["id"] for row in rows))
+    config["task_list"] = hashlib.sha256(numbers.encode()).hexdigest()[:12]
+    return {**run, "suite": "osworld2", "mode": "osworld2"}
 
 
 def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
@@ -463,16 +541,76 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
     return run
 
 
+def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
+    """A WebArena-Verified report in the shape of a benchmark run (mode and suite ``webarena``, KAN-496).
+
+    The official checker runs in the same job as the agent, on the default branch's code, so a graded report is
+    trusted like an OSWorld one. As for Mind2Web, a report with no pass or fail at all, or with any task left without one
+    (site not ready, checker failed), is flagged and imported for its cost only."""
+    graded = report.get("graded") is True
+    started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
+    if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
+        raise UnusableReport("a WebArena report needs a started_at, or a file name like webarena-<YYYYmmddTHHMMSS>.json")
+    s = report["summary"]
+    results = []
+    for r in report["results"]:
+        scored = graded and not r.get("ungraded") and r.get("status") != "site_error"
+        results.append({**r, "task": r["task_id"], "category": r.get("task_type"),
+                        "outcome": result_outcome(r) if scored else "error"})
+    summary = {
+        **s,
+        **outcome_counts(results),
+        "judge_cost_usd": 0.0,  # the official checker calls no model
+        "mean_seconds": mean_seconds(report),
+        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
+    }
+    profile = report.get("model") or None
+    config = {
+        "backend": "computer_use",
+        "model": profile or report.get("model_id") or OSWORLD_DEFAULT_MODEL,
+        "harness_profile": report.get("harness") or "thin",
+        "label": report.get("label"),
+        "note": report.get("note"),  # the page shows it: one site only
+        "grader": report.get("grader"),
+        "dataset_version": report.get("dataset_version"),
+        "site": report.get("site"),
+        **({"run_uid": str(report["run_uid"])} if report.get("run_uid") else {}),
+        **({"model_profile": profile} if profile else {}),
+        **({"version": report["version"]} if report.get("version") else {}),
+    }
+    full = report.get("suite_size") or 25
+    unscored = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []
+    if not graded or unscored:
+        why = ("the official checker did not score this run" if not graded
+               else f"the official checker gave no verdict for {len(unscored)} of {len(report['results'])} tasks")
+        config["flagged"] = f"ungraded: {why}; imported for its cost only"
+        summary.update({"passed": None, "success_rate": None,
+                        "ungraded": unscored or [r["task_id"] for r in report["results"]]})
+    elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
+        config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
+    run = {"suite": "webarena", "mode": "webarena", "started_at": started_at, "judge_model": None,
+           "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
+           **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
+    plain_budget_stop(run, report, results)
+    return run
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
         raise UnusableReport("no dashboard import for Windows Agent Arena yet")
+    if isinstance(report, dict) and report.get("benchmark") == "osworld-v2.1-demo":
+        raise UnusableReport("the OSWorld 2.0 demo is a made-up task, not a benchmark result")
     if is_grounding_report(report):
         report = grounding_as_run(report)
     elif is_osworld_report(report):
         report = osworld_as_run(report, stamp)
+    elif is_osworld_v2_report(report):
+        report = osworld_v2_as_run(report, stamp)
     elif is_mind2web_report(report):
         report = mind2web_as_run(report, stamp)
+    elif is_webarena_report(report):
+        report = webarena_as_run(report, stamp)
     elif is_webgames_report(report):
         report = webgames_as_run(report, stamp)
     report = dict(report)
@@ -499,7 +637,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     for field, value in overrides.items():
         if value is not None:
             config[field] = value
-    if report["mode"] in ("osworld", "mind2web", "webgames"):
+    if report["mode"] in ("osworld", "osworld2", "mind2web", "webarena", "webgames"):
         # The import's commit is the ref the workflow was started from, which is not always the code that ran
         # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
         config["git_sha"] = report.get("git_sha")
@@ -1162,8 +1300,9 @@ def post_slack(webhook_url: str, text: str) -> None:
 
 
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
-    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, Mind2Web, WebGames or
-    grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in ``add_change``).
+    """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld 2.0, Mind2Web,
+    WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
+    ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
     Other score and cost changes are not critical, so they are not sent."""
     problems = []
@@ -1193,6 +1332,7 @@ _CELL_SQL = """SELECT key, summary, github_run_url, started_at FROM bench_runs
     WHERE mode = %s AND suite = %s AND backend IS NOT DISTINCT FROM %s
       AND harness_profile IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
       AND model_profile IS NOT DISTINCT FROM %s AND (config->>'season') IS NOT DISTINCT FROM %s
+      AND (config->>'task_list') IS NOT DISTINCT FROM %s
       AND flagged IS NULL AND NOT (summary ? 'drop') AND started_at < %s AND key <> %s
     ORDER BY started_at DESC LIMIT 1"""
 
@@ -1202,7 +1342,8 @@ def previous_cell_run(conn, run: dict, season: object) -> dict | None:
     row = conn.execute(
         _CELL_SQL,
         (run["mode"], run["suite"], run["backend"], run["harness_profile"], run["model"], run["model_profile"],
-         None if season is None else str(season), run["started_at"], run["key"]),
+         None if season is None else str(season), (run.get("config") or {}).get("task_list"), run["started_at"],
+         run["key"]),
     ).fetchone()
     if not row:
         return None
@@ -1257,9 +1398,9 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     """Put the score's 95% range and the change vs the cell's previous run in the report's summary.
 
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
-    the last unflagged run over the same samples. An OSWorld, Mind2Web, WebGames or grounding run that fell by ``drop_threshold``
-    points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack alert and the
-    comment read (KAN-258)."""
+    the last unflagged run over the same samples. An OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that
+    fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
+    alert and the comment read (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
     summary = report["summary"] = dict(report["summary"])
     mode = report.get("mode")
     if mode == "grounding":
@@ -1288,9 +1429,11 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
             report["results"], run_task_outcomes(conn, previous["key"]) if previous else None, previous
         )
     summary.pop("drop", None)
-    if str(mode) not in DROP_POINTS:  # only OSWorld, Mind2Web, WebGames and grounding reports are flagged, whatever --drop-points says
+    if str(mode) not in DROP_POINTS:  # only OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding reports are flagged, whatever --drop-points says
         return
     threshold = drop_threshold if drop_threshold is not None else DROP_POINTS[str(mode)]
+    if mode == "osworld2" and threshold:  # the list may be short: one task's luck is never a drop
+        threshold = max(threshold, round(200 / len(report["results"]), 1))
     if threshold is not None and (points := drop_points(summary["change"], threshold)) is not None:
         summary["drop"] = {"points": points, "threshold": threshold}
 
@@ -1310,7 +1453,7 @@ def fill_changes(conn) -> int:
         if not results:
             continue
         run = {"key": key, "mode": mode, "suite": suite, "backend": backend, "harness_profile": harness,
-               "model": model, "model_profile": profile, "started_at": started_at}
+               "model": model, "model_profile": profile, "started_at": started_at, "config": config}
         previous = previous_cell_run(conn, run, (config or {}).get("season"))
         extra = {"change": run_change(results, run_task_outcomes(conn, previous["key"]) if previous else None, previous)}
         if not (summary or {}).get("score_range") and (rng := score_range(results)):
@@ -1362,10 +1505,25 @@ def import_reports(
                 # that branch's copy), so a score in it is not the official grader's: import it for its spend only.
                 data["graded"] = False
             try:
-                report = prepare(data, overrides,
-                                 path.stem.removeprefix("osworld-").removeprefix("mind2web-").removeprefix("webgames-"))
-            except UnusableReport as exc:  # an OSWorld, Mind2Web or WebGames report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)
+                report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-")
+                                 .removeprefix("webarena-").removeprefix("webgames-"))
+            except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena or WebGames report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
+                continue
+            if "webarena" in (report["suite"], report["mode"]) and from_another_benchmarks_artifact(path, paths):
+                # The same rule the other way round: an artifact of another benchmark, which a PR's code may have
+                # written, never gives a WebArena score (KAN-496, Fable on #642). Read after
+                # prepare(), so a plain report that only calls itself WebArena is refused too.
+                print(f"::warning::Skipping {path.name}: a WebArena report is not imported from another benchmark's "
+                      "artifact", file=sys.stderr)
+                continue
+            is_v2 = "osworld2" in (report["suite"], report["mode"])
+            if crosses_the_osworld_v2_artifact(path, paths, is_v2):
+                # Both ways, as for WebArena and Mind2Web: an OSWorld 2.0 score comes only from its own job's artifact,
+                # and that artifact gives nothing else (KAN-497).
+                print(f"::warning::Skipping {path.name}: " + (
+                    "an OSWorld 2.0 report is not imported from another benchmark's artifact" if is_v2 else
+                    "only an OSWorld 2.0 report is imported from an OSWorld 2.0 artifact"), file=sys.stderr)
                 continue
             screens = path.with_suffix("")
             if uploader and screens.is_dir():
@@ -1508,8 +1666,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "delete removes them without a list approval, so it is only for after the first approved cleanup")
     add.add_argument("--alert", action="store_true", help="post critical problems (cost-cap stops) to Slack ($SLACK_WEBHOOK_URL)")
     add.add_argument("--drop-points", type=float, default=None,
-                     help="flag an OSWorld, Mind2Web, WebGames or grounding run that fell this many points or more against its last good run "
-                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, Mind2Web and WebGames and 5 for grounding; 0 turns the flag off)")
+                     help="flag an OSWorld, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell this many points or more against its last good run "
+                          "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames and 5 for grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
     add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")

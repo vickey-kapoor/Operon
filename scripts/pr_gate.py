@@ -80,7 +80,6 @@ RISKY_PATTERNS: tuple[str, ...] = (
     "src/operon/api/dependencies.py",
     "src/operon/store/checkpoints.py",
     "src/operon/agent/perception/**",  # vision-only: what the model sees
-    "src/operon/agent/actions/grounding.py",
     "src/operon/agent/actions/translation.py",  # atomic TYPE, confidence default
     "src/operon/models/policy.py",  # ActionType / PolicyDecision used by the gates
     "src/operon/agent/backends/**",  # model adapters: what the model sees and may emit
@@ -226,8 +225,8 @@ PAID_RUN_PATTERNS = _patterns("paid")
 # needs-vickey is what starts a paid run or sets its cost or model. Dynamic imports (import_module(f"evals.{x}")) and
 # tests/ are not scanned.
 # KAN-319: offline modules, and the old own-suite runners no paid workflow runs (since KAN-184 paid runs are OSWorld,
-# Mind2Web, WebGames and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
-# (live_bench, osworld, mind2web, webgames, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
+# Mind2Web, WebArena, WebGames and grounding only); running one locally with a real key still needs Vickey's OK. Every other path under evals/
+# (live_bench, osworld, mind2web, webarena, webgames, grounding, bench_batch, judge_check, live_desktop_bench (scripts/azure-desktop-runner runs it by
 # hand), dashboard, leaderboard/, seasons, *.ps1) and everything else under scripts/ is needs-vickey, except the report helpers
 # and Markdown files below.
 EVALS_FREE = _patterns("evals-free")

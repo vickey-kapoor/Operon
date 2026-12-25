@@ -211,6 +211,7 @@ def test_close_built_runtime_without_anything_built_is_a_noop():
 
 def test_operon_envs_lists_live_as_selected(monkeypatch, capsys):
     monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("PATH", "")
     assert list_environments() == 0
     out = capsys.readouterr().out
     assert "* live" in out and "ready" in out
@@ -218,6 +219,7 @@ def test_operon_envs_lists_live_as_selected(monkeypatch, capsys):
 
 def test_operon_envs_flags_an_unknown_selection(monkeypatch, capsys):
     monkeypatch.setenv("OPERON_ENVIRONMENT", "moon")
+    monkeypatch.setenv("PATH", "")
     assert list_environments() == 1
     assert "'moon' is not a known environment" in capsys.readouterr().out
 
@@ -227,6 +229,7 @@ def test_operon_envs_is_a_cli_command(monkeypatch, capsys):
 
     monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
     monkeypatch.setattr(cli, "_load_env", lambda: None)
+    monkeypatch.setenv("PATH", "")
     assert cli.main(["envs"]) == 0
     assert "live" in capsys.readouterr().out
 

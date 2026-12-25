@@ -12,6 +12,9 @@ left. The probe now makes sure the image exists with OSWorld's own download help
 docker CLI (the same image, env, device, volume and ports as OSWorld's docker provider at the pinned commit), polls the
 screenshot endpoint for ``--boot-timeout`` seconds, samples ``docker stats`` and the load average, and keeps the logs.
 The container is left running for the workflow to copy its full log and remove it.
+
+``--probe --qcow2 PATH`` boots an image that is already on disk (the workflow's OSWorld 2.1 job downloads and checks it
+itself), so it needs no OSWorld checkout.
 """
 
 from __future__ import annotations
@@ -306,12 +309,19 @@ def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any
     parser = argparse.ArgumentParser(prog="evals.osworld_free", description=__doc__.split("\n")[0])
     parser.add_argument("--probe", action="store_true", help="boot the desktop, report, and exit")
     parser.add_argument("--osworld-repo", default=os.environ.get("OSWORLD_REPO", ""), help="path to an OSWorld checkout")
+    parser.add_argument("--qcow2", default="", help="probe this downloaded image (no OSWorld checkout needed)")
     parser.add_argument("--boot-timeout", type=float, default=1200.0, help="seconds to wait for a drawn desktop")
     parser.add_argument("--out", default="", help="where the JSON goes (default: the probe file, or osworld-free-<stamp>.json)")
     parser.add_argument("--budget-minutes", type=float, default=0.0, help="stop starting tasks after this long (0 = no limit)")
     parser.add_argument("--operon-python", default=sys.executable, help="Python that has Operon installed (replay mode)")
     args = parser.parse_args(argv)
-    if not args.osworld_repo or not Path(args.osworld_repo).is_dir():
+    if args.qcow2 and not args.probe:
+        print("--qcow2 only goes with --probe", file=sys.stderr)
+        return 2
+    if args.qcow2 and not Path(args.qcow2).is_file():
+        print(f"--qcow2: no image file at {args.qcow2}", file=sys.stderr)
+        return 2
+    if not args.qcow2 and (not args.osworld_repo or not Path(args.osworld_repo).is_dir()):
         print("--osworld-repo (or OSWORLD_REPO) must name an OSWorld checkout", file=sys.stderr)
         return 2
     if not args.probe:
@@ -320,7 +330,11 @@ def main(argv: list[str] | None = None, *, probe_fn: Callable[..., dict[str, Any
         print(json.dumps(report["summary"]))
         return 0
     args.out = args.out or PROBE_FILE
-    result = probe_fn(Path(args.osworld_repo), Path(args.out), boot_timeout_s=args.boot_timeout)
+    extra: dict[str, Any] = {}
+    if args.qcow2:
+        image = os.path.abspath(args.qcow2)
+        extra["ensure_image"] = lambda _repo: image
+    result = probe_fn(Path(args.osworld_repo), Path(args.out), boot_timeout_s=args.boot_timeout, **extra)
     print(json.dumps(result, indent=2))
     if not result.get("ok"):
         print(f"probe failed: {result.get('error') or 'unknown error'}", file=sys.stderr)

@@ -1,0 +1,215 @@
+name: Run WebArena-Verified web tasks (engine)
+run-name: WebArena-Verified (manual)
+
+# Runs the fixed WebArena-Verified subset (evals/webarena.py, KAN-496): 25 tasks on one site (the shop admin), each on
+# a fresh copy of the site in Docker, in a fresh headless Chromium through Operon's real loop, graded by the
+# benchmark's OFFICIAL checker (webarena-verified, installed from a hash-pinned file). Every run spends model
+# credits (the agent's only: the checker is deterministic and calls no model), so nothing starts it for you: it is a
+# batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
+#
+# check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
+# Then one job waits for Vickey's Approve in the paid-runs environment (KAN-282):
+#   run   the default branch's code (never a PR's, so no untrusted code runs in the default branch's cache scope;
+#         CodeQL cache poisoning). It holds only the key its model needs, and it runs the checker too: the checker
+#         needs no key, so there is no separate grade job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Tasks to run, the first N of the 25 (empty or 0: all)"
+        default: ""
+      only:
+        description: "Only the task with this number, one of evals/webarena_tasks.json (e.g. 344)"
+        default: ""
+      steps:
+        description: "Max steps per task"
+        default: "30"
+      model:
+        description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra (empty: Gemini)"
+        default: ""
+      gemini_model:
+        description: "Gemini model, used only when model is empty: gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
+        default: "gemini-3.6-flash"
+      max_cost_usd:
+        description: "Stop starting tasks once the agent has spent this many USD (0: no cap)"
+        default: "3"
+      dry_run:
+        description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+  # Called by benchmark.yml for a `webarena` batch cell.
+  workflow_call:
+    inputs:
+      limit: {type: string, default: ""}
+      only: {type: string, default: ""}
+      steps: {type: string, default: "30"}
+      model: {type: string, default: ""}
+      gemini_model: {type: string, default: "gemini-3.6-flash"}
+      max_cost_usd: {type: string, default: "3"}
+      # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
+      artifact_suffix: {type: string, default: ""}
+      # "true": check the keys and stop (KAN-282 gate check).
+      dry_run: {type: string, default: "false"}
+    secrets:
+      # The caller passes the keys by name; the values come from the paid-runs environment of the jobs below.
+      GEMINI_API_KEY: {required: false}
+      ANTHROPIC_API_KEY: {required: false}
+      OPENAI_API_KEY: {required: false}
+
+permissions:
+  contents: read
+
+jobs:
+  # The run settings are checked first, outside paid-runs and with no key, so a bad input is refused before any Approve
+  # or model call (the KAN-361 rule: check a run setting before anything that bills).
+  check-inputs:
+    name: Check the run settings
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      STEPS: ${{ inputs.steps }}
+    steps:
+      - name: Check the run settings
+        run: |
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$GEMINI_MODEL_ID" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.6-flash ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+          if [ -n "$LIMIT" ] && ! [[ "$LIMIT" =~ ^([0-9]|1[0-9]|2[0-5])$ ]]; then echo "::error::limit must be a number from 0 to 25"; exit 1; fi
+          # The 25 frozen task numbers of evals/webarena_tasks.json (a test keeps them equal).
+          case "$ONLY" in ("" | 245 | 374 | 344 | 500 | 471 | 549 | 463 | 774 | 211 | 290 | 780 | 216 | 771 | 109 | 65 | 501 | 695 | 708 | 543 | 122 | 195 | 491 | 128 | 200 | 186) ;; (*) echo "::error::only must be one of the 25 task numbers in evals/webarena_tasks.json"; exit 1;; esac
+          if ! [[ "$STEPS" =~ ^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then echo "::error::steps must be a number from 1 to 200"; exit 1; fi
+          if ! [[ "$MAX_RUN_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then echo "::error::max_cost_usd must be a number"; exit 1; fi
+
+  run:
+    name: Run the web tasks
+    needs: check-inputs
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    # Each task may take 8 minutes, after up to 4 minutes of site start and before up to 5 minutes of checker: the
+    # worst case for 25 tasks is about 7 hours, over the 6 hour limit of a hosted job. The report is saved after every
+    # task, so finished tasks are kept. GitHub expressions cannot do arithmetic, so one ceiling (the platform maximum)
+    # serves every limit.
+    timeout-minutes: 360
+    environment: paid-runs
+    env:
+      UV_PYTHON: "3.14"
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      # The official shop admin site, pinned by digest; evals/webarena.py names the same one.
+      SITE_IMAGE: am1n3e/webarena-verified-shopping_admin@sha256:d0531dd27ed98d0c459ff9e88118bf2ed8b660b0ed99c38837db46c065a5be13
+    steps:
+      # Only the key this run's model needs, and only in the two steps that use it: never while something is installed
+      # or pulled (the same gating as osworld-bench.yml). The run settings were checked by check-inputs.
+      - name: Check the key before anything is installed
+        env:
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if { [ "${MODEL#openai}" != "$MODEL" ] || [ "${MODEL#gpt-}" != "$MODEL" ]; } && [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+
+      # Always the default branch: running a PR's code here would let it write the default branch's cache (CodeQL).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      # The official checker in its own environment, with every package pinned and hash-checked. It runs here, before
+      # any model call, so a checker that cannot be installed costs nothing.
+      - name: Make the checker's Python environment
+        run: |
+          uv venv --python 3.12 .checker-venv
+          uv pip install --python .checker-venv/bin/python --require-hashes -r evals/webarena_checker_requirements.txt
+          .checker-venv/bin/python -c 'import importlib.metadata as m, webarena_verified; assert m.version("webarena-verified") == "1.2.3"'
+
+      - name: Pull the site image
+        run: docker pull -q "$SITE_IMAGE"
+
+      - name: Run the web tasks
+        env:
+          LIMIT: ${{ inputs.limit }}
+          ONLY: ${{ inputs.only }}
+          STEPS: ${{ inputs.steps }}
+          GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          set -o pipefail
+          args=(--steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir webarena-out --videos --checker-python .checker-venv/bin/python)
+          if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
+          uv run python -m evals.webarena run "${args[@]}" | tee webarena.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## WebArena-Verified (shop admin)"
+            echo "One site (shop admin) only: compares only roughly with published scores over all 812 tasks."
+            echo '```'
+            tail -n 30 webarena.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only the report and the log: never a HAR, which holds cookies and sign-in headers.
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # The "Save run results to dashboard" workflow imports webarena-report* artifacts.
+          name: webarena-report${{ inputs.artifact_suffix }}
+          path: |
+            webarena.txt
+            webarena-out/**/webarena-*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the run videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: run-videos-webarena${{ inputs.artifact_suffix }}
+          path: webarena-out/videos/*.mp4
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The gate check: waits for Approve on paid-runs, checks the key arrived, and stops. It checks out nothing, installs
+  # nothing and calls no model; it prints no value.
+  dry-run:
+    name: Dry run, check the keys only
+    if: ${{ inputs.dry_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Check the keys and stop
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1
+          fi
+          echo "Dry run: keys present, nothing run" >> "$GITHUB_STEP_SUMMARY"

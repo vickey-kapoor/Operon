@@ -278,10 +278,47 @@ def test_cleanup_fails_with_one_clear_line_when_a_runner_cannot_be_read(stubs: d
     assert not _probed(stubs)
 
 
+VM_LOCK = {"group": "gcp-osworld-vm", "cancel-in-progress": False}
+SHARED_START = "osworld-vm-start.yml"
+
+
+def _vm_starters(folder: Path) -> dict[str, dict]:
+    """Every workflow that calls the shared start or starts the VM itself. The shared start is left out: a group on a
+    called workflow would wait on its own caller."""
+    found = {}
+    for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
+        wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = wf["jobs"].values()
+        calls = any(str(job.get("uses", "")).split("@")[0].endswith(f"/{SHARED_START}") for job in jobs)
+        starts = any("gcloud compute instances start " in str(step.get("run", ""))
+                     for job in jobs for step in job.get("steps", []))
+        if path.name != SHARED_START and (calls or starts):
+            found[path.name] = wf
+    return found
+
+
+def _unlocked(folder: Path) -> list[str]:
+    return [name for name, wf in _vm_starters(folder).items() if wf.get("concurrency") != VM_LOCK]
+
+
 def test_one_osworld_run_is_on_the_vm_at_a_time() -> None:
     # The cleanup deletes offline leftovers by name; that is safe only while no second run is starting its own runner.
-    assert _load("osworld-bench.yml")["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}
+    starters = set(_vm_starters(WORKFLOWS))
+    assert {"osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"} <= starters  # the scan finds them
+    assert _unlocked(WORKFLOWS) == []
     assert _load("benchmark.yml")["jobs"]["batch-osworld"]["strategy"]["max-parallel"] == 1
+
+
+@pytest.mark.parametrize("job", [
+    {"uses": "./.github/workflows/osworld-vm-start.yml"},
+    {"runs-on": "ubuntu-latest", "steps": [{"run": 'gcloud compute instances start "$VM_NAME" --zone z'}]},
+])
+def test_a_new_vm_starter_with_no_lock_is_caught(tmp_path: Path, job: dict) -> None:
+    made_up = tmp_path / "made-up.yml"
+    made_up.write_text(yaml.safe_dump({"jobs": {"start-vm": job}}), encoding="utf-8")
+    assert _unlocked(tmp_path) == ["made-up.yml"]
+    made_up.write_text(yaml.safe_dump({"concurrency": VM_LOCK, "jobs": {"start-vm": job}}), encoding="utf-8")
+    assert _unlocked(tmp_path) == []
 
 
 @needs_bash
@@ -513,14 +550,14 @@ def test_workflows_run_the_script_through_bash() -> None:
             if not line.lstrip().startswith("#") and "bench-runners/jit-runner.sh" in line:
                 calls += 1
                 assert "bash scripts/bench-runners/jit-runner.sh" in line, f"{path.name}: {line.strip()}"
-    # osworld-bench.yml: cleanup and start. stop-vm no longer removes a leftover runner (it must not read the paid-runs
+    # osworld-bench.yml and osworld-vm-start.yml (KAN-511): cleanup and start in each. stop-vm no longer removes a leftover runner (it must not read the paid-runs
     # RUNNER_ADMIN_TOKEN, KAN-289); the next run's cleanup does. live-desktop-bench.yml had two more, removed in KAN-287.
-    assert calls == 2
+    assert calls == 4
     assert os.access(JIT, os.X_OK)
 
 
 def test_runner_labels_get_a_random_suffix_per_run() -> None:
-    for name in ("osworld-bench.yml",):
+    for name in ("osworld-bench.yml", "osworld-vm-start.yml"):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "openssl rand -hex 6" in text, name
         assert "RUNNER_LABEL: ${{ steps.label.outputs.label }}" in text, name
@@ -539,10 +576,11 @@ def test_the_old_live_bench_workflows_are_gone_and_unnamed() -> None:
                 assert name not in text, f"{path} names {name}"
 
 
-def test_osworld_minted_label_starts_with_the_cleanup_argument() -> None:
+@pytest.mark.parametrize("name", ["osworld-bench.yml", "osworld-vm-start.yml"])
+def test_osworld_minted_label_starts_with_the_cleanup_argument(name: str) -> None:
     # The cleanup deletes leftovers whose name starts with `<cleanup argument>-`, and the minted runner's name is its
     # label, so the label the workflow mints must start with the cleanup argument, or a leftover would never be found.
-    steps = [s for job in _load("osworld-bench.yml")["jobs"].values() for s in job.get("steps", [])]
+    steps = [s for job in _load(name)["jobs"].values() for s in job.get("steps", [])]
     cleanup = [s["run"] for s in steps if "jit-runner.sh cleanup" in s.get("run", "")]
     labels = [s["run"] for s in steps if s.get("id") == "label"]
     assert len(cleanup) == 1 and len(labels) == 1

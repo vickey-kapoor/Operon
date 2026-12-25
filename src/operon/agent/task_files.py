@@ -165,7 +165,7 @@ def _existing_folder(raw: str) -> Path:
     return resolved
 
 
-def _same(first: Path, second: Path) -> bool:
+def same_path(first: Path, second: Path) -> bool:
     if first == second:
         return True
     try:
@@ -175,17 +175,21 @@ def _same(first: Path, second: Path) -> bool:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    return any(_same(part, root) for part in (path, *path.parents))
+    return any(same_path(part, root) for part in (path, *path.parents))
 
 
 def _operon_folders() -> list[Path]:
-    return [
-        folder().expanduser().resolve()
+    found = [
+        folder()
         for folder in (
             paths.user_config_dir, paths.runtime_dir, paths.runs_dir,
             paths.browser_artifacts_dir, paths.desktop_artifacts_dir,
         )
     ]
+    har_dir = get_settings().browser_har_dir  # a HAR holds cookies and sign-in headers (KAN-496)
+    if har_dir is not None:
+        found.append(har_dir)
+    return [folder.expanduser().resolve() for folder in found]
 
 
 def _holds_env_file(folder: Path) -> bool:

@@ -24,7 +24,7 @@ failure and its fix. It is not a consumer product.
 
 - **Pixels by default.** Every GUI action targets screen coordinates, so the same agent drives web
   pages, native Windows apps and a Linux desktop.
-- **Gemini computer use.** Runs use Gemini 3.5 Flash by default, which has computer use built in.
+- **Gemini computer use.** Runs use Gemini 3.6 Flash by default, which has computer use built in.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
 - **One thin harness.** The model makes every decision and its own "done" ends the run; no rules,
   guards or retries replace its action (the earlier Full harness was removed, KAN-183).
@@ -137,9 +137,11 @@ Or, with `operon serve` running, give it a task over HTTP:
 ```bash
 curl -X POST http://127.0.0.1:8080/run-task \
   -H 'Content-Type: application/json' \
-  -H "X-API-Key: $(cat ~/.operon/api-key)"   # .var/api-key in a source checkout \
+  -H "X-API-Key: $(cat .var/api-key)" \
   -d '{"intent": "Search Wikipedia for Alan Turing and open his article", "start_url": "https://www.wikipedia.org"}'
 ```
+
+(The key file is `.var/api-key` in a source checkout and `~/.operon/api-key` when installed with pip.)
 
 > [!WARNING]
 > Desktop runs control your real mouse and keyboard. Use a machine you can spare, or a VM.
@@ -162,7 +164,7 @@ model credits.
 - **Subset rule.** 25 tasks drawn from the OSWorld-Verified task list with seed `20261115`,
   stratified by domain, skipping proxy, Google-account, infeasible and Thunderbird tasks. The
   list was fixed before any run ([`evals/osworld_subset.json`](evals/osworld_subset.json)).
-- **Settings.** Gemini computer use (`gemini-3.5-flash`, the default), thin harness, tools off,
+- **Settings.** Gemini computer use (asked for as `gemini-3.5-flash`, then the default), thin harness, tools off,
   auto-confirm on, 50-step cap per task, one full run (no best-of-N).
 - **Caveats.** A single run on a small subset, so treat it as a snapshot rather than a
   leaderboard entry. In an earlier one-task test run a Chrome task scored 0, most likely because
@@ -179,7 +181,7 @@ model credits.
   python -m evals.osworld --osworld-repo ~/OSWorld --max-cost-usd 8
   ```
 
-  The full run costs about $3. (Our own runs go through a manual GitHub Actions workflow on a
+  The full run costs about $1.50 until 2026-12-31 and about $3 from 2027, estimated from Gemini's prices. (Our own runs go through a manual GitHub Actions workflow on a
   Google Cloud VM, which others can't use; the command above is the way to reproduce it.
   Every paid run waits for the owner's approval in GitHub, and none starts on a schedule.)
 
@@ -210,7 +212,7 @@ releases). They remain in the git history.
 | [Secrets](docs/secrets.md) | Model keys in Credential Manager and the secrets vault |
 | [Logging](docs/logging.md) | What each run records and where |
 | [HTTP API](docs/api.md) | Routes for browser and desktop runs, the live stream, auth |
-| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld, Online-Mind2Web, WebGames and grounding only), cost caps, dashboard |
+| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only), cost caps, dashboard |
 | [Architecture](docs/architecture.md) | The control loop, backends, policy, verification and recovery |
 | [Cost](docs/cost.md) | What a run costs and how to cut it |
 | [Real check](docs/real-check.md) | The "Real check:" line every pull request needs: a free, real run of the change |
@@ -223,7 +225,7 @@ releases). They remain in the git history.
 
 ```bash
 pip install -e ".[dev]"                                   # editable install with test tools
-GEMINI_API_KEY=fake-test-key python -m pytest tests -q   # offline, no browser, under a minute
+GEMINI_API_KEY=fake-test-key python -m pytest tests -n auto -q   # offline, no browser, a few minutes
 ruff check src tests evals --select E,F,W,I --ignore E501
 ```
 

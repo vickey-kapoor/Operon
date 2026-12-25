@@ -272,3 +272,17 @@ def test_an_operon_that_cannot_be_imported_runs_nothing_and_builds_no_env(repo, 
 
 def test_the_desktop_size_floor_is_not_the_unsourced_100k() -> None:
     assert waa.DESKTOP_MIN_BYTES == 30_000
+
+
+def test_kan_510_the_old_model_name_runs_as_3_6_flash(repo, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(bench_runner, "operon_model_id", lambda python, env, run: env["OPERON_DESKTOP_MODEL"])
+    ran_with = []
+
+    def run(cmd, env=None, **kw):
+        ran_with.append(env["OPERON_DESKTOP_MODEL"])
+        return Pre()
+
+    code, _, _ = go(["--limit", "1", "--gemini-model", "gemini-3.5-flash"], repo, tmp_path, run=run)
+    assert code == 0 and ran_with == ["gemini-3.6-flash"]
+    rep = report(tmp_path)
+    assert rep["model_id"] == "gemini-3.6-flash" and rep["label"] == "Gemini · Windows Agent Arena"

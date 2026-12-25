@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import warnings
 
 import pytest
 
@@ -193,15 +194,14 @@ def test_an_impossible_task_ends_without_a_false_success(tmp_path, site, app):
 
 # Reliability: the scripted model is deterministic, so Operon's own behavior must be too.
 @pytest.mark.parametrize("scenario", [scenario_form, scenario_recovery, scenario_workflow], ids=lambda f: f.__name__)
-def test_reliability_five_runs_all_pass(scenario, tmp_path_factory, site, app, capsys):
+def test_reliability_five_runs_all_pass(scenario, tmp_path_factory, site, app):
     durations = []
     for i in range(5):
         site.reset()
         started = time.monotonic()
         scenario(tmp_path_factory.mktemp(f"{scenario.__name__}_{i}"), site, app)
         durations.append(time.monotonic() - started)
-    with capsys.disabled():
-        print(f"\n{scenario.__name__}: 5/5 passed, {', '.join(f'{d:.1f}s' for d in durations)}")
+    warnings.warn(f"{scenario.__name__}: 5/5 passed, {', '.join(f'{d:.1f}s' for d in durations)}", stacklevel=1)
 
 
 # -- page dialogs and popups that close themselves (KAN-172) ---------------------------

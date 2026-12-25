@@ -1,0 +1,46 @@
+# Which OSWorld 2.0 (release osworld-v2.1) "offline" tasks can we run at first? (KAN-497, evals/osworld_v2_tasks.py)
+# It reads the gated task files with HF_TOKEN, checks them against the released hashes and reads them statically:
+# nothing from a task is run or saved, and the output is only task numbers, counts and fixed reason words, because
+# this repo and its logs are public. It costs $0 (no model call, a free GitHub runner). It uses the `paid-runs`
+# environment only because HF_TOKEN lives there, so it waits for Vickey's Approve.
+name: List the OSWorld 2.0 tasks we can run (free)
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: osworld-v2-tasks
+  cancel-in-progress: false
+
+jobs:
+  list:
+    name: Read the gated task files and list the ones we can run
+    # Only the default branch's code may see the token.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: paid-runs
+    permissions:
+      contents: read
+    env:
+      # The commit of tag osworld-v2.1; the same as CODE_COMMIT in evals/osworld_v2_tasks.py.
+      OSWORLD_COMMIT: 3d778a3c9a34a079316f70df023b166700445792
+      OSWORLD_REPO: ${{ github.workspace }}/../OSWorld-V2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Fetch OSWorld-V2 at the pinned commit
+        run: |
+          git init -q "$OSWORLD_REPO"
+          git -C "$OSWORLD_REPO" fetch -q --depth 1 https://github.com/xlang-ai/OSWorld-V2 "$OSWORLD_COMMIT"
+          git -C "$OSWORLD_REPO" checkout -q FETCH_HEAD
+
+      - name: List the tasks we can run
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 -m evals.osworld_v2_tasks --osworld-repo "$OSWORLD_REPO"

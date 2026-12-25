@@ -23,18 +23,20 @@ _CAUSE_BY_STOP_REASON = {
     "model_only_talked": "model_only_talked",
 }
 
-# Saved run causes that are not the model's doing: such a task is left ungraded. Every other cause (max steps, gave up,
-# only talked, blocked, unusable reply, waiting for a person) is the model's failure.
+# Saved run causes that are not the model's doing: such a task is left ungraded (the sanity test calls it the setup).
+# Every other cause (max steps, gave up, only talked, blocked, unusable reply, waiting for a person) is the model's
+# failure.
 NOT_THE_MODELS = ("api_error", "environment_error", "run_crashed", "cancelled", "interrupted")
 # The loop saves any error while it reads the screen as perception_failed: an unusable or badly formed model reply, but
 # also a browser that did not start or died. The saved detail starts with the error's type. Only these types are the
 # browser's or the machine's: Playwright's own, the browser executor's RuntimeError, Python's own OSError types, and
 # Pillow's error for a screenshot it cannot read. Every other type counts against the model, so a new kind of bad reply
 # is never excused.
+# Python's own OSError types, by name, as they start a saved failure detail.
+OS_ERROR_NAMES = frozenset(
+    item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError))
 BROWSER_ERRORS = frozenset({"Error", "TargetClosedError", "TimeoutError", "ProfileError", "RuntimeError",
-                            "UnidentifiedImageError"}) | {
-    item.__name__ for item in vars(builtins).values() if isinstance(item, type) and issubclass(item, OSError)
-}
+                            "UnidentifiedImageError"}) | OS_ERROR_NAMES
 # The one RuntimeError of the browser executor that the run's own actions cause.
 NO_PAGE_LEFT = "no open page left"
 # The Gemini client's words for a reply that arrived with nothing in it. The cause is saved as api_error, but the
@@ -152,13 +154,17 @@ def judged_cause(cause: str | None, detail: str | None) -> str | None:
     return not_the_models_cause(cause, detail) or cause
 
 
+# ``broke_off``'s words for a hang: no step was taken before the time limit (the sanity test calls that "not clear").
+NO_RUN_BEFORE_LIMIT = "operon run did not start a run before the time limit"
+
+
 def broke_off(exit_code: int | None, timed_out: bool, run_status: str | None) -> str | None:
     """Why an ``operon run`` broke down, judged from how its process ended and the status it saved, else None. A
     non-zero exit before the run ended is a crash; a time limit before the first step is a hang."""
     if exit_code and run_status in (None, "pending", "running"):
         return f"operon run exited {exit_code} before the run ended"
     if timed_out and run_status in (None, "pending"):
-        return "operon run did not start a run before the time limit"
+        return NO_RUN_BEFORE_LIMIT
     return None
 
 

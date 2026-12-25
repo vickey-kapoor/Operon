@@ -5,6 +5,7 @@ Offline: the workflow files are parsed as YAML; nothing calls GitHub.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -402,6 +404,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("mind2web.yml", "dry-run"),
         ("webarena.yml", "run"),
         ("webarena.yml", "dry-run"),
+        ("sanity.yml", "run"),
+        ("sanity.yml", "dry-run"),
         ("webgames.yml", "run"),
         ("webgames.yml", "dry-run"),
     ],
@@ -589,6 +593,265 @@ def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() ->
                                             "run-videos-webarena${{ inputs.artifact_suffix }}"]
     assert uploads[0]["path"].split() == ["webarena.txt", "webarena-out/**/webarena-*.json"]
     assert uploads[1]["path"] == "webarena-out/videos/*.mp4"
+
+
+SANITY_STEPS = {"Run Gemini": "GEMINI_API_KEY", "Run Claude": "ANTHROPIC_API_KEY", "Run GPT": "OPENAI_API_KEY"}
+
+
+def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> None:
+    # KAN-526: three models share one job, so no step may hold another's key.
+    workflow = _workflows()["sanity.yml"]
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    on = workflow.get("on", workflow.get(True))
+    assert set(on) == {"workflow_dispatch"}  # no schedule, no pull request, no caller
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    assert "cap > 0 && cap <= 2" in check["steps"][0]["run"]
+    run = jobs["run"]
+    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest"
+    assert "secrets." not in json.dumps(run["env"]) and "secrets." not in json.dumps(workflow.get("env") or {})
+    steps = run["steps"]
+    assert "secrets." in json.dumps(steps[0])
+    keyed = [s for s in steps if "secrets." in json.dumps(s)]
+    assert [s["name"] for s in keyed[1:]] == list(SANITY_STEPS)
+    for step in keyed[1:]:
+        key = SANITY_STEPS[step["name"]]
+        assert step["env"] == {key: "${{ secrets." + key + " }}"}
+        assert step["if"].startswith("${{ !cancelled() && steps.setup.outcome == 'success' && ")
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    setup = next(i for i, s in enumerate(steps) if s.get("id") == "setup")
+    assert steps[setup]["run"] == "scripts/sanity-setup.sh" and setup < steps.index(keyed[1])
+    upload = next(s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    assert upload["name"] == "sanity-report"
+    assert all(line.endswith(("sanity-*.json", "sanity-logs/*.log")) for line in upload["path"].split("\n") if line)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("model", "cap", "ok"), [
+    ("all", "1", True), ("gpt", "2", True), ("gemini", "0.5", True), ("all", "0", False), ("all", "2.01", False),
+    ("all", "-1", False), ("all", "", False),
+    ("all", "0.2", False), ("all", "0.249", False), ("all", "0.25", True), ("all", "1\nx", False), ("claude-opus-5-5", "1", False),
+])
+def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok: bool) -> None:
+    script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    done = _bash(script, {"MODEL": model, "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_fifteen_tasks() -> None:
+    from evals import bench_runner, sanity
+
+    run = _workflows()["sanity.yml"]["jobs"]["run"]
+    steps = {step.get("name"): step for step in run["steps"]}
+    assert steps["Results table"]["if"] == "${{ always() && steps.setup.outcome == 'success' }}"
+    assert steps["Upload the report"]["if"] == "always()"
+    worst = bench_runner.job_minutes(len(sanity.MODELS) * len(sanity.TASKS), sanity.TASK_TIMEOUT_S)
+    assert worst <= run["timeout-minutes"] <= 360
+
+
+def test_a_rerun_of_the_sanity_test_never_pays_again() -> None:
+    jobs = _workflows()["sanity.yml"]["jobs"]
+    # "Re-run failed jobs" does not run check-inputs again, so the paid job refuses by itself. No status function, so a
+    # failed check-inputs still stops it.
+    assert jobs["run"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
+    step = next(s for s in jobs["check-inputs"]["steps"] if s["name"] == "Refuse to run again")
+    assert "if" not in step
+    assert "run_attempt" not in jobs["dry-run"]["if"]  # a dry run costs nothing and may be re-run
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("attempt", "ok"), [("1", True), ("2", False)])
+def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(attempt: str, ok: bool) -> None:
+    steps = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"]
+    script = next(s for s in steps if s["name"] == "Refuse to run again")["run"]
+    done = _bash(script, {"GITHUB_RUN_ATTEMPT": attempt, "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert ("Nothing ran" in done.stdout) is not ok
+
+
+def test_the_paid_sanity_run_installs_uv_as_the_free_check_does() -> None:
+    def install(file: str, job: str) -> dict:
+        return next(s for s in _workflows()[file]["jobs"][job]["steps"] if s.get("name") == "Install uv")
+
+    paid = install("sanity.yml", "run")
+    assert paid == install("sanity-free.yml", "check")
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", paid["uses"])
+    # An exact uv, not the newest: how uv treats --build-constraints and --only-binary was checked, not promised.
+    assert set(paid["with"]) == {"version", "enable-cache"} and paid["with"]["enable-cache"] is False
+    assert re.fullmatch(r"\d+\.\d+\.\d+", paid["with"]["version"])
+
+
+def test_sanity_refuses_a_cap_below_the_runners_reserve() -> None:
+    from evals import sanity
+
+    script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    assert f"cap >= {sanity.RESERVE_USD}" in script and f"at least {sanity.RESERVE_USD}:" in script
+
+
+def test_the_free_sanity_check_runs_when_a_module_it_imports_changes() -> None:
+    root = WORKFLOWS.parents[1]
+    seen: set[str] = set()
+    todo = ["evals/sanity.py", "evals/sanity_free.py"]
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse((root / path).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module == "evals":
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("evals."):
+                names = [str(node.module).split(".", 1)[1].replace(".", "/")]
+            else:
+                continue
+            todo += [f"evals/{name}.py" for name in names]
+    workflow = _workflows()["sanity-free.yml"]
+    paths = workflow.get("on", workflow.get(True))["pull_request"]["paths"]
+    assert sorted(p for p in seen if not any(fnmatch(p, pattern) for pattern in paths)) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("model", "present", "missing"), [
+    ("claude", "ANTHROPIC_API_KEY", []), ("gpt", "GEMINI_API_KEY", ["OPENAI_API_KEY"]),
+    ("all", "GEMINI_API_KEY", ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]),
+])
+def test_sanity_key_check_names_only_the_chosen_models_missing_key(model: str, present: str, missing: list[str]) -> None:
+    script = _workflows()["sanity.yml"]["jobs"]["run"]["steps"][0]["run"]
+    env = {"MODEL": model, "GEMINI_API_KEY": "", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", present: "x",
+           "PATH": "/usr/bin:/bin"}
+    done = _bash(script, env)
+    assert done.returncode == (1 if missing else 0), done.stdout + done.stderr
+    assert [k for k in KEYS if k in done.stdout] == [k for k in KEYS if k in missing]
+
+
+def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
+    from evals import sanity
+
+    values = {"$MAX_COST_USD": "1", "$models": "gemini,claude,gpt"}
+
+    def parse(line: str):
+        words = shlex.split(line.split("-m evals.sanity ", 1)[1].split("|")[0])
+        return sanity.build_parser().parse_args([values.get(word, word) for word in words])
+
+    for file in ("sanity.yml", "sanity-free.yml"):
+        for job in _workflows()[file]["jobs"].values():
+            for step in job["steps"]:
+                script = step.get("run", "").replace("\\\n", " ")
+                for line in script.splitlines():
+                    if "-m evals.sanity " not in line:
+                        continue
+                    args = parse(line)
+                    assert args.command in ("run", "table")
+                    if args.command == "run":
+                        assert args.model in sanity.MODELS.values()
+    steps = _workflows()["sanity.yml"]["jobs"]["run"]["steps"]
+    models = [parse(s["run"].replace("\\\n", " ")).model for s in steps if s.get("name") in SANITY_STEPS]
+    assert models == list(sanity.MODELS.values())
+
+
+def test_the_sanity_setup_pins_the_free_probes_osworld_commit() -> None:
+    script = (WORKFLOWS.parents[1] / "scripts" / "sanity-setup.sh").read_text(encoding="utf-8")
+    commit = _workflows()["osworld-free.yml"]["jobs"]["probe"]["env"]["OSWORLD_COMMIT"]
+    assert f"osworld_commit={commit}\n" in script
+
+
+SCRIPTS = WORKFLOWS.parents[1] / "scripts"
+
+
+def _setup_code() -> str:
+    """scripts/sanity-setup.sh without comment lines, each continued command on one line."""
+    script = (SCRIPTS / "sanity-setup.sh").read_text(encoding="utf-8").replace("\\\n", " ")
+    return "\n".join(line for line in script.split("\n") if not line.lstrip().startswith("#"))
+
+
+def test_the_sanity_lock_pins_every_package_by_hash_for_the_setups_osworld_commit() -> None:
+    lock = (SCRIPTS / "sanity-osworld.lock").read_text(encoding="utf-8")
+    commit = re.search(r"^osworld_commit=([0-9a-f]{40})$", _setup_code(), re.MULTILINE).group(1)
+    assert f"\n# osworld_commit={commit}\n" in lock
+    entries = [e for e in lock.replace("\\\n", " ").split("\n") if e and not e.startswith("#")]
+    assert len(entries) > 400
+    for entry in entries:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9.+!_-]+(\s+--hash=sha256:[0-9a-f]{64})+", entry), entry[:80]
+        # torch and torchvision come from PyTorch's CPU index; nvidia and triton only serve the CUDA torch.
+        assert not re.match(r"(torch|torchvision|triton|nvidia-[a-z0-9-]+)==", entry), entry[:80]
+
+
+def test_the_sanity_setup_installs_from_one_index_each_and_the_lock_by_hash() -> None:
+    code = _setup_code()
+    assert "unsafe-" not in code and "--extra-index-url" not in code and "--index-strategy" not in code
+    installs = [line for line in code.split("\n") if "uv pip install" in line and "--dry-run" not in line]
+    torch, rest = installs
+    for line in installs:
+        assert "--no-config" in line and "--no-deps" in line and line.count("--index-url") == 1
+    assert torch.split("--index-url ")[1] == ("https://download.pytorch.org/whl/cpu "
+                                              "torch==2.5.1+cpu torchvision==0.20.1+cpu")
+    assert "--require-hashes" in rest
+    assert rest.split("--index-url ")[1] == 'https://pypi.org/simple -r "$repo/scripts/sanity-osworld.lock"'
+    assert ' --build-constraints "$repo/scripts/sanity-build.lock" ' in rest
+    assert code.index("--dry-run") < code.index("docker pull")
+
+
+# The sanity lock's source-only packages at the locked version, each with what its build fetches: the "Installing build
+# requirement" lines of `uv pip install -v`. No sdist asks for more in a setup_requires (fastdtw's is empty here).
+SANITY_BUILDS = {
+    "alibabacloud-endpoint-util==0.0.4": {"setuptools"},
+    "alibabacloud-tea==0.4.3": {"setuptools"},
+    "alibabacloud-tea-openapi==0.3.16": {"setuptools"},
+    "alibabacloud-tea-xml==0.0.3": {"setuptools"},
+    "evdev==2.0.0": {"setuptools"},
+    "fastdtw==0.3.4": {"setuptools"},
+    "func-timeout==4.3.5": {"setuptools"},
+    "mouseinfo==0.1.3": {"setuptools"},
+    "odfpy==1.4.1": {"setuptools"},
+    "pyautogui==0.9.54": {"setuptools"},
+    "pydrive==1.3.1": {"setuptools"},
+    "pygetwindow==0.0.9": {"setuptools"},
+    "pyrect==0.2.0": {"setuptools"},
+    "pyscreeze==1.0.1": {"setuptools", "wheel", "packaging"},  # packaging for wheel
+    "python3-xlib==0.15": {"setuptools"},
+    "pytweening==1.2.0": {"setuptools"},
+}
+
+
+def _lock_entries(name: str) -> list[str]:
+    lock = (SCRIPTS / name).read_text(encoding="utf-8").replace("\\\n", " ")
+    return [e for e in lock.split("\n") if e and not e.startswith("#")]
+
+
+def test_the_sanity_setup_builds_only_the_listed_packages_from_source() -> None:
+    code = _setup_code()
+    names = re.search(r"^source_only=\(([^)]*)\)$", code, re.MULTILINE).group(1).split()
+    assert sorted(names) == sorted(entry.split("==")[0] for entry in SANITY_BUILDS)
+    assert ' --only-binary :all: "${source_only[@]/#/--no-binary=}" ' in code
+    assert code.count("--no-binary") == 1 and code.count("--only-binary") == 2  # this one and torch's
+    locked = {entry.split()[0] for entry in _lock_entries("sanity-osworld.lock")}
+    assert sorted(set(SANITY_BUILDS) - locked) == []  # a new version may build with something else: check it again
+
+
+def test_the_sanity_build_lock_pins_every_build_tool_exactly_and_by_hash() -> None:
+    # uv lets a build requirement that is missing from the constraints, has no hash or is a range in unchecked.
+    pinned = set()
+    for entry in _lock_entries("sanity-build.lock"):
+        match = re.fullmatch(r"([a-z0-9-]+)==[0-9][0-9.]*(\s+--hash=sha256:[0-9a-f]{64})+\s*", entry)
+        assert match, entry[:80]
+        pinned.add(match.group(1))
+    assert pinned == set().union(*SANITY_BUILDS.values())
+    workflow = _workflows()["sanity-free.yml"]
+    assert "scripts/sanity-build.lock" in workflow.get("on", workflow.get(True))["pull_request"]["paths"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the script's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("says", "status", "ok"), [
+    ("Would make no changes", 0, True), ("Would install 1 package", 0, False), ("No solution found", 1, False),
+])
+def test_the_sanity_setup_stops_when_the_lock_misses_osworlds_requirements(says: str, status: int, ok: bool) -> None:
+    check = re.search(r'^if ! check=.*?^fi$', _setup_code(), re.MULTILINE | re.DOTALL).group(0)
+    fake = f'set -euo pipefail\nuv() {{ echo "{says}"; return {status}; }}\n'
+    done = _bash(fake + check, {"osworld": "/nowhere", "osw_python": "/nowhere", "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+    assert ok or (says in done.stdout and "::error::" in done.stdout)
 
 
 def test_grounding_checks_out_a_commit_pinned_before_the_approve() -> None:

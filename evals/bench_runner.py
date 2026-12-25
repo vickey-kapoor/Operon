@@ -56,6 +56,8 @@ GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_M
 # The setup scripts under scripts/ name the same modules (tests/evals/test_waa.py keeps them in step).
 OPERON_IMPORTS = ("import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, "
                   "operon.executor.tools")
+# Ends the error of a run that broke off: what operon printed is in the task log, not in the error.
+SEE_TASK_LOG = "see the task log"
 RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
 
 
@@ -158,9 +160,11 @@ def operon_command(spec: BenchSpec, instruction: str, max_steps: int, python: st
 
 
 def desktop_env(spec: BenchSpec, url: str, runs_root: str | None = None, model: str = "", done_check: bool = False,
-                gemini_model: str = "", extra: dict[str, str] | None = None) -> dict[str, str]:
+                gemini_model: str = "", extra: dict[str, str] | None = None,
+                gemini_base_url: str = "") -> dict[str, str]:
     """``benchmark_env`` for a desktop benchmark on the task VM at ``url``."""
     return benchmark_env("desktop", runs_root=runs_root, model=model, gemini_model=gemini_model, done_check=done_check,
+                         gemini_base_url=gemini_base_url,
                          extra={"OPERON_ENVIRONMENT": spec.environment, spec.url_var: url,
                                 "OPERON_DESKTOP_PLATFORM": spec.platform, **(extra or {})})
 
@@ -489,7 +493,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
         if needs_state and runs_root:
             why = broke_off(None if we_stopped() else exit_code, timed_out, run_state(run_id, runs_root)[0])
             if why:  # the task log holds what it printed; stderr may hold a secret, so none of it is quoted here
-                raise RuntimeError(f"{why}; see the task log")
+                raise RuntimeError(f"{why}; {SEE_TASK_LOG}")
         phase = "evaluate"
         if before_evaluate and not timed_out:
             before_evaluate(run_id)
@@ -517,6 +521,42 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
             "loop_flag": run_loop_flag(run_id, runs_root)}
+
+
+def read_steps(run_dir: Path) -> list[dict[str, Any]]:
+    """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
+    try:
+        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and not row.get("record_type") and row.get("executed_action"):
+            rows.append(row)
+    return rows
+
+
+def final_answer(row: dict[str, Any], shown: Callable[[str], str] = str) -> str | None:
+    """The model's answer on a STOP step: the action's text, else the model's own completion words. The Gemini browser
+    backend turns a text-only completion into a STOP without text and keeps the words as the decision's rationale.
+    ``shown`` blanks a saved stand-in rationale of an older run (``shown_rationale``, KAN-346, which needs Operon; a
+    run made by this checkout saves none)."""
+    action = (row.get("executed_action") or {}).get("action") or {}
+    stack = [action]
+    while stack:
+        item = stack.pop()
+        if item.get("action_type") == "stop":
+            if item.get("text"):
+                return str(item["text"])
+            rationale = (row.get("policy_decision") or {}).get("rationale")
+            return (shown(rationale).strip() or None) if isinstance(rationale, str) else None
+        stack.extend(item.get("actions") or [])
+    return None
 
 
 def add_list_flag(parser: argparse.ArgumentParser) -> None:
@@ -615,7 +655,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
 
     ``run_task(env, task, runs_root=..., logs_dir=...)`` runs one task. ``after_run(results, out, git_sha)`` does the
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
-    ``reserve_usd`` is the most one task may spend: with it, a task starts only if the cap can cover it (KAN-497).
+    ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497).
     With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way.
     ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"

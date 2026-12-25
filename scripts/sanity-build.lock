@@ -1,0 +1,20 @@
+# The build tools of the sanity test's source-only packages (KAN-526), passed by scripts/sanity-setup.sh to uv as
+# --build-constraints. 16 packages in sanity-osworld.lock have no wheel for this runner, so uv builds them, and it would
+# otherwise fetch the newest build tools unchecked. All build with setuptools; pyscreeze also asks for wheel, which needs
+# packaging. uv checks these hashes, but it lets in unchecked a build requirement that is not listed here, has no hash or
+# is not an exact == pin, so tests/ci/test_paid_runs_environment.py lists what each of the 16 builds with.
+# To remake it (a newer tool, or a change to those 16): install their entries of sanity-osworld.lock with
+# `uv pip install --no-cache --no-deps --require-hashes -v` on Python 3.11, read the "Installing build requirement"
+# lines, and look for a setup_requires in each sdist (setuptools fetches that itself, past uv). Then, for the names and
+# versions those lines show (PyPI only; put this header back):
+#   printf '%s\n' <name>==<version> ... | uv pip compile --no-config --generate-hashes --python-version 3.11.5 \
+#     --python-platform x86_64-manylinux_2_28 --no-header --no-annotate - -o sanity-build.lock
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+setuptools==84.2.1 \
+    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+wheel==0.48.0 \
+    --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab \
+    --hash=sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322

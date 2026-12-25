@@ -1353,6 +1353,8 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/osworld-vm-stop.yml",
         ".github/workflows/mind2web.yml",
         ".github/workflows/webarena.yml",
+        ".github/workflows/sanity.yml",
+        ".github/workflows/sanity-free.yml",
         ".github/workflows/webgames.yml",
         ".github/workflows/pr-gate.yml",
         ".github/workflows/gate-dryrun-called.yml",
@@ -3254,6 +3256,10 @@ def test_no_paid_entry_point_runs_pytest() -> None:
         "evals/hybrid_state.py",
         "evals/safety_tasks.py",
         "evals/webarena_free.py",
+        "evals/sanity.py",
+        "evals/sanity_free.py",
+        "evals/gemini_stub.py",
+        "scripts/sanity-setup.sh",
         "evals/webarena_prompt.txt",  # KAN-496: a paid run reads it, so it is not a .md (docs under evals/ are risky)
     ],
 )
@@ -3322,7 +3328,7 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 # Drift checks for WORKFLOWS_FREE (KAN-319): honest drift, not a security check. The list is by file name; these
 # only notice a listed workflow starting to look like a paid one.
 _PAID_WORKFLOWS = (
-    "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
+    "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml", "webgames.yml",
     "gate-dryrun.yml", "gate-dryrun-called.yml", "osworld-v2-tasks.yml",
     "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
     "osworld-full-bench.yml",
@@ -3869,7 +3875,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
                    "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
-                   "osworld-full-bench.yml"):
+                   "osworld-full-bench.yml", "sanity.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
     for needle in ("-*", "/*", "*..*"):

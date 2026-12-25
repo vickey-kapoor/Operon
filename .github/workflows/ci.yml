@@ -1,20 +1,721 @@
 name: Check code (tests, lint, types)
+
 on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  # KAN-228: merges made by the PR gate use GITHUB_TOKEN, which does not start push CI, so the free jobs also
+  # run on main every night (02:23 UTC = 8:23 PM Chicago, before the 9:47 PM daily note). The PR gate sweep now also
+  # starts this workflow on main after each merge (KAN-283), unless a full run already covers that
+  # commit; the nightly stays as a backup.
+  schedule:
+    - cron: "23 2 * * *"
   workflow_dispatch:
+
+# Least privilege: every job only reads the repo (artifact uploads need no extra scope).
 permissions:
   contents: read
+
+# A newer push to the same PR or branch cancels the run it replaces.
+# Push and dispatch on main both run every suite. Keep nightly and other branches isolated (KAN-304).
+concurrency:
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && format('nightly-dispatch-{0}', github.ref) || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  probe:
-    name: Mac scroll probe (temporary)
-    runs-on: macos-latest
-    timeout-minutes: 15
+  test:
+    # One Python, the minimum Operon supports. The name is a required check on main.
+    name: Test (Python 3.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # uv resolves/builds the env for this Python; honored by sync and run.
+      UV_PYTHON: "3.14"
+
+    services:
+      # The eval-dashboard importer tests (tests/evals/test_dashboard.py) run against a
+      # real Postgres; they skip when OPERON_TEST_DATABASE_URL is unset. They create and
+      # drop their own tables, so a bare database is enough.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: operon
+          POSTGRES_PASSWORD: operon
+          POSTGRES_DB: operon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U operon -d operon_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --locked --extra dev
-      - run: uv run --no-sync playwright install chromium
-      - run: uv run --no-sync python .probe/probe.py
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        # --locked installs precisely what uv.lock pins (and fails if the lock is
+        # stale vs pyproject.toml), so CI is reproducible and immune to upstream
+        # dependency drift. Update deps deliberately via `uv lock --upgrade`.
+        run: uv sync --locked --extra dev --extra dashboard
+
+      - name: Run tests
+        env:
+          # The suite is offline: a fake key, so the real one never reaches test code.
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+          OPERON_TEST_DATABASE_URL: postgresql://operon:operon@localhost:5432/operon_test
+        # Live-server suites are auto-deselected by the `live_server` marker
+        # (configured via addopts in pyproject.toml).
+        # pytest-xdist: one worker per core, and `--dist loadfile` keeps every test file on one worker,
+        # so a module's fixtures and state stay together. tests/conftest.py gives each worker its own
+        # config folder.
+        # Coverage (KAN-159): line + branch coverage of src/operon, failing under 80%
+        # (the total was 85% when the floor was set). The floor lives here, not in
+        # pyproject.toml, so local partial runs with --cov do not fail. The table goes to
+        # the job summary; coverage.xml is uploaded.
+        run: uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 --junitxml=test-results.xml --cov --cov-fail-under=80 --cov-report=xml --cov-report=term:skip-covered
+
+      - name: Coverage summary
+        if: always() && hashFiles('coverage.xml') != ''
+        run: |
+          {
+            echo '## Coverage'
+            echo '```'
+            uv run coverage report --skip-covered --sort=cover | tail -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: always() && hashFiles('coverage.xml') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 14
+
+      - name: Upload test artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-artifacts
+          path: |
+            test-results.xml
+            .var/runs/
+            .var/browser-artifacts/
+            .var/test-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  test-windows:
+    # KAN-160: repeat offline coverage on Windows, where the desktop executor and path
+    # handling differ. No Postgres service here: the dashboard importer tests skip when
+    # OPERON_TEST_DATABASE_URL is unset. Coverage gating stays on the Linux job.
+    name: Test (Windows, Python 3.14)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev --extra dashboard
+
+      - name: Run tests
         env:
           GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        # Ubuntu covers CI and eval tooling on every PR. Keep all runtime tests on Windows.
+        run: |
+          $selection = @()
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $selection = @('--ignore=tests/ci', '--ignore=tests/evals')
+          }
+          uv run pytest tests/ -n auto --dist loadfile -q --tb=short --durations=10 --junitxml=test-results.xml --ignore=tests/executor/test_held_keys_on_windows_runner.py @selection
+
+      # KAN-349: this module drives the real mouse and keyboard, so it runs alone, never beside xdist workers.
+      - name: Run the real-input tests serially
+        if: ${{ !cancelled() }}
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+        run: uv run pytest tests/executor/test_held_keys_on_windows_runner.py -v --tb=short --junitxml=test-results-serial.xml
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-results-windows
+          path: |
+            test-results.xml
+            test-results-serial.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  desktop:
+    # KAN-166: the real loop clicks and types on a real XFCE desktop (the KAN-80 Linux
+    # desktop container) with a scripted model instead of Gemini, so it costs nothing.
+    # Graded from the machine's own state; tests/desktop_e2e. Every run uploads its evidence
+    # (screenshots, run.jsonl, state.json) as the desktop-e2e-evidence artifact, pass or fail.
+    name: Desktop (Linux container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Work out the desktop image tag (the hash the provider itself uses)
+        id: image
+        run: |
+          tag="$(uv run python -c "from pathlib import Path; from operon.environments.linux_container import image_tag; print(image_tag(Path('.')))")"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Builds the image under the tag the provider looks for, from the GitHub Actions cache, so the
+      # pytest step finds it and skips its own multi-minute docker build. A failed build fails the job.
+      - name: Build the desktop image (layers cached between runs)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/linux-desktop/Dockerfile
+          tags: ${{ steps.image.outputs.tag }}
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Each xdist worker starts its own XFCE container from the prebuilt image.
+      # Keep module fixtures together and drive only one test at a time per display.
+      - name: Run the desktop tests (the image is already built)
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_E2E_REQUIRE_DESKTOP: "true"
+          OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
+        run: uv run pytest tests/desktop_e2e -m desktop_container -o addopts="" -n 2 --dist loadfile -v --tb=short
+
+      - name: Upload the run evidence (screenshots, run.jsonl, state.json)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-e2e-evidence
+          path: ${{ runner.temp }}/e2e-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  desktop-windows:
+    # KAN-285: the real loop types on the real interactive desktop of GitHub's free Windows runner,
+    # with a scripted model instead of Gemini, so it costs nothing. Graded from the machine's own
+    # state (a file the typed command wrote); tests/desktop_e2e_windows_runner. Every run uploads
+    # its evidence (screenshots, run.jsonl, state.json) as the desktop-windows-e2e-evidence artifact.
+    name: Desktop (Windows runner)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Run the Windows desktop tests
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+          OPERON_E2E_REQUIRE_DESKTOP: "true"
+          OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
+        run: uv run pytest tests/desktop_e2e_windows_runner -m windows_runner -o addopts="" -v --tb=short
+
+      - name: Upload the run evidence (screenshots, run.jsonl, state.json)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-windows-e2e-evidence
+          path: ${{ runner.temp }}/e2e-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Run ruff
+        run: uv run ruff check src tests evals --select E,F,W,I --ignore E501
+
+  terraform:
+    # KAN-224: the OSWorld runner's Google Cloud setup. Formatting and a validate of both roots; no
+    # backend and no credentials, so nothing here reads or changes the real project.
+    name: Terraform (infra/gcp)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # Compare the tested merge tree to its base. Missing history or diff errors run the check.
+      - name: Check inputs
+        id: inputs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE" HEAD -- infra .gitattributes .github/workflows/ci.yml; then
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        if: steps.inputs.outputs.unchanged != 'true'
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - name: Check formatting
+        if: steps.inputs.outputs.unchanged != 'true'
+        run: terraform fmt -check -recursive infra
+
+      - name: Validate the state bucket bootstrap
+        if: steps.inputs.outputs.unchanged != 'true'
+        run: |
+          terraform -chdir=infra/gcp/bootstrap init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/gcp/bootstrap validate
+
+      - name: Validate the runner VM setup
+        if: steps.inputs.outputs.unchanged != 'true'
+        run: |
+          terraform -chdir=infra/gcp init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/gcp validate
+
+  workflow-lint:
+    # KAN-319: auto-merged PRs need an automatic pass or fail. actionlint reads every workflow. The pr-gate drift tests
+    # named "workflow" (the four non-paid workflows, WORKFLOWS_FREE in scripts/pr_gate.py, name no paid-run environment,
+    # model key or paid caller) already run in the Test job above, on the PR head, so this job does not run them again.
+    # No path filter: the name is a required check and must exist on every PR.
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Token scope: the workflow-level contents: read; no job-level permissions (tests/ci/test_nightly_ci.py).
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Run actionlint (pinned) on every workflow
+        # Two kinds of known actionlint misreading are ignored, per file, in .github/actionlint.yaml (read automatically); nothing else.
+        # tests/ci/test_pr_gate.py pins that file; widening it is a needs-vickey merge-check change (verifier and Fable review).
+        run: uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
+
+  typecheck:
+    # KAN-159. mypy over src/operon; settings and the starting baseline (modules
+    # still allowed to have errors) are in [tool.mypy] in pyproject.toml.
+    name: Type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Run mypy
+        run: uv run mypy
+
+      - name: Run mypy for Windows (KAN-352)
+        run: uv run mypy --platform win32
+
+  browser-e2e:
+    # The real loop drives the real NativeBrowserExecutor on headless Chromium against a
+    # local fixture site, with a scripted model instead of Gemini, so it costs nothing.
+    # tests/browser_e2e, plus the real-Chromium screencast, /ws stream and popup tests in tests/browser.
+    # OPERON_E2E_REQUIRE_BROWSER makes a missing Chromium fail, not skip.
+    # Every run uploads its evidence (screenshots, run.jsonl, state.json) as the
+    # browser-e2e-evidence artifact, pass or fail.
+    name: Browser end to end (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium and its system libraries
+        run: uv run playwright install --with-deps chromium
+
+      # Each worker owns its fixture server and browser. Repetitions within a scenario stay sequential.
+      - name: Run the browser end-to-end tests
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_E2E_REQUIRE_BROWSER: "true"
+          OPERON_E2E_ARTIFACTS_DIR: ${{ runner.temp }}/e2e-artifacts
+        run: uv run pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -n 2 -v --tb=short
+
+      - name: Run the browser structure tests (they skip without Chromium; here a missing one fails)
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_E2E_REQUIRE_BROWSER: "true"
+        run: uv run pytest tests/executor/test_browser_structure.py tests/structure -o addopts="" -q
+
+      - name: Upload the run evidence (screenshots, run.jsonl, state.json)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: browser-e2e-evidence
+          path: ${{ runner.temp }}/e2e-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  live-server:
+    # KAN-286: the API tests that need only a local server ($0: no model call, no browser, no screen).
+    # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
+    # tests/integration/test_e2e_quick_tasks.py and test_bug_fixes_verification.py.
+    name: Live server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Start the API in the background and wait until it answers
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_TEST_SAFE_MODE: "true"
+          OPERON_ALLOW_UNAUTHENTICATED: "true"
+          # The CORS tests send these two origins.
+          CORS_ORIGINS: http://localhost:3000,http://example.com
+        run: |
+          nohup uv run python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080 > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health > /dev/null 2>&1; then
+              echo "API is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "API did not start within 60 s"
+          cat "$RUNNER_TEMP/api.log"
+          exit 1
+
+      - name: Run the live-server tests against it
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_RUN_LIVE_SERVER_TESTS: "true"
+          # No API up is a failure here, never a skip that leaves the job green with nothing run.
+          OPERON_E2E_REQUIRE_SERVER: "true"
+        run: uv run pytest tests/integration/test_e2e_quick_tasks.py tests/integration/test_bug_fixes_verification.py -m live_server -o addopts="" -v --tb=short
+
+      - name: Show the API log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/api.log"
+
+  evals:
+    # The scripted eval scenarios through the real loop, offline. `python -m evals` exits 1
+    # on a false success, a crash, or a miss that is not a labelled known issue (today one:
+    # cu_relaunch_runaway, RFC 0003), and 0 otherwise.
+    name: Scripted evals
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Run the scripted evals
+        env:
+          GEMINI_API_KEY: fake-test-key
+        # KAN-246: also replays the committed recordings and writes the free scorecard the nightly report compares.
+        run: uv run python -m evals --scorecard "$RUNNER_TEMP/free-scorecard.json"
+
+      - name: Set up Node for the dashboard tests (KAN-261)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Test the dashboard API routes against a fake database (KAN-261)
+        # node:test, no network: pg's query is replaced, so nothing connects. Runs on Node 22 (pinned above). Lifecycle
+        # scripts stay off for the install. This step lives in an existing job, so no new required check name is added.
+        working-directory: dashboard
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
+      - name: Upload the free scorecard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-scorecard
+          path: ${{ runner.temp }}/free-scorecard.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  nightly-report:
+    # KAN-228: opens (or comments on) one issue when a job failed on main, closes it when all pass.
+    # KAN-304: every run on main reports, not only the nightly: the gate's post-merge run (workflow_dispatch,
+    # KAN-283) and a push to main too, so a red main is seen right after the merge.
+    # - !cancelled() is true unless the whole run was cancelled (GitHub docs: "Returns true if the workflow was
+    #   cancelled"), so a run cancelled by a newer one reports nothing, while a job ended by its own timeout
+    #   has the result failure or cancelled and counts as failed. A skipped job is not a failure (KAN-310).
+    # - Only a run on main's current head reports, so a late run on an older commit cannot open or close the
+    #   issue for a newer one; every move of main starts a newer run that reports instead.
+    # - One report at a time per commit, so two runs on one head cannot both find no issue and open two. A
+    #   waiting report can only be replaced by a newer report on the same commit; the latest run on a head wins,
+    #   so with three runs on one commit a red middle one can go unreported if the last is green.
+    # - Runs on one head in different groups (post-merge and nightly) can open and close the issue in turn on a
+    #   flaky test; the issue keeps both links.
+    # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
+    #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
+    name: Nightly report
+    needs: [test, test-windows, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, live-server, evals]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20  # job total: the issue step's own 5 (set on that step) plus the free-score steps below (at most 13)
+    concurrency:
+      group: ci-nightly-report-${{ github.sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      actions: read  # KAN-247: download the scorecards of this run and the last scheduled one
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      RESULTS: ${{ join(needs.*.result, ' ') }}
+      EVENT: ${{ github.event_name }}
+      RUN_SHA: ${{ github.sha }}
+    steps:
+      - name: Open, update or close the nightly-failure issue
+        timeout-minutes: 5  # the job's old whole bound, kept for this step now the job allows 20
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$main_sha" != "$RUN_SHA" ]; then
+            printf 'Main moved on (%s, this run tested %s): the run on the newer commit reports instead.\n' "$main_sha" "$RUN_SHA"
+            exit 0
+          fi
+          gh label create nightly-failure --repo "$REPO" --color B60205 --description "The tests on main failed (KAN-228, KAN-304)" --force
+          open_issues=$(gh issue list --repo "$REPO" --label nightly-failure --state open --limit 100 --json number --jq '.[].number')
+          existing=$(printf '%s\n' "$open_issues" | head -n 1)
+          failed=no
+          all_success=yes
+          for r in $RESULTS; do
+            # Anything but success or skipped is a failure, so an unknown value fails closed. A skipped job
+            # (a path filter, an unmet if) is not a failure (KAN-310), but it is not a pass either: it never closes the issue.
+            case "$r" in
+              success) ;;
+              skipped) all_success=no ;;
+              *) failed=yes; all_success=no ;;
+            esac
+          done
+          printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
+          if [ "$failed" = yes ]; then
+            printf '\nJob results: %s\n' "$RESULTS" >> body.md
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$REPO" --body-file body.md
+            else
+              gh issue create --repo "$REPO" --title "Tests failed on main" --label nightly-failure --body-file body.md
+            fi
+          elif [ "$all_success" = yes ]; then
+            printf 'The tests on main passed again.\n\n' | cat - body.md > comment.md
+            for n in $open_issues; do
+              gh issue close "$n" --repo "$REPO" --comment "$(cat comment.md)"
+            done
+          fi
+
+      # KAN-247: the nightly "better or worse" line. Schedule only, and no step here can fail the report.
+      - name: Free score, check out the comparison script
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free score, get tonight's and the last scorecard and the merges between
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          d="$RUNNER_TEMP/free"
+          mkdir -p "$d/tonight" "$d/last"
+          gh run download "$RUN_ID" --repo "$REPO" --name free-scorecard --dir "$d/tonight" || echo "No scorecard tonight."
+          : > "$d/merges.txt"
+          # The newest earlier scheduled run on main that kept a scorecard (a run that failed keeps one too).
+          gh run list --repo "$REPO" --workflow ci.yml --branch main --event schedule --status completed --limit 10 --json databaseId,headSha \
+            | jq -r --arg id "$RUN_ID" '.[] | select((.databaseId | tostring) != $id) | "\(.databaseId) \(.headSha)"' > "$d/earlier.txt" || true
+          while read -r prev_id prev_sha; do
+            if gh run download "$prev_id" --repo "$REPO" --name free-scorecard --dir "$d/last"; then
+              if printf '%s' "$prev_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+                gh api "repos/$REPO/compare/$prev_sha...$RUN_SHA" --jq '.commits[].commit.message | split("\n")[0]' | grep -E '\(#[0-9]+\)' | head -n 30 > "$d/merges.txt" || true
+              fi
+              break
+            fi
+          done < "$d/earlier.txt"
+
+      - name: Free score, compare and write the run summary
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          EVALS_RESULT: ${{ needs.evals.result }}
+        run: |
+          set -uo pipefail
+          d="$RUNNER_TEMP/free"
+          if [ "$EVALS_RESULT" = success ]; then reason="the scorecard was not found"; else reason="Scripted evals failed"; fi
+          python3 -m evals.scorecard compare --tonight "$d/tonight/free-scorecard.json" --last "$d/last/free-scorecard.json" \
+            --merges "$d/merges.txt" --out "$d/free-score.json" --reason "$reason" > "$d/line.txt"
+          cat "$d/line.txt"
+          cat "$d/line.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Free score, keep the verdict
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: free-score
+          path: ${{ runner.temp }}/free/free-score.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Free score, comment the line when it is not the same
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/free"
+          verdict=$(jq -r .verdict "$d/free-score.json")
+          case "$verdict" in better|worse|mixed) ;; *) echo "Verdict $verdict: no comment."; exit 0 ;; esac
+          gh label create free-score --repo "$REPO" --color 0E8A16 --description "The nightly free score line (KAN-247)" --force
+          number=$(gh issue list --repo "$REPO" --label free-score --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            printf 'One comment a night when the free score (scripted scenarios and replays, free) got better, worse or mixed.\n' > "$d/issue.md"
+            url=$(gh issue create --repo "$REPO" --title "Nightly free score" --label free-score --body-file "$d/issue.md")
+            number="${url##*/}"
+          fi
+          { cat "$d/line.txt"; printf '\n\nRun: %s\n' "$RUN_URL"; } > "$d/comment.md"
+          gh issue comment "$number" --repo "$REPO" --body-file "$d/comment.md"

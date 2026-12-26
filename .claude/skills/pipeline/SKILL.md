@@ -16,7 +16,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 
 ## Light pipeline (tiny fixes)
 - A bug fix that changes one file (plus its test) may skip steps 2 and 3: the main session finds the code and writes
-  the fix and its test itself (Vickey, 2026-11-30, to cut token use). A Lessons line in a `CLAUDE.md` for that fix does
+  the fix and its test itself (Vickey, 2026-11-30, to cut token use). A line in a lesson file for that fix does
   not count as a second file.
 - Step 3's test rule still applies: the test must fail without the fix (or the `no-red-test` label rules apply).
 - Steps 1, 4 and 5 still apply: the real $0 check always runs. Codex is the independent review for a low-risk or
@@ -28,12 +28,12 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
   search patterns the scanners should use.
 - If the story fixes a failure found in a paid run, plan its free check too. A story that fixes a failure found in a paid run adds a free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. The PR body names it on a "Free guard:" line (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
-- Post the plan in the thread and carry on. Stop for Vickey only where "Merging" in `CLAUDE.md` says she decides: paid
+- Post the plan in the thread and carry on. Stop for Vickey only where `docs/merging.md` says she decides: paid
   runs, and the "merge" of a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap.
   Other `needs-vickey` PRs do not stop for her. `needs-vickey` PRs get the verifier and Fable (step 6): every workflow
   and action file, except an edit to the four non-paid workflows (ci.yml, security.yml, red-test.yml,
   dashboard-data.yml), which is risky; paid-run and merge-check changes, the Terraform in `infra/`, the code owners
-  file and every `.claude/` file (see the list in `CLAUDE.md`).
+  file and every `.claude/` file (see the list in `docs/merging.md`).
 
 ## 2. Scan (Haiku)
 - Start `scanner` subagents (`.claude/agents/scanner.md`, Haiku) in parallel, one per area of the plan.
@@ -57,8 +57,8 @@ integrates. It does not write the code itself, except under the light pipeline b
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 4b. Look-alike check (every PR)
-- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Opus, read-only) on every PR, whatever its label (low-risk, risky or needs-vickey; a needs-vickey PR also gets the verifier in step 6), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
-- In the full pipeline the main session sends each "should be covered" hit back to a coder like a verifier finding, then runs the agent again on the new head. "Unsure" hits get a look from the main session; say in the PR what was decided.
+- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Sonnet, read-only) on every PR, whatever its label (low-risk, risky or needs-vickey; a needs-vickey PR also gets the verifier in step 6), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
+- In the full pipeline the main session sends each "should be covered" hit back to a coder like a verifier finding, and checks those places in the new diff itself. It runs the agent again only when the fix changed what the PR protects. "Unsure" hits get a look from the main session; say in the PR what was decided.
 - Record the result in "Who did what", for example `Look-alike: 3 hits, 2 fixed`, or `Look-alike: none found`.
 
 ## 5. Real $0 check (main session)
@@ -71,19 +71,19 @@ integrates. It does not write the code itself, except under the light pipeline b
 - Verifier and Fable are for needs-vickey PRs: that is the story-thread review. A low-risk or risky PR has no story-thread verifier step. Codex's clean review of the head is its independent review (Vickey, 2026-12-08). The auto-merge gate trusts Codex's clean review of the head, not a comment and not the PC verifier's app checks (docs/verifier-app.md).
 - For a needs-vickey PR, start a fresh verifier (any model, `.claude/agents/verifier.md`) that did not write the change. It checks every
   finding and every fix, checks the "Real check:" line and that its link shows what the line claims, and reruns lint, types and tests. Send what it finds back to a coder (light pipeline: the main session fixes it
-  itself), then verify again on the new head. The gate does not read this story-thread result: it never merges these, and the story thread merges them by hand (`CLAUDE.md` "Merging").
+  itself), then verify again on the new head. The gate does not read this story-thread result: it never merges these, and the story thread merges them by hand (`docs/merging.md`).
 - Codex review: at most 3 rounds. If problems remain after round 3, park the PR (see below). The Codex review after a Fable
   fix commit (below) does not count toward the 3.
 - Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), with the verifier above. A plain risky PR merges on Codex's clean review of the head. The story thread merges a needs-vickey PR
-  by hand, under the conditions in `CLAUDE.md` "Merging". Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge". Right before the hand merge,
+  by hand, under the conditions in `docs/merging.md`. Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge". Right before the hand merge,
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336).
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
   it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
   review still finds problems, park the PR instead of starting another round.
 - To park a PR: post one comment listing what is left, turn the PR back to a draft and leave the story In Review
-  (`CLAUDE.md` "Merging").
-- See "Merging" in `CLAUDE.md` for the markers, the no-paid-run rule and the rule that agents never merge by hand, except as Merging allows.
+  (`docs/merging.md`).
+- See `docs/merging.md` for the markers, the no-paid-run rule and the rule that agents never merge by hand, except as Merging allows.
 
 ## Record who did what
 - Show each stage on the progress checklist with the model that ran it.

@@ -1,7 +1,8 @@
 ---
 name: lookalike
-description: Read-only Opus look-alike reviewer. Use on every PR, whatever its label, to find every other place in the repo that does the same kind of thing as the change and may need the same fix. Never edits.
-model: opus
+description: Read-only Sonnet look-alike reviewer. Use on every PR, whatever its label, to find every other place in the repo that does the same kind of thing as the change and may need the same fix. Never edits.
+model: sonnet
+omitClaudeMd: true
 tools: Read, Grep, Glob, Bash
 ---
 

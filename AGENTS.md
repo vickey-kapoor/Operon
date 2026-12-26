@@ -265,15 +265,15 @@ Do not include unrelated generated files, temporary artifacts, or sensitive exec
 Do not commit, push, merge, or create a pull request unless the user has authorized those actions.
 
 Exception, merging (owner's rule, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit
-approval"): the full rule is the "Merging" part of the Dev workflow section in `CLAUDE.md`; follow it exactly. In
+approval"): the full rule is `docs/merging.md`; follow it exactly. In
 short: a PR merges once checks are green, Codex is answered, its description has a "Real check:" line whose link is a
-successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and Codex's review of the head is clean, or, on a low-risk or risky PR, a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A low-risk or risky PR does not need the operon-verifier app's "Operon verifier" or "Operon top review" check runs; a comment does not count as the Codex review (KAN-260, `docs/verifier-app.md`). A needs-vickey PR no longer waits for the owner (2026-12-21), except one that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap: its story thread merges it by hand once the verifier and Fable pass, as `CLAUDE.md` describes; the verifier (any model) and Fable review only needs-vickey PRs (Vickey, 2026-12-08), in a fresh session that is not the coordinator and did not write or verify the change; a PR that could start or
+successful workflow run or job of the head (or a comment embedding one) and the branch does not conflict with main (KAN-298), and Codex's review of the head is clean, or, on a low-risk or risky PR, a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A low-risk or risky PR does not need the operon-verifier app's "Operon verifier" or "Operon top review" check runs; a comment does not count as the Codex review (KAN-260, `docs/verifier-app.md`). A needs-vickey PR no longer waits for the owner (2026-12-21), except one that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap: its story thread merges it by hand once the verifier and Fable pass, as `docs/merging.md` describes; the verifier (any model) and Fable review only needs-vickey PRs (Vickey, 2026-12-08), in a fresh session that is not the coordinator and did not write or verify the change; a PR that could start or
 change a paid run, change the merge check, or change a Claude Code config file (every workflow and action file except an edit to the four non-paid workflows,
 `evals/**` and `scripts/**` apart from a few offline files, price tables, model defaults and ids, model clients,
-settings, the Terraform in `infra/**`, the code owners file; the exact list is in `CLAUDE.md`) is labelled `needs-vickey` and is never merged by the gate
+settings, the Terraform in `infra/**`, the code owners file; the exact list is in `docs/merging.md`) is labelled `needs-vickey` and is never merged by the gate
 (other GitHub settings files besides the code owners file, the rules files, edits to the free eval modules and report helpers,
 `scripts/red_test_check.py`, Markdown files under `evals/`, `infra/` and `scripts/` are `risky`; every `.claude/` file and the code owners file are `needs-vickey`, KAN-343); the gate does the merging and agents never merge by
-hand except as `CLAUDE.md` allows; never enable GitHub's own auto-merge; and no paid run starts without the owner's
+hand except as `docs/merging.md` allows; never enable GitHub's own auto-merge; and no paid run starts without the owner's
 explicit OK for that run and its cost.
 
 ## 10. Definition of Done
@@ -286,7 +286,7 @@ An implementation task is complete only when:
 - A bug fix adds a test that fails without the fix and passes with it. Where the bug shows through the real loop, put it in a free end-to-end suite (`tests/browser_e2e`, `tests/desktop_e2e`); otherwise an offline test.
 - Every PR has a "Real check:" line in its description whose link is a successful workflow run or job of the head commit, or a comment that embeds one (real end-to-end test run, GitHub dry run, or replay of real data). A commit URL does not count. The gate refuses to merge without it, and refuses a branch that conflicts with main (KAN-298).
 - A behavior change (anything under `src/`) shows its Proof in the PR (`.github/pull_request_template.md`): a named test that fails without the change, or the e2e evidence artifact.
-- A fix for a mistake caught in review, by Codex, or by a failed run adds its lesson: one line in the `CLAUDE.md` of the folder it is about (the list is in the root `CLAUDE.md`, "Lessons"; read a folder's file before changing or reviewing it), or a guard in `tests/test_invariants.py` if code can check it.
+- A fix for a mistake caught in review, by Codex, or by a failed run adds its lesson: one line in the lesson file for the code it is about (the list is in the root `CLAUDE.md`, "Lessons"; search a folder's file before changing or reviewing it), or a guard in `tests/test_invariants.py` if code can check it.
 - Applicable validation has passed, or unexecuted/failed checks are clearly documented.
 - No unrelated changes have been introduced.
 - Security and configuration implications have been considered.

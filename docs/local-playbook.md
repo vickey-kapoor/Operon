@@ -4,8 +4,8 @@ Document control: created 2026-12-11 · approver: Vickey · status: draft for he
 the PC).
 
 All coding happens in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). The claude.ai
-planning project keeps only planning, specs, Jira and Confluence upkeep, health checks and summaries. `CLAUDE.md` imports this file, so it loads
-every session. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
+planning project keeps only planning, specs, Jira and Confluence upkeep, health checks and summaries. It is not loaded by itself (that cost tokens in every
+session and subagent): read it when you build a story. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
 `docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. `docs/local-setup.md` is only for when she works in her own checkout on the PC.
 
 ## What does not apply in a coding session
@@ -36,10 +36,10 @@ every session. It adds what used to live only in the cloud project's memory and 
    Done with label `cancelled`, and stop.
 2. **Plan, scan, code.** Follow `.claude/skills/pipeline/SKILL.md`: Claude plans, `scanner` subagents (Haiku) look,
    `coder` subagents (Sonnet) write code in worktrees, and a one-file bug fix may use the light pipeline. Codex
-   reviews; it does not code. The `lookalike` agent (Opus, read-only) lists other places that do the same kind of thing as the change; send each hit it says should be covered to a coder. The coder worktree has no `.venv`: use the main checkout's
+   reviews; it does not code. The `lookalike` agent (Sonnet, read-only) lists other places that do the same kind of thing as the change; send each hit it says should be covered to a coder. The coder worktree has no `.venv`: use the main checkout's
    `.venv/bin/python` by absolute path with `PYTHONPATH=src`.
 3. **Integrate.** Run lint, types and the tests, and run the `lookalike` agent. If the story fixes a failure found in a paid run, add its free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. Name it on a "Free guard:" line of the PR body (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine). Run the red-test check (`.venv/bin/python scripts/red_test_check.py --base origin/main`):
-   every changed test must fail on main's code. Put the lesson in the `CLAUDE.md` of the folder it is about (listed in the root `CLAUDE.md`, "Lessons"; or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
+   every changed test must fail on main's code. Put the lesson in the lesson file for the code it is about (listed in the root `CLAUDE.md`, "Lessons"; or a guard in `tests/test_invariants.py`) if the fix is for a mistake found in review or by a failed run. Put a gitleaks-looking test string such as `key="..."` in a variable before the first push, because the scan reads every commit.
 4. **Real $0 check.** Run lint, types and the touched tests in the session, push, and open the PR as a draft straight
    away. The PR's own `ci.yml` run is the check: link that run (or one of its jobs, e.g. "Browser end to end (Chromium)"
    or "Desktop (Linux container)") on the "Real check:" line. Do not also dispatch `ci.yml` on the branch: it repeats
@@ -55,16 +55,16 @@ every session. It adds what used to live only in the cloud project's memory and 
    `Refactor:`, `Test:`, one line, with the Jira key when there is one.
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
-   cosmetic ones too. At most 3 rounds, then park the PR (`CLAUDE.md` "Merging"). The Codex review after a Fable fix commit does not count.
+   cosmetic ones too. At most 3 rounds, then park the PR (`docs/merging.md`). The Codex review after a Fable fix commit does not count.
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
    model and cost settings, every `.claude/` file): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
    `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
    on the new head; if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
-   asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `CLAUDE.md` "Merging". Right before that,
+   asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `docs/merging.md`. Right before that,
    post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
-   hand, except as `CLAUDE.md` "Merging" allows. When everything is green and answered, start the gate yourself because its
+   hand, except as `docs/merging.md` allows. When everything is green and answered, start the gate yourself because its
    schedule fires late: `gh workflow run pr-gate.yml --ref main`. It is the gate, not a paid run.
 9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment: this is a fixed last step, it keeps the daily 7 AM list and the Sunday summary right. Tell Vickey only if she
    must act.
@@ -82,7 +82,7 @@ another story, and say so. The daily 7 AM list flags it when she is over.
 - If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
   ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
   the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it.
-- Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (the folder `CLAUDE.md` files) are common: keep both lines.
+- Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (`docs/lessons/`) are common: keep both lines.
 - A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
 - A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
   with no run link does not count (except with a carried review, above).
@@ -95,7 +95,7 @@ no longer time limit, no looser threshold, no new ignore or baseline entry (band
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
 the failing workflow on main to check it is still red; never re-run the old run. A cancelled "Test (macOS, Python 3.14)" job
 whose note says it "was not acquired by Runner" is GitHub being short of Macs, not a break. On a PR, re-run that job. One fix try per break. Give up when the
-cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a Lessons line in the folder's `CLAUDE.md`.
+cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a line to the lesson file for that code.
 Open a `main-broken` issue only if one is not open already.
 
 ## Dependabot

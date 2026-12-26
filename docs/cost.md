@@ -5,12 +5,17 @@ the default model, and every figure here is Gemini's.
 
 ## Measuring
 
-Every model call writes a `*_usage.json` next to its step in `.var/runs/<run_id>/step_N/`
+Every model call is recorded in a `*_usage.json` next to its step in `.var/runs/<run_id>/step_N/`
 (`~/.operon/runs/<run_id>/` when installed with pip)
 (`computer_use_usage.json`, `model_usage.json`, `done_check_usage.json`, ...). `estimate_usage_cost`
 (`src/operon/models/usage.py`) prices each call from the list prices in `src/operon/agent/backends/model_adapter/models.yaml`, the one catalog of model ids, prices and labels (KAN-377): cached prompt
 tokens at the cached rate, the rest of the prompt at the input rate, and output with the
-thinking tokens (which Gemini bills as output).
+thinking tokens (which Gemini bills as output). A step's zoom turns and retries share one file, which
+holds their `request_count`.
+
+What a benchmark saves from these files (each task's `usage`, the report's `prices`) and what a whole
+workflow run cost (`run_costs`) is in "Cost records" in [evals/CLAUDE.md](../evals/CLAUDE.md). Those
+records are apart from the live benchmark totals below.
 
 The live benchmark (`evals.live_bench`, desktop and hybrid too) sums those files per task and
 reports `cost_usd`, token counts and a per-model breakdown for each task, plus

@@ -1403,10 +1403,19 @@ function everyBill(body) {
     }));
 }
 
+// Gemini's and OpenAI's input tokens already hold the cache reads; Claude's hold neither reads nor writes.
+// A run whose cache reads are unknown has no rate (not 0%).
 function cacheHitRate(run) {
   const s = run.summary;
-  const all = (s.input_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0);
-  return all ? (s.cache_read_tokens || 0) / all : null;
+  const named = Object.entries(s.by_model || {}).filter(([, b]) => b.input_tokens != null || b.cache_read_tokens != null);
+  let read = 0;
+  let all = 0;
+  for (const [model, b] of named.length ? named : [[run.model || "", s]]) {
+    if (b.cache_read_tokens == null) return null;
+    read += b.cache_read_tokens;
+    all += (b.input_tokens || 0) + (model.startsWith("claude") ? b.cache_read_tokens + (b.cache_write_tokens || 0) : 0);
+  }
+  return all ? read / all : null;
 }
 // Runs and judge checks, so the line ends at the same total as the headline.
 function renderCumulative(entries) {
@@ -1468,6 +1477,7 @@ function renderByModel(entries) {
     notes: [`${fmtUsd([...day.values.values()].reduce((a, b) => a + b, 0))} that day`],
   })), { fmt: fmtUsd, fmtAxis: fmtUsdAxis, title: "Spend by model per day" });
 }
+
 function renderCacheRate(runs) {
   const points = runs.filter((r) => cacheHitRate(r) !== null).map((run) => ({ x: parseStamp(run.started_at), y: cacheHitRate(run), run }));
   lineChart(document.getElementById("ch-cache"), el("div"),
@@ -1500,21 +1510,24 @@ function renderTopTasks(runs) {
   const groups = new Map();
   for (const t of costTasks(runs)) {
     const id = `${t.run.mode}|${t.task}`;
-    const g = groups.get(id) || { task: t.task, mode: t.run.mode, attempts: 0, passed: 0, spend: 0, steps: 0 };
+    const g = groups.get(id) || { task: t.task, mode: t.run.mode, attempts: 0, finished: 0, passed: 0, spend: 0, steps: 0 };
     g.attempts += 1;
+    g.finished += t.cut_off ? 0 : 1; // a cut-off attempt cost money but is neither a pass nor a fail
     g.passed += t.outcome === "success" ? 1 : 0;
     g.spend += taskSpend(t);
-    g.steps += t.steps || 0;
+    g.steps += t.cut_off ? 0 : t.steps || 0;
     groups.set(id, g);
   }
   const rows = [...groups.values()].sort((a, b) => b.spend / b.attempts - a.spend / a.attempts).slice(0, 10);
   table.replaceChildren(
     el("thead", {}, el("tr", {}, ["Task", "Env", "Attempts", "Passed", "Avg steps", "Per attempt", "Total"]
-      .map((h, i) => el("th", { class: i >= 2 ? "num" : "" }, h)))),
+      .map((h, i) => el("th", { class: i >= 2 ? "num" : "",
+        title: h === "Per attempt" || h === "Total" ? "Includes the spend of cut-off attempts" : null }, h)))),
     el("tbody", {}, rows.length ? rows.map((g) => el("tr", {},
       el("td", {}, g.task), el("td", {}, MODE_NAMES[g.mode] || g.mode),
-      el("td", { class: "num" }, String(g.attempts)), el("td", { class: "num" }, fmtPct(g.passed / g.attempts)),
-      el("td", { class: "num" }, (g.steps / g.attempts).toFixed(1)),
+      el("td", { class: "num" }, String(g.attempts)),
+      el("td", { class: "num" }, g.finished ? fmtPct(g.passed / g.finished) : "–"),
+      el("td", { class: "num" }, g.finished ? (g.steps / g.finished).toFixed(1) : "–"),
       el("td", { class: "num" }, el("strong", {}, fmtUsd(g.spend / g.attempts))), el("td", { class: "num" }, fmtUsd(g.spend))))
       : el("tr", {}, el("td", { class: "empty", colspan: 7 }, "No per-task cost recorded yet."))));
 }
@@ -1867,7 +1880,7 @@ function renderLeaderboardMatrix(data) {
         const title = [
           `${s.success}/${s.tasks} pass`, `${s.false_success || 0} false pass`,
           s.compromised ? `${s.compromised} compromised` : null,
-          `${s.mean_seconds} s/task`, hasCost(run) ? `${fmtUsd(runTotalCost(run) / (s.tasks || 1))}/task` : null,
+          s.mean_seconds == null ? null : `${s.mean_seconds} s/task`, hasCost(run) ? `${fmtUsd(runTotalCost(run) / (s.tasks || 1))}/task` : null,
         ].filter(Boolean).join(" · ");
         const rate = s.success_rate || 0;
         return el("td", { class: "num", title }, el("span", { class: `pill ${rate >= 0.9 ? "success" : rate >= 0.6 ? "missed" : "failure"}` }, `${Math.round(rate * 100)}%`),

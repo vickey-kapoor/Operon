@@ -14,7 +14,7 @@ ModelProvider = Literal["gemini", "anthropic", "openai", "openai_compat"]
 
 
 class ModelUsage(StrictModel):
-    """Captured provider-reported usage for one model request."""
+    """Captured provider-reported usage for one model request, or the sum of several (``request_count``)."""
 
     provider: ModelProvider
     model: str = Field(min_length=1)
@@ -28,6 +28,8 @@ class ModelUsage(StrictModel):
     input_cost_usd: float | None = Field(default=None, ge=0)
     output_cost_usd: float | None = Field(default=None, ge=0)
     estimated_cost_usd: float | None = Field(default=None, ge=0)
+    # The billed requests summed into this record (zoom turns, retries). Whatever merges records adds it (KAN-521).
+    request_count: int = Field(default=1, ge=1)
 
 
 class UsageAggregate(StrictModel):

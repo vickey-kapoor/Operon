@@ -206,6 +206,17 @@ def test_run_usage_sums_every_model_call_in_the_run(tmp_path, monkeypatch) -> No
     assert usage["by_model"]["gemini-3.5-flash"]["requests"] == 3
 
 
+@pytest.mark.parametrize(("count", "requests"), [(3, 3), (None, 1), (True, 1), (0, 1), ("3", 1)])
+def test_run_usage_counts_the_requests_a_merged_usage_file_holds(tmp_path, monkeypatch, count, requests) -> None:
+    monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path / run_id)
+    _write_usage(tmp_path / "run-1" / "step_1", kind="computer_use", model="gemini-new-model", input_tokens=900,
+                 estimated_cost_usd=None, request_count=count)
+
+    usage = live_bench.run_usage("run-1")
+
+    assert usage["by_model"]["gemini-new-model"]["requests"] == usage["unpriced_calls"] == requests
+
+
 def test_run_usage_counts_calls_whose_model_has_no_price(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
     run = tmp_path / "run-1"

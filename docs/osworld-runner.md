@@ -50,9 +50,11 @@ Each task's Operon output (the exit code or a timeout note, then stdout and stde
 
 A task that raises (VM reset, `wait_for_desktop`, Operon, `evaluate`, or a missing task file) does not stop the run: it is
 recorded with score 0 and `status: "error"`, a `::warning::` is printed, and the next task starts. Ctrl+C
-still stops the run, and the report is saved. Each result has `status` (`passed`, `failed`, `timed_out` or `error`),
+still stops the run, and the report is saved. The interrupted task keeps a row with what it spent, marked `cut_off`;
+it is left out of the task count, the errors and the rates. Each result has `status` (`passed`, `failed`, `timed_out` or `error`),
 `error` (the exception, or null), `run_status` and `stop_reason` (read from the Operon run's `state.json`, null if
-it has none), plus `run_id`, `cost_usd`, `seconds`, `note` and `log`. An error after Operon ran keeps its cost and
+it has none), plus `run_id`, `cost_usd`, `usage` (calls, tokens and USD, by model and kind of call), `seconds`, `note` and `log`.
+The report also has `prices` (the list prices of the models called). An error after Operon ran keeps its cost and
 run id, so it still counts toward the cost cap. The summary adds `errors` and `timed_out` counts.
 
 Timeout: the `bench` job's `timeout-minutes` is sized to the tasks chosen, `30 + 35 * tasks` (30 min for

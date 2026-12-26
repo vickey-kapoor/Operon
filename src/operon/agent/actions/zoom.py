@@ -152,7 +152,7 @@ def merge_usage(first: ModelUsage | None, second: ModelUsage | None) -> ModelUsa
         for field in (
             "input_tokens", "output_tokens", "total_tokens", "cache_creation_input_tokens",
             "cache_read_input_tokens", "thoughts_tokens", "input_cost_usd", "output_cost_usd",
-            "estimated_cost_usd",
+            "estimated_cost_usd", "request_count",
         )
     })
 

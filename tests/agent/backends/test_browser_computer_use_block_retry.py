@@ -288,3 +288,20 @@ def test_a_text_reply_with_no_model_words_needs_the_stronger_retry() -> None:
     spoke = {"action": wait, "perception": {"summary": "All done."}, "confidence": 0.9}
     assert BrowserComputerUseBackend._needs_stronger_retry(empty) is True
     assert BrowserComputerUseBackend._needs_stronger_retry(spoke) is False
+
+
+async def test_a_blocked_and_retried_steps_usage_counts_both_requests(tmp_path: Path) -> None:
+    """KAN-521: the blocked request and its retry are two billed requests in one usage record."""
+    client = BlockingClient([GeminiPromptBlockedError("b", block_reason="SAFETY"), _reply()])
+    backend = _backend(client)
+    _seed(backend, 6)
+    shot = tmp_path / "s.png"
+    shot.write_bytes(b"png")
+
+    await backend.perceive(
+        CaptureFrame(artifact_path=str(shot), width=1000, height=1000),
+        AgentState(run_id="run-1", intent="x", status=RunStatus.RUNNING),
+    )
+
+    usage = backend.latest_debug_artifacts().usage
+    assert (usage.request_count, usage.input_tokens) == (2, 300)

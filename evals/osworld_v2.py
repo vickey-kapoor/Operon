@@ -60,10 +60,14 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    clean_usage,
     desktop_env,
+    merge_usage,
     read_model_id,
     run_cost,
+    run_prices,
     run_suite,
+    run_usage,
     run_usage_gaps,
 )
 from evals.failure_cause import (
@@ -414,6 +418,11 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
     return run
 
 
+def task_usage(runs_root: Path) -> dict[str, Any] | None:
+    """The usage of every run folder of one task (KAN-521), as ``task_spend`` sums their cost."""
+    return merge_usage([run_usage(p.name, runs_root) for p in runs_root.iterdir() if p.is_dir()])
+
+
 def count_steps(runs_root: Path) -> int:
     return sum(1 for p in runs_root.glob("*/step_*") if p.is_dir())
 
@@ -446,6 +455,7 @@ def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict
         settle_s=cfg["settle_s"], logs_dir=logs_dir, run=run, needs_state=not cfg["demo_recording"],
         we_stopped=lambda: bool(capped))
     result["cost_usd"] = round(task_spend(task_runs), 4)
+    result["usage"] = task_usage(task_runs)
     result["steps"] = count_steps(task_runs) or _replayed_steps(replayed)
     for folder in task_runs.iterdir():
         if folder.is_dir() and folder.name != result["run_id"]:
@@ -820,7 +830,7 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
     cause, detail = row.get("failure_cause"), row.get("error")
     if isinstance(cause, str):
         cause = judged_cause(cause, detail if isinstance(detail, str) else None)
-    return {
+    safe = {
         "domain": DOMAIN, "id": numbers[numbers.index(row["id"])], "score": score, "passed": passed, "status": status,
         "cost_usd": round(float(_number(row.get("cost_usd"))), 4), "seconds": int(_number(row.get("seconds"))),
         "steps": int(_number(row.get("steps"))),
@@ -832,6 +842,11 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         "error": error,
         "error_type": error_type,
     }
+    if row.get("cut_off") is True:  # KAN-521: never finished, so in neither side of a rate
+        safe["cut_off"] = True
+    if "usage" in row:  # KAN-521: known keys, numbers, plain model ids and fixed kinds only
+        safe["usage"] = clean_usage(row["usage"])
+    return safe
 
 
 def read_raw(private: Path) -> dict[str, Any]:
@@ -854,7 +869,8 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
             continue
         gaps = [run_usage_gaps(p.name, root) for p in root.iterdir() if p.is_dir()]
         row = public_row({"id": number, "status": "error", "score": 0.0, "cost_usd": task_spend(root),
-                          "steps": count_steps(root), "failure_cause": "bench_error",
+                          "usage": task_usage(root),
+                          "steps": count_steps(root), "failure_cause": "bench_error", "cut_off": True,
                           **{k: sum(g[k] for g in gaps) for k in (gaps[0] if gaps else {})}}, numbers)
         assert row is not None
         rows.append({**row, "error": "run ended early", "error_type": None})
@@ -871,9 +887,12 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
     name = "Demo" if args.demo else MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
     done_check = args.done_check == "on"
     summary = bench_runner.summarize(rows)
-    summary["mean_score"] = round(sum(r["score"] for r in rows) / len(rows), 3) if rows else 0.0
-    summary["cost_capped"] = sum(r["status"] == "cost_capped" for r in rows)
-    summary["mean_steps"] = round(sum(r["steps"] for r in rows) / len(rows), 1) if rows else 0.0
+    finished = [r for r in rows if not r.get("cut_off")]  # as summarize: a cut-off task is in no mean
+    n = len(finished)
+    empty = None if rows else 0.0
+    summary["mean_score"] = round(sum(r["score"] for r in finished) / n, 3) if n else empty
+    summary["cost_capped"] = sum(r["status"] == "cost_capped" for r in finished)
+    summary["mean_steps"] = round(sum(r["steps"] for r in finished) / n, 1) if n else empty
     return {
         # A demo is not a result of the benchmark, so it does not carry the benchmark's name.
         "benchmark": "osworld-v2.1-demo" if args.demo else SPEC.benchmark, "harness": "thin", "auto_confirm": True,
@@ -882,7 +901,9 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "model_id": model_id, "done_check": done_check,
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
         "label": f"{name} · {SPEC.title}" + (" · done check" if done_check else ""),
-        "summary": summary, "results": rows, "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
+        "summary": summary, "results": rows,
+        "prices": run_prices(rows, started_at),
+        "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
         "budget_stop": {"limit_usd": _number(stop.get("limit_usd")), "spent_usd": _number(stop.get("spent_usd")),
                         "tasks_run": int(_number(stop.get("tasks_run"))), "tasks_planned": planned}
         if isinstance(stop, dict) else None,
@@ -1212,7 +1233,8 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         if report["budget_stop"]:
             print("The run cost cap cannot cover another task; no more tasks were started.")
         total = report["summary"]
-        print(f"{total['passed']}/{total['tasks']} passed, mean score {total['mean_score']:.3f}, "
+        mean = "none" if total["mean_score"] is None else f"{total['mean_score']:.3f}"
+        print(f"{total['passed']}/{total['tasks']} passed, mean score {mean}, "
               f"${total['cost_usd']:.3f}, report: {target}")
         if total["steps_without_usage"] or total["unreadable_usage_files"]:
             print(f"Cost is incomplete: {total['steps_without_usage']} steps without usage, "

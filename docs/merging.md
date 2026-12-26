@@ -20,9 +20,13 @@ a later commit that only fixes wording needs a clean Codex review of the new hea
 - Wording-only means every line changed since the head they passed is prose in a Markdown file or a code comment, and it says the
   same thing better: a typo, grammar, a clearer sentence, a broken link or a wrong file name put right.
 - Not wording-only: a change to what a rule requires, allows or forbids, or to when it applies; a number, date, price, model id,
-  cap, command or setting; frontmatter; a comment a tool reads (such as `noqa`); any other line of code, a test, a workflow or a
+  cap, command or setting; frontmatter; any text Operon sends to a model (everything under
+  `src/operon/prompts/`, and task text in `evals/`); a comment a tool reads (such as `noqa`); any other line of code, a test, a workflow or a
   config file; a merge of main. When unsure, it is not wording-only. These get the verifier, Codex and Fable again, as below.
 - Always compare with the last head both passed, not with the previous commit, so small fixes cannot add up to a real change unseen.
+  The comment that asks for the Codex review (`@codex review`) names that head and asks Codex to say if anything since then is more than wording.
+- If that Codex review finds a problem, a fix that is again wording-only follows this same rule once more. Any other fix gets the verifier, Codex and Fable
+  again. If the next Codex review still finds problems, park the PR.
 - Everything else still has to be true of the new head: required checks green, the "Real check:" link, every finding answered.
   Never post a new `operon-top-review` marker for a head Fable did not read. The comment before the hand merge links the
   two PASSes, names the head they were for, says "wording-only since then" and links GitHub's compare page from that head to the new one.

@@ -29,7 +29,21 @@ A benchmark or suite row opens its page: for OSWorld-Verified the full list firs
 under it), then every run (flagged ones listed with their reason and no bar), the tasks
 to fix with the likely cause (the judge's or grader's reason, or how the run ended), and, closed, the trend
 (pass rate, speed, steps, cost), how runs end, pass rate by category, tasks side by side and, for in-house
-tests, the judge's agreement with hand labels. A run opens to its tasks, screenshots and traces.
+tests, the judge's agreement with hand labels.
+
+A run (and a full-list pass) opens to **What this run cost** (model, the Google VM, the grader, total, cost per passed
+task), then **Score**, then the rest: its tasks, screenshots and traces. The amount at the end of a row is that total.
+A part that is not known is "unknown", never $0, and the total then reads "at least" ("$0.12+" in a row). The VM's cost
+is its time at list price, without disk, network or credits; runs on the older Azure VM have none recorded. Modes that
+never use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena, WebGames) cost $0 there, and one workflow run's VM is
+shared among its runs by the time their tasks ran.
+
+Three OSWorld 25-task runs whose files are gone are kept from notes (`evals/osworld_from_notes.json`), marked "from
+notes": they are scores, but have no tasks and are never compared, charted or a baseline.
+
+**Filling in past runs.** Actions > "Save run results to dashboard" > Run workflow, tick `fill_history` (free, starts no
+test run). It stores the noted runs and makes a `run_costs` row for every stored run of this repository that has none,
+from GitHub's record of the run and its jobs. It is safe to repeat.
 
 **Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). Below
 it is what test runs used by our own count, by month, flagged and partial runs, grounding evals and judge
@@ -55,6 +69,7 @@ no grader) can use them too. Earlier runs of any other model still in the databa
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
 - `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task and cost views.
+- `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists.
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost.
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The Nightly check tab draws one small chart per number, with a marker between nights that merged PRs.
 - `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config, not the database. `server/bill.js` reads and checks it.

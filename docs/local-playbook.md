@@ -66,12 +66,12 @@ session and subagent): read it when you build a story. It adds what used to live
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
    hand, except as `docs/merging.md` allows. When everything is green and answered, start the gate yourself because its
    schedule fires late: `gh workflow run pr-gate.yml --ref main`. It is the gate, not a paid run.
-9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment: this is a fixed last step, it keeps the daily 7 AM list and the Sunday summary right. Tell Vickey only if she
+9. **After the merge.** Move the Jira story to Done with a "(from Claude)" summary comment: this is a fixed last step, it keeps the Sunday summary right. Tell Vickey only if she
    must act.
 
 ## Do not pile up PRs
 At most 3 of your PRs wait on Vickey (a decision, or a paid-run PR's "merge") at once. At the cap, finish or unblock those before starting
-another story, and say so. The daily 7 AM list flags it when she is over.
+another story, and say so.
 
 ## Gate gotchas (learned the hard way)
 - Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha.

@@ -32,7 +32,7 @@ every session. It adds what used to live only in the cloud project's memory and 
 ## From story to merged PR (what each step needs)
 1. **Story.** Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval: do not ask Vickey to approve a story that has one. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
-   main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
+   main first ("Broken main" in `docs/CLAUDE.playbook-cases.md`). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
 2. **Plan, scan, code.** Follow `.claude/skills/pipeline/SKILL.md`: Claude plans, `scanner` subagents (Haiku) look,
    `coder` subagents (Sonnet) write code in worktrees, and a one-file bug fix may use the light pipeline. Codex
@@ -56,12 +56,11 @@ every session. It adds what used to live only in the cloud project's memory and 
 6. **Codex.** `codex-review-trigger.yml` asks for a review when the PR is ready. Request another with a comment
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then park the PR (`CLAUDE.md` "Merging"). The Codex review after a Fable fix commit does not count.
-7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
-   model and cost settings, every `.claude/` file): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
+7. **Needs-vickey PRs only** (the path list is in `CLAUDE.md` "Merging"): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
-   `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
+   `<!-- operon-top-review: PASS <full head sha> -->`. Fix every note, then re-verify, ask Codex again and run one more review
    on the new head; if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
-   asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `CLAUDE.md` "Merging". Right before that,
+   asking Vickey, under the conditions in `docs/CLAUDE.merging.md`. Right before that,
    post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
    hand, except as `CLAUDE.md` "Merging" allows. When everything is green and answered, start the gate yourself because its
@@ -73,35 +72,12 @@ every session. It adds what used to live only in the cloud project's memory and 
 At most 3 of your PRs wait on Vickey (a decision, or a paid-run PR's "merge") at once. At the cap, finish or unblock those before starting
 another story, and say so. The daily 7 AM list flags it when she is over.
 
-## Gate gotchas (learned the hard way)
-- Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha.
-  One exception, on PRs the gate merges: a clean Codex review and its Real check carry over when the later commits leave the PR's own
-  changes unchanged, such as a clean merge of main (KAN-338). Merge main in
-  before the final reviews.
-- A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
-- If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
-  ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into
-  the branch yourself before the sweep does; if the bot's update is already the head, your next real commit clears it.
-- Right before merging a needs-vickey PR, re-check `gh api repos/vickey-kapoor/Operon/pulls/<n> --jq .mergeable_state`. Conflicts at the end of a Lessons list (the folder `CLAUDE.md` files) are common: keep both lines.
-- A check can stay "in progress" with a success result (gitleaks did); re-run that free workflow.
-- A `Real check:` link must be a successful run or job of the head sha. A commit link, an older run or a comment
-  with no run link does not count (except with a carried review, above).
-- While an open issue labelled `auto-work-paused` exists (`gh issue list --label auto-work-paused --state open`), the gate
-  merges nothing and no agent merges by hand. Vickey writing "pause" starts it, "resume" ends it.
-
-## Broken main
-Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken a test or check; no `continue-on-error`,
-no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
-allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
-the failing workflow on main to check it is still red; never re-run the old run. A cancelled "Test (macOS, Python 3.14)" job
-whose note says it "was not acquired by Runner" is GitHub being short of Macs, not a break. On a PR, re-run that job. One fix try per break. Give up when the
-cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a Lessons line in the folder's `CLAUDE.md`.
-Open a `main-broken` issue only if one is not open already.
-
-## Dependabot
-Handled without asking Vickey. Minor or patch bumps with green CI and no breaking notes that touch Operon go through the
-normal pipeline (light is fine); a major bump or a breaking note is held and she is told in one line. Split bumps that must move together
-(CodeQL `init` and `analyze`) become one PR of ours. Action bumps are one grouped PR a month and follow the needs-vickey steps (step 7). So do security bumps of the graders' requirement files in `evals/`.
+## Special cases: read `docs/CLAUDE.playbook-cases.md` first
+- **Before marking a PR ready, before a hand merge, or when the gate does not merge a green PR:** "Gate gotchas". Any new head commit resets CI, Codex, the
+  verifier and the top-review marker (one carry-over exception, KAN-338), so merge main in before the final reviews.
+- **Main is red:** "Broken main". Fix the real cause in a normal PR; never skip, weaken or ignore a test or check. One fix try per break.
+- **A Dependabot PR:** "Dependabot". Handled without asking Vickey, except that a major bump or a breaking note is held and she is told.
+- **Hybrid agent work (KAN-268 and its stories):** "Hybrid agent work". Structure stays behind the env flag that defaults to off.
 
 ## Jira rules for code work (project KAN, plain words)
 - Only approved stories: label `tech-debt` (small free bug fixes), label `spec-approved` (its spec page has her own
@@ -116,13 +92,5 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
 - Cancelled work: comment, move to Done, add label `cancelled`. No "deferred" stories.
 - The Atlassian connector cannot move new stories onto the board. Say so; the cloud project does that.
 
-## Hybrid agent work (KAN-268, spec Confluence 10485809)
-Build order: KAN-269 rules, 270 core tools, then 271 browser, 272 Linux, 273 OSWorld VM, 274 channel counts, 275 Windows.
-271 to 275 depend on 270's tool interface. KAN-276 is a paid OSWorld check: only with her own OK. Structure stays behind
-the env flag that defaults to off (first invariant in `CLAUDE.md`). Wrap-up mode (2026-12-09) is lifted for hybrid work only.
-
 ## Writing
-Plain, short, everyday words. Say what happened, what it means, what she must do. Upside first, caveats last. Name things
-fully ("the Operon CLI"). Commands she must run: one per message, each part explained, with cost and expected output.
-When she critiques a draft, propose wording first and edit only after she agrees. Detail goes on the PR, not in chat.
-Every claim names its source (a link, command output, `file:line`, or a test run) or says "not checked" (KAN-334).
+See "Working with Vickey" in `docs/CLAUDE-CODE-REFERENCE.md`: plain, short, every claim names its source or says "not checked" (KAN-334).

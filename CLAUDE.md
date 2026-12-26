@@ -11,7 +11,7 @@ for the long-form design. Standing rules and infrastructure notes for any Claude
 @docs/CLAUDE-CODE-REFERENCE.md
 
 All coding runs in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). The playbook,
-imported here, holds the session limits, the story-to-merge steps, gate gotchas, Jira and Dependabot rules;
+imported here, holds the session limits, the story-to-merge steps, Jira rules, and when to read the special cases;
 `docs/local-setup.md` is only for when she works in her own checkout on the PC.
 
 @docs/local-playbook.md
@@ -183,7 +183,7 @@ version. The full rule, with every condition, is `docs/CLAUDE.merging.md`; it wi
 **Read it in full before you mark a PR ready, review a PR for merge, or merge one by hand.**
 - **Ordinary PRs (`low-risk` or `risky`) never wait for Vickey.** The PR gate (`scripts/pr_gate.py`) merges them once every required
   check is green on the head, Codex is clean on the head with every finding answered (or a clean backup review stands in, KAN-337),
-  and the "Real check:" line links a successful $0 run or job of the head (KAN-298). A new commit resets this, but for the carry-over in `docs/local-playbook.md` (KAN-338).
+  and the "Real check:" line links a successful $0 run or job of the head (KAN-298). A new commit resets this, but for the carry-over in `docs/CLAUDE.playbook-cases.md` (KAN-338).
 - **Agents never merge by hand**, except a story thread with `gh pr merge --squash --match-head-commit <sha>` when the full rule's
   conditions hold. For an ordinary PR that includes the gate's would-merge note for that exact head, and that the thread
   has first run main's `scripts/pr_gate.py classify` on the PR's files itself and got `low-risk` or `risky`.

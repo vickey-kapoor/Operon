@@ -2137,7 +2137,7 @@ def write_noted_runs(conn) -> list[str]:
 
 def missing_run_ids(conn) -> list[int]:
     """The workflow runs whose cost record is to be (re)made: those a stored run of this repository names that have
-    none, those saved as $0 although an Azure VM ran them, and the noted runs."""
+    none, those of an Azure VM saved without a price (or, older still, as $0), and the noted runs."""
     conn.execute(SCHEMA)
     conn.execute(RUN_COSTS_SCHEMA)
     conn.commit()
@@ -2145,7 +2145,8 @@ def missing_run_ids(conn) -> list[int]:
     named = {int(found[1]) for (url,) in urls if url and (found := _RUN_URL.fullmatch(url))}
     saved = {run_id for (run_id,) in conn.execute("SELECT run_id FROM run_costs").fetchall()}
     stale = conn.execute(
-        "SELECT run_id FROM run_costs WHERE vm IS NULL AND vm_cost_usd = 0 AND jobs::text LIKE '%Azure VM%'"
+        "SELECT run_id FROM run_costs WHERE (vm_cost_usd IS NULL AND vm = 'Azure VM') "
+        "OR (vm IS NULL AND vm_cost_usd = 0 AND jobs::text LIKE '%Azure VM%')"
     ).fetchall()
     return sorted(named - saved | {run_id for (run_id,) in stale} | {noted["run_id"] for noted in noted_runs()})
 

@@ -18,7 +18,6 @@ from evals.run_costs import run_cost_record
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO_URL = "https://github.com/vickey-kapoor/Operon/actions/runs/"
-AZURE = "ran on the older Azure VM, whose price is not recorded"
 
 
 def _time(seconds: int) -> str:
@@ -47,26 +46,67 @@ def test_a_google_vm_run_still_costs_its_time_at_list_price(seconds: int, usd: f
     assert (record["vm_seconds"], record["vm_cost_usd"]) == (seconds, usd)
 
 
-@pytest.mark.parametrize("jobs", [
-    [_job("Start the Azure VM", 0, 30), _job("OSWorld subset", 40, 4000, labels=("self-hosted", "linux", "operon-osworld")),
-     _job("Deallocate the Azure VM", 4000, 4050)],
-    [_job("Start the Azure VM", 0, 30), _job("Run the OSWorld tasks", 40, 4000, labels=("operon-osworld-9",)),
-     _job("Stop the Azure VM", 4000, 4050)],
-    [_job("OSWorld subset", 40, 4000, labels=("self-hosted", "linux"))],
+LINUX = ("self-hosted", "linux", "operon-osworld")
+
+
+def _az(name: str, begin: int, end: int, step: str, conclusion: str = "success", attempt: int = 1) -> dict:
+    """An Azure start or stop job: it lasts longer than its ``az vm`` step, whose end is what counts."""
+    job = _job(name, begin - 20, end + 25)
+    job["steps"] = [{"name": "Set up job", "conclusion": "success", "started_at": _time(begin - 20)},
+                    {"name": f'{step} --resource-group "$RESOURCE_GROUP" --name "$VM_NAME"', "conclusion": conclusion,
+                     "started_at": _time(begin - 10), "completed_at": _time(end)}]
+    return {**job, "run_attempt": attempt}
+
+
+def _azure_start(at: int = 100, **kw) -> dict:
+    return _az("Start the Azure VM", at - 5, at, "Run az vm start", **kw)
+
+
+def _azure_stop(at: int, name: str = "Deallocate the Azure VM", **kw) -> dict:
+    return _az(name, at - 5, at, "Run az vm deallocate", **kw)
+
+
+def _task(labels=LINUX, name: str = "OSWorld subset", begin: int = 130, end: int = 4000) -> dict:
+    return _job(name, begin, end, labels=labels)
+
+
+@pytest.mark.parametrize(("seconds", "usd", "stop", "labels"), [
+    (4823, 0.1286, "Deallocate the Azure VM", LINUX),  # run 43772106772
+    (3573, 0.0953, "Stop the Azure VM", ("operon-osworld-45637806011-1-x",)),  # run 45637806011
 ])
-def test_a_run_on_another_vm_is_unknown_and_never_zero(jobs: list[dict]) -> None:
+def test_the_older_azure_linux_vm_costs_its_time_between_its_az_steps(seconds: int, usd: float, stop: str, labels: tuple) -> None:
+    record = _record([_azure_start(), _task(labels), _azure_stop(100 + seconds, stop)])
+    assert (record["vm"], record["vm_usd_per_hour"], record["vm_seconds"], record["vm_cost_usd"], record["detail"]) == (
+        "Azure VM", 0.096, seconds, usd, None)
+
+
+def test_a_task_job_whose_runner_was_lost_still_says_the_vm_was_the_linux_one() -> None:
+    lost = {**_task(("operon-osworld-45652640259-1-x",)), "conclusion": "failure", "steps": []}  # runs 456526.., 456991..
+    assert _record([_azure_start(), lost, _azure_stop(3700)])["vm_cost_usd"] == 0.096
+
+
+def test_two_azure_starts_each_need_their_stop_and_a_rerun_is_added() -> None:
+    again = [_azure_start(5000, attempt=2), {**_task(begin=5030, end=5500), "run_attempt": 2},
+             _azure_stop(5600, attempt=2)]
+    first = [_azure_start(), _task(), _azure_stop(4100)]
+    assert _record(first + again)["vm_seconds"] == 4000 + 600
+    assert _record(first + again[:2])["vm_cost_usd"] is None
+
+
+@pytest.mark.parametrize("jobs", [
+    [_azure_start(), _task()],  # no stop
+    [_azure_start(), _task(), _azure_stop(4100, conclusion="failure")],
+    [_job("Start the Azure VM", 0, 30), _task(), _azure_stop(4100)],  # no step of that name
+    [_azure_start(), _task(), _job("Stop the Azure VM", 4000, 4100)],
+    [_azure_start(), _task(("self-hosted", "windows", "operon-desktop")), _azure_stop(4100)],  # another Azure VM
+    [_azure_start(), _azure_stop(4100)],  # no task job says which VM it was
+    [_azure_start(), _job("Start the Google Cloud VM", 0, 30, steps=("Start the VM",)), _task(), _azure_stop(4100),
+     _job("Stop the Google Cloud VM", 4000, 4100, steps=("Stop the VM",))],
+    [_task(("self-hosted", "linux"))],
+])
+def test_a_vm_whose_time_or_price_is_not_known_is_unknown_and_never_zero(jobs: list[dict]) -> None:
     record = _record(jobs)
-    assert record["vm_cost_usd"] is None and record["vm_seconds"] is None and record["vm_usd_per_hour"] is None
-    assert record["vm"] and record["vm"] != dashboard_vm_name()
-    assert "price is not recorded" in record["detail"]
-    if any("Azure" in j["name"] for j in jobs):
-        assert record["vm"] == "Azure VM" and record["detail"] == AZURE
-
-
-def dashboard_vm_name() -> str:
-    from evals.run_costs import VM_NAME
-
-    return VM_NAME
+    assert record["vm_cost_usd"] is None and record["vm"] and record["detail"]
 
 
 def test_a_skipped_azure_start_is_no_vm_at_all() -> None:
@@ -158,6 +198,8 @@ def test_the_missing_runs_are_this_repos_without_a_record_plus_the_noted_ones() 
         costs=[12, 46549354139], stale=[16],
     )
     assert dashboard.missing_run_ids(conn) == [11, 16, 43772106772, 45637806011, 46549354139]
+    again = next(sql for sql, _ in conn.calls if sql.startswith("SELECT run_id FROM run_costs WHERE"))
+    assert "vm_cost_usd IS NULL AND vm = 'Azure VM'" in again  # saved without a price before there was one
 
 
 def test_the_noted_runs_are_no_baseline_of_any_comparison(monkeypatch) -> None:

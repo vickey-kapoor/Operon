@@ -2,22 +2,23 @@
 
 The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read it before you open a PR, mark one ready, review one or merge one. Where another file says `CLAUDE.md` "Merging", it means this file.
 
-**When the verifier runs (Vickey, 2026-12-26, to save tokens: "Only paid-run and merge-check changes").** This wins over
-every other place that says a needs-vickey PR gets a verifier. The verifier runs on a needs-vickey PR only when it touches:
+**When the verifier and Fable run (Vickey, 2026-12-26, to save tokens: approved token-audit fix F).** This wins over
+every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:
 - a paid run: a workflow that uses the `paid-runs` environment or can start one that does, the code such a workflow runs, or `infra/`;
 - a cost: a cap, a price, a model id or default, or how spend is counted;
 - the merge check: the gate, its scripts and tests, `docs/merging.md` and the other rule files' merge or paid-run rules, or the code owners file.
 
-When unsure, run it. Every other needs-vickey PR (for example agent or skill wording, or a free workflow) gets Codex and the
-one Fable review, and Fable's verdict alone says whether the PR weakens the Approve step or the no-paid-run rule or raises a
-cap. There, "the verifier and Fable passed" below means Fable passed, and the comment before the hand merge says "no verifier: touches no paid run, cost or merge check" in place of the verifier link.
+When unsure, run both. Every other needs-vickey PR (for example agent wording, or a free workflow) gets Codex only:
+its clean review of the head stands in for both. There, "the verifier and Fable passed" below means Codex is clean on the
+head, and the comment before the hand merge says "no verifier or Fable: touches no paid run, cost or merge check" in
+place of those two links.
 
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - A PR may merge once every automated check is green (`REQUIRED_CHECKS` in `scripts/pr_gate.py`: every job in `ci.yml`,
   `security.yml` and `red-test.yml` that runs on a PR; a test keeps the list complete. "Desktop (Linux container)", "Desktop (Windows runner)", "Browser end to end (Chromium)", "Live server tests" and "Scripted evals" run on every PR and are required; "Nightly report" never runs on a PR), every Codex finding is answered (at most 3 Codex rounds, then park the PR, see below; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line whose link is a successful workflow run or job of the head commit, or a comment that embeds one (KAN-298), and Codex's review of the head has no unresolved findings, or, on a low-risk or risky PR, a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A needs-vickey PR no longer waits for Vickey (2026-12-21): its story thread merges it by hand after the verifier and Fable pass, see "Needs-vickey PRs merge without Vickey" below. The gate does not require the operon-verifier app's "Operon verifier" or "Operon top review" check runs: the PC that posts them cannot stay on, so an ordinary PR merges on green required checks and a clean Codex review (Vickey, 2026-12-18). A comment does not count as that review. A failed or still-running check of either name still blocks, like any other check.
 - The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
-  `risky` or `needs-vickey` (the PRs the gate never merges, which get a verifier and a Fable review and are then merged by hand: every workflow and action file except an edit to the four non-paid workflows, the paid-run machinery, the merge check, any `.claude/` file, the code owners file and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  `risky` or `needs-vickey` (the PRs the gate never merges, which are merged by hand, after a verifier and a Fable review where "When the verifier and Fable run" above says: every workflow and action file except an edit to the four non-paid workflows, the paid-run machinery, the merge check, any `.claude/` file, the code owners file and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
   is `on` (it is). It leaves out the `Vercel` commit status on a PR that changes no file under `dashboard/` and no Vercel config file, and counts it when it cannot see the whole file or status list (KAN-320). The gate does the merging; agents never merge by hand, except that a story thread may run
   `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
   (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, Codex is clean on that head (or a clean backup review stands in), the PR description has a "Real check:" line whose link is a run or job of that head (or a comment embedding one), the branch does not conflict with main, and the thread
@@ -39,7 +40,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
   waits for her own "merge", because it is about paid runs: one that removes or weakens that Approve step or the no-paid-run
   rule, or raises a cost cap. The verifier and Fable each say in their verdict whether the PR does that.
-- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are the review before the story thread merges those. The auto-merge gate for a low-risk or risky PR does not require the operon-verifier app's check runs. A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A comment does not count as that review. The needs-vickey review is in a fresh session that is
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that touch paid runs, costs or the merge check (above), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are the review before the story thread merges those. The auto-merge gate for a low-risk or risky PR does not require the operon-verifier app's check runs. A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A comment does not count as that review. The needs-vickey review is in a fresh session that is
   not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on
   the PR verbatim, with the marker, in its own comment. That Fable verdict comment is what the hand merge relies on; the auto-merge gate does not trust it. Fix what it finds; once it passes on the head, post
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment. Run the review once, at the end, on the final commit, not after every fix (Vickey,

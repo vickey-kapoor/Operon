@@ -237,7 +237,7 @@ flowchart LR
 Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
 code, Codex's clean review of the head is the independent review for an ordinary PR, and a real $0 run of the change is linked in the PR
 (a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the real $0
-check still runs). A needs-vickey PR also gets a Fable review before it is merged, and first a verifier if it touches paid runs, costs or the merge check.
+check still runs). A needs-vickey PR that touches paid runs, costs or the merge check also gets a verifier and a Fable review before it is merged.
 The step list is in the [pipeline skill](.claude/skills/pipeline/SKILL.md).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 

@@ -44,7 +44,10 @@ idle for over an hour is sent again in full.
   file you need, not all of it.
 - Start a subagent only for a pipeline step that calls for one, and give it the exact files, base and head, so it does not
   search again. Batch the fixes from one review into one coder and one re-check, not one per note.
-- Do not poll. While CI, Codex or a person is awaited, end the turn and let the event wake you.
+- Do not poll, and do not wake on every GitHub notice. While CI or Codex is awaited, end the turn and look once when it
+  should be done (CI: about 15 minutes). While a person is awaited, end the turn.
+- A finished session is not woken again: a later check or reminder starts a fresh one, with the facts it needs.
+- Between sessions, send results, blockers and questions only: no progress or repeat messages.
 - Run the touched tests in the session and leave the full suite to CI.
 
 ## Environment
@@ -193,8 +196,8 @@ For the whole repo:
 
 For any code change follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`): Claude (Opus) plans, Haiku scanners
 find, Sonnet `coder` subagents write the code in worktrees, the read-only `lookalike` agent looks for the same problem
-elsewhere, Codex reviews. A needs-vickey PR also gets one Fable review, and first a
-verifier if it touches paid runs, costs or the merge check. The main session does not edit code,
+elsewhere (not on a docs-only PR), Codex reviews. A needs-vickey PR that touches paid runs, costs or the merge check
+also gets a verifier, then one Fable review. The main session does not edit code,
 except under the light pipeline: a bug fix in one file plus its test (a Lessons line does not count), no scanners or coders.
 A story that fixes a failure found in a paid run adds a free check that fails without the fix, named on the PR's
 "Free guard:" line (KAN-252).

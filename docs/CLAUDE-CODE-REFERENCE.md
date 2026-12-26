@@ -29,6 +29,7 @@ Approve), `~/.operon` and a local `.env`.
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before it is merged.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   merging. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
+- The verifier runs only on a needs-vickey PR that touches paid runs, costs or the merge check (Vickey, 2026-12-26; `docs/merging.md`, "When the verifier runs"); any other needs-vickey PR gets Codex and Fable.
 - Codex reviews every PR: at most 3 rounds, then park the PR (`docs/merging.md`). Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
   once, at the end, on the final commit, with its `operon-top-review` comment, before the story thread merges a needs-vickey PR. The auto-merge gate does not read that comment. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
@@ -180,8 +181,8 @@ Approve), `~/.operon` and a local `.env`.
 ## Token use (Vickey, 2026-12-26: "optimise claude code for this project. We are burning tokens like anything")
 - `CLAUDE.md` loads into every session and every subagent: keep it about 200 lines, import nothing into it, and put detail
   in `docs/`. The long lesson lists are in `docs/lessons/` and are searched, not loaded.
-- `.claude/settings.json` summarises a session once it nears 250,000 tokens (`autoCompactWindow`), so a session that wakes
-  after an idle hour re-sends less. Project threads on claude.ai set their own, larger limit, which wins there.
+- Vickey can make her own cloud sessions summarise themselves sooner by typing `/autocompact 250k` once in one of them; it is
+  saved to her account. Project threads on claude.ai set their own, larger limit. No settings file is committed for this.
 - The `lookalike` agent runs on Sonnet; `scanner` and `lookalike` start without `CLAUDE.md` (`omitClaudeMd`).
 - One story per session; the other habits are in `CLAUDE.md`, "Spend few tokens".
 

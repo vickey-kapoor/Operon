@@ -2,6 +2,16 @@
 
 The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read it before you open a PR, mark one ready, review one or merge one. Where another file says `CLAUDE.md` "Merging", it means this file.
 
+**When the verifier runs (Vickey, 2026-12-26, to save tokens: "Only paid-run and merge-check changes").** This wins over
+every other place that says a needs-vickey PR gets a verifier. The verifier runs on a needs-vickey PR only when it touches:
+- a paid run: a workflow that uses the `paid-runs` environment or can start one that does, the code such a workflow runs, or `infra/`;
+- a cost: a cap, a price, a model id or default, or how spend is counted;
+- the merge check: the gate, its scripts and tests, `docs/merging.md` and the other rule files' merge or paid-run rules, or the code owners file.
+
+When unsure, run it. Every other needs-vickey PR (for example agent or skill wording, or a free workflow) gets Codex and the
+one Fable review, and Fable's verdict alone says whether the PR weakens the Approve step or the no-paid-run rule or raises a
+cap. There, "the verifier and Fable passed" below means Fable passed, and the comment before the hand merge says "no verifier: touches no paid run, cost or merge check" in place of the verifier link.
+
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - A PR may merge once every automated check is green (`REQUIRED_CHECKS` in `scripts/pr_gate.py`: every job in `ci.yml`,

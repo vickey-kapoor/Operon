@@ -186,7 +186,8 @@ For the whole repo:
 
 For any code change follow the `pipeline` skill (`.claude/skills/pipeline/SKILL.md`): Claude (Opus) plans, Haiku scanners
 find, Sonnet `coder` subagents write the code in worktrees, the read-only `lookalike` agent looks for the same problem
-elsewhere, Codex reviews. A needs-vickey PR also gets a verifier and one Fable review. The main session does not edit code,
+elsewhere, Codex reviews. A needs-vickey PR also gets one Fable review, and first a
+verifier if it touches paid runs, costs or the merge check. The main session does not edit code,
 except under the light pipeline: a bug fix in one file plus its test (a Lessons line does not count), no scanners or coders.
 A story that fixes a failure found in a paid run adds a free check that fails without the fix, named on the PR's
 "Free guard:" line (KAN-252).
@@ -204,7 +205,7 @@ execution traces, logs) — gitignored, and **screenshots capture the whole scre
 so review before sharing. Legacy `runs/`, `.browser-artifacts/`, `.desktop-artifacts/`
 paths still appear in old logs and tests.
 
-Never commit anything under `.claude/` except `.claude/settings.json` (shared settings), `.claude/agents/` and `.claude/skills/pipeline/` (the shared subagent definitions and the pipeline skill, see Dev workflow) —
+Never commit anything under `.claude/` except `.claude/agents/` and `.claude/skills/pipeline/` (the shared subagent definitions and the pipeline skill, see Dev workflow) —
 the rest is gitignored and personal.
 
 ## Testing conventions

@@ -57,7 +57,7 @@ session and subagent): read it when you build a story. It adds what used to live
    `@codex review` after each new head. Reply on every finding (fixed and how, or not fixed and why), optional and
    cosmetic ones too. At most 3 rounds, then park the PR (`docs/merging.md`). The Codex review after a Fable fix commit does not count.
 7. **Needs-vickey PRs only** (workflows except the four non-paid ones, paid-run machinery, merge check, the code owners file, `infra/`,
-   model and cost settings, every `.claude/` file): run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
+   model and cost settings, every `.claude/` file): run the `verifier` subagent (only if the PR touches paid runs, costs or the merge check: `docs/merging.md`, "When the verifier runs"), then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
    `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
    on the new head; if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without

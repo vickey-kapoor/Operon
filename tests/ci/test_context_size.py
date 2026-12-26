@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -44,8 +43,3 @@ def test_every_file_claude_md_points_to_exists() -> None:
     assert "docs/merging.md" in named and "docs/lessons/agent.md" in named
     for name in named:
         assert (ROOT / name).is_file(), name
-
-
-def test_the_shared_settings_compact_long_sessions() -> None:
-    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert 100_000 <= settings["autoCompactWindow"] <= 300_000

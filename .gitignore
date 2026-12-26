@@ -64,9 +64,8 @@ tests/e2e_*_results.json
 *.swp
 *.swo
 *~
-# .claude/ is personal, except the shared settings, the shared subagent definitions and the shared pipeline skill
+# .claude/ is personal, except the shared subagent definitions and the shared pipeline skill
 .claude/*
-!.claude/settings.json
 !.claude/agents/
 !.claude/skills/
 .claude/skills/*

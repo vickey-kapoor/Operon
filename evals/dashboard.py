@@ -67,7 +67,13 @@ from typing import Any
 
 from evals import osworld_v2
 from evals import scorecard as free_scorecard
-from evals.bench_runner import _amount, clean_prices, clean_usage, merge_usage, run_prices
+from evals.bench_runner import (
+    _amount,
+    clean_prices,
+    clean_usage,
+    merge_usage,
+    run_prices,
+)
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
     DROP_POINTS,

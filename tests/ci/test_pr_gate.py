@@ -1303,9 +1303,9 @@ def test_label_calls_join_line_continuations() -> None:
     assert len(calls) == 2 and "--description" in calls[0], calls
 
 
-def test_claude_md_lists_every_paid_run_pattern() -> None:
-    """The rule in CLAUDE.md and the gate's list must agree."""
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+def test_merging_md_lists_every_paid_run_pattern() -> None:
+    """The rule in docs/merging.md and the gate's list must agree."""
+    text = (ROOT / "docs" / "merging.md").read_text(encoding="utf-8")
     section = text[text.index("**Paid-run exception") :]
     section = section[: section.index("\n- **")]
     named = {m.casefold() for m in re.findall(r"`([^`]+)`", section)}
@@ -1326,6 +1326,10 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
         "docs/CLAUDE-CODE-REFERENCE.md",
         "docs/CLAUDE.md",
         "tests/integration/CLAUDE.md",
+        "docs/merging.md",
+        "docs/lessons/agent.md",
+        "docs/commands.md",
+        "docs/benchmarks-reference.md",
         "src/operon/agents.md",
         "a/b/c/AGENTS.md",
     ],
@@ -1524,8 +1528,8 @@ def test_pr_gate_header_says_the_label_is_advisory() -> None:
     assert "The label is advisory" in text and "the classifier that judges a PR is never the PR's own copy" not in text
 
 
-def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+def test_merging_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
+    text = (ROOT / "docs" / "merging.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
     assert "Waits for Vickey (`needs-vickey`)" in text and "Risky, not Vickey:" in text
     assert "Fable reviews only needs-vickey PRs" in text
@@ -2414,8 +2418,8 @@ def test_daily_note_says_paused() -> None:
     assert "\\nPause: %s\\n" in run and '"$mode" "$pause"' in run
 
 
-def test_claude_md_states_the_pause_rule() -> None:
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+def test_merging_md_states_the_pause_rule() -> None:
+    text = (ROOT / "docs" / "merging.md").read_text(encoding="utf-8")
     assert "While an open issue labelled `auto-work-paused` exists" in text
 
 

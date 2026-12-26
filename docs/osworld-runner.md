@@ -223,7 +223,7 @@ and its cells run one after another.
 
 Start it by hand only: Actions > **Run OSWorld full list, one part (own VM)** (`osworld-full-bench.yml`) > Run workflow.
 It spends model credits, so it needs Vickey's OK for that run and its cost. It runs the default branch. What the list,
-the parts and a score are is in `evals/CLAUDE.md`, "OSWorld full list".
+the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full list".
 
 - **Inputs.** `part` (`k/n`, `n` at most 24), `resume_run_ids`, `limit` (default 5; 0 = all of the part),
   `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),

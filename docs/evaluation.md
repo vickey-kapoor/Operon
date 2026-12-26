@@ -9,8 +9,8 @@ As of 2026-11-11. Season 1 core sets, 10 tasks per cell, graded from state; one 
 Triage of every miss is in [reports/season-1-grid.md](reports/season-1-grid.md).
 
 Google has served `gemini-3.5-flash` as `gemini-3.6-flash` since 2026-10-08, so runs since then saved as Gemini 3.5 Flash
-were most likely Gemini 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left as they
-are (KAN-510). The default is now `gemini-3.6-flash` ($0.75/$3.75 per million tokens in/out until 2026-12-31, then
+were most likely Gemini 3.6 Flash and their saved costs are about twice too high. Saved scores and files are left as they are
+(KAN-510); the dashboard corrects the costs it stores (KAN-543). The default is now `gemini-3.6-flash` ($0.75/$3.75 per million tokens in/out until 2026-12-31, then
 $1.50/$7.50).
 
 | Model | Browser Thin | Browser Full | Desktop Thin | Desktop Full | Hybrid Thin | Hybrid Full |

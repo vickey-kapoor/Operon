@@ -2,7 +2,7 @@
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all five on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+all five on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526): five tiny tasks of our
 own (`evals/sanity.py`), run with Gemini, claude-sonnet-5-5 and gpt-6.2-sol on a free GitHub runner and checked by plain
@@ -320,6 +320,17 @@ the tasks' `usage` is not shown yet. A number that is not known is null or flagg
 Known gap: a done check or start plan whose request failed after it was sent is not counted (KAN-443), nor is a
 failed or blocked Gemini request that raises.
 
+- **Corrections to past runs** (KAN-543): every `evals.dashboard import` ends by correcting stored costs, once per run
+  (`apply_cost_corrections`; the old and new figure are kept in `summary.cost_corrected`, and
+  `run_costs.model_cost_usd` becomes the sum over the run's reports).
+  - `evals/cost_corrections.json`: an entry adds `added_usd` (cache writes of four GPT runs) or sets `set_usd` (runs
+    that saved no tokens in their summary). Its key is a GitHub run id, `<run id>@<started_at>`, or
+    `<mode>@<started_at>` for a run with no workflow run; `estimate: true` marks a figure that is not measured.
+  - Gemini 3.5 Flash runs from 2026-10-08 that were priced at 1.50/0.15/9.00 are repriced from their own tokens at the
+    3.6 Flash price; a run whose stored cost that old price does not explain is left alone.
+  - Task rows are scaled with a repriced or set cost, unless the run also paid another model. An added amount leaves
+    task rows and `by_model` alone, and the four GPT reports have no `by_model`, so the Cost tab shows their whole cost
+    as "Unattributed". Judge costs are left as stored.
 - **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test (never imported) result has `usage` (`bench_runner.run_usage`:
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
@@ -334,6 +345,8 @@ failed or blocked Gemini request that raises.
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing).
   The VM's time is found by the job names "Start/Stop the Google Cloud VM" and the steps "Start the VM" / "Stop the VM".
-  A run that started another VM (the older Azure one, or a self-hosted runner with no Google start) has no VM time or
-  cost: its price is not recorded. `python -m evals.dashboard fill-history` (the workflow's `fill_history` box) makes the
+  Older OSWorld runs used the Azure VM `operon-linux` (Standard_D2s_v4, westus3; Linux list price $0.096 an hour,
+  checked 2026-12-26, KAN-543): its time runs from the end of the "Run az vm start" step to the end of "Run az vm
+  deallocate", with the same rules for pairs, re-runs and a missing stop. Any other machine (another Azure VM, such as
+  the Windows desktop one, or a self-hosted runner) has no VM cost: its price is not recorded. `python -m evals.dashboard fill-history` (the workflow's `fill_history` box) makes the
   rows of past runs and stores the OSWorld runs known only from notes (`evals/osworld_from_notes.json`).

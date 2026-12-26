@@ -6,7 +6,7 @@ Arena run on the same VM from their own workflows, `osworld-v2-bench.yml` and `w
 OSWorld's full list, `osworld-full-bench.yml` (sections below).
 It is manual only: it spends Gemini credits (about $0.06 a task until 2026-12-31 and twice that from 2027, estimated as half of the last full 25-task run's saved $3.11, which used the old 3.5 Flash price; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
-pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol $2.50 per million, per OpenAI's model pages) and the cost cap counts that input at the plain rate, so it can under-count by up to 25% of cache-written input. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.6-flash by default, whatever `gemini_model` the run uses.
+pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol and gpt-6.1-sol $2.50 per million, per OpenAI's model pages), and the cost cap counts them at that price. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.6-flash by default, whatever `gemini_model` the run uses.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
 `us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there is
@@ -240,8 +240,8 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
 - **A late second Approve.** Google stops the VM 1020 minutes after it starts (`max_run_duration` in
   `infra/gcp/main.tf`). Just before the first model call the `bench` job lowers `max_minutes` to 1020 - 90 - the VM's
   uptime in minutes when that is less, with a notice; under 45 minutes left it stops with an error and no task is run.
-- **Cost.** The cap is checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%:
-  type a lower number than the real ceiling.
+- **Cost.** The cap is checked between tasks, so a run can pass it by the task in progress: type a lower number than
+  the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
   `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
 - **Dashboard.** `dashboard-data.yml` imports each run as "OSWorld full", flagged as partial. On the Results tab the

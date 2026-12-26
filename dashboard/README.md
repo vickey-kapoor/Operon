@@ -36,7 +36,8 @@ sample has a table of every task, and ScreenSpot-Pro a table of every run. A run
 (cost first, then its tasks, screenshots and traces). A part that was not saved reads "Not logged", never $0, and the
 total then ends in "+" ("$0.12+"), as does every GPT run's, whose price count was too low. The VM's cost is its time
 at list price, without credits; the network line is $0.00 from Google's last report and the disk ($15 a month, one
-constant in `app.js`) is not in any run's total. Runs on the older Azure VM have no VM cost recorded. Modes that never
+constant in `app.js`) is not in any run's total. The older OSWorld runs' Azure Linux VM is priced the same way ($0.096 an hour list price), and
+its page shows no Google network or disk lines; an Azure machine of unknown size stays "Not logged". Modes that never
 use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is shared among its
 runs by the time their tasks ran.
 

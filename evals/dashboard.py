@@ -67,7 +67,7 @@ from typing import Any
 
 from evals import osworld_v2
 from evals import scorecard as free_scorecard
-from evals.bench_runner import clean_prices, clean_usage, merge_usage
+from evals.bench_runner import clean_prices, clean_usage, merge_usage, run_prices
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
     DROP_POINTS,
@@ -142,6 +142,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS bench_task_results_attempt ON bench_task_resul
 
 DASHBOARD_URL = "https://operon-evals.vercel.app"
 BLOB_SCRIPT = Path(__file__).resolve().parents[1] / "dashboard" / "scripts" / "blob-upload.mjs"
+# Finished runs whose report has a wrong cost (KAN-543).
+COST_CORRECTIONS = Path(__file__).with_name("cost_corrections.json")
 # A task's step screens beyond this many are left out of the dashboard (the zip has them all).
 MAX_STEP_SCREENS = 40
 # KAN-386: a task that did not fail outright (a timeout, an error, a false success) keeps only its last steps.
@@ -1629,6 +1631,158 @@ def fill_changes(conn) -> int:
     return filled
 
 
+def _priced_stored_tokens(summary: dict) -> bool:
+    """Whether the report's own usage counted cache writes, so its cost already has them."""
+    buckets = [summary, *(summary.get("by_model") or {}).values()]
+    return any((bucket.get("cache_write_tokens") or 0) > 0 for bucket in buckets)
+
+
+# KAN-543: Google answers this id with Gemini 3.6 Flash since REPRICE_FROM, but until KAN-510 Operon priced it at the
+# old price below. From REPRICE_BEFORE the real input price equals the old one again, and no run that late is wrong.
+REPRICE_MODEL = "gemini-3.5-flash"
+OLD_PRICE = {"input": 1.50, "cache_read": 0.15, "output": 9.00}
+REPRICE_FROM, REPRICE_BEFORE = "20261008T000000Z", "20270101T000000Z"
+_CORRECTION_KEY = re.compile(r"(?:(?P<run>[0-9]+)|(?P<mode>[a-z0-9]+)(?=@))(?:@(?P<stamp>[0-9]{8}T[0-9]{6}Z))?")
+
+
+def _cost_corrections() -> dict[str, tuple[re.Match, dict]]:
+    """``COST_CORRECTIONS``, checked. A key is a GitHub run id, ``<run id>@<started_at>`` when the run has several
+    reports, or ``<mode>@<started_at>`` for a run with no workflow run. An entry has ``added_usd`` or ``set_usd``."""
+    checked = {}
+    for key, entry in json.loads(COST_CORRECTIONS.read_text(encoding="utf-8")).items():
+        found = _CORRECTION_KEY.fullmatch(key)
+        amounts = [entry[name] for name in ("added_usd", "set_usd") if name in entry]
+        if (not found or len(amounts) != 1 or not isinstance(amounts[0], (int, float)) or amounts[0] < 0
+                or not entry.get("why") or not entry.get("checked")):
+            raise ValueError(f"cost_corrections.json: {key!r} needs why, checked and one of added_usd or set_usd (0 or more)")
+        checked[key] = (found, entry)
+    return checked
+
+
+def _stamp(started_at: datetime) -> str:
+    return started_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _corrects(found: re.Match, row: dict) -> bool:
+    if found["stamp"] and _stamp(row["started_at"]) != found["stamp"]:
+        return False
+    if found["run"]:
+        return str(row["url"] or "").endswith(f"/actions/runs/{found['run']}")
+    return not row["url"] and row["mode"] == found["mode"]
+
+
+def _token_cost(bucket: dict, price: dict) -> float | None:
+    """A model bucket's cost from its tokens. Input includes the cached ones, output the thinking."""
+    tokens, output = bucket.get("input_tokens"), bucket.get("output_tokens")
+    if tokens is None or output is None:
+        return None
+    cached = min(bucket.get("cache_read_tokens") or 0, tokens)
+    return ((tokens - cached) * price["input"] + cached * price["cache_read"] + output * price["output"]) / 1_000_000
+
+
+def _with_cost(summary: dict, cost: float, model_cost: float | None, corrected: dict) -> dict:
+    """``summary`` with its total (and the repriced model's bucket, when it has one) set to the new cost."""
+    by_model = summary.get("by_model")
+    if model_cost is not None and by_model and REPRICE_MODEL in by_model:
+        by_model = {**by_model, REPRICE_MODEL: {**by_model[REPRICE_MODEL], "cost_usd": round(model_cost, 6)}}
+    tasks = summary.get("tasks")
+    return {**summary, "cost_usd": round(cost, 6), "cost_per_task_usd": round(cost / tasks, 6) if tasks else None,
+            **({"by_model": by_model} if by_model else {}),
+            "cost_corrected": {"from_usd": summary["cost_usd"], **corrected}}
+
+
+def _entry_correction(entry: dict, summary: dict) -> tuple[dict, float] | None:
+    """The summary one file entry gives, with the factor its task costs take; None when it does not apply."""
+    old = summary.get("cost_usd")
+    if old is None:
+        return None
+    if "added_usd" in entry:  # money of the run as a whole: the task rows stay
+        if _priced_stored_tokens(summary):
+            return None
+        return _with_cost(summary, old + entry["added_usd"], None,
+                          {"added_usd": entry["added_usd"], "why": entry["why"]}), 1.0
+    new = entry["set_usd"]
+    bucket = (summary.get("by_model") or {}).get(REPRICE_MODEL) or {}
+    model_cost = bucket["cost_usd"] + new - old if bucket.get("cost_usd") is not None else None
+    # A row's cost that holds another model too cannot be scaled; the tasks then stay as stored.
+    others = any(b.get("cost_usd") for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
+    scaled = not others and old > 0
+    estimate = {"estimate": True} if entry.get("estimate") else {}
+    changed = _with_cost(summary, new, model_cost,
+                         {"set_usd": new, "why": entry["why"], "tasks_scaled": scaled, **estimate})
+    if estimate:
+        changed["cost_note"] = "An estimate: no token counts were saved for this run."
+    return changed, new / old if scaled else 1.0
+
+
+def _repriced(row: dict) -> tuple[dict, float] | None:
+    """A stored Gemini 3.5 Flash run priced at what Google charges, from its own tokens; None unless the old price
+    explains its stored model cost (within 1%), so a run priced right is left alone."""
+    summary, stamp = row["summary"], _stamp(row["started_at"])
+    bucket = (summary.get("by_model") or {}).get(REPRICE_MODEL)
+    if not bucket or not REPRICE_FROM <= stamp < REPRICE_BEFORE:
+        return None
+    stored, old = bucket.get("cost_usd"), _token_cost(bucket, OLD_PRICE)
+    if not stored or old is None or summary.get("cost_usd") is None or abs(old - stored) > 0.01 * stored:
+        return None
+    price = run_prices([{"usage": {"by_model": {REPRICE_MODEL: {}}}}], stamp)[REPRICE_MODEL]
+    new = _token_cost(bucket, price)
+    assert new is not None  # it has the tokens the old price was computed from
+    others = any(b.get("cost_usd") for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
+    changed = _with_cost(summary, summary["cost_usd"] - stored + new, new, {
+        "why": "Priced at the old Gemini 3.5 Flash price; Google charges the Gemini 3.6 Flash price (KAN-543).",
+        "tasks_scaled": not others})
+    return changed, 1.0 if others else new / stored
+
+
+def _refresh_run_costs(conn, rows: list[dict]) -> None:
+    """Set ``run_costs.model_cost_usd`` of each workflow run with a corrected report to the sum over its reports."""
+    urls = {row["url"] for row in rows if row["url"] and "cost_corrected" in row["summary"]}
+    if not urls or not conn.execute("SELECT to_regclass('run_costs')").fetchone()[0]:
+        return
+    for url in sorted(urls):
+        reports = [row for row in rows if row["url"] == url]
+        reports = [row for row in reports if not row["notes"]] or reports  # as imported_reports counts them
+        costs = [row["summary"].get("cost_usd") for row in reports]
+        found = re.search(r"/actions/runs/([0-9]+)$", url)
+        if found and None not in costs:
+            conn.execute("UPDATE run_costs SET model_cost_usd = %s WHERE run_id = %s",
+                         (round(sum(costs), 4), int(found[1])))
+
+
+def apply_cost_corrections(conn) -> int:
+    """Correct the stored cost of past runs, once each: the ``COST_CORRECTIONS`` entries, then every Gemini 3.5 Flash
+    run its own tokens can reprice. Returns how many runs it corrected. A re-import writes the report's cost again,
+    and the next call corrects it."""
+    entries = _cost_corrections()
+    rows = [dict(zip(("key", "mode", "started_at", "url", "notes", "summary"), found)) for found in conn.execute(
+        "SELECT key, mode, started_at, github_run_url, config ? 'from_notes', summary FROM bench_runs"
+    ).fetchall()]
+    changes: list[tuple[dict, tuple[dict, float] | None]] = []
+    listed = set()
+    for key, (found, entry) in entries.items():
+        matches = [row for row in rows if _corrects(found, row)]
+        listed.update(row["key"] for row in matches)
+        if len(matches) > 1:  # the amount is for one report
+            print(f"::warning::{key} matches {len(matches)} reports; its cost correction is not applied", file=sys.stderr)
+        elif matches and "cost_corrected" not in matches[0]["summary"]:
+            changes.append((matches[0], _entry_correction(entry, matches[0]["summary"])))
+    changes += [(row, _repriced(row)) for row in rows
+                if row["key"] not in listed and "cost_corrected" not in row["summary"]]
+    corrected = 0
+    for row, change in changes:
+        if change is None:
+            continue
+        row["summary"], factor = change
+        conn.execute("UPDATE bench_runs SET summary = %s::jsonb WHERE key = %s", (json.dumps(row["summary"]), row["key"]))
+        if factor != 1.0:
+            conn.execute("UPDATE bench_task_results SET cost_usd = cost_usd * %s WHERE run_key = %s", (factor, row["key"]))
+        corrected += 1
+    _refresh_run_costs(conn, rows)
+    conn.commit()
+    return corrected
+
+
 def comment_row(report: dict) -> dict:
     config = report["config"]
     return {"cell": cell_name(report), "summary": report["summary"], "run_url": config.get("github_run_url"),
@@ -1711,6 +1865,13 @@ def import_reports(
     except Exception as exc:
         conn.rollback()
         print(f"::warning::Could not fill changes for earlier runs: {exc}", file=sys.stderr)
+    try:
+        corrected = apply_cost_corrections(conn)
+        if corrected:
+            print(f"corrected the cost of {corrected} earlier runs")
+    except Exception as exc:
+        conn.rollback()
+        print(f"::warning::Could not correct the cost of earlier runs: {exc}", file=sys.stderr)
     return keys
 
 
@@ -1951,7 +2112,8 @@ def _noted_report(noted: dict) -> dict:
     }
     summary = {"tasks": noted["tasks"], "passed": noted["passed"], "success": noted["passed"],
                "success_rate": round(noted["passed"] / noted["tasks"], 4), "cost_usd": noted["cost_usd"],
-               **({"cost_may_be_low": True} if noted.get("cost_may_be_low") else {})}
+               **({"cost_may_be_low": True} if noted.get("cost_may_be_low") else {}),
+               **({"cost_note": noted["cost_note"]} if noted.get("cost_note") else {})}
     return {"suite": "osworld", "mode": "osworld", "started_at": noted["started_at"], "judge_model": None,
             "notes_key": f"notes-{noted['run_id']}", "config": config, "summary": summary, "results": []}
 
@@ -1975,7 +2137,7 @@ def write_noted_runs(conn) -> list[str]:
 
 def missing_run_ids(conn) -> list[int]:
     """The workflow runs whose cost record is to be (re)made: those a stored run of this repository names that have
-    none, those saved as $0 although an Azure VM ran them, and the noted runs."""
+    none, those of an Azure VM saved without a price (or, older still, as $0), and the noted runs."""
     conn.execute(SCHEMA)
     conn.execute(RUN_COSTS_SCHEMA)
     conn.commit()
@@ -1983,7 +2145,8 @@ def missing_run_ids(conn) -> list[int]:
     named = {int(found[1]) for (url,) in urls if url and (found := _RUN_URL.fullmatch(url))}
     saved = {run_id for (run_id,) in conn.execute("SELECT run_id FROM run_costs").fetchall()}
     stale = conn.execute(
-        "SELECT run_id FROM run_costs WHERE vm IS NULL AND vm_cost_usd = 0 AND jobs::text LIKE '%Azure VM%'"
+        "SELECT run_id FROM run_costs WHERE (vm_cost_usd IS NULL AND vm = 'Azure VM') "
+        "OR (vm IS NULL AND vm_cost_usd = 0 AND jobs::text LIKE '%Azure VM%')"
     ).fetchall()
     return sorted(named - saved | {run_id for (run_id,) in stale} | {noted["run_id"] for noted in noted_runs()})
 

@@ -153,8 +153,8 @@ curl -X POST http://127.0.0.1:8080/run-task \
 ## OSWorld result
 
 On a fixed 25-task subset of [OSWorld-Verified](https://os-world.github.io/), Operon completed
-**21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $3 of
-model credits.
+**21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $1.50 of
+model credits (an estimate: the run was recorded as about $3 at a price Google no longer charged).
 
 ![Operon on OSWorld-Verified: Gemini 21, GPT 21, Claude Sonnet 5.5 20 of 25](docs/assets/osworld-three-models.svg)
 

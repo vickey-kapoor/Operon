@@ -517,7 +517,8 @@ function modelPart(run) {
   const gap = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
   const gpt = GPT_UNDERCOUNTED.test((run.config || {}).model || "");
   const low = gap || gpt;
-  const notes = [isNotes(run) ? "from notes" : "", gap ? "may be too low: some of it was not recorded" : "",
+  const warning = gap ? "may be too low: some of it was not recorded" : "";
+  const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning,
     gpt ? "OpenAI's page showed more than this count" : ""];
   return { value: s.cost_usd + (s.held_out_cost_usd || 0) + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
 }

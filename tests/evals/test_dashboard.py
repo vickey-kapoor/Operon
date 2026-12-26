@@ -2002,3 +2002,229 @@ def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
     assert run["flagged"].startswith("incomplete") and len(tasks) == 4
     assert (run["summary"]["tasks"], run["summary"]["success"], run["summary"]["error"]) == (3, 3, 0)
     assert run["summary"]["cost_usd"] == 0.8
+
+
+class _CorrectionConn:
+    """The rows the cost corrections read and write: bench_runs by key, their task costs, and run_costs by run id."""
+
+    def __init__(self, runs: dict[str, dict], costs: dict[int, float] | None = None) -> None:
+        self.runs = runs
+        self.costs = costs
+        self._rows: list = []
+
+    def execute(self, sql, params=None):
+        if sql.startswith("SELECT key, mode, started_at"):
+            self._rows = [(k, r["mode"], r["started_at"], r["url"], r["notes"], json.loads(json.dumps(r["summary"])))
+                          for k, r in self.runs.items()]
+        elif sql.startswith("UPDATE bench_runs"):
+            self.runs[params[1]]["summary"] = json.loads(params[0])
+        elif sql.startswith("UPDATE bench_task_results"):
+            self.runs[params[1]]["tasks"] = [cost * params[0] for cost in self.runs[params[1]]["tasks"]]
+        elif sql.startswith("SELECT to_regclass"):
+            self._rows = [(None if self.costs is None else "run_costs",)]
+        elif sql.startswith("UPDATE run_costs"):
+            if params[1] in self.costs:
+                self.costs[params[1]] = params[0]
+        return self
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0]
+
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...
+
+
+def _url(run_id: int) -> str:
+    return f"https://github.com/o/r/actions/runs/{run_id}"
+
+
+def _stored(summary: dict, run_id: int | None = 77, stamp: str = "20261215T000000Z", mode: str = "osworld",
+            tasks: tuple = (), notes: bool = False) -> dict:
+    return {"mode": mode, "started_at": datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc),
+            "url": None if run_id is None else _url(run_id), "notes": notes, "summary": dict(summary),
+            "tasks": list(tasks)}
+
+
+CORRECTIONS = {"77": {"added_usd": 0.5, "why": "stored text", "checked": "2026-12-26"}}
+
+
+def _corrections(tmp_path, monkeypatch, entries: dict = CORRECTIONS) -> None:
+    from evals import dashboard
+
+    path = tmp_path / "cost_corrections.json"
+    path.write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "COST_CORRECTIONS", path)
+
+
+def _apply(conn) -> int:
+    from evals.dashboard import apply_cost_corrections
+
+    return apply_cost_corrections(conn)
+
+
+def test_a_cost_correction_is_added_once_and_again_after_a_reimport(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch)
+    old = {"cost_usd": 1.25, "tasks": 4, "cost_per_task_usd": 0.3125, "cache_write_tokens": None}
+    conn = _CorrectionConn({"k": _stored(old, tasks=(1.0,)), "other": _stored(old, 177)}, costs={77: 1.25})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert (summary["cost_usd"], summary["cost_per_task_usd"]) == (1.75, 0.4375)
+    assert summary["cost_corrected"] == {"from_usd": 1.25, "added_usd": 0.5, "why": "stored text"}
+    assert conn.costs == {77: 1.75} and conn.runs["other"]["summary"] == old
+    assert conn.runs["k"]["tasks"] == [1.0]  # an added amount is for the run as a whole
+    assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
+    conn.runs["k"] = _stored(old)  # a re-import writes the report's own numbers again
+    assert _apply(conn) == 1 and conn.runs["k"]["summary"] == summary
+
+
+@pytest.mark.parametrize("extra", [
+    {"cache_write_tokens": 10},
+    {"by_model": {"gpt-6.3-astra": {"cache_write_tokens": 10}}},
+    {"cost_usd": None},
+])
+def test_a_report_that_priced_its_stored_tokens_or_has_no_cost_is_not_corrected(tmp_path, monkeypatch, extra) -> None:
+    _corrections(tmp_path, monkeypatch)
+    summary = {"cost_usd": 1.0, "tasks": 1, **extra}
+    conn = _CorrectionConn({"k": _stored(summary)})
+    assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
+
+
+def test_a_run_with_two_reports_is_refused_not_split(tmp_path, monkeypatch, capsys) -> None:
+    _corrections(tmp_path, monkeypatch)
+    conn = _CorrectionConn({k: _stored({"cost_usd": 1.0, "tasks": 1}) for k in "ab"}, costs={77: 2.0})
+    assert _apply(conn) == 0 and conn.costs == {77: 2.0}
+    assert all("cost_corrected" not in r["summary"] for r in conn.runs.values())
+    assert "77" in capsys.readouterr().err
+
+
+def test_an_entry_can_set_the_cost_of_one_of_two_reports_or_of_a_run_without_a_workflow(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {
+        "77@20261216T024225Z": {"set_usd": 1.0, "why": "old price", "checked": "x"},
+        "grounding@20261027T045950Z": {"set_usd": 0.5, "why": "old price", "checked": "x", "estimate": True},
+    })
+    conn = _CorrectionConn({
+        "a": _stored({"cost_usd": 2.0, "tasks": 2}, stamp="20261216T024225Z", tasks=(1.5, 0.5)),
+        "b": _stored({"cost_usd": 3.0, "tasks": 2}, stamp="20261216T041749Z", tasks=(3.0,)),
+        "g": _stored({"cost_usd": 1.5, "tasks": 300, "by_model": {"gemini-3.5-flash": {"cost_usd": 1.5}}}, None,
+                     "20261027T045950Z", "grounding"),
+    }, costs={77: 5.0})
+    assert _apply(conn) == 2
+    a, g = conn.runs["a"]["summary"], conn.runs["g"]["summary"]
+    assert a["cost_usd"] == 1.0 and a["cost_corrected"] == {
+        "from_usd": 2.0, "set_usd": 1.0, "why": "old price", "tasks_scaled": True}
+    assert conn.runs["a"]["tasks"] == [0.75, 0.25] and conn.runs["b"]["tasks"] == [3.0]
+    assert g["cost_usd"] == 0.5 and g["by_model"]["gemini-3.5-flash"]["cost_usd"] == 0.5
+    assert g["cost_corrected"]["estimate"] is True and "estimate" in g["cost_note"]
+    assert conn.costs == {77: 4.0}  # both reports of the workflow run
+    assert _apply(conn) == 0
+
+
+@pytest.mark.parametrize("entry", [
+    {"why": "w", "checked": "c"},
+    {"added_usd": 1, "set_usd": 1, "why": "w", "checked": "c"},
+    {"set_usd": -1, "why": "w", "checked": "c"},
+    {"set_usd": "1", "why": "w", "checked": "c"},
+    {"set_usd": 1, "checked": "c"},
+])
+def test_a_wrong_correction_entry_is_refused(tmp_path, monkeypatch, entry) -> None:
+    _corrections(tmp_path, monkeypatch, {"77": entry})
+    with pytest.raises(ValueError, match="cost_corrections.json"):
+        _apply(_CorrectionConn({}))
+
+
+# A live_bench bucket as the old price (1.50 / 0.15 / 9.00) stored it; output includes thinking.
+OLD_FLASH_BUCKET = {"input_tokens": 1975309, "cache_read_tokens": 1497733, "output_tokens": 9006, "cost_usd": 1.022078}
+NEW_FLASH_COST = 0.504284  # (477576 * 0.75 + 1497733 * 0.075 + 9006 * 3.75) / 1e6
+
+
+def _flash_run(bucket: dict = OLD_FLASH_BUCKET, stamp: str = "20261108T045102Z", tasks: tuple = (), **others) -> dict:
+    by_model = {"gemini-3.5-flash": dict(bucket), **others}
+    total = round(sum(b["cost_usd"] for b in by_model.values()), 6)
+    return _stored({"cost_usd": total, "tasks": 2, "by_model": by_model}, stamp=stamp, mode="browser", tasks=tasks)
+
+
+def test_a_gemini_3_5_flash_run_is_repriced_from_its_tokens_once(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    half = OLD_FLASH_BUCKET["cost_usd"] / 2
+    conn = _CorrectionConn({"k": _flash_run(tasks=(half, half))}, costs={77: 1.022078})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert summary["by_model"]["gemini-3.5-flash"]["cost_usd"] == NEW_FLASH_COST == summary["cost_usd"]
+    assert summary["cost_per_task_usd"] == pytest.approx(NEW_FLASH_COST / 2, abs=1e-6)
+    assert summary["cost_corrected"]["from_usd"] == 1.022078 and summary["cost_corrected"]["tasks_scaled"] is True
+    assert sum(conn.runs["k"]["tasks"]) == pytest.approx(NEW_FLASH_COST)
+    assert conn.costs == {77: 0.5043}
+    assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
+
+
+def test_repricing_leaves_the_other_models_and_then_the_task_rows_alone(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(tasks=(1.0,), **{"claude-opus-5-5": {"cost_usd": 0.25}})})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert summary["by_model"]["claude-opus-5-5"] == {"cost_usd": 0.25}
+    assert summary["cost_usd"] == pytest.approx(NEW_FLASH_COST + 0.25)
+    assert conn.runs["k"]["tasks"] == [1.0] and summary["cost_corrected"]["tasks_scaled"] is False
+
+
+@pytest.mark.parametrize(("bucket", "stamp"), [
+    ({**OLD_FLASH_BUCKET, "cost_usd": NEW_FLASH_COST}, "20261225T000000Z"),  # priced right already
+    (OLD_FLASH_BUCKET, "20261007T235959Z"),  # before Google moved the id
+    (OLD_FLASH_BUCKET, "20270102T000000Z"),  # from 2027 the price is 1.50 in again
+    ({"cost_usd": 1.0}, "20261108T000000Z"),  # no tokens to price
+])
+def test_a_run_the_old_price_does_not_explain_is_not_repriced(tmp_path, monkeypatch, bucket, stamp) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(bucket, stamp)})
+    assert _apply(conn) == 0 and "cost_corrected" not in conn.runs["k"]["summary"]
+
+
+def test_every_import_applies_the_cost_corrections(tmp_path, monkeypatch) -> None:
+    from evals import dashboard
+
+    _corrections(tmp_path, monkeypatch)
+    monkeypatch.setattr(dashboard, "fill_changes", lambda conn: 0)
+    conn = _CorrectionConn({"k": _stored({"cost_usd": 1.0, "tasks": 1})})
+    assert import_reports([tmp_path / "none"], conn, {}) == []
+    assert conn.runs["k"]["summary"]["cost_usd"] == 1.5
+
+
+def test_the_corrections_file_names_the_runs_that_were_priced_wrong() -> None:
+    from evals import bench_runner, dashboard
+
+    entries = json.loads(dashboard.COST_CORRECTIONS.read_text(encoding="utf-8"))
+    assert {k: v.get("added_usd", v.get("set_usd")) for k, v in entries.items()} == {
+        "51736975615": 0.6068, "51796085005": 0.0824, "51810302753": 4.0035, "51873084652": 4.0513,
+        "48912769611@20261216T024225Z": 1.2822, "48912769611@20261216T041749Z": 1.3381,
+        "grounding@20261027T045950Z": 0.66}
+    assert all(v["why"] and v["checked"] for v in entries.values())
+    assert entries["grounding@20261027T045950Z"]["estimate"] is True
+    with_tokens = {k: v for k, v in entries.items() if "tokens" in v}
+    assert len(with_tokens) == 2
+    for key, entry in with_tokens.items():
+        stamp = key.split("@")[1]
+        price = bench_runner.run_prices([{"usage": {"by_model": {"gemini-3.5-flash": {}}}}], stamp)["gemini-3.5-flash"]
+        tokens = entry["tokens"]
+        cost = ((tokens["input"] - tokens["cache_read"]) * price["input"] + tokens["cache_read"] * price["cache_read"]
+                + tokens["output"] * price["output"]) / 1e6
+        assert round(cost, 4) == entry["set_usd"], key
+
+
+@pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
+def test_a_cost_correction_reaches_a_real_database(tmp_path, monkeypatch) -> None:
+    psycopg = pytest.importorskip("psycopg")
+    _corrections(tmp_path, monkeypatch)
+    path = tmp_path / "full-20261024T012945Z.json"
+    path.write_text(json.dumps(_report(summary={"tasks": 2, "success": 1, "success_rate": 0.5, "cost_usd": 1.0})))
+    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+        conn.execute("DROP TABLE IF EXISTS bench_task_results, bench_runs, run_costs")
+        conn.commit()
+        import_reports([path], conn, {"github_run_url": _url(77)})
+        import_reports([path], conn, {"github_run_url": _url(77)})
+        assert _apply(conn) == 0
+        (summary,) = conn.execute("SELECT summary FROM bench_runs").fetchone()
+    assert summary["cost_usd"] == 1.5 and summary["cost_corrected"]["from_usd"] == 1.0

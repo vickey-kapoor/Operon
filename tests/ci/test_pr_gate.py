@@ -1328,6 +1328,8 @@ def test_merging_md_lists_every_paid_run_pattern() -> None:
         "tests/integration/CLAUDE.md",
         "docs/merging.md",
         "docs/lessons/agent.md",
+        "docs/commands.md",
+        "docs/benchmarks-reference.md",
         "src/operon/agents.md",
         "a/b/c/AGENTS.md",
     ],

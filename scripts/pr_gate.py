@@ -123,6 +123,8 @@ RISKY_NAMES: tuple[str, ...] = (
     "conftest.py",
     "claude-code-reference.md",  # the standing rules for local sessions
     "merging.md",  # the merge rule, moved out of CLAUDE.md
+    "commands.md",  # moved out of CLAUDE.md too, with its paid-run rules
+    "benchmarks-reference.md",  # moved out of evals/CLAUDE.md, with its paid-run rules
     "sitecustomize.py",  # python runs these on startup
     "usercustomize.py",
 )

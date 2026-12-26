@@ -80,7 +80,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   - No `.claude/` file is read or judged by its text: every one is `needs-vickey` since KAN-343, because CODEOWNERS owns the
     folder and the gate stays in step with it.
   - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, issue and PR
-    templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, `docs/merging.md`, `docs/lessons/`, any `CLAUDE.md` or
+    templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, `docs/merging.md`, `docs/commands.md`, `docs/benchmarks-reference.md`, `docs/lessons/`, any `CLAUDE.md` or
     `AGENTS.md` in a subfolder), and the free
     evals and script edits above.
   - When unsure, or when a file cannot be read, it is `needs-vickey`. A `low-risk` label never overrides this.

@@ -229,7 +229,8 @@ jobs:
           python3 -m evals.dashboard import backfill/dashboard/data/reports
 
       - name: Save what the run cost
-        # KAN-521: one record per run, report or not, also when the import above failed. It only warns when it fails.
+        # KAN-521: one record per followed run (not the sanity test), report or not, also when the import above failed.
+        # It only warns when it fails.
         if: always() && (github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.run_ids != ''))
         env:
           GH_TOKEN: ${{ github.token }}

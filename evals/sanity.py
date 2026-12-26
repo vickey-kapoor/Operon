@@ -632,8 +632,13 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
                          for r in report["results"])
     for name in names:
         mine = [r for r in reports if r["model"] == MODELS[name]]
-        rows = {row["id"]: row for r in mine for row in r["results"]}
-        folders = {row["id"]: r["folder"] for r in mine for row in r["results"]}
+        rows: dict[str, dict[str, Any]] = {}
+        folders: dict[str, Path] = {}
+        for report in mine:  # oldest first: the last result of a task counts, but a cut-off one hides no finished one
+            for row in report["results"]:
+                if row.get("cut_off") and row["id"] in rows and not rows[row["id"]].get("cut_off"):
+                    continue
+                rows[row["id"]], folders[row["id"]] = row, report["folder"]
         stopped = any(r.get("budget_stop") for r in mine)
         for task in TASKS:
             row = rows.get(task["id"])
@@ -644,8 +649,12 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
                        f"{_VERDICTS['setup']}: there is no result (no report, or the run stopped before this task)")
                 notes.append(f"- {name} {task['id']}: {why}")
                 continue
-            verdict = "pass" if row.get("passed") else "FAIL"
+            verdict = "cut off" if row.get("cut_off") else "pass" if row.get("passed") else "FAIL"
             cells[name, task["id"]] = f"{verdict} ${row.get('cost_usd') or 0.0:.3f} {row.get('seconds') or 0}s"
+            if row.get("cut_off"):  # never finished: neither passed nor failed, so no cause to name
+                ok = False
+                notes.append(f"- {name} {task['id']}: the run was stopped during this task")
+                continue
             if not row.get("passed"):
                 ok = False
                 reason = (row.get("error") or row.get("failure_cause") or row.get("stop_reason") or row.get("note")

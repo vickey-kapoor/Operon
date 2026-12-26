@@ -1,5 +1,7 @@
 """What one paid benchmark workflow run cost, from GitHub's own record of the run and its jobs (KAN-521), report or not.
 
+The sanity test (``sanity.yml``) gets no record: ``dashboard-data.yml`` does not follow it.
+
 Pure: ``evals.dashboard`` writes the record to the ``run_costs`` table. A number that is not known is None, never 0.
 """
 

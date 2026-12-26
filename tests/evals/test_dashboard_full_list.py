@@ -119,6 +119,33 @@ def test_a_pass_with_a_flagged_part_is_no_score_and_says_why(flag: str) -> None:
     assert f"Full list: flagged: {flag}" in alone and "100%" not in alone
 
 
+def test_a_part_whose_every_task_broke_down_does_not_split_the_pass() -> None:
+    found = _run(LIST + """
+    const a = part("a", "20261201T000000Z", outcomes(1, 9, "p"));
+    const b = part("b", "20261202T000000Z", { t10: "f" },
+      { flagged: "no score: every task broke down before it could be scored" });
+    const c = part("c", "20261203T000000Z", { t10: "p" });
+    out(passes([a, b, c]));""")
+    assert found == [[10, 10, 10, ["c", "b", "a"]]]
+
+
+@pytest.mark.parametrize(("config", "summary", "why"), [
+    ("{}", "{ unpriced_calls: 3 }", "3 model calls of a part had no price"),
+    ("{}", "{ steps_without_usage: 2 }", "no readable usage file"),
+    ("{}", "{ unreadable_usage_files: 1 }", "no readable usage file"),
+    ("{}", "{ incomplete: true }", "report is incomplete"),
+    ('{ trust_gate: "on" }', "{}", "trust gate on"),
+    ('{ tools: "files" }', "{}", "tools on (files)"),
+])
+def test_a_reason_hidden_behind_a_coverage_flag_still_makes_the_pass_no_score(config: str, summary: str, why: str) -> None:
+    setup = LIST + f"""
+    const a = part("a", "20261201T000000Z", outcomes(1, 9, "p"), {{ flagged: "partial: 9 of 10 tasks", ...{config} }});
+    Object.assign(a.summary, {summary});
+    use(a);"""
+    page = _show("resultsView()", setup)
+    assert why in page and "9 of 10|" not in page
+
+
 def test_an_unknown_cost_of_a_part_is_not_summed_as_complete() -> None:
     found = _run(ONE_PASS + """
     delete b.summary.cost_usd;

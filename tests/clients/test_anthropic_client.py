@@ -1,5 +1,5 @@
-"""Thinking settings the plain Anthropic client sends per model (the full harness's
-critic and the planner use it), and its retry and error paths."""
+"""Thinking settings the plain Anthropic client sends per model (the planner uses it),
+and its retry and error paths."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock

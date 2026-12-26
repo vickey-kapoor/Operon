@@ -238,7 +238,7 @@ async def test_a_stop_during_the_fresh_look_keeps_the_action_from_running(tmp_pa
     assert ctx.executed_action is None
 
 
-async def test_a_stop_during_the_look_writes_no_trace_hint_or_no_progress_update(tmp_path, monkeypatch) -> None:
+async def test_a_stop_during_the_look_writes_no_trace_or_hint(tmp_path, monkeypatch) -> None:
     """The spot changed AND the run was stopped meanwhile: nothing is recorded."""
     from operon.models.common import RunStatus
 

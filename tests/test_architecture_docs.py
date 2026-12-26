@@ -117,3 +117,50 @@ def test_eval_expansion_plan_does_not_use_the_old_tests_eval_paths() -> None:
     assert "evals/scenarios.py" in text
     assert "evals/live_tasks.py" in text
     assert "evals/desktop_tasks.py" in text
+
+
+def test_eval_categories_docstring_does_not_claim_both_harnesses() -> None:
+    text = _read("evals/categories.py")
+    assert "both harnesses (thin and full)" not in text
+    assert "3 x 2 grid" not in text
+    assert "3-cell grid" in text
+    assert "KAN-183" in text
+
+
+def test_azure_desktop_runner_does_not_claim_a_hosted_hybrid_workflow_sets_edge_policies() -> None:
+    text = _read("docs/azure-desktop-runner.md")
+    assert "GitHub's hosted runner gets" not in text
+    assert "from the workflow before each Hybrid run" not in text
+    assert "scripts/edge-policies.ps1" in text
+    assert "Do it on this Azure VM before" in text
+
+
+def test_thin_policy_comment_does_not_claim_an_in_step_retry() -> None:
+    text = _read("tests/agent/policy/test_thin.py")
+    assert "in-step retry only runs on FAILURE" not in text
+    assert "the thin harness runs the action once, with no retry" in text
+
+
+def test_patience_retries_comment_says_the_field_is_kept_for_old_reports() -> None:
+    text = _read("src/operon/models/verification.py")
+    line = next(row for row in text.splitlines() if "patience_retries" in row)
+    assert "PENDING re-verify attempts" not in line
+    assert "old reports load" in line
+    assert "patience_retries" in text
+
+
+def test_fresh_look_stop_test_name_does_not_mention_a_no_progress_update() -> None:
+    source = _read("tests/agent/test_loop_fresh_look.py")
+    lessons = _read("src/operon/agent/CLAUDE.md")
+    old = "test_a_stop_during_the_look_writes_no_trace_hint_or_no_progress_update"
+    new = "test_a_stop_during_the_look_writes_no_trace_or_hint"
+    assert old not in source
+    assert old not in lessons
+    assert new in source
+    assert new in lessons
+
+
+def test_anthropic_client_tests_do_not_mention_the_full_harness_critic() -> None:
+    text = _read("tests/clients/test_anthropic_client.py")
+    assert "full harness's critic" not in text
+    assert "the planner uses it" in text

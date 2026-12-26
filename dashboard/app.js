@@ -419,7 +419,9 @@ function fullListPasses(runs, tasks) {
   for (const parts of setups.values()) {
     let current = null;
     for (const run of parts) {
-      const rows = tasks.filter((t) => t.run_key === run.key);
+      // No row of a part whose every task broke down is a result, however it is stored.
+      const unscored = String((run.config || {}).flagged || "").startsWith("no score:");
+      const rows = unscored ? [] : tasks.filter((t) => t.run_key === run.key);
       if (!current || rows.some((t) => current.scored.has(t.task))) {
         current = { parts: [], rows: [], scored: new Set() };
         passes.push(current);

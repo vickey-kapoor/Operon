@@ -83,9 +83,8 @@ C:\edge-policies.ps1
 
 It sets machine-wide Edge policies: no first-run wizard, no "restore pages" prompt,
 no password or address autofill, no shopping assistant or sidebar. The runner account
-can't set them itself, since it is not an administrator, and GitHub's hosted runner gets
-them from the workflow before each Hybrid run. Do it before the first Hybrid run, then
-retake the clean snapshot (step 4).
+can't set them itself, since it is not an administrator. Do it on this Azure VM before
+the first Hybrid run, then retake the clean snapshot (step 4).
 
 ### Why a standard account
 

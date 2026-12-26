@@ -640,7 +640,9 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # Every reply's token counts are also appended to the file named by OPERON_GRADER_USAGE (KAN-543), before the check
 # above can raise: a cut-off answer costs money too. Only the model id, the counts and the finish reason are written,
 # nothing of the prompt, the answer or the key. A failure to record is printed, never raised, so it cannot change a
-# grade. A call that timed out may still be billed: it is recorded with no counts, which leaves the cost unknown.
+# grade. A request that got no answer (timeout, dropped connection) may still be billed, and the client sends it again
+# without saying so: each one is recorded with no counts, which leaves the cost unknown. It is seen at httpx's send,
+# which is only watched: the client's requests, retries and waits stay its own. An error answer (429, 5xx) is not billed.
 GRADER_LAUNCHER = """\
 import json, os, runpy, sys
 argv = sys.argv[1:]
@@ -672,13 +674,27 @@ def record(model, reply):
             print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
         except Exception:
             pass
-def send(self, settings):
+def watch_requests():
     try:
-        reply = official_create(self, **settings)
+        import httpx
+        official_send = httpx.Client.send
+        def watched_send(self, request, *args, **kwargs):
+            try:
+                return official_send(self, request, *args, **kwargs)
+            except Exception:
+                if str(request.url.path).endswith('/chat/completions'):
+                    try:
+                        model = json.loads(request.content).get('model')
+                    except Exception:
+                        model = None
+                    record(model, None)
+                raise
+        httpx.Client.send = watched_send
     except Exception as error:
-        if type(error).__name__ == 'APITimeoutError':
-            record(settings.get('model'), None)
-        raise
+        print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
+watch_requests()
+def send(self, settings):
+    reply = official_create(self, **settings)
     record(settings.get('model'), reply)
     return reply
 def create(self, **settings):
@@ -866,6 +882,8 @@ def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model:
         return read_labels(output_dir, model)
     if gaps is not None and GRADER_USAGE_LOST in (done.stderr or ""):
         gaps.append("a call was not recorded")
+    if gaps is not None and done.returncode < 0:  # killed: a call in flight may be billed
+        gaps.append("the grader was killed by a signal")
     tail = ((done.stderr or "") + (done.stdout or "")).replace(api_key, "***")[-600:]
     if done.returncode != 0:
         raise GraderError(f"the grader exited {done.returncode}: {tail}")

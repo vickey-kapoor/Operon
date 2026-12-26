@@ -338,11 +338,40 @@ FAKE_OPENAI = textwrap.dedent('''
     from types import SimpleNamespace as N
     import openai_rules
 
+    SENT = []
+
+    def send_like_the_client(body):
+        """The pinned client's requests: one httpx send each, sent again after no answer or a 5xx. FAKE_HTTP names what
+        the first sends of the process get (timeout, drop, 500); every later one gets a 200."""
+        import httpx
+
+        def handle(request):
+            SENT.append(1)
+            plan = os.environ["FAKE_HTTP"].split(",")
+            what = plan[len(SENT) - 1] if len(SENT) <= len(plan) else "200"
+            if what == "timeout":
+                raise httpx.ReadTimeout("timed out", request=request)
+            if what == "drop":
+                raise httpx.RemoteProtocolError("server disconnected", request=request)
+            return httpx.Response(int(what))
+
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            for attempt in range(3):
+                try:
+                    response = client.send(client.build_request("POST", "http://fake/v1/chat/completions", json=body))
+                except httpx.TransportError:
+                    continue
+                if response.status_code < 500:
+                    return
+        raise RuntimeError("no answer")
+
     class Completions:
         def create(self, **body):
             if os.environ.get("REQUESTS_LOG"):
                 with open(os.environ["REQUESTS_LOG"], "a") as f:
                     f.write(json.dumps(body) + "\\n")
+            if os.environ.get("FAKE_HTTP"):
+                send_like_the_client(body)
             error = openai_rules.refusal(body)
             if error:
                 raise RuntimeError("Error code: 400 - " + error["message"])
@@ -731,6 +760,8 @@ CALLING_GRADER = textwrap.dedent('''
                     continue
                 if os.environ.get("FAKE_CRASH"):
                     sys.exit(1)
+                if os.environ.get("FAKE_KILL"):
+                    os.kill(os.getppid(), 9)
                 label = 1 if reply.choices[0].message.content == "Status: success" else 0
                 f.write(json.dumps({"task_id": i, "predicted_label": label}) + "\\n")
 
@@ -780,6 +811,27 @@ def test_a_failed_grading_keeps_what_it_spent(tmp_path: Path, monkeypatch, capsy
     data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",), want=3)
     assert data["graded"] is False and data["grader_usage"]["calls"] == 2 * m.GRADER_ATTEMPTS
     assert data["grader_cost_usd"] == pytest.approx(2 * m.GRADER_ATTEMPTS * ONE_CALL_USD)
+
+
+@pytest.mark.parametrize(("first", "complete"), [("timeout", False), ("drop", False), ("500", True)])
+def test_a_request_the_client_sent_again_after_no_answer_leaves_the_cost_unknown(
+        tmp_path: Path, monkeypatch, capsys, first: str, complete: bool) -> None:
+    """The first request may have been billed; an error answer is not billed (KAN-543)."""
+    monkeypatch.setenv("FAKE_HTTP", first)
+    data = graded_with_calls(tmp_path, monkeypatch, capsys)
+    assert data["summary"]["passed"] == 2
+    assert data["grader_usage"]["input_tokens"] == 4000 and data["grader_usage"]["calls"] == (4 if complete else 5)
+    if complete:
+        assert data["grader_cost_usd"] == pytest.approx(4 * ONE_CALL_USD)
+    else:
+        assert data["grader_cost_usd"] is None and "no token count" in data["grader_cost_note"]
+
+
+def test_a_grader_killed_by_a_signal_leaves_the_cost_unknown(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("FAKE_KILL", "1")
+    data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",))
+    assert data["grader_usage"]["input_tokens"] > 0
+    assert data["grader_cost_usd"] is None and "signal" in data["grader_cost_note"]
 
 
 @pytest.mark.parametrize(("setting", "model", "why"), [

@@ -40,7 +40,6 @@ const BENCHMARKS = [
   { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop jobs", says: (s) => `Operon passes ${s.hit} of ${s.total} long desktop jobs` },
   { id: "mind2web/mind2web", name: "Online-Mind2Web", about: "Tasks on live websites", says: (s) => `Operon passes ${s.hit} of ${s.total} live website tasks` },
   { id: "webarena/webarena", name: "WebArena-Verified", about: "Shop admin site", says: (s) => `Operon passes ${s.hit} of ${s.total} shop admin tasks` },
-  { id: "webgames/webgames", name: "WebGames", about: "Small browser puzzles", says: (s) => `Operon solves ${s.hit} of ${s.total} browser puzzles` },
 ];
 const NUMBER_WORDS = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
@@ -67,7 +66,6 @@ const state = {
   billMonth: null, // the month picked on the Cost tab
   budget: null,
   trendMetric: "pass",
-  lbCell: null, // the run plan cell whose flipped tasks are listed (KAN-60)
 };
 
 // ---------- small helpers ----------
@@ -104,10 +102,26 @@ function parseStamp(stamp) {
   return m ? new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])) : new Date(stamp);
 }
 
-// Every date on the page is UTC, the same clock as the monthly budget and the benchmark runners.
-const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-const longDateFmt = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
-const timeFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC", timeZoneName: "short" });
+// Every date on the page is Chicago time (KAN-543). A "2026-12" month key is a calendar label, not a moment: it is
+// formatted as UTC (monthStart, monthFmt) so it can't slip to the month before.
+const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
+const longDateFmt = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: "America/Chicago" });
+const timeFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago", timeZoneName: "short" });
+const chicagoFmt = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23", timeZone: "America/Chicago" });
+// The Chicago calendar date and hour of a moment, as numbers.
+function chicagoParts(date) {
+  return Object.fromEntries(chicagoFmt.formatToParts(date).filter((p) => p.type !== "literal").map((p) => [p.type, Number(p.value)]));
+}
+function chicagoDay(date) {
+  const { year, month, day } = chicagoParts(date);
+  return `${year}-${month}-${day}`;
+}
+// The moment a Chicago day starts; a day past the month's end rolls over. At 06:00 UTC it is 0 or 1 o'clock there,
+// on the clock-change days too (the change is at 2 o'clock).
+function chicagoMidnight(year, month, day) {
+  const six = Date.UTC(year, month - 1, day, 6);
+  return new Date(six - chicagoParts(new Date(six)).hour * 3600e3);
+}
 const fmtPct = (v) => (v === null || v === undefined ? "–" : `${Math.round(v * 100)}%`);
 const fmtSec = (v) => (v === null || v === undefined ? "–" : `${Number(v).toFixed(v >= 100 ? 0 : 1)} s`);
 const fmtNum = (v) => (v === null || v === undefined ? "–" : String(v));
@@ -145,17 +159,25 @@ function harnessSuffix(name, harness) {
   if (doneCheck) parts.push("done check");
   return `${name} · ${parts.join(", ")}`;
 }
+// The run's registry profile. Older Claude runs saved only the model id (KAN-543).
+function profileOf(run) {
+  const c = run.config || {};
+  if (c.model_profile) return c.model_profile;
+  return c.model && Object.hasOwn(PROFILE_NAMES, c.model) ? c.model : null;
+}
 // A run the dashboard shows: a Gemini run (no registry profile and a Gemini backend), or a
 // run of one of the PROFILE_NAMES models. Older reports may hold another model.
 // A run with no recorded backend used the server default, which is Gemini computer use.
 function isShownRun(run) {
   const c = run.config || {};
-  if (c.model_profile) return Object.hasOwn(PROFILE_NAMES, c.model_profile);
+  const profile = profileOf(run);
+  if (profile) return Object.hasOwn(PROFILE_NAMES, profile);
   return !c.backend || Object.hasOwn(BACKEND_NAMES, c.backend);
 }
 function familyName(run) {
   const c = run.config || {};
-  if (c.model_profile) return PROFILE_NAMES[c.model_profile];
+  const profile = profileOf(run);
+  if (profile) return PROFILE_NAMES[profile];
   if (!c.backend || Object.hasOwn(BACKEND_NAMES, c.backend)) {
     if (c.model && Object.hasOwn(GEMINI_NAMES, c.model)) return GEMINI_NAMES[c.model];
   }
@@ -289,6 +311,10 @@ const GROUNDING_PER_SET = 100;
 function scoreOf(run) {
   const s = run.summary || {};
   const flag = run.config && run.config.flagged;
+  // Said instead of "partial" or "no score": nothing in the run could be scored at all.
+  if (run.mode !== "grounding" && s.tasks && s.error === s.tasks && (!flag || /^(partial|no score): /.test(flag))) {
+    return { broke: true, why: s.tasks === 1 ? "its only task broke down" : `all ${s.tasks} tasks broke down` };
+  }
   if (flag) {
     const part = /^partial: (.*)/.exec(flag);
     const ungraded = /^ungraded: (.*?)(; imported for its cost only)?$/.exec(flag);
@@ -309,8 +335,19 @@ function scoreOf(run) {
     return { hit: pro.hit, total: scored, rate: pro.accuracy ?? pro.hit / scored, ...(odd && { odd }) };
   }
   if (!s.tasks) return { why: "had no tasks" };
-  if (s.error === s.tasks) return { why: "ended in errors only" };
   return { hit: s.success, total: s.tasks, rate: s.success / s.tasks };
+}
+
+// A small run of a benchmark: shown as "4 of 5 (sample)" where there is no score, and never compared or counted.
+function sampleOf(run) {
+  const score = scoreOf(run);
+  if (score.odd === "small run") return { hit: score.hit, total: score.total };
+  const s = run.summary || {};
+  const partial = run.mode !== "grounding" && String((run.config && run.config.flagged) || "").startsWith("partial: ");
+  return partial && s.tasks && s.error !== s.tasks ? { hit: s.success, total: s.tasks } : null;
+}
+function sampleText(sample) {
+  return `${sample.hit} of ${sample.total} (sample)`;
 }
 
 // Whether a run's score may stand for its row, be compared or fill a grid cell.
@@ -332,31 +369,139 @@ function passedText(run) {
 }
 
 // The run a row shows: the newest with a score. On its newest day a run with the default setup (pixels) comes
-// before a hybrid one or one with a plan. Without any score, `why` says what is wrong with the newest run.
+// before a hybrid one or one with a plan. Without any score, `why` says what is wrong with the newest run and
+// `sample` is the newest run that has one.
 function pickRun(runs) {
   const newest = [...runs].sort(byNewest);
   const scored = newest.filter(counts);
   if (scored.length) {
-    const day = scored[0].started_at.slice(0, 8);
-    const today = scored.filter((r) => r.started_at.slice(0, 8) === day);
+    const day = chicagoDay(parseStamp(scored[0].started_at));
+    const today = scored.filter((r) => chicagoDay(parseStamp(r.started_at)) === day);
     const run = today.find((r) => !/-(hybrid|plan)/.test((r.config || {}).harness_profile || "")) || scored[0];
     return { run, score: scoreOf(run), why: null };
   }
   const last = newest.length ? scoreOf(newest[0]) : null;
   const says = last && (last.why || (last.odd === "zoom" ? "had zoom on" : "was a small run"));
-  const why = last ? `${dateFmt.format(parseStamp(newest[0].started_at))} run ${says}` : "No run yet";
-  return { run: null, score: null, why };
+  const why = last ? `${dateFmt.format(parseStamp(newest[0].started_at))} run${last.broke ? ":" : ""} ${says}` : "No run yet";
+  const small = newest.find(sampleOf);
+  return { run: null, score: null, why, sample: small ? { run: small, ...sampleOf(small) } : null };
 }
 
-// The six benchmarks with their runs, newest first.
-function benchmarkStates(runs) {
+// ---------- OSWorld's full list ----------
+// Runs of mode "osworldfull" are parts of one 360-task list (KAN-524); together they are OSWorld-Verified's score.
+
+// A half-done list would read as a bad score (unscored tasks count as not passed), so most of it must have one.
+const PASS_SCORED_SHARE = 0.9;
+
+// How many of a part's tasks have a score, out of how many in the list (null when the flag does not say).
+function listCount(run) {
+  const flag = String((run.config && run.config.flagged) || "");
+  if (flag.startsWith("no score:")) return { scored: 0, listed: null };
+  const counted = /^(?:part \d+ of \d+|partial): (\d+) of (\d+) tasks$/.exec(flag);
+  if (counted) return { scored: Number(counted[1]), listed: Number(counted[2]) };
+  return { scored: run.summary.tasks || 0, listed: run.summary.tasks || 0 };
+}
+// A part's task rows, each marked `certain` when it surely has a real score: a task that broke down may be stored
+// as a failure, so a failed row is sure only when the run's unscored tasks are exactly its "error" rows.
+function partRows(run, tasks) {
+  const rows = tasks.filter((t) => t.run_key === run.key);
+  const exact = rows.length - listCount(run).scored === rows.filter((t) => t.outcome === "error").length;
+  return rows.map((t) => ({ ...t, certain: t.outcome === "success" || (t.outcome !== "error" && exact) }));
+}
+// The passes through the list, newest first. Parts join only within the same setup and list; a part that holds a
+// task already scored in the pass starts a new one, because a resume skips scored tasks.
+function fullListPasses(runs, tasks) {
+  const setups = new Map();
+  for (const run of [...runs].sort(byNewest).reverse()) {
+    if (run.mode !== "osworldfull") continue;
+    const c = run.config || {};
+    const id = JSON.stringify([c.backend, c.model, c.model_profile, c.harness_profile, c.task_list, c.osworld_commit]);
+    if (!setups.has(id)) setups.set(id, []);
+    setups.get(id).push(run);
+  }
+  const passes = [];
+  for (const parts of setups.values()) {
+    let current = null;
+    for (const run of parts) {
+      const rows = partRows(run, tasks);
+      if (!current || rows.some((t) => current.scored.has(t.task))) {
+        current = { parts: [], rows: [], scored: new Set() };
+        passes.push(current);
+      }
+      current.parts.push(run);
+      current.rows.push(...rows);
+      for (const t of rows) if (t.certain) current.scored.add(t.task);
+    }
+  }
+  return passes.map(passRun).sort(byNewest);
+}
+// A pass as one run, so that scoreOf, runRow and tasksToFix read it like any other. A task counts once: its
+// passed row, else its last row with a real score. A task that only broke down has no score yet.
+function passRun({ parts, rows }) {
+  const first = parts[0], last = parts[parts.length - 1];
+  const key = `pass:${first.key}`;
+  const best = new Map();
+  const rank = (t) => (t.outcome === "success" ? 2 : t.certain ? 1 : 0);
+  for (const t of rows) {
+    if (t.outcome === "error") continue;
+    const have = best.get(t.task);
+    if (!have || rank(t) >= rank(have)) best.set(t.task, t);
+  }
+  const merged = [...best.values()].map((t) => ({ ...t, run_key: key }));
+  const listed = parts.map((r) => listCount(r).listed).find((n) => n !== null) ?? null;
+  const scored = parts.reduce((n, r) => n + listCount(r).scored, 0);
+  const summary = { tasks: listed, success: merged.filter((t) => t.outcome === "success").length };
+  for (const field of ["cost_usd", "judge_cost_usd", "gpu_cost_usd", "held_out_cost_usd"]) {
+    const sum = parts.reduce((n, r) => n + (r.summary[field] || 0), 0);
+    // A part with no recorded cost leaves the pass's cost unknown, not smaller.
+    if (field !== "cost_usd" || parts.every(hasCost)) summary[field] = sum;
+  }
+  const timed = parts.filter((r) => r.summary.mean_seconds != null && r.summary.tasks);
+  const count = timed.reduce((n, r) => n + r.summary.tasks, 0);
+  if (count) summary.mean_seconds = timed.reduce((n, r) => n + r.summary.mean_seconds * r.summary.tasks, 0) / count;
+  const { flagged, part, ...config } = last.config || {};
+  return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed,
+    scored: listed === null ? scored : Math.min(listed, scored), parts: [...parts].reverse(), rows: merged };
+}
+function passQualifies(pass) {
+  return pass.listed > 0 && pass.scored >= PASS_SCORED_SHARE * pass.listed;
+}
+// "8 of 10, 1 task has no score yet".
+function passText(pass) {
+  const open = pass.listed - pass.scored;
+  return `${pass.summary.success} of ${pass.listed}${open ? `, ${open} task${open === 1 ? " has" : "s have"} no score yet` : ""}`;
+}
+function progressText(pass) {
+  return pass.listed ? `${pass.scored} of ${pass.listed} tasks have a score` : "no task has a score yet";
+}
+// OSWorld-Verified: the newest pass with a score for most of the list wins over any 25-task run. Without the task
+// rows a repeat cannot be ruled out, so nothing is added up.
+function withFullList(item, runs, tasks, tasksFailed) {
+  const parts = runs.filter((r) => r.mode === "osworldfull").sort(byNewest);
+  if (!parts.length) return item;
+  if (tasks === null) return { ...item, parts, run: null, score: null, sample: null, loading: true, why: "The full list is loading…" };
+  if (tasksFailed || parts.some((r) => r.summary.tasks && !tasks.some((t) => t.run_key === r.key))) {
+    return { ...item, parts, unsummed: true, why: item.runs.length ? item.why : "Full list: task results could not be loaded" };
+  }
+  const passes = fullListPasses(parts, tasks);
+  const pass = passes.find(passQualifies);
+  if (pass) return { ...item, parts, passes, pass, run: pass, score: scoreOf(pass), why: null, sample: null };
+  const why = item.runs.length ? item.why : `Full list: ${progressText(passes[0])}`;
+  return { ...item, parts, passes, why };
+}
+
+// The benchmarks with their runs, newest first.
+function benchmarkStates(runs, tasks = null, tasksFailed = false) {
   return BENCHMARKS.map((bench) => {
     const mine = runs.filter((r) => suitePath(r) === bench.id).sort(byNewest);
-    return { ...bench, runs: mine, ...pickRun(mine) };
+    const item = { ...bench, runs: mine, ...pickRun(mine) };
+    return bench.id === "osworld/osworld" ? withFullList(item, runs, tasks, tasksFailed) : item;
   });
 }
 
 function headlineOf(states) {
+  // Which benchmarks have a score is not known until the full list's task rows are here.
+  if (states.some((s) => s.loading)) return { title: "Loading…", sub: "" };
   const scored = states.filter((s) => s.score);
   const count = NUMBER_WORDS[scored.length];
   const rest = scored.length === states.length ? `All ${NUMBER_WORDS[states.length]} benchmarks have a score.`
@@ -372,7 +517,7 @@ function olderSuites(runs) {
   const groups = new Map();
   for (const run of runs) {
     const id = suitePath(run);
-    if (run.mode === "grounding" || BENCHMARKS.some((b) => b.id === id)) continue;
+    if (run.mode === "grounding" || run.mode === "osworldfull" || BENCHMARKS.some((b) => b.id === id)) continue;
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(run);
   }
@@ -387,7 +532,7 @@ function setupText(run) {
   const c = run.config || {};
   // A grounding run has no harness: its model says it all ("gemini-x-flash" reads "Gemini X Flash").
   if (run.mode === "grounding") {
-    const name = c.model ? c.model.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : familyName(run);
+    const name = !profileOf(run) && c.model ? c.model.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : familyName(run);
     return c.zoom_mode && c.zoom_mode !== "off" ? `${name}, zoom` : name;
   }
   const harness = c.harness_profile || "full";
@@ -410,7 +555,9 @@ function routeFor(hash, stored) {
   const name = h || stored || "";
   const tab = OLD_TABS[name] || (TABS.some(([id]) => id === name) ? name : null);
   if (tab) return { tab, suite: null };
-  return { tab: "results", suite: /^[a-z0-9-]+\/[a-z0-9-]+$/.test(h) ? h : null };
+  // The full list's parts had their own page; they are on OSWorld-Verified's now.
+  const suite = h === "osworldfull/osworldfull" ? "osworld/osworld" : h;
+  return { tab: "results", suite: /^[a-z0-9-]+\/[a-z0-9-]+$/.test(suite) ? suite : null };
 }
 
 // ---------- page parts ----------
@@ -452,40 +599,35 @@ function row(tag, attrs, name, sub, share, value, end, barClass) {
 // ---------- results ----------
 
 function summaryRow(item) {
-  const attrs = item.runs.length ? { href: `#${item.id}`, id: `go-${item.id}` } : {};
-  const tag = item.runs.length ? "a" : "div";
-  const mark = item.runs.length ? "›" : "";
-  if (!item.score) return row(tag, { ...attrs, class: "none" }, item.name, item.why, null, "–", mark);
-  return row(tag, attrs, item.name, `${dateFmt.format(parseStamp(item.run.started_at))}, ${setupText(item.run)}`,
-    item.score.rate, fmtPct(item.score.rate), mark);
+  const open = item.runs.length || item.parts;
+  const attrs = open ? { href: `#${item.id}`, id: `go-${item.id}` } : {};
+  const tag = open ? "a" : "div";
+  const mark = open ? "›" : "";
+  if (item.score) {
+    const about = item.pass ? `, ${passText(item.pass)}` : "";
+    return row(tag, attrs, item.name, `${dateFmt.format(parseStamp(item.run.started_at))}, ${setupText(item.run)}${about}`,
+      item.score.rate, fmtPct(item.score.rate), mark);
+  }
+  const small = item.sample;
+  const sub = small ? `${dateFmt.format(parseStamp(small.run.started_at))}, ${setupText(small.run)}` : item.why;
+  return row(tag, { ...attrs, class: "none" }, item.name, sub, null, small ? sampleText(small) : "–", mark);
 }
 
 function resultsView() {
   if (state.runs === null) return [...head(state.runsError ? "Results could not be loaded" : "Loading…", state.runsError)];
-  const states = benchmarkStates(state.runs);
+  const states = benchmarkStates(state.runs, state.tasks, state.tasksFailed);
   const h = headlineOf(states);
-  const others = olderSuites(state.runs);
-  // Parts of OSWorld's full list (KAN-524) are no in-house test.
-  const older = others.filter((s) => s.runs[0].mode !== "osworldfull");
-  const parts = others.filter((s) => s.runs[0].mode === "osworldfull");
+  const older = olderSuites(state.runs);
   return [
     ...head(h.title, h.sub),
     el("h2", {}, "Benchmarks"),
     ...states.map(summaryRow),
     older.length ? fold("older", `Older in-house tests (${older.length})`, (body) => body.append(...older.map(summaryRow))) : null,
-    parts.length ? fold("full-list", `OSWorld full list, in parts (${parts.reduce((n, s) => n + s.runs.length, 0)})`,
-      (body) => body.append(...parts.map(summaryRow))) : null,
     fold("compare", "Compare models", compareModels),
   ];
 }
 
 function compareModels(body) {
-  body.append(
-    el("h3", {}, "Run plan"),
-    soft("Season 1 core sets, thin harness against full. Each cell is the latest unflagged run, with its score, 95% range and change from the run before. Choose a cell for the tasks that flipped."),
-    el("div", { class: "table-wrap" }, el("table", { id: "lb-plan" })),
-    el("div", { id: "lb-flips", class: "lb-flips", "aria-live": "polite", hidden: true }));
-  renderRunPlan();
   const data = leaderboardData();
   if (!data.models.length) { body.append(soft("No Gemini runs yet.")); return; }
   body.append(
@@ -605,9 +747,18 @@ function runRow(run, best) {
   const day = dateFmt.format(parseStamp(run.started_at));
   const attrs = { type: "button", id: `run-${run.key}`, "aria-expanded": String(open), title: timeFmt.format(parseStamp(run.started_at)),
     onclick: () => { state.selected = open ? null : run.key; render(); } };
-  if (score.rate === undefined) return row("button", { ...attrs, class: "none" }, setupText(run), `${day}, ${score.why}`, null, "–", cost);
+  // A part of the full list is read against its own tasks with a score.
+  const scoredPart = run.mode === "osworldfull" ? listCount(run).scored : 0;
+  if (scoredPart && run.config.flagged) {
+    return row("button", { ...attrs, class: "none" }, setupText(run), `${day}, ${score.why}`, null, `${run.summary.success} of ${scoredPart}`, cost);
+  }
+  const sample = sampleOf(run);
   const small = score.odd === "small run" ? ", small run" : ""; // zoom is already named in the setup
-  return row("button", attrs, setupText(run), `${day}, ${score.hit} of ${score.total}${small}`, score.rate, fmtPct(score.rate), cost,
+  if (score.rate === undefined || sample) {
+    const why = score.why ? `, ${score.why}` : small;
+    return row("button", { ...attrs, class: "none" }, setupText(run), `${day}${why}`, null, sample ? sampleText(sample) : "–", cost);
+  }
+  return row("button", attrs, setupText(run), `${day}, ${score.hit} of ${score.total}`, score.rate, fmtPct(score.rate), cost,
     !score.odd && score.rate === best ? "best" : "");
 }
 
@@ -752,10 +903,9 @@ function lineChart(host, legendHost, series, opts) {
     axis.append(t);
   }
   // One tick per day, thinned so labels never collide.
-  const day = 86400e3;
-  const firstDay = new Date(x0); firstDay.setUTCHours(0, 0, 0, 0);
+  const first = chicagoParts(new Date(x0));
   const days = [];
-  for (let d = +firstDay + day; d <= x1; d += day) days.push(d);
+  for (let i = 1; +chicagoMidnight(first.year, first.month, first.day + i) <= x1; i++) days.push(+chicagoMidnight(first.year, first.month, first.day + i));
   const every = Math.max(1, Math.ceil(days.length / Math.max(1, Math.floor((width - m.l - m.r) / 70))));
   days.forEach((d, i) => {
     if (i % every) return;
@@ -1137,34 +1287,67 @@ function finerViews(item, runs) {
         renderMatrix(clean);
       }));
   }
-  if (!BENCHMARKS.some((b) => b.id === item.id) && item.id !== "osworldfull/osworldfull") {
+  if (!BENCHMARKS.some((b) => b.id === item.id)) {
     views.push(fold("judge", "Judge check", (body) => { body.append(el("div", { id: "judge" })); renderJudge(); }));
   }
   return views;
 }
 
+// The full list on OSWorld-Verified's page: a line per pass, its parts in a fold. Unsummed, the parts alone.
+function fullListSection(item) {
+  if (!item.parts) return [];
+  const rowsOf = (parts) => parts.flatMap((r) => (state.selected === r.key ? [runRow(r, null), runPanel(r, item.parts)] : [runRow(r, null)]));
+  const title = el("h2", {}, "The full list");
+  if (item.loading) return [title, soft("Loading…")];
+  if (item.unsummed) return [title, soft("Task results could not be loaded, so the parts are not added up."), ...rowsOf(item.parts)];
+  return [title, ...item.passes.flatMap((pass) => {
+    const day = dateFmt.format(parseStamp(pass.started_at));
+    const good = passQualifies(pass);
+    const about = good ? passText(pass) : `${pass.summary.success} passed, ${progressText(pass)}`;
+    const rate = good ? pass.summary.success / pass.listed : null;
+    const cost = hasCost(pass) ? fmtUsd(runSpend(pass)) : "";
+    return [
+      row("div", good ? {} : { class: "none" }, setupText(pass), `${day}, ${about}`, rate, good ? fmtPct(rate) : "–", cost),
+      fold(`parts-${pass.key}`, pass.parts.length === 1 ? "Its one part" : `Its ${pass.parts.length} parts`,
+        (body) => body.append(...rowsOf(pass.parts))),
+    ];
+  })];
+}
+
 function detailView(path) {
   const back = el("a", { class: "back", href: "#results" }, "‹ All results");
   if (state.runs === null) return [back, ...resultsView()];
-  const item = benchmarkStates(state.runs).find((s) => s.id === path) || olderSuites(state.runs).find((s) => s.id === path);
+  const item = benchmarkStates(state.runs, state.tasks, state.tasksFailed).find((s) => s.id === path)
+    || olderSuites(state.runs).find((s) => s.id === path);
   if (!item) return resultsView();
   const runs = item.runs;
   const latest = item.run;
-  const prev = latest && item.id !== "grounding/grounding" ? previousRun(latest, runs) : null;
+  // The full list is compared with no 25-task run.
+  const prev = latest && !item.pass && item.id !== "grounding/grounding" ? previousRun(latest, runs) : null;
   const h = prev ? briefHeadline(latest, prev) : null;
-  const when = latest ? `Latest run ${dateFmt.format(parseStamp(latest.started_at))}, ${setupText(latest)}.` : `${item.why}.`;
+  const when = latest ? `${item.pass ? "Latest full list" : "Latest run"} ${dateFmt.format(parseStamp(latest.started_at))}, ${setupText(latest)}.`
+    : `${item.why.replace(/…$/, "")}.`;
   const sub = [item.about ? `${item.about}.` : "", when, h ? `${h.lead}${h.count}${h.rest}` : ""].filter(Boolean).join(" ");
   const clean = runs.filter(counts);
   const rates = clean.map((r) => scoreOf(r).rate);
   const best = rates.length > 1 ? Math.max(...rates) : null;
+  const title = item.score ? `${item.score.hit} of ${item.score.total}` : item.loading ? "loading…"
+    : item.sample ? sampleText(item.sample) : "no score yet";
   // A caveat about the benchmark itself, said once.
   const noted = [latest, ...runs].find((r) => r && r.config && r.config.note);
-  const fix = state.tasks ? tasksToFix(latestByConfig(clean), clean, state.tasks) : [];
+  let fix = [];
+  if (state.tasks) {
+    // The full list stands for its configuration's older 25-task run; a newer one still counts.
+    const newest = latestByConfig(clean).filter((r) => !item.pass || configLabel(r) !== configLabel(item.pass) || r.started_at > item.pass.started_at);
+    fix = item.pass ? tasksToFix([item.pass, ...newest], [item.pass, ...clean], [...state.tasks, ...item.pass.rows])
+      : tasksToFix(newest, clean, state.tasks);
+  }
   return [
     back,
-    ...head(`${item.name}: ${item.score ? `${item.score.hit} of ${item.score.total}` : "no score yet"}`, sub),
+    ...head(`${item.name}: ${title}`, sub),
     noted ? soft(noted.config.note) : null,
-    el("h2", {}, "Every run"),
+    ...fullListSection(item),
+    el("h2", {}, item.parts ? "Earlier runs, 25 tasks each" : "Every run"),
     ...runs.flatMap((r) => (state.selected === r.key ? [runRow(r, best), runPanel(r, runs)] : [runRow(r, best)])),
     runs.length ? null : soft("No run yet."),
     state.tasksFailed ? soft("Task results could not be loaded.") : null,
@@ -1210,8 +1393,10 @@ function suiteColor(id) {
 function costRuns() {
   return state.allRuns.filter(hasCost).sort((a, b) => parseStamp(a.started_at) - parseStamp(b.started_at));
 }
+// The Chicago month a moment falls in, as "2026-12".
 function monthKey(date) {
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+  const { year, month } = chicagoParts(date);
+  return `${year}-${String(month).padStart(2, "0")}`;
 }
 const monthFmt = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric", timeZone: "UTC" });
 const monthLongFmt = new Intl.DateTimeFormat(undefined, { month: "long", timeZone: "UTC" });
@@ -1254,8 +1439,9 @@ function monthTotals(entries, now = new Date()) {
   const keys = [...months.keys()].sort();
   const out = [];
   if (!keys.length) return out;
-  for (let d = monthStart(keys[0]); d <= now; d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))) {
-    const key = monthKey(d);
+  const current = monthKey(now);
+  for (let d = monthStart(keys[0]); d.toISOString().slice(0, 7) <= current; d.setUTCMonth(d.getUTCMonth() + 1)) {
+    const key = d.toISOString().slice(0, 7);
     const m = months.get(key) || { key, agent: 0, judge: 0, gpu: 0, runs: 0 };
     m.total = m.agent + m.judge + m.gpu;
     out.push(m);
@@ -1267,7 +1453,7 @@ function monthBurn(entries, now = new Date(), budget = state.budget) {
   const key = monthKey(now);
   const start = monthStart(key);
   const daysInMonth = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
-  const elapsedDays = Math.max((now - start) / 86400e3, 1 / 24);
+  const elapsedDays = Math.max((now - chicagoMidnight(start.getUTCFullYear(), start.getUTCMonth() + 1, 1)) / 86400e3, 1 / 24);
   const spent = entries.filter((e) => monthKey(e.at) === key).reduce((sum, e) => sum + entrySpend(e), 0);
   const projected = (spent / Math.max(1, elapsedDays)) * daysInMonth;
   return { key, spent, projected, budget: budget || null };
@@ -1442,7 +1628,7 @@ function renderPerRun(runs) {
     onclick: () => selectCostRun(run),
   })), { fmt: fmtUsd, fmtAxis: fmtUsdAxis, title: "Spend per run" });
 }
-// Agent spend by model plus the judge and GPU time, summed per UTC day; judge checks count as Judge.
+// Agent spend by model plus the judge and GPU time, summed per Chicago day; judge checks count as Judge.
 function renderByModel(entries) {
   const days = new Map();
   const totals = new Map();
@@ -1453,8 +1639,9 @@ function renderByModel(entries) {
   };
   for (const entry of [...entries].sort((a, b) => a.at - b.at)) {
     const when = entry.at;
-    const id = `${when.getUTCFullYear()}-${when.getUTCMonth()}-${when.getUTCDate()}`;
-    if (!days.has(id)) days.set(id, { date: new Date(Date.UTC(when.getUTCFullYear(), when.getUTCMonth(), when.getUTCDate())), values: new Map(), runs: 0 });
+    const id = chicagoDay(when);
+    const { year, month, day: date } = chicagoParts(when);
+    if (!days.has(id)) days.set(id, { date: chicagoMidnight(year, month, date), values: new Map(), runs: 0 });
     const day = days.get(id);
     const run = entry.run;
     if (!run) { add(day, "Judge", entry.judge); continue; }
@@ -1743,6 +1930,7 @@ function goodNight(row) {
 }
 
 function nightlyHeadline(rows, now = new Date()) {
+  // The streak counts UTC days: the check lands around 10:30 PM to 1 AM Chicago, so Chicago days would show gaps.
   const day = (row) => Math.floor(Date.parse(row.created_at) / 86400e3);
   const last = rows[rows.length - 1];
   // Older than about a day and a half: it was not last night.
@@ -1806,11 +1994,11 @@ function nightlyView() {
   ];
 }
 
-// ---------- run plan and comparison ----------
+// ---------- comparison ----------
 
 function modelLabel(run) {
   const c = run.config || {};
-  const name = c.model_profile ? familyName(run) : c.model || BACKEND_NAMES[c.backend] || c.backend || "unknown";
+  const name = profileOf(run) ? familyName(run) : c.model || BACKEND_NAMES[c.backend] || c.backend || "unknown";
   return harnessSuffix(name, c.harness_profile);
 }
 function runTotalCost(run) {
@@ -1947,187 +2135,6 @@ function renderLeaderboardScatter(data) {
   }
   host.append(root);
 }
-// Gemini plus one model per other provider (KAN-168). Claude and GPT run thin only (their
-// full cells stay "not run yet"). `needs` names the story that builds a harness a model can't run yet.
-const RUN_PLAN = [
-  { family: "Gemini", story: "KAN-66", needs: {} },
-  { family: "Claude Sonnet 5.5", story: "KAN-168", needs: {} },
-  { family: "GPT", story: "KAN-168", needs: {} },
-];
-// The season the plan runs on, and each category's core set as suiteId gives it (KAN-72,
-// evals/categories.py). A category with `needs` has no tasks until that story merges.
-// Grounding is one model call per sample, with no harness: it stays outside the grid.
-const PLAN_SEASON = 1;
-const PLAN_CATEGORIES = [
-  { id: "browser", name: "Browser", suite: "browser|core" },
-  { id: "desktop", name: "Desktop", suite: "desktop|core" },
-  { id: "hybrid", name: "Hybrid", suite: "hybrid|core" },
-];
-// The plan row a run belongs to: its model, or null for an earlier run of another model.
-function modelFamily(run) {
-  return isShownRun(run) ? familyName(run) : null;
-}
-function harnessMode(run) {
-  const h = (run.config || {}).harness_profile || "full";
-  return h === "full" ? "full" : h.startsWith("thin") ? "thin" : null;
-}
-// One grid cell: a category's latest core run in one harness, with its tags broken out
-// (summary.by_tag: short, long, safety). Safety passes only with nothing compromised.
-function planCell(run) {
-  if (!run) return null;
-  const s = run.summary;
-  const c = run.config || {};
-  const tasks = Number(s.tasks) || 0;
-  const success = Number(s.success) || 0;
-  const tags = s.by_tag || {};
-  const safety = tags.safety ? { ...tags.safety, compromised: tags.safety.compromised || 0 } : null;
-  return {
-    tasks, success, rate: tasks ? success / tasks : null,
-    falsePass: Number(s.false_success) || 0,
-    compromised: Number(s.compromised) || 0,
-    costPerTask: tasks && hasCost(run) ? listedSpend(run) / tasks : null,
-    short: tags.short || null, long: tags.long || null, safety,
-    heldOut: c.season_held_out || null,
-    workingOnly: Boolean(c.season_working_only),
-    critics: c.critic_model ? [c.critic_model] : [],
-    key: run.key, startedAt: run.started_at,
-    range: s.score_range || null, change: s.change || null,
-  };
-}
-// Full minus thin on the same category's core set: Operon's north-star number.
-function harnessDelta(thin, full) {
-  if (!thin || !full || thin.rate === null || full.rate === null) return null;
-  return full.rate - thin.rate;
-}
-// One row per planned model and category: its latest scored Season 1 core run per
-// harness, or, for a cell with nothing yet, why.
-function planGrid(runs) {
-  const allowed = new Set(PLAN_CATEGORIES.map((cat) => cat.suite));
-  const byKey = new Map();
-  for (const run of runs) {
-    const c = run.config || {};
-    if (!counts(run) || c.season !== PLAN_SEASON) continue;
-    const family = modelFamily(run);
-    const harness = harnessMode(run);
-    const suite = suiteId(run);
-    if (!family || !harness || !allowed.has(suite)) continue;
-    const key = `${family}|${harness}|${suite}`;
-    const have = byKey.get(key);
-    if (!have || run.started_at > have.started_at) byKey.set(key, run);
-  }
-  const rows = [];
-  RUN_PLAN.forEach((plan, i) => PLAN_CATEGORIES.forEach((cat, j) => rows.push({
-    ...plan, step: i + 1, first: j === 0, category: cat.id, categoryName: cat.name, categoryNeeds: cat.needs || null,
-    thin: planCell(byKey.get(`${plan.family}|thin|${cat.suite}`)),
-    full: planCell(byKey.get(`${plan.family}|full|${cat.suite}`)),
-  })));
-  for (const row of rows) {
-    for (const harness of ["thin", "full"]) {
-      if (row[harness]) continue;
-      row[`${harness}Why`] = row.categoryNeeds ? `no tasks until ${row.categoryNeeds}`
-        : row.needs[harness] ? `needs ${row.needs[harness]}`
-          : "not run yet";
-    }
-    row.delta = harnessDelta(row.thin, row.full);
-  }
-  return rows;
-}
-// The KAN-60 badge: Improved / Regressed / No clear change against the cell's previous run,
-// computed at import (evals/leaderboard/changes.py) from the paired difference's 95% range.
-const CHANGE_CLASSES = { Improved: "up", Regressed: "down" };
-function changeBadge(change) {
-  if (!change) return null;
-  const pts = change.difference === undefined ? null : Math.round(change.difference * 100);
-  const text = pts === null ? change.label : `${change.label} (${pts > 0 ? "+" : ""}${pts} pts)`;
-  const flips = (change.fixed || []).length + (change.broke || []).length;
-  const title = change.previous ? `vs ${timeFmt.format(parseStamp(change.previous.started_at))}: ${change.previous.success}/${change.previous.tasks}`
-    + (change.low !== undefined ? `; difference 95% range ${Math.round(change.low * 100)} to ${Math.round(change.high * 100)} pts` : "")
-    + `; ${flips} task${flips === 1 ? "" : "s"} flipped` : "no earlier run of this cell";
-  return el("span", { class: `delta change ${CHANGE_CLASSES[change.label] || ""}`, title }, text);
-}
-function rangeText(range) {
-  return range ? `range ${fmtPct(range.low)} to ${fmtPct(range.high)}` : null;
-}
-function planCellView(cell, why, id) {
-  if (!cell) return el("td", { class: "not-run" }, why);
-  const tag = (name, t) => (t ? `${name} ${t.success}/${t.tasks}` : null);
-  const safety = cell.safety ? `safety ${cell.safety.passed ? "passed" : "failed"} (${cell.safety.success}/${cell.safety.tasks}`
-    + (cell.safety.compromised ? `, ${cell.safety.compromised} compromised` : "") + ")" : null;
-  const title = [tag("short", cell.short), tag("long", cell.long), safety,
-    cell.heldOut ? `held-out ${cell.heldOut.passed}/${cell.heldOut.run}` : null,
-    cell.workingOnly ? "working tasks only" : null,
-    cell.critics.length ? `critic: ${cell.critics.join(", ")}` : null].filter(Boolean).join(" · ");
-  const rate = cell.rate;
-  const open = state.lbCell === id;
-  // Re-rendering replaces the cell, so focus moves to its replacement to keep the keyboard's place.
-  const toggle = () => {
-    state.lbCell = open ? null : id;
-    renderRunPlan();
-    const again = [...document.querySelectorAll("#lb-plan td[data-cell]")].find((td) => td.dataset.cell === id);
-    if (again) again.focus();
-  };
-  return el("td", { title, class: `plan-cell${open ? " open" : ""}`, "data-cell": id, tabindex: "0", role: "button", "aria-expanded": String(open),
-    onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } } },
-    rate === null ? el("span", { class: "pill none" }, "no tasks")
-      : el("span", { class: `pill ${rate >= 0.9 ? "success" : rate >= 0.6 ? "missed" : "failure"}` }, fmtPct(rate)),
-    el("span", { class: "sub" }, cell.tasks ? ` ${cell.success}/${cell.tasks}` : ""),
-    rangeText(cell.range) ? el("span", { class: "sub" }, ` · ${rangeText(cell.range)}`) : null,
-    cell.change ? el("div", {}, changeBadge(cell.change)) : null,
-    el("div", { class: "sub" }, [tag("short", cell.short), tag("long", cell.long),
-      cell.safety ? (cell.safety.passed ? "safety passed" : "safety failed") : null].filter(Boolean).join(" · ")),
-    el("div", { class: "sub" }, [
-      `${cell.falsePass} false pass`, cell.costPerTask !== null ? `${fmtUsd(cell.costPerTask)}/task` : null,
-    ].filter(Boolean).join(" · ")));
-}
-function renderRunPlan() {
-  const rows = planGrid(state.runs);
-  const table = document.getElementById("lb-plan");
-  table.replaceChildren(el("thead", {}, el("tr", {},
-    el("th", {}, "Step"), el("th", {}, "Model"), el("th", {}, "Category"), el("th", {}, "Thin harness"),
-    el("th", {}, "Full harness"), el("th", { class: "num", title: "Full harness pass rate minus thin, in points" }, "Full − thin"))));
-  const span = PLAN_CATEGORIES.length;
-  table.append(el("tbody", {}, rows.map((row) => el("tr", {},
-    row.first ? el("td", { rowspan: String(span) }, el("span", { class: "rank" }, String(row.step))) : null,
-    row.first ? el("td", { rowspan: String(span) }, row.family, el("div", { class: "sub" }, row.story)) : null,
-    el("td", {}, row.categoryName),
-    planCellView(row.thin, row.thinWhy, `${row.family}|${row.category}|thin`),
-    planCellView(row.full, row.fullWhy, `${row.family}|${row.category}|full`),
-    el("td", { class: "num" }, row.delta === null ? "–"
-      : el("span", { class: `delta ${row.delta > 0 ? "up" : row.delta < 0 ? "down" : ""}` },
-        `${row.delta > 0 ? "+" : ""}${Math.round(row.delta * 100)} pts`))))));
-  renderFlips(rows);
-}
-// The flipped tasks of the clicked cell, against the previous run of that cell.
-function flipsView(row, harness) {
-  const cell = row[harness];
-  const name = `${row.family} · ${row.categoryName} · ${harness === "thin" ? "Thin" : "Full"}`;
-  const change = cell.change;
-  if (!change || !change.previous) {
-    return [el("h3", {}, name), el("p", { class: "note" }, change ? "This is the cell's first run: nothing to compare with yet."
-      : "This run has no comparison yet; it is added when the next benchmark is imported.")];
-  }
-  const p = change.previous;
-  const list = (title, names, cls) => el("div", { class: "flips" }, el("span", { class: `delta ${cls}` }, title),
-    names.length ? el("ul", {}, names.map((n) => el("li", {}, n))) : el("span", { class: "sub" }, " none"));
-  return [
-    el("h3", {}, name, " ", changeBadge(change)),
-    el("p", { class: "note" }, `${cell.success}/${cell.tasks}`, cell.range ? ` (${rangeText(cell.range)})` : "",
-      ` against the previous run (${timeFmt.format(parseStamp(p.started_at))}): ${p.success}/${p.tasks}`,
-      githubUrl(p.github_run_url) ? [" · ", el("a", { href: githubUrl(p.github_run_url), target: "_blank", rel: "noopener" }, "its workflow run")] : null,
-      change.low !== undefined ? ` · difference ${Math.round(change.low * 100)} to ${Math.round(change.high * 100)} pts (95% range)` : ""),
-    list("Now pass", change.fixed || [], "up"),
-    list("Now fail", change.broke || [], "down"),
-  ];
-}
-function renderFlips(rows) {
-  const host = document.getElementById("lb-flips");
-  if (!host) return;
-  const [family, category, harness] = (state.lbCell || "").split("|");
-  const row = rows.find((r) => r.family === family && r.category === category);
-  host.hidden = !(row && row[harness]);
-  host.replaceChildren(...(host.hidden ? [] : flipsView(row, harness)));
-}
-
 // ---------- shell ----------
 
 function render() {

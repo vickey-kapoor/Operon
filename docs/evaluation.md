@@ -272,9 +272,8 @@ After an Operon change, is a grid cell (model · category · harness, for exampl
   range excludes zero, otherwise No clear change; "First run" when there is nothing before),
   and the tasks that flipped (`fixed`: fail to pass, `broke`: pass to fail). Runs imported
   before this existed get theirs on the next import.
-- **Where it shows.** The dashboard's run plan (Results > Compare models) shows each cell's score, range and a
-  coloured badge; clicking a cell lists its flipped tasks. For a `/bench` run, the workflow
-  also comments the same table (score with range, change, flipped tasks) on the pull request.
+- **Where it shows.** The dashboard no longer draws these (KAN-543). For a `/bench` run, the workflow
+  comments the same table (score with range, change, flipped tasks) on the pull request.
 
 With about 10 tasks and one pass, the ranges are wide. Improved or Regressed needs about 4 of
 10 tasks flipping the same way with none flipping back; 1 to 3 flips read No clear change,
@@ -390,7 +389,7 @@ for a `/bench` run, and posts a Slack alert only for critical problems: a run th
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
-month, typed into the bill storage (KAN-514), and below it what test runs used by month (UTC) by our own count:
+month, typed into the bill storage (KAN-514), and below it what test runs used by month (Chicago time) by our own count:
 every benchmark run (incomplete and partial ones too), grounding evals and judge checks, with this month's pace
 against the `MONTHLY_BUDGET_USD` budget (Vercel env). See
 [dashboard/README.md](../dashboard/README.md).

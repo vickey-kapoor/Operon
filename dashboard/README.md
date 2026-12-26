@@ -5,25 +5,33 @@ headline built from the stored data (a fixed template, no model call, so it upda
 Finer views start closed. The address keeps your place (`#results`, `#cost`, `#nightly`, or one test such as
 `#osworld/osworld`), so the browser's Back works; old tab names still lead to the new tabs.
 
-**Results** lists six public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
-grounding run), OSWorld 2.0, Online-Mind2Web, WebArena-Verified and WebGames. The headline comes from the first one with a
+**Results** lists five public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
+grounding run), OSWorld 2.0, Online-Mind2Web and WebArena-Verified. The headline comes from the first one with a
 score. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
-A run that is flagged, partial, ungraded or all errors is never shown as a score or compared, and a benchmark with
-nothing else says why. The same holds for a ScreenSpot-Pro run with fewer than 100 samples per set or with zoom on
-(its page still lists it, marked "small run" or "zoom"). ScreenSpot-Pro leaves errored samples out, as the official
-rate does. Below them, "Older in-house tests" has one row per other environment and suite (parts of OSWorld's full
-list have their own section, "OSWorld full list, in parts", and no judge check), and "Compare
-models" has the thin-against-full run plan (score, 95% range and Improved / Regressed / No clear change against
-the previous run of that cell; choose a cell for the flipped tasks; `summary.score_range` and `summary.change`,
-KAN-60, docs/evaluation.md), pass rate by suite, totals per configuration and cost against success.
 
-A benchmark or suite row opens its page: every run (flagged ones listed with their reason and no bar), the tasks
+OSWorld-Verified is scored from the full list of 360 tasks, run in parts. Parts of the same setup, task list and
+OSWorld version make one pass; a part that runs a scored task again starts a new pass. A task counts once, and a task
+with no score yet counts as not passed. A pass is the score once at least 90% of its tasks have one; until then the
+row shows the runs of 25 tasks. If the task results cannot be loaded, the parts are not added up.
+
+A run that is flagged, partial, ungraded or all errors is never shown as a score or compared. A small run (a partial
+one, or ScreenSpot-Pro with fewer than 100 samples per set) is shown as "4 of 5 (sample)" where there is no score. A
+run in which every task broke down says so. ScreenSpot-Pro with zoom on is listed, marked "zoom", but is no score.
+ScreenSpot-Pro leaves errored samples out, as the official rate does. Below the benchmarks, "Older in-house tests"
+has one row per other environment and suite, and "Compare models" has pass rate by suite, totals per configuration
+and cost against success.
+
+All dates and times are Chicago time, and a month is a Chicago month. The nightly check's run of good nights is
+counted in UTC days, because the check lands around midnight in Chicago.
+
+A benchmark or suite row opens its page: for OSWorld-Verified the full list first (one line per pass, its parts folded
+under it), then every run (flagged ones listed with their reason and no bar), the tasks
 to fix with the likely cause (the judge's or grader's reason, or how the run ended), and, closed, the trend
 (pass rate, speed, steps, cost), how runs end, pass rate by category, tasks side by side and, for in-house
 tests, the judge's agreement with hand labels. A run opens to its tasks, screenshots and traces.
 
 **Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). Below
-it is what test runs used by our own count, by month (UTC), flagged and partial runs, grounding evals and judge
+it is what test runs used by our own count, by month, flagged and partial runs, grounding evals and judge
 checks included. Closed: every bill, every test run with its spend by model and task, and more spend charts
 (this month's pace, running total, per run, by model, cache hit rate, priciest tasks, wasted spend, by suite).
 
@@ -32,7 +40,7 @@ closed.
 
 The pages show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile
 (Claude Sonnet 5.5, Opus 5.5 and Fable 5.2; GPT, GPT-6.2 Sol and GPT-6.3 Astra; KAN-168, KAN-361), each as its own
-configuration. OSWorld 2.0 runs (KAN-497) under other step or task cost limits are their own configuration.
+configuration (older Claude runs saved with a model id and no profile count as that model's). OSWorld 2.0 runs (KAN-497) under other step or task cost limits are their own configuration.
 Online-Mind2Web runs (KAN-263: 25 fixed tasks on live sites, graded by the benchmark's own WebJudge; a run the
 grader did not score, or left any task without a label, is imported flagged, for its spend only) and
 WebArena-Verified runs (KAN-496: 25 fixed tasks on one site, the shop admin, graded by its official checker in the

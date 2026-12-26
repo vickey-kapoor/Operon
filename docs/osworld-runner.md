@@ -244,7 +244,8 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
   type a lower number than the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
   `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
-- **Dashboard.** `dashboard-data.yml` imports each run into the "OSWorld full" environment, flagged as partial.
+- **Dashboard.** `dashboard-data.yml` imports each run as "OSWorld full", flagged as partial. On the Results tab the
+  parts add up to the OSWorld-Verified score.
 
 ## OSWorld 2.0 on the same VM (KAN-497)
 

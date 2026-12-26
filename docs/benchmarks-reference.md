@@ -161,7 +161,8 @@ python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]  
   Full runs set `OPERON_GIVE_UP_LINE=on`; every other benchmark sets it off.
 - Groups: ordinary 270, proxy 49 (run without OSWorld's proxy, so read their line apart), infeasible 26, thunderbird 15.
 - Only `merge` with a score for all 360 prints a full score. The merged file is not imported by the dashboard (the parts
-  carry the cost); parts import as their own "OSWorld full" environment, flagged as partial.
+  carry the cost); parts import as "OSWorld full", flagged as partial, and add up to the OSWorld-Verified score on the
+  Results tab.
 
 ## Run videos (KAN-185)
 

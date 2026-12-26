@@ -374,8 +374,7 @@ Season 2 runs as the core suite, so reports keep their grid cell and the season 
 
 Paid runs of it were stopped (KAN-184); it runs locally and free only. It was frozen ahead of its paid
 calibration run (KAN-87); a task that misses for the wrong reason there (a broken task rather
-than a hard one) is fixed and Season 2 refrozen before any scored run. The dashboard's grid
-reads Season 1 until `PLAN_SEASON` in `dashboard/app.js` moves to 2.
+than a hard one) is fixed and Season 2 refrozen before any scored run.
 
 ## Eval dashboard
 

@@ -415,7 +415,9 @@ function fullListPasses(runs, tasks) {
   for (const run of [...runs].sort(byNewest).reverse()) {
     if (run.mode !== "osworldfull") continue;
     const c = run.config || {};
-    const id = JSON.stringify([c.backend, c.model, c.model_profile, c.harness_profile, c.task_list, c.osworld_commit]);
+    // A known profile names the model by itself: older parts saved no profile and another backend.
+    const profile = profileOf(run);
+    const id = JSON.stringify([profile ? null : c.backend, c.model, profile, c.harness_profile, c.task_list, c.osworld_commit]);
     if (!setups.has(id)) setups.set(id, []);
     setups.get(id).push(run);
   }
@@ -1287,7 +1289,8 @@ function finerViews(item, runs) {
         renderMatrix(clean);
       }));
   }
-  if (!BENCHMARKS.some((b) => b.id === item.id)) {
+  // Judge checks are about Operon's own judge, which grades the in-house tests only.
+  if (["browser", "desktop", "hybrid"].includes(item.id.split("/")[0])) {
     views.push(fold("judge", "Judge check", (body) => { body.append(el("div", { id: "judge" })); renderJudge(); }));
   }
   return views;
@@ -2135,6 +2138,7 @@ function renderLeaderboardScatter(data) {
   }
   host.append(root);
 }
+
 // ---------- shell ----------
 
 function render() {

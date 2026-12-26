@@ -73,6 +73,22 @@ def test_runs_of_another_setup_never_join_a_pass(field: str) -> None:
     assert found == 2
 
 
+def test_an_older_part_with_no_profile_joins_a_profiled_part_of_the_same_model() -> None:
+    found = _run(LIST + """
+    const model = "claude-opus-5-5";
+    const a = part("a", "20261201T000000Z", { t1: "p" }, { model, backend: "claude_computer_use" });
+    const b = part("b", "20261202T000000Z", { t2: "p" }, { model, model_profile: model, backend: "model" });
+    out(passes([a, b]));""")
+    assert found == [[2, 2, 10, ["b", "a"]]]
+
+
+@pytest.mark.parametrize(("suite", "judged"), [("browser", True), ("desktop", True), ("hybrid", True), ("webgames", False)])
+def test_only_an_in_house_page_has_a_judge_check(suite: str, judged: bool) -> None:
+    page = _show(f'detailView("{suite}/{suite}")', f"""
+    state.runs = [run("a", "20261201T000000Z", 1, 1, {{}}, {{}}, "{suite}")]; state.tasks = [];""")
+    assert ("Judge check" in page) is judged
+
+
 def test_a_broken_task_stored_as_a_failure_is_run_again_in_the_same_pass() -> None:
     # "a" scored only t1: its "failure" row for t2 is a breakdown, so the rerun of t2 joins.
     found = _run(LIST + """

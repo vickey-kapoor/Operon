@@ -21,7 +21,7 @@ Approve), `~/.operon` and a local `.env`.
 - **Cloud project = planning only (Vickey, 2026-12-11: "I will use you for all research, planning, brainstorming,
   discussing work for Operon except Coding").** The claude.ai project does research, planning, specs, Jira,
   Confluence, health checks and summaries. It starts no coding thread, opens no code PR and runs no story pickup, fix-main
-  or Dependabot thread. All coding runs in Claude Code in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18); its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the nightly tidy's `ready.md` is only a copy you can paste. Rule
+  or Dependabot thread. All coding runs in Claude Code in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18); its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the weekly tidy's `ready.md` is only a copy you can paste. Rule
   changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
   codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR that touches paid runs, costs or the merge check also gets Fable and a verifier of any model (`docs/merging.md`, "When the verifier and Fable run"). Never open a PR with failing tests.
@@ -33,13 +33,14 @@ Approve), `~/.operon` and a local `.env`.
 - Codex reviews every PR: at most 3 rounds, then park the PR (`docs/merging.md`). Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that touch paid runs, costs or the merge check, and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
   once, at the end, on the final commit, with its `operon-top-review` comment, before the story thread merges a needs-vickey PR. The auto-merge gate does not read that comment. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
-  If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
+  Once Fable has passed, a wording-only fix needs just a clean Codex review of the new head (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed").
+  If fixing its notes needs any other new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
   instead of starting another round. The Codex review after a Fable fix commit does not count toward
   the 3.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test
   or check; Codex, and on a needs-vickey PR the verifier and Fable, fail any PR that does. One try per break; a flaky result waits for the
   weekly summary, and she is told only if the try failed or stalled. No new story starts while a try is running. The
-  pickup never starts a `paid-run` story on its own. The daily and weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
+  pickup never starts a `paid-run` story on its own. The weekly checks (KAN-222, KAN-223) run as scheduled tasks; their prompts live
   in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in her cloud Claude Code sessions.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
@@ -135,34 +136,33 @@ Approve), `~/.operon` and a local `.env`.
   her, a paid run waits on her OK, work is stuck until she acts (a "merge", a decision, a question, a permission
   prompt), no story is moving (say why, right away; her rule of 2026-12-07), tonight's tests failed while no fix try
   can run on its own (pickup off or paused; never for a known flaky test), or something could cost money, leak a
-  secret or open a security hole. A merged PR or a finished story waits for the summary. Five things stay: the
-  daily 7 AM "list what needs Vickey" check (see "Scheduled messages" below), the Saturday weekly review, the pipeline health
-  report (Mon and Thu) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
+  secret or open a security hole. A merged PR or a finished story waits for the summary. Four things stay: the
+  Saturday weekly review, the pipeline health
+  report (Mondays) in its own thread, the one-line start of each new thread, and Jira "(from Claude)" comments.
   The summary includes Substack and LinkedIn drafts of the week for her to edit and post; Claude never posts them.
   Always answer her own messages.
 - Scheduled messages, one job each (her rule of 2026-12-08; Operon is her personal project, so scheduled messages
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
   summary (Sundays 6:34 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
-  flaky results, the Substack and LinkedIn drafts, and one line "daily 7 AM check ran N of 7 days" (it
-  counts every run, silent ones too, from the run-time log, the project file `usage/runtime-log.md`). It lists no
-  open threads and nothing waiting on her. The daily 7 AM check (7 AM Chicago, every day, weekends too) is
-  the one regular place for what needs her now. "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
+  flaky results, and the Substack and LinkedIn drafts. It lists no
+  open threads and nothing waiting on her. The daily 7 AM check is no longer scheduled, and no
+  other report lists everything that needs her; when to message her is the "Only bug me for paid runs" rule above. The check's
+  rules, if she asks for it back: "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
   "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that
   look finished (she OKs every resolve), and anything in the project file `right-away.md` still unanswered. Below
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
   activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
   item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is
   dropped, only shortened). Other task times (Chicago), one task per day (Vickey, 2026-12-21: "spread my tasks over entire week", "no 2
-  task should fall on same day"): pipeline health Mondays and Thursdays 6:07 PM (posts in its own thread), inbox
-  tidy Tuesdays 9:13 PM, Confluence tidy Wednesdays 9:22 PM, memory trim Fridays 9:19 PM, Saturday weekly review
-  Saturdays 6 AM; the inbox tidy, Confluence tidy and memory trim post nothing to her.
+  task should fall on same day"; cut to four a week on 2026-12-26 to save tokens, her "Do A to G" on the token audit): pipeline health
+  Mondays 6:07 PM (posts in its own thread), weekly tidy Wednesdays 9:22 PM (inbox, Confluence and memory in one task;
+  posts nothing to her), Saturday weekly review Saturdays 6 AM, and the Sunday summary above.
 - Names say the scope (Vickey, 2026-12-09: "so that I know what each workflow is doing"): plain, short, verb-led,
   sentence case, with the day or time first for a scheduled task. Scheduled tasks: "Saturday: weekly review and
   next-initiative options" (its thread: "Weekly review and next-initiative options: <date>"; the thread after she
-  picks: "Pick next initiative and write its spec: <date>"), "Sunday: weekly progress summary and Substack draft",
-  "Daily 7 AM: list what needs Vickey", "Mon and Thu 6 PM: check the pipeline is healthy", "Wednesday 9 PM: tidy
-  Confluence pages" (thread "Tidy Confluence pages: <date>"), "Friday 9 PM: trim project memory" (thread "Trim
-  project memory: <date>"), "Tuesday 9 PM: sort new ideas into the inbox", "Start next approved story (timer off, runs after each
+  picks: "Pick next initiative and write its spec: <date>"), "Sunday: weekly summary and Substack draft",
+  "Monday 6 PM: check the pipeline is healthy" (thread "Pipeline health: <date>"), "Wednesday 9 PM: weekly tidy
+  (inbox, Confluence, memory)" (thread "Weekly tidy: <date>"), "Start next approved story (timer off, runs after each
   merge)". A new scheduled task or thread gets a name of this kind. GitHub workflow names that are required checks
   (Check code, Security, Red test) stay as they are, since the merge gate and the main branch rule list them by name.
 - Plain and short, everyday words: what happened, what it means, what she must do. Explain a problem first as a simple

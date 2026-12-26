@@ -71,6 +71,41 @@ def test_architecture_doc_does_not_say_the_loop_still_handles_legacy_verificatio
     assert "PROGRESSING_STABLE" in text
 
 
+def test_architecture_doc_does_not_claim_thin_harness_runs_take_reset_side_effects() -> None:
+    text = _read("docs/architecture.md")
+    assert "applies CONTEXT_RESET and SESSION_RESET side effects" not in text
+    assert "The recovery manager only chooses the strategy" not in text
+    assert "ThinRecovery never chooses them" in text
+    assert "ThinRecovery returns" in text
+    assert "STOP" in text and "ADVANCE" in text
+    assert "retry ladder" in text
+    assert "KAN-183" in text
+    assert "RecoveryManager" in text
+    assert "CONTEXT_RESET" in text
+    assert "SESSION_RESET" in text
+    assert "tests inject" in text
+
+
+def test_secrets_doc_does_not_mention_the_full_harness() -> None:
+    text = _read("docs/secrets.md")
+    assert "thin and full harness" not in text
+    assert "in the thin harness" in text
+
+
+def test_force_fresh_perception_description_names_the_hand_back_setter() -> None:
+    text = _read("src/operon/models/state.py")
+    assert "no-progress recovery rule" not in text
+    assert "visual perturbation" not in text
+    assert "hand-back after a takeover" in text
+    assert "force_fresh_perception" in text
+
+
+def test_loop_settle_comment_does_not_name_retired_verification_states() -> None:
+    text = _read("tests/agent/test_loop.py")
+    assert "STABLE_WAIT / PENDING" not in text
+    assert "settle, change-note and expect-check tests" in text
+
+
 def test_unused_doc_images_are_gone() -> None:
     for rel in _UNUSED_DOC_IMAGES:
         assert not (ROOT / rel).exists(), rel

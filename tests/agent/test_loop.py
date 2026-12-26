@@ -1086,7 +1086,7 @@ def test_maybe_reuse_prior_perception_blocks_back_to_back_reuse() -> None:
     assert loop._maybe_reuse_prior_perception(state, frame) is None
 
 
-# ── settle re-verify tests (STABLE_WAIT / PENDING) ────────────────
+# ── settle, change-note and expect-check tests ────────────────
 
 
 def _save_frame(path: Path, color: str) -> Path:

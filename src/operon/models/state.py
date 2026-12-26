@@ -94,7 +94,7 @@ class AgentState(StrictModel):
     failure_cause: RunFailureCause | None = Field(default=None, json_schema_extra={"ending": True})
     failure_detail: str | None = Field(default=None, json_schema_extra={"ending": True})
     hitl_message: str | None = Field(default=None, description="LLM-generated message shown to the human when a run pauses for intervention")
-    force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by the no-progress recovery rule after a visual perturbation.")
+    force_fresh_perception: bool = Field(default=False, description="When True the loop waits an extra settle delay before the next capture, then resets. Set by a hand-back after a takeover.")
     # Leftover from the full harness. Nothing reads it. Kept so a run saved before
     # KAN-194 still loads: the state model rejects a field it does not know.
     last_rule_trace: str | None = None

@@ -80,7 +80,7 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | 6 | `_gate_stage` | Cancel check, then `_gate_pause_decision`: the model asked for a human, coordinate thrash (3 failures at one point), confidence threshold, trust gate, file guard. A blocked action becomes WAIT_FOR_USER and the run pauses. With `OPERON_FRESH_LOOK` on, a pointer action that passes then gets a fresh look at its target spot (changed: the action is not run, KAN-207) |
 | 7 | `_execute_and_verify_stage` | `_execute_action` once (no retry), then `verifier_service.verify` and the change note |
 | 8 | `_recover_stage` | `recovery_manager.recover`, then `validate_benchmark_integrity`; progress tracking and `progress_trace.json` |
-| 9 | `_record_step_stage`, `_finish_step_stage` | Writes the `StepLog` to `run.jsonl`; sets SUCCEEDED, FAILED, RUNNING, CANCELLED or WAITING_FOR_USER; applies CONTEXT_RESET and SESSION_RESET side effects; writes `step_timing.json`; on a terminal status writes `efficiency.json` |
+| 9 | `_record_step_stage`, `_finish_step_stage` | Writes the `StepLog` to `run.jsonl`; sets SUCCEEDED, FAILED, RUNNING, CANCELLED or WAITING_FOR_USER; if a recovery decision names CONTEXT_RESET or SESSION_RESET, applies those side effects (ThinRecovery never chooses them; tests inject them); writes `step_timing.json`; on a terminal status writes `efficiency.json` |
 | 10 | `_pause_for_cancelled_dialog` | Pauses for the person when the step cancelled a page dialog (KAN-172) |
 
 ### One action end to end
@@ -301,13 +301,14 @@ is refused before it is created otherwise. Each call is billed and counted in th
 `ThinRecovery` (`src/operon/agent/policy/thin.py`) is the only recovery manager: it advances after
 every step and stops only on the model's own "done", or when the model has replied with words only and no action 3 times in a row (`model_only_talked`, KAN-204; the run ends FAILED with the model's last words as the reason). The earlier retry ladder (retry, new tactic,
 context reset, session reset) was removed (KAN-183); the `RecoveryManager` interface and the
-`CONTEXT_RESET` and `SESSION_RESET` strategies remain.
+`CONTEXT_RESET` and `SESSION_RESET` strategies remain. ThinRecovery never chooses them.
 
 **Integrity guard.** `validate_benchmark_integrity()` prevents recovery from claiming
 terminal success unless verification actually returned `SUCCESS`, and prevents
-`ADVANCE` when the verifier set a stop boundary without success. The recovery manager
-only chooses the strategy; the loop applies it, and each executor implements its own
-context/session reset semantics.
+`ADVANCE` when the verifier set a stop boundary without success. ThinRecovery returns
+only `STOP` or `ADVANCE`. The loop still applies `CONTEXT_RESET` and `SESSION_RESET`
+when a recovery decision names them (tests inject those strategies), and each executor
+implements its own context/session reset semantics.
 
 ## Upload Action Paths
 

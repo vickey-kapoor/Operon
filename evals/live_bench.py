@@ -334,12 +334,14 @@ def run_usage(run_id: str) -> dict:
             "cache_write_tokens": usage.get("cache_creation_input_tokens") or 0,
             "cost_usd": usage.get("estimated_cost_usd") or 0.0,
         }
+        count = usage.get("request_count")  # a merged file holds several requests (zoom turns, retries)
+        requests = count if isinstance(count, int) and not isinstance(count, bool) and count >= 1 else 1
         used_tokens = row["input_tokens"] or row["output_tokens"] or row["cache_read_tokens"] or row["cache_write_tokens"]
         if usage.get("estimated_cost_usd") is None and used_tokens:
-            unpriced += 1
+            unpriced += requests
             unpriced_models.add(str(usage.get("model") or "unknown"))
         bucket = by_model.setdefault(str(usage.get("model") or "unknown"), {"requests": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
-        bucket["requests"] += 1
+        bucket["requests"] += requests
         for key, value in row.items():
             total[key] += value
             bucket[key] += value

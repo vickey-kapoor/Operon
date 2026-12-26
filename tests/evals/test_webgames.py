@@ -262,7 +262,7 @@ def test_the_report_holds_no_password_and_sums_by_skill(site_dir: Path, tasks_fi
                                                                          detail=WORD_DROPPED))
     keys = {"benchmark", "harness", "auto_confirm", "started_at", "source_commit", "git_sha", "version", "model",
             "model_id", "run_uid", "label", "max_steps", "cost_cap_usd", "tasks_planned", "suite_size",
-            "gemini_base_url", "complete", "budget_stop", "summary", "results"}
+            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices"}
     assert set(report) == keys and report["benchmark"] == "webgames-base" and report["suite_size"] == 52
     assert report["complete"] is True and report["budget_stop"] is False and report["cost_cap_usd"] == 2.0
     assert report["label"].endswith("· WebGames") and report["max_steps"] == 30
@@ -555,3 +555,51 @@ def test_ci_builds_the_page_on_the_same_node_as_the_paid_workflow() -> None:
         steps = yaml.safe_load((folder / name).read_text(encoding="utf-8"))["jobs"][job]["steps"]
         versions.append([s["with"]["node-version"] for s in steps if "setup-node" in str(s.get("uses"))])
     assert versions[0] == versions[1] and len(versions[0]) == 1
+
+
+# -- the cost record (KAN-521) -------------------------------------------------------------------------
+
+
+def test_a_report_saves_each_tasks_usage_and_the_list_prices(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    def run(cmd, **kwargs):
+        done = fake_operon(["x"])(cmd, **kwargs)
+        usage = {"model": "gemini-3.6-flash", "input_tokens": 100, "output_tokens": 5, "estimated_cost_usd": 0.01,
+                 "request_count": 2}
+        (Path(kwargs["env"]["OPERON_RUNS_ROOT"]) / RUN_ID / "step_1" / "policy_usage.json").write_text(
+            json.dumps(usage), encoding="utf-8")
+        return done
+
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--only", "one")
+    [row] = report["results"]
+    assert (row["usage"]["calls"], row["usage"]["input_tokens"], row["usage"]["cost_usd"]) == (2, 100, 0.01)
+    assert report["prices"]["gemini-3.6-flash"]["input"] > 0
+
+
+@pytest.mark.parametrize("finished", [0, 1])
+def test_a_task_cut_off_by_ctrl_c_is_saved_with_its_spend_and_in_no_count(site_dir: Path, tasks_file: Path,
+                                                                          tmp_path: Path, finished: int) -> None:
+    calls: list[int] = []
+    ok = fake_operon([f"{WORD_A} {WORD_B}"], cost=0.25)
+
+    def run(cmd, **kwargs):
+        calls.append(1)
+        if len(calls) <= finished:
+            return ok(cmd, **kwargs)
+        step = Path(kwargs["env"]["OPERON_RUNS_ROOT"]) / "feedface0000" / "step_1"
+        step.mkdir(parents=True)
+        (step / "policy_usage.json").write_text(json.dumps({"estimated_cost_usd": 0.5}), encoding="utf-8")
+        raise KeyboardInterrupt
+
+    out = tmp_path / "out"
+    with pytest.raises(KeyboardInterrupt):
+        w.main(["run", "--site", str(site_dir), "--tasks-file", str(tasks_file), "--out-dir", str(out)], run=run)
+    report = json.loads(next(out.glob("webgames-*/webgames-*.json")).read_text(encoding="utf-8"))
+    cut = report["results"][-1]
+    assert (cut["cut_off"], cut["passed"], cut["status"], cut["steps"], cut["cost_usd"]) == (True, None, "error", 1, 0.5)
+    assert cut["run_id"] == "feedface0000" and cut["usage"]["cost_usd"] == 0.5 and report["complete"] is False
+    summary = report["summary"]
+    assert (summary["tasks"], summary["passed"], summary["errors"], summary["timed_out"]) == (finished, finished, 0, 0)
+    assert summary["success_rate"] == (1.0 if finished else None)
+    assert (summary["mean_seconds"] is None) == (not finished)
+    assert summary["by_cause"] == {} and sum(s["tasks"] for s in summary["by_skill"].values()) == finished
+    assert summary["cost_usd"] == 0.5 + 0.25 * finished

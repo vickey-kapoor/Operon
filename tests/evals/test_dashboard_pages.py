@@ -233,3 +233,49 @@ def test_a_run_with_no_workflow_link_shows_no_stray_dash() -> None:
 @needs_node
 def test_a_suite_with_no_colour_slot_is_still_coloured() -> None:
     assert _run('process.stdout.write(JSON.stringify(suiteColor("browser|dynamic")));') == "var(--soft)"
+
+
+@needs_node
+def test_the_priciest_tasks_leave_a_cut_off_attempt_out_of_passed_but_keep_its_cost() -> None:
+    body = _run("""
+    const a = run("a", "20261201T000000Z", 1, 1, { flagged: "incomplete" }, { cost_usd: 4 }, "webarena");
+    state.tasks = [{ ...task("a", "t1", "success"), cost_usd: 1 }, { ...task("a", "t1", "error"), cost_usd: 3, cut_off: true },
+      { ...task("a", "t2", "error"), cost_usd: 1, cut_off: true }];
+    const table = new Node("table"); document.getElementById = () => table;
+    renderTopTasks([a]);
+    process.stdout.write(JSON.stringify(text(table)));""")
+    assert "t1|WebArena|2|100%" in body and "$2.00|$4.00" in body
+    assert "t2|WebArena|1|–|–|" in body  # nothing finished: no pass rate and no step average
+
+
+@needs_node
+def test_the_priciest_tasks_average_steps_over_finished_attempts_only() -> None:
+    body = _run("""
+    const a = run("a", "20261201T000000Z", 1, 1, { flagged: "incomplete" }, { cost_usd: 4 }, "webarena");
+    state.tasks = [{ ...task("a", "t1", "success"), cost_usd: 1, steps: 6 },
+      { ...task("a", "t1", "error"), cost_usd: 3, steps: 30, cut_off: true }];
+    const table = new Node("table"); document.getElementById = () => table;
+    renderTopTasks([a]);
+    process.stdout.write(JSON.stringify(text(table)));""")
+    assert "t1|WebArena|2|100%|6.0|$2.00|$4.00" in body
+
+
+@needs_node
+def test_an_unknown_mean_time_is_left_out_of_a_leaderboard_cell() -> None:
+    title = _run("""
+    const a = run("a", "20261201T000000Z", 1, 1, {}, { mean_seconds: null }, "webarena");
+    const table = new Node("table"); document.getElementById = () => table;
+    renderLeaderboardMatrix({ suites: ["s"], models: [{ model: "m", bySuite: new Map([["s", a]]) }] });
+    process.stdout.write(JSON.stringify(all(table, (n) => n.tag === "td" && n.attrs.title)[0].attrs.title));""")
+    assert title.startswith("1/1 pass") and "s/task" not in title
+
+
+@needs_node
+def test_the_priciest_tasks_say_their_spend_includes_cut_off_attempts() -> None:
+    titles = _run("""
+    state.tasks = [];
+    const table = new Node("table"); document.getElementById = () => table;
+    renderTopTasks([]);
+    process.stdout.write(JSON.stringify(Object.fromEntries(
+      all(table, (n) => n.tag === "th" && n.attrs.title).map((n) => [text(n), n.attrs.title]))));""")
+    assert titles == dict.fromkeys(["Per attempt", "Total"], "Includes the spend of cut-off attempts")

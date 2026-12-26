@@ -525,6 +525,29 @@ def test_each_cut_off_task_is_charged_at_once_and_stops_the_same_model(tmp_path:
     assert "Total cost: $0.060\nA run or task was cut off" in out
 
 
+def stopped(task_id: str) -> dict:
+    return row(task_id, status="error", passed=False, cut_off=True, error="stopped", run_status="running",
+               failure_cause="bench_error", cost_usd=0.5, seconds=7)
+
+
+def test_a_cut_off_row_reads_as_cut_off_not_as_the_setups_fault(tmp_path: Path, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [stopped("typing")], complete=False)
+    assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 1
+    out = capsys.readouterr().out
+    assert "| typing | cut off $0.500 7s |" in out
+    assert "- gemini typing: the run was stopped during this task\n" in out
+    assert "gemini typing: looks like" not in out
+
+
+def test_a_cut_off_row_never_replaces_a_finished_one(tmp_path: Path, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [row("typing")])
+    write_report(tmp_path / "gemini", "", [stopped("typing")], stamp="20270102T000000", complete=False)
+    s.main(["table", str(tmp_path), "--models", "gemini"])
+    out = capsys.readouterr().out
+    assert "| typing | pass $0.010 " in out and "stopped during" not in out
+    assert "Total cost: $0.510" in out
+
+
 @pytest.mark.parametrize("gap", ["not complete", "killed", "unreadable"])
 def test_the_table_says_the_cost_may_be_higher_after_a_gap(tmp_path: Path, gap: str, capsys) -> None:
     write_report(tmp_path / "gemini", "", [row("typing")], complete=gap != "not complete")

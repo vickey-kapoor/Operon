@@ -47,9 +47,12 @@ from evals.bench_runner import (
     current_gemini_model,
     find_run_since,
     parse_run_id,
+    record_stopped_task,
     run_cost,
     run_failure,
+    run_prices,
     run_state,
+    run_usage,
     run_usage_gaps,
     write_task_log,
 )
@@ -469,24 +472,34 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             "answered": answer is not None, "page_solved": page_solved, "stop_reason": stop_reason,
             "run_status": run_status, "failure_cause": cause, "error": why,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
-            "steps": len(steps), **run_usage_gaps(run_id, runs_root)}
+            "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root)}
+
+
+def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """The row of a task cut off before it finished (``record_stopped_task`` fills in what it spent)."""
+    return {"task_id": task["task_id"], "title": task["title"], "skill": task["skill"],
+            "difficulty": task.get("difficulty"), "run_id": run_id, "passed": None, "status": "error",
+            "answered": False, "page_solved": None, "stop_reason": None, "run_status": None,
+            "failure_cause": "bench_error", "steps": 0}
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(bool(r["passed"]) for r in results)
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in no count, rate or mean
+    n = len(finished)
+    passed = sum(bool(r["passed"]) for r in finished)
     by_skill: dict[str, dict[str, int]] = {}
-    for r in results:
+    for r in finished:
         row = by_skill.setdefault(r["skill"], {"tasks": 0, "passed": 0})
         row["tasks"] += 1
         row["passed"] += bool(r["passed"])
-    return {"tasks": n, "passed": passed, "success_rate": round(passed / n, 3) if n else 0.0,
-            "errors": sum(r["status"] == "error" for r in results),
-            "timed_out": sum(r["status"] == "timed_out" for r in results),
-            "by_cause": by_cause(r["failure_cause"] for r in results if not r["passed"]),
+    return {"tasks": n, "passed": passed, "success_rate": round(passed / n, 3) if n else None if results else 0.0,
+            "errors": sum(r["status"] == "error" for r in finished),
+            "timed_out": sum(r["status"] == "timed_out" for r in finished),
+            "by_cause": by_cause(r["failure_cause"] for r in finished if not r["passed"]),
             "by_skill": dict(sorted(by_skill.items())),
+            # spend and usage gaps are over every row: a cut-off task cost money too
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
-            "mean_seconds": round(sum(r["seconds"] for r in results) / n, 2) if n else 0.0,
+            "mean_seconds": round(sum(r["seconds"] for r in finished) / n, 2) if n else None if results else 0.0,
             "steps_without_usage": sum(r["steps_without_usage"] for r in results),
             "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results)}
 
@@ -553,7 +566,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebGames",
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "gemini_base_url": args.gemini_base_url or None, "complete": complete, "budget_stop": stopped,
-                  "summary": summarize(results), "results": results}
+                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at)}
         target.write_text(json.dumps(report, indent=1), encoding="utf-8")
 
     spent, finished = 0.0, False
@@ -563,10 +576,11 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 stopped = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
                 break
-            result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),
-                             max_steps=args.steps, timeout_s=args.task_timeout, out=out, python=args.operon_python,
-                             model=args.model, gemini_model=args.gemini_model,
-                             gemini_base_url=args.gemini_base_url, run=run)
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id)):
+                result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),
+                                 max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+                                 python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
+                                 gemini_base_url=args.gemini_base_url, run=run)
             spent += result["cost_usd"]
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work

@@ -201,6 +201,8 @@ def without_scored(tasks: list[dict[str, str]], reports: list[tuple[str, dict[st
 def by_group(rows: list[dict[str, Any]]) -> dict[str, str]:
     counts = {g: [0, 0] for g in GROUPS}
     for row in rows:
+        if row.get("cut_off"):  # as in the summary: neither passed nor failed
+            continue
         counts[row["group"]][0] += int(row["passed"])
         counts[row["group"]][1] += 1
     return {g: f"{p}/{t}" for g, (p, t) in counts.items() if t}

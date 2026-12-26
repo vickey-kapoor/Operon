@@ -1356,16 +1356,31 @@ def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, m
     assert "only a WebGames report" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("name", ["bench-1", "grounding-computer_use", "osworld-report", "osworld-report-v2",
-                                  "osworld-report-full", "mind2web-report", "webarena-report", "webgames-report",
-                                  "webgames-run-cell1"])
-def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str) -> None:
-    """The per-benchmark rules can hide a name missing from BENCHMARK_ARTIFACTS, so ask the shared rule itself."""
+@pytest.mark.parametrize("name,own", [
+    ("bench-1", "plain"), ("grounding-computer_use", "grounding"), ("osworld-report", "osworld"),
+    ("osworld-report-v2", "osworld2"), ("osworld-report-full", "osworldfull"), ("mind2web-report", "mind2web"),
+    ("mind2web-run-cell1", "mind2web"), ("webarena-report", "webarena"), ("webgames-report", "webgames"),
+    ("webgames-run-cell1", "webgames")])
+def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str, own: str) -> None:
+    """The per-benchmark rules can hide a name missing from ARTIFACT_GIVES, so ask the shared rule itself."""
     import evals.dashboard as dashboard
 
     path = tmp_path / name / "x.json"
-    assert dashboard.from_another_benchmarks_artifact(path, [tmp_path], "some-other-benchmark")
-    assert not dashboard.from_another_benchmarks_artifact(path, [tmp_path], name)
+    kinds = [*dashboard.BENCHMARK_REPORTS, dashboard.PLAIN, None]
+    assert [k for k in kinds if not dashboard.from_another_benchmarks_artifact(path, [tmp_path], k)] == [own]
+
+
+def test_every_artifact_the_import_downloads_has_its_own_benchmark() -> None:
+    """A new benchmark's download pattern in dashboard-data.yml must be in ARTIFACT_GIVES, or nothing guards it."""
+    import re
+
+    import evals.dashboard as dashboard
+
+    workflow = (Path(__file__).parents[2] / ".github" / "workflows" / "dashboard-data.yml").read_text(encoding="utf-8")
+    patterns = set(re.findall(r"--pattern '([^'*]+)\*'", workflow))
+    assert len(patterns) >= 6
+    assert not [p for p in patterns if not p.startswith(tuple(dashboard.ARTIFACT_GIVES))]
+    assert set(dashboard.ARTIFACT_GIVES.values()) == {*dashboard.BENCHMARK_REPORTS, dashboard.PLAIN}
 
 
 @pytest.mark.parametrize("folder,kept", [
@@ -1732,6 +1747,7 @@ def test_a_webarena_report_is_not_imported_from_another_benchmarks_artifact(tmp_
     if plain:
         report = {"suite": "webarena", "mode": "webarena", "started_at": report["started_at"],
                   "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+        kept = False  # only the runner's own report shape counts, even in the right artifact (KAN-506)
     path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
@@ -1756,6 +1772,7 @@ def test_an_osworld_2_report_is_imported_only_from_its_own_artifact(tmp_path, mo
     if plain:
         report = {"suite": "osworld2", "mode": "osworld2", "started_at": report["started_at"],
                   "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+        kept = False  # only the runner's own report shape counts, even in the right artifact (KAN-506)
     path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
@@ -1781,6 +1798,81 @@ def test_an_osworld_2_artifact_gives_no_other_report(tmp_path, monkeypatch, caps
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
     assert import_reports([tmp_path / "artifacts"], _NoConn(), {}) == [] and not written
     assert "::warning::Skipping" in capsys.readouterr().err
+
+
+def _reports_by_benchmark() -> dict[str, dict]:
+    """One importable report of each benchmark, and plain ones (no benchmark's own shape)."""
+    from evals.osworld_full import SPEC
+
+    plain = {"suite": "full", "mode": "browser", "started_at": "20261224T101500Z",
+             "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+    return {
+        "osworld": _full_osworld_report(), "osworld2": _osworld_v2_report(),
+        "osworldfull": {**_full_osworld_report(), "benchmark": SPEC.benchmark}, "grounding": _grounding_report(),
+        "mind2web": _mind2web_report(graded=True), "webarena": _webarena_report(), "webgames": _webgames_report(),
+        "plain": plain, "plain-named-grounding": {**plain, "suite": "grounding", "mode": "grounding"},
+        "plain-named-osworld": {**plain, "suite": "OSWorld", "mode": "browser"},
+        "no-suite": {k: v for k, v in plain.items() if k != "suite"},
+    }
+
+
+@pytest.mark.parametrize("folder,own", [
+    ("grounding-computer_use", "grounding"), ("grounding-computer_use-cell1/.var/bench", "grounding"),
+    ("osworld-report", "osworld"), ("osworld-report-cell2/.var/bench", "osworld"),
+    ("osworld-report-v2", "osworld2"), ("osworld-report-full/.var/bench", "osworldfull"),
+    ("mind2web-report-cell1", "mind2web"), ("mind2web-report/a/b", "mind2web"),
+    ("webarena-report", "webarena"), ("webgames-report/webgames-out/webgames-x", "webgames"),
+    ("bench-computer_use/.var/bench", "plain"),
+    ("grounding-computer_use/osworld-report", None), ("grounding-computer_use/mind2web-report", None)])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames",
+                                  "plain", "plain-named-grounding", "plain-named-osworld", "no-suite"])
+def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch, capsys, folder, own, kind) -> None:
+    """KAN-506: a PR's code writes a grounding artifact, so any other score in it is made up."""
+    import evals.dashboard as dashboard
+
+    root = tmp_path / "artifacts"
+    path = root / folder / "x-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_reports_by_benchmark()[kind]), encoding="utf-8")
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    if own == "plain" and kind == "no-suite":  # a broken report of the right kind still fails the import
+        with pytest.raises(KeyError, match="suite"):
+            import_reports([root], _NoConn(), {})
+        assert not written
+        return
+    assert import_reports([root], _NoConn(), {}) == (["key"] if kind == own else [])
+    assert len(written) == (kind == own)
+    assert ("::warning::Skipping" in capsys.readouterr().err) is (kind != own)
+
+
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("also_grounding", [False, True])
+def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_grounding) -> None:
+    """report_kind() and prepare() ask the shapes in one order, or a file with two shapes is judged as one benchmark and
+    stored as another (Fable on #682)."""
+    import evals.dashboard as dashboard
+
+    report = _reports_by_benchmark()[kind]
+    if also_grounding:
+        report = {**report, **_grounding_report()}
+    stored = prepare(report, {}, "20261224T101500")
+    assert {stored["suite"], stored["mode"]} == {dashboard.report_kind(report)} == {"grounding" if also_grounding else kind}
+
+
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "plain"])
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_report_outside_any_artifact_folder_is_still_imported(tmp_path, monkeypatch, kind, by_hand) -> None:
+    """The backfill of committed reports (dashboard/data/reports), and a file a person names by hand."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "dashboard" / "data" / "reports" / "x-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_reports_by_benchmark()[kind]), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([path if by_hand else tmp_path], _NoConn(), {}) == ["key"]
 
 
 def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:

@@ -794,7 +794,7 @@ def test_four_reports_of_90_tasks_with_long_errors_fit_the_job_output(tmp_path: 
 def test_only_the_report_artifact_reaches_the_dashboard() -> None:
     names = [s["with"]["name"] for job in _wf(FULL)["jobs"].values() for s in job.get("steps", [])
              if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
-    assert names == [dashboard.OSWORLD_FULL_ARTIFACT]
+    assert names == ["osworld-report-full"] and dashboard.ARTIFACT_GIVES[names[0]] == "osworldfull"
     listened = _wf("dashboard-data.yml")[True]["workflow_run"]["workflows"]
     assert NAMES[FULL] in listened
 

@@ -443,7 +443,8 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     """An OSWorld report in the shape of a benchmark run (mode and suite ``osworld``).
 
     ``stamp`` (the ``osworld-<stamp>.json`` file-name stamp, local time) stands in for reports from
-    before ``started_at`` was written. The Results tab has an OSWorld benchmark for mode ``osworld``; the
+    before ``started_at`` was written. The Results tab's OSWorld row takes mode ``osworld`` and, for the full list,
+    ``osworldfull``; the
     Gemini run is backend ``computer_use`` so the Results tab counts it, Claude/GPT keep their profile.
     A run of fewer than the full subset's tasks is flagged, so it never replaces the full run, and so is a run in
     which every task broke down: it has no score, so its 0% is never a result or a baseline."""
@@ -767,6 +768,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     report = dict(report)
     report.setdefault("mode", next((m for m in ("desktop", "hybrid") if report["suite"].startswith(f"{m}-")), "browser"))
     config = dict(report.get("config") or {})
+    config.pop("from_notes", None)  # only write_noted_runs may say that of a run
     # live_bench records these at the top level; "server default" means the env var was unset.
     known = {k: v for k in ("backend", "harness_profile") if (v := report.get(k)) and v != "server default"}
     for field, value in known.items():
@@ -918,7 +920,8 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
     """A prepared report as one ``bench_runs`` row and its ``bench_task_results`` rows."""
     config = report["config"]
     run = {
-        "key": run_key(report),
+        # A noted run has a key of its own, so it can never overwrite a real report's row.
+        "key": report["notes_key"] if config.get("from_notes") else run_key(report),
         "mode": report["mode"],
         "suite": report["suite"],
         "backend": config.get("backend"),
@@ -1494,7 +1497,7 @@ _CELL_SQL = """SELECT key, summary, github_run_url, started_at FROM bench_runs
       AND harness_profile IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
       AND model_profile IS NOT DISTINCT FROM %s AND (config->>'season') IS NOT DISTINCT FROM %s
       AND (config->>'task_list') IS NOT DISTINCT FROM %s
-      AND flagged IS NULL AND NOT (summary ? 'drop') AND started_at < %s AND key <> %s
+      AND flagged IS NULL AND NOT (summary ? 'drop') AND NOT (config ? 'from_notes') AND started_at < %s AND key <> %s
     ORDER BY started_at DESC LIMIT 1"""
 
 
@@ -1606,6 +1609,7 @@ def fill_changes(conn) -> int:
     rows = conn.execute(
         """SELECT key, mode, suite, backend, harness_profile, model, model_profile, started_at, config, summary
              FROM bench_runs WHERE flagged IS NULL AND mode <> 'grounding' AND NOT (summary ? 'change')
+              AND NOT (config ? 'from_notes')
             ORDER BY started_at"""
     ).fetchall()
     filled = 0
@@ -1845,6 +1849,7 @@ def _report_gaps(mode: str, summary: dict) -> set[str]:
         "calls_without_tokens": summary.get("calls_without_tokens"),
         "steps_without_usage": summary.get("steps_without_usage") or summary.get("unreadable_usage_files"),
         "incomplete_report": summary.get("incomplete"),
+        "from_notes": summary.get("from_notes"),
     }
     return {reason for reason, lacking in checks.items() if lacking}
 
@@ -1856,8 +1861,11 @@ def imported_reports(conn, record: dict) -> tuple[list[str] | None, float | None
     rows = []
     if record["run_url"]:
         rows = conn.execute(
-            "SELECT key, mode, summary FROM bench_runs WHERE github_run_url = %s ORDER BY key", (record["run_url"],)
+            "SELECT key, mode, CASE WHEN config ? 'from_notes' THEN summary || '{\"from_notes\": true}'::jsonb "
+            "ELSE summary END FROM bench_runs WHERE github_run_url = %s ORDER BY key", (record["run_url"],)
         ).fetchall()
+    # A real report of the run replaces what was only noted about it.
+    rows = [row for row in rows if not row[2].get("from_notes")] or rows
     gaps = set().union(*(_report_gaps(mode, summary) for _, mode, summary in rows))
     if record["grader_ran"]:
         gaps.add("grader_cost_unknown")
@@ -1921,6 +1929,64 @@ def import_run_cost(run_file: Path, jobs_file: Path, conn) -> int | None:
     return record["run_id"]
 
 
+# ---------- past runs (KAN-543) ----------
+
+NOTED_RUNS_FILE = Path(__file__).with_name("osworld_from_notes.json")
+_RUN_URL_PREFIX = "https://github.com/vickey-kapoor/Operon/actions/runs/"
+_RUN_URL = re.compile(re.escape(_RUN_URL_PREFIX) + r"([0-9]+)")
+
+
+def noted_runs() -> list[dict]:
+    return json.loads(NOTED_RUNS_FILE.read_text(encoding="utf-8"))["runs"]
+
+
+def _noted_report(noted: dict) -> dict:
+    """A noted run in the shape ``osworld_as_run`` gives, with only what was noted: no tasks, times or error counts."""
+    profile = noted["model_profile"]
+    config = {
+        "backend": "computer_use", "model": noted["model"], "harness_profile": "thin",
+        **({"model_profile": profile} if profile else {}),
+        "git_sha": noted["git_sha"], "github_run_url": f"{_RUN_URL_PREFIX}{noted['run_id']}",
+        "from_notes": True, "source": noted["source"],
+    }
+    summary = {"tasks": noted["tasks"], "passed": noted["passed"], "success": noted["passed"],
+               "success_rate": round(noted["passed"] / noted["tasks"], 4), "cost_usd": noted["cost_usd"]}
+    return {"suite": "osworld", "mode": "osworld", "started_at": noted["started_at"], "judge_model": None,
+            "notes_key": f"notes-{noted['run_id']}", "config": config, "summary": summary, "results": []}
+
+
+def write_noted_runs(conn) -> list[str]:
+    """Store the runs known only from notes, unless a real report of the workflow run is stored. Returns the keys."""
+    conn.execute(SCHEMA)
+    conn.commit()
+    keys = []
+    for noted in noted_runs():
+        report = _noted_report(noted)
+        real = conn.execute(
+            "SELECT 1 FROM bench_runs WHERE github_run_url = %s AND NOT (config ? 'from_notes') LIMIT 1",
+            (report["config"]["github_run_url"],),
+        ).fetchone()
+        if not real:
+            keys.append(write_report(conn, report))
+    conn.commit()
+    return keys
+
+
+def missing_run_ids(conn) -> list[int]:
+    """The workflow runs whose cost record is to be (re)made: those a stored run of this repository names that have
+    none, those saved as $0 although an Azure VM ran them, and the noted runs."""
+    conn.execute(SCHEMA)
+    conn.execute(RUN_COSTS_SCHEMA)
+    conn.commit()
+    urls = conn.execute("SELECT DISTINCT github_run_url FROM bench_runs WHERE github_run_url IS NOT NULL").fetchall()
+    named = {int(found[1]) for (url,) in urls if url and (found := _RUN_URL.fullmatch(url))}
+    saved = {run_id for (run_id,) in conn.execute("SELECT run_id FROM run_costs").fetchall()}
+    stale = conn.execute(
+        "SELECT run_id FROM run_costs WHERE vm IS NULL AND vm_cost_usd = 0 AND jobs::text LIKE '%Azure VM%'"
+    ).fetchall()
+    return sorted(named - saved | {run_id for (run_id,) in stale} | {noted["run_id"] for noted in noted_runs()})
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1957,6 +2023,9 @@ def build_parser() -> argparse.ArgumentParser:
     spent.add_argument("run_file", type=Path, help="the run object (GitHub API, actions/runs/<id>)")
     spent.add_argument("jobs_file", type=Path, help="its jobs, all attempts (actions/runs/<id>/jobs?filter=all)")
     spent.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
+    past = commands.add_parser("fill-history", help="store the runs known only from notes, or list runs with no cost record (KAN-543)")
+    past.add_argument("--list-missing", action="store_true", help="only print the workflow run ids to import-run-cost, one a line")
+    past.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     return parser
 
 
@@ -1978,6 +2047,15 @@ def main(argv: list[str]) -> int:
         with connect(args.database_url) as conn:
             saved = import_run_cost(args.run_file, args.jobs_file, conn)
         print(f"saved the cost record of run {saved}" if saved else "no cost record: no job of the run ran")
+        return 0
+    if args.command == "fill-history":
+        with connect(args.database_url) as conn:
+            if args.list_missing:
+                for run_id in missing_run_ids(conn):
+                    print(run_id)
+            else:
+                for key in write_noted_runs(conn):
+                    print(f"stored {key}")
         return 0
     if args.command == "cleanup-blobs":
         token = os.getenv("BLOB_READ_WRITE_TOKEN")

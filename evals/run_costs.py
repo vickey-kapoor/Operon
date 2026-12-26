@@ -7,6 +7,7 @@ Pure: ``evals.dashboard`` writes the record to the ``run_costs`` table. A number
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +20,8 @@ VM_START_JOB = "Start the Google Cloud VM"
 VM_STOP_JOB = "Stop the Google Cloud VM"
 VM_START_STEP = "Start the VM"
 VM_STOP_STEP = "Stop the VM"
+# The VM of older runs (KAN-543), whose price is not recorded: a job "Start the <name> VM" other than Google's.
+_OTHER_VM_START = re.compile(r"^Start the (?!Google Cloud )(.+) VM\b")
 _HOSTED_LABELS = ("ubuntu-", "windows-", "macos-")  # GitHub's own machines, free for this public repo
 MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
@@ -118,6 +121,17 @@ def vm_time(jobs: list[dict]) -> tuple[bool, int | None, str | None]:
     return True, round(seconds), None
 
 
+def other_vm(jobs: list[dict]) -> str | None:
+    """The name of a VM these jobs ran on that is not the Google one, or None. ``jobs`` are ``_job`` rows."""
+    for job in jobs:
+        found = _OTHER_VM_START.match(_leaf(job)) if job["ran"] else None
+        if found:
+            return f"{found.group(1)} VM"
+    if not any(_started_the_vm(j) for j in jobs) and any(j["ran"] and "self-hosted" in j["labels"] for j in jobs):
+        return "self-hosted runner"
+    return None
+
+
 def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
     """The ``run_costs`` row of a workflow run, from the API's run object and every job of every attempt
     (``filter=all``). None when no job ran at all, such as a comment that was not /bench."""
@@ -136,6 +150,10 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         return None
     finished = run.get("status") == "completed"
     used_vm, vm_seconds, detail = vm_time(rows)
+    older = other_vm(rows)
+    if older:  # its time at our VM's price would be a made-up number, and no Google start would read as $0
+        price = "the older Azure VM" if older == "Azure VM" else f"another machine ({older})"
+        vm_seconds, detail = None, f"ran on {price}, whose price is not recorded"
     if not finished:
         vm_seconds, detail = None, "the run had not finished"
     ran = [j for j in rows if j["ran"]]
@@ -158,9 +176,9 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         "created_at": _time(run.get("created_at")),
         "first_job_at": min((j["begin"] for j in ran if j["begin"]), default=None),
         "finished_at": max((j["end"] for j in ran if j["end"]), default=None) if finished else None,
-        "vm": VM_NAME if used_vm else None,
+        "vm": older or (VM_NAME if used_vm else None),
         "vm_seconds": vm_seconds,
-        "vm_usd_per_hour": VM_USD_PER_HOUR if used_vm else None,
+        "vm_usd_per_hour": VM_USD_PER_HOUR if used_vm and not older else None,
         "vm_cost_usd": None if vm_seconds is None else round(vm_seconds / 3600 * VM_USD_PER_HOUR, 4),
         "runner_seconds": runner_seconds,
         # Each execution owes a report: ``rows`` already counts a job listed again by a later attempt once.

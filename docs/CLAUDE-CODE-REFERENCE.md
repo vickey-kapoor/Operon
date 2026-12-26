@@ -33,7 +33,8 @@ Approve), `~/.operon` and a local `.env`.
 - Codex reviews every PR: at most 3 rounds, then park the PR (`docs/merging.md`). Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that touch paid runs, costs or the merge check, and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
   once, at the end, on the final commit, with its `operon-top-review` comment, before the story thread merges a needs-vickey PR. The auto-merge gate does not read that comment. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
-  If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
+  Once Fable has passed, a wording-only fix needs just a clean Codex review of the new head (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed").
+  If fixing its notes needs any other new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
   instead of starting another round. The Codex review after a Fable fix commit does not count toward
   the 3.
 - When main is broken, fix the real cause in a normal PR, never by skipping, disabling, ignoring or weakening a test

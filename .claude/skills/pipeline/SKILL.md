@@ -79,7 +79,7 @@ integrates. It does not write the code itself, except under the light pipeline b
   by hand, under the conditions in `docs/merging.md`. Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for Vickey's own "merge". Right before the hand merge,
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run).
 - Run Fable once, at the end, on the final commit (after Codex and the verifier), not after every fix. Fix every note
-  it makes, optional ones too. If that needs a new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
+  it makes, optional ones too. If Fable passed and the fix only changes wording, a clean Codex review of the new head is enough: no new verifier or Fable run (Vickey, 2026-12-26; what counts is in `docs/merging.md`, "A wording-only fix after Fable passed"). If it needs any other new commit, run the verifier, one more Codex review (comment `@codex review`; the PR gate needs a Codex review on the head
   commit) and one more Fable pass on the new head. That is the only extra round: if the second Fable pass or that Codex
   review still finds problems, park the PR instead of starting another round.
 - To park a PR: post one comment listing what is left, turn the PR back to a draft and leave the story In Review

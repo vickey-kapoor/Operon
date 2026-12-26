@@ -13,6 +13,20 @@ its clean review of the head stands in for both. There, "the verifier and Fable 
 head, and the comment before the hand merge says "no verifier or Fable: touches no paid run, cost or merge check" in
 place of those two links.
 
+**A wording-only fix after Fable passed (Vickey, 2026-12-26: yes to "once Fable has passed, a wording-only fix needs just the
+Codex review").** This wins over every other place that asks for a new verifier or Fable run on a new head. Once the verifier
+and Fable have both passed a head of the PR (a PASS that comes with notes counts, a list of problems without a PASS does not),
+a later commit that only fixes wording needs a clean Codex review of the new head and nothing more from those two: their PASS stands.
+- Wording-only means every line changed since the head they passed is prose in a Markdown file or a code comment, and it says the
+  same thing better: a typo, grammar, a clearer sentence, a broken link or a wrong file name put right.
+- Not wording-only: a change to what a rule requires, allows or forbids, or to when it applies; a number, date, price, model id,
+  cap, command or setting; frontmatter; a comment a tool reads (such as `noqa`); any other line of code, a test, a workflow or a
+  config file; a merge of main. When unsure, it is not wording-only. These get the verifier, Codex and Fable again, as below.
+- Always compare with the last head both passed, not with the previous commit, so small fixes cannot add up to a real change unseen.
+- Everything else still has to be true of the new head: required checks green, the "Real check:" link, every finding answered.
+  Never post a new `operon-top-review` marker for a head Fable did not read. The comment before the hand merge links the
+  two PASSes, names the head they were for, says "wording-only since then" and links GitHub's compare page from that head to the new one.
+
 **Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
 full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - A PR may merge once every automated check is green (`REQUIRED_CHECKS` in `scripts/pr_gate.py`: every job in `ci.yml`,
@@ -25,7 +39,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   has first run main's `scripts/pr_gate.py classify` on the PR's files itself and got `low-risk` or `risky` (a same-repo
   PR's own CI could post a fake note or remove labels, so the note and labels alone prove nothing). A fork PR is
   never merged by the gate. Never enable GitHub's own auto-merge (it is off repo-wide): it only waits for required
-  checks and skips the Real check, Codex, and the other gate rules. A `needs-vickey` PR is merged by hand only with `gh pr merge --squash --match-head-commit <sha>` and only when: no open `auto-work-paused` issue exists, the verifier and Fable both passed that exact head, Codex's review of that head is clean with every finding answered, the comment below is posted, every required check is green on that head, the description has a "Real check:" line whose link is a run or job of that head, and the branch does not conflict with main. The gate's would-merge note and a `low-risk` or `risky` classify result do not apply to it (KAN-336).
+  checks and skips the Real check, Codex, and the other gate rules. A `needs-vickey` PR is merged by hand only with `gh pr merge --squash --match-head-commit <sha>` and only when: no open `auto-work-paused` issue exists, the verifier and Fable both passed that exact head (or an earlier one, under "A wording-only fix after Fable passed" above), Codex's review of that head is clean with every finding answered, the comment below is posted, every required check is green on that head, the description has a "Real check:" line whose link is a run or job of that head, and the branch does not conflict with main. The gate's would-merge note and a `low-risk` or `risky` classify result do not apply to it (KAN-336).
 - **Code owner review (KAN-343).** `.github/CODEOWNERS` names Vickey for every needs-vickey path (a drift test keeps it in step with the gate), and once she turns on code owner review in main's ruleset GitHub blocks every merge of such a PR, by an agent, a bot or the gate, until she approves its head commit. She decided not to turn it on (2026-12-19, KAN-343: "its unnecessary"), and it has to stay off for the rule below to work. Agents never approve a PR and never use a bypass.
 - While an open issue labelled `auto-work-paused` exists (Vickey wrote "pause"), the gate merges nothing and posts no would-merge or real-check notes, so no PR merges, and no agent merges by hand, even with an earlier would-merge note.
 - **Ordinary PRs never wait for Vickey (Vickey, 2026-12-18: "ordinary should not come to me").** The gate merges a PR that main's `scripts/pr_gate.py classify`
@@ -44,9 +58,9 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on
   the PR verbatim, with the marker, in its own comment. That Fable verdict comment is what the hand merge relies on; the auto-merge gate does not trust it. Fix what it finds; once it passes on the head, post
   `<!-- operon-top-review: PASS <full head sha> -->` in that comment. Run the review once, at the end, on the final commit, not after every fix (Vickey,
-  2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
+  2026-11-30). If fixing its notes needs a new commit that is not wording-only ("A wording-only fix after Fable passed" above), re-run the verifier, a Codex review (the gate needs one on the
   head) and one more review on the new head. If that second review or its Codex review still finds problems, park
-  the PR instead of starting another round. Any other new commit also needs a new review.
+  the PR instead of starting another round. Any other new commit also needs a new review, unless it is wording-only.
 - **Park a PR, don't ping (Vickey, 2026-12-21: "Only bug me for paid runs").** When a review limit is reached with findings left, post one
   comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. It shows up in the next scheduled report.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge

@@ -60,7 +60,7 @@ session and subagent): read it when you build a story. It adds what used to live
    model and cost settings, every `.claude/` file): only if the PR touches paid runs, costs or the merge check (`docs/merging.md`, "When the verifier and Fable run"; otherwise Codex is the only review), run the `verifier` subagent, then the `reviewer` subagent (Fable 5.2)
    once on the final commit. Post the verdict verbatim in its own comment with
    `<!-- operon-top-review: PASS <full head sha> -->`. The auto-merge gate trusts Codex's clean review of the head, not that comment and not the operon-verifier app's check runs (`docs/verifier-app.md`). The story thread does not post those checks; only the PC verifier, a separate Windows account on Vickey's PC, holds the app key (KAN-379). Fix every note, then re-verify, ask Codex again and run one more review
-   on the new head; if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
+   on the new head (Codex only when Fable passed and the fix is wording-only: `docs/merging.md`, "A wording-only fix after Fable passed"); if problems remain, park the PR. Once all of it passes on the head, merge it yourself, without
    asking Vickey (2026-12-21: "needs-vickey can be merged too without me"), under the hand-merge conditions in `docs/merging.md`. Right before that,
    post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). A PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her "merge".
 8. **Merge.** The gate merges `low-risk` and `risky` PRs by itself. Do not enable GitHub auto-merge and do not merge by
@@ -77,7 +77,7 @@ another story, and say so. The daily 7 AM list flags it when she is over.
 - Any new head commit, including "Update branch", resets CI, the Codex review, the verifier and the top-review marker for the new sha.
   One exception, on PRs the gate merges: a clean Codex review and its Real check carry over when the later commits leave the PR's own
   changes unchanged, such as a clean merge of main (KAN-338). Merge main in
-  before the final reviews.
+  before the final reviews. On a needs-vickey PR, a wording-only fix keeps the verifier's and Fable's PASS (`docs/merging.md`, "A wording-only fix after Fable passed").
 - A branch behind main is not ready: the sweep updates it and leaves a note. Branch rules need an up-to-date branch.
 - If the sweep's own update is the head, its pull-request runs stop at `action_required` and GitHub can refuse the merge
   ("the base branch policy prohibits the merge") although every check is green (#573, gate run 50908546371). Merge main into

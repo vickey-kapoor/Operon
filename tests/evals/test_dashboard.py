@@ -1830,8 +1830,6 @@ def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch,
     """KAN-506: a PR's code writes a grounding artifact, so any other score in it is made up."""
     import evals.dashboard as dashboard
 
-    if own == "plain" and kind == "no-suite":
-        pytest.skip("a broken plain report still fails the import of a bench-* artifact")
     root = tmp_path / "artifacts"
     path = root / folder / "x-20261224T101500.json"
     path.parent.mkdir(parents=True)
@@ -1839,9 +1837,28 @@ def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch,
     written: list[dict] = []
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    if own == "plain" and kind == "no-suite":  # a broken report of the right kind still fails the import
+        with pytest.raises(KeyError, match="suite"):
+            import_reports([root], _NoConn(), {})
+        assert not written
+        return
     assert import_reports([root], _NoConn(), {}) == (["key"] if kind == own else [])
     assert len(written) == (kind == own)
     assert ("::warning::Skipping" in capsys.readouterr().err) is (kind != own)
+
+
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("also_grounding", [False, True])
+def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_grounding) -> None:
+    """report_kind() and prepare() ask the shapes in one order, or a file with two shapes is judged as one benchmark and
+    stored as another (Fable on #682)."""
+    import evals.dashboard as dashboard
+
+    report = _reports_by_benchmark()[kind]
+    if also_grounding:
+        report = {**report, **_grounding_report()}
+    stored = prepare(report, {}, "20261224T101500")
+    assert {stored["suite"], stored["mode"]} == {dashboard.report_kind(report)} == {"grounding" if also_grounding else kind}
 
 
 @pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "plain"])

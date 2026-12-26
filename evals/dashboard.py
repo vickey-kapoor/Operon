@@ -1572,11 +1572,10 @@ def import_reports(
                 print(f"::warning::Skipping {path.name}: only a WebGames report is imported from a WebGames artifact",
                       file=sys.stderr)
                 continue
-            kind = report_kind(data)
-            if from_another_benchmarks_artifact(path, paths, kind):
+            if from_another_benchmarks_artifact(path, paths, report_kind(data)):
                 # A score comes only from its own benchmark's artifact: a PR's code may have written another one, such as
                 # a grounding run's (KAN-496, KAN-506). The two rules above stay for an artifact folder named by hand.
-                print(f"::warning::Skipping {path.name}: a {kind or 'mislabelled'} report is not imported from another "
+                print(f"::warning::Skipping {path.name}: this kind of report is not imported from another "
                       "benchmark's artifact", file=sys.stderr)
                 continue
             if from_a_mind2web_run_artifact(path):

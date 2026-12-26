@@ -25,7 +25,7 @@ def test_a_run_costs_its_model_its_vm_and_its_grader() -> None:
     found = _run(SETUP + """
     costs(vmRow(1, 3600, 0.5));
     const r = bare("a", "osworld", 1, { held_out_cost_usd: 0.5, gpu_cost_usd: 0.25 });
-    state.allRuns = [r];
+    state.vmRuns = [r];
     out(c(r));""")
     assert found == [1.75, 0.5, 0, 2.25, [], 0.45]
 
@@ -36,7 +36,7 @@ def test_an_unknown_part_is_never_zero() -> None:
           vmRow(2, 0, 0, { vm: null }));
     const azure = bare("a", "osworld", 1), none = bare("b", "osworld", 2), norow = bare("d", "osworld", 3);
     const nomodel = bare("e", "osworld", 2, { cost_usd: undefined });
-    state.allRuns = [azure, none, norow, nomodel];
+    state.vmRuns = [azure, none, norow, nomodel];
     out([c(azure), c(none), c(norow), c(nomodel)]);""")
     azure, none, norow, nomodel = found
     assert azure == [1, None, 0, 1, ["VM"], 0.2]
@@ -49,7 +49,7 @@ def test_modes_without_a_vm_cost_nothing_there_and_the_mind2web_grader_is_unknow
     found = _run(SETUP + """
     costs();
     const all_ = ["grounding", "mind2web", "webarena", "webgames"].map((m) => bare(m, m, 9));
-    state.allRuns = all_;
+    state.vmRuns = all_;
     const judged = bare("j", "browser", 9, { judge_cost_usd: 0.2 });
     const unjudged = { ...bare("u", "browser", 9), judge_model: "gemini-x" };
     out([all_.map((r) => [runCost(r).vm, runCost(r).other]), runCost(judged).other, runCost(unjudged).other,
@@ -62,7 +62,7 @@ def test_one_workflow_runs_vm_is_shared_by_run_time_among_the_runs_that_use_it()
     costs(vmRow(1, 4000, 2));
     const a = bare("a", "osworld", 1, { mean_seconds: 30 }), b = bare("b", "osworld", 1, { mean_seconds: 10 });
     const web = bare("w", "webarena", 1), hidden = bare("h", "osworld", 1, { mean_seconds: 10 }, { backend: "x" });
-    state.allRuns = [a, b, web, hidden];
+    state.vmRuns = [a, b, web, hidden];
     const shared = [runCost(a).vm, runCost(b).vm, runCost(web).vm, runCost(a).notes.vm];
     delete b.summary.mean_seconds;
     out([shared, runCost(a).vm]);""")
@@ -76,7 +76,7 @@ def test_a_model_cost_with_gaps_says_it_may_be_too_low() -> None:
     found = _run(SETUP + """
     costs(vmRow(1, 60, 0.1, { model_cost_gaps: ["grader_cost_unknown"] }), vmRow(2, 60, 0.1, { model_cost_gaps: ["cells_without_report"] }));
     const notes = [bare("a", "osworld", 1), bare("b", "osworld", 2), bare("d", "osworld", 1, { unpriced_calls: 1 })];
-    state.allRuns = notes;
+    state.vmRuns = notes;
     out(notes.map((r) => String(runCost(r).notes.model).includes("too low")));""")
     assert found == [False, True, True]
 
@@ -85,7 +85,7 @@ def test_the_panel_shows_what_it_cost_then_the_score_then_the_rest() -> None:
     page = _show("runPanel(r, [r])", SETUP + """
     costs(vmRow(1, 3960, 0.2136));
     const r = bare("a", "osworld", 1, { failure: 5, mean_seconds: 20 }, { model: "m1" });
-    state.allRuns = [r]; state.tasks = []; state.reports.a = { results: [] };""")
+    state.vmRuns = [r]; state.tasks = []; state.reports.a = { results: [] };""")
     order = ["What this run cost", "Model (API)", "Google VM", "1.1 h", "Grader", "Total", "Score", "5 of 10 passed", "20.0 s a task"]
     assert [page.index(word) for word in order] == sorted(page.index(word) for word in order)
     assert "estimated from VM time at list price, without disk, network or credits" in page
@@ -96,7 +96,7 @@ def test_an_incomplete_total_is_said_as_at_least_and_an_ungraded_run_has_no_cost
     setup = SETUP + """
     costs();
     const r = bare("a", "osworld", 7, { cost_usd: 0.12 });
-    state.allRuns = [r]; state.tasks = []; state.reports.a = { results: [] };"""
+    state.vmRuns = [r]; state.tasks = []; state.reports.a = { results: [] };"""
     page = _show("runPanel(r, [r])", setup)
     assert "Total|without the VM|at least $0.120" in page
     assert "$0.120+" in _show("runRow(r, null)", setup)
@@ -106,7 +106,7 @@ def test_an_incomplete_total_is_said_as_at_least_and_an_ungraded_run_has_no_cost
 
 def test_while_the_vm_costs_load_no_total_is_claimed() -> None:
     setup = SETUP + """
-    const r = bare("a", "osworld", 7); state.allRuns = [r]; state.runCosts = null;"""
+    const r = bare("a", "osworld", 7); state.vmRuns = [r]; state.runCosts = null;"""
     assert "$" not in _show("runRow(r, null)", setup)
 
 
@@ -114,7 +114,7 @@ def test_a_failed_load_of_the_vm_costs_is_said_once() -> None:
     page = _show('detailView("osworld/osworld")', SETUP + """
     costs(); state.runCostsError = "boom";
     const a = bare("a", "osworld", 1), b = bare("b", "osworld", 2);
-    state.runs = [a, b]; state.allRuns = [a, b]; state.tasks = [];""")
+    state.runs = [a, b]; state.vmRuns = [a, b]; state.tasks = [];""")
     assert page.count("VM costs could not be loaded") == 1
 
 
@@ -126,7 +126,7 @@ const notes = run("n", "20261115T000000Z", 21, 25, { harness_profile: "thin", fr
 const later = bare("l", "osworld", 2, {}, { harness_profile: "thin" });
 later.started_at = "20261201T000000Z";
 costs(vmRow(5, null, null, { vm: "Azure VM", detail: "ran on the older Azure VM, whose price is not recorded" }));
-state.runs = [older, notes, later]; state.allRuns = state.runs; state.tasks = [];
+state.runs = [older, notes, later]; state.vmRuns = state.runs; state.tasks = [];
 """
 
 
@@ -169,7 +169,7 @@ b.config.flagged = "part 2 of 2: 2 of 4 tasks";
 for (const r of [a, b]) r.summary.tasks = 2;
 a.config.flagged = "part 1 of 2: 2 of 4 tasks";
 costs(vmRow(1, 3600, 0.5));
-state.runs = [a, b]; state.allRuns = state.runs; state.tasks = tasks; state.selected = "pass:a";
+state.runs = [a, b]; state.vmRuns = state.runs; state.tasks = tasks; state.selected = "pass:a";
 const pass = fullListPasses([a, b], tasks)[0];
 """
 
@@ -194,14 +194,14 @@ def test_a_model_cost_known_to_be_too_low_makes_the_total_at_least(low: str) -> 
     setup = SETUP + f"""
     costs(vmRow(1, 3600, 0.5));
     const r = bare("a", "osworld", 1, {low});
-    state.allRuns = [r]; state.tasks = []; state.reports.a = {{ results: [] }};"""
+    state.vmRuns = [r]; state.tasks = []; state.reports.a = {{ results: [] }};"""
     assert _run(setup + "out([runCost(r).model, runCost(r).missing]);") == [1, ["model"]]
     page = _show("runPanel(r, [r])", setup)
     assert "may be too low" in page and "|at least $1.00|" in page
     assert "Total|without some of the model cost|at least $1.50" in page
     assert "$1.50+" in _show("runRow(r, null)", setup)
     nothing = _show("runPanel(r, [r])", setup + "r.summary.cost_usd = 0;")
-    assert "|unknown|Google VM" in nothing and "Total|without some of the model cost|at least $0.500" in nothing
+    assert "|Not logged|Google VM" in nothing and "Total|without some of the model cost|at least $0.500" in nothing
 
 
 def test_a_low_gap_on_the_cost_record_counts_and_the_grader_and_notes_gaps_do_not() -> None:
@@ -209,13 +209,13 @@ def test_a_low_gap_on_the_cost_record_counts_and_the_grader_and_notes_gaps_do_no
     costs(vmRow(1, 60, 0.1, { model_cost_gaps: ["grader_cost_unknown", "from_notes"] }),
           vmRow(2, 60, 0.1, { model_cost_gaps: ["cells_without_report"] }));
     const a = bare("a", "osworld", 1), b = bare("b", "osworld", 2);
-    state.allRuns = [a, b];
+    state.vmRuns = [a, b];
     out([runCost(a).missing, runCost(b).missing]);""")
     assert found == [[], ["model"]]
 
 
 def test_a_run_from_notes_is_never_the_headline_score_or_the_best_bar() -> None:
-    setup = NOTES + "state.runs = [older, notes]; state.allRuns = state.runs; notes.summary.success = 25;"
+    setup = NOTES + "state.runs = [older, notes]; state.vmRuns = state.runs; notes.summary.success = 25;"
     assert _run(setup + "out([pickRun(state.runs).run.key, pickRun([notes]).run, pickRun([notes]).why]);") == [
         "o", None, "Only a run from notes"]
     assert _run(setup + """

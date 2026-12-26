@@ -1,13 +1,14 @@
 # Operon eval dashboard
 
-Shows the live benchmark results on one narrow page with three tabs. Each tab opens with a one-sentence
-headline built from the stored data (a fixed template, no model call, so it updates after every imported run).
-Finer views start closed. The address keeps your place (`#results`, `#cost`, `#nightly`, or one test such as
-`#osworld/osworld`), so the browser's Back works; old tab names still lead to the new tabs.
+Shows the live benchmark results on one narrow page with two tabs, Results and Cost. Only paid runs of five
+benchmarks are on it (KAN-543): OSWorld-Verified (25-task and full-list runs), OSWorld 2.0, Online-Mind2Web,
+WebArena-Verified and ScreenSpot-Pro. Runs of the in-house suites and of WebGames stay in the database and the API,
+but are on no tab; the page reads them only to share a workflow run's VM time. Finer views start closed. The address
+keeps your place (`#results`, `#cost`, or one test such as `#osworld/osworld`), so the browser's Back works; old tab
+names and removed pages lead to Results.
 
 **Results** lists five public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
-grounding run), OSWorld 2.0, Online-Mind2Web and WebArena-Verified. The headline comes from the first one with a
-score. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
+grounding run), OSWorld 2.0, Online-Mind2Web and WebArena-Verified. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
 
 OSWorld-Verified is scored from the full list of 360 tasks, run in parts. Parts of the same setup, task list and
 OSWorld version make one pass; a part that runs a task again that did not end in error starts a new pass. A task counts once, and a task
@@ -18,24 +19,21 @@ score either, and its line says why. If the task results cannot be loaded, the p
 A run that is flagged, partial, ungraded or all errors is never shown as a score or compared. A small run (a partial
 one, or ScreenSpot-Pro with fewer than 100 samples per set) is shown as "4 of 5 (sample)" where there is no score. A
 run in which every task broke down says so. ScreenSpot-Pro with zoom on is listed, marked "zoom", but is no score.
-ScreenSpot-Pro leaves errored samples out, as the official rate does. Below the benchmarks, "Older in-house tests"
-has one row per other environment and suite, and "Compare models" has pass rate by suite, totals per configuration
-and cost against success.
+ScreenSpot-Pro leaves errored samples out, as the official rate does. Below the benchmarks, "Compare models" has
+pass rate by benchmark, totals per configuration and cost against success.
 
-All dates and times are Chicago time, and a month is a Chicago month. The nightly check's run of good nights is
-counted in UTC days, because the check lands around midnight in Chicago.
+All dates and times are Chicago time, and a month is a Chicago month.
 
-A benchmark or suite row opens its page: for OSWorld-Verified the full list first (one line per pass, its parts folded
+A benchmark row opens its page: for OSWorld-Verified the full list first (one line per pass, its parts folded
 under it), then every run (flagged ones listed with their reason and no bar), the tasks
 to fix with the likely cause (the judge's or grader's reason, or how the run ended), and, closed, the trend
-(pass rate, speed, steps, cost), how runs end, pass rate by category, tasks side by side and, for in-house
-tests, the judge's agreement with hand labels.
+(pass rate, speed, steps, cost), how runs end, pass rate by category and tasks side by side.
 
 A run (and a full-list pass) opens to **What this run cost** (model, the Google VM, the grader, total, cost per passed
 task), then **Score**, then the rest: its tasks, screenshots and traces. The amount at the end of a row is that total.
-A part that is not known is "unknown", never $0, and the total then reads "at least" ("$0.12+" in a row). The VM's cost
+A part that was not saved reads "Not logged", never $0, and the total then reads "at least" ("$0.12+" in a row). The VM's cost
 is its time at list price, without disk, network or credits; runs on the older Azure VM have none recorded. Modes that
-never use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena, WebGames) cost $0 there, and one workflow run's VM is
+never use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is
 shared among its runs by the time their tasks ran.
 
 Three OSWorld 25-task runs whose files are gone are kept from notes (`evals/osworld_from_notes.json`), marked "from
@@ -45,13 +43,13 @@ notes": they are scores, but have no tasks and are never compared, charted or a 
 test run). It stores the noted runs and makes a `run_costs` row for every stored run of this repository that has none,
 from GitHub's record of the run and its jobs. It is safe to repeat.
 
-**Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). Below
-it is what test runs used by our own count, by month, flagged and partial runs, grounding evals and judge
-checks included. Closed: every bill, every test run with its spend by model and task, and more spend charts
+**Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). For the
+current Chicago month its headline is the typed bill plus the test runs started after the bill was last typed
+(`updated_at`, compared as instants), shown on their own line "Test runs since then", marked as our own estimate that
+free credit may cover; a run's cost there is its model, grader and VM share, and a missing part makes the amount
+"$x+". With no bill typed for the month, every run of the month counts. Earlier months stay as typed. Below it is
+what test runs used by our own count, by month, flagged and partial runs and grounding evals included. Closed: every bill, every test run with its spend by model and task, and more spend charts
 (this month's pace, running total, per run, by model, cache hit rate, priciest tasks, wasted spend, by suite).
-
-**Nightly check** says whether the free nightly check is good, shows the last seven nights, and keeps its charts
-closed.
 
 The pages show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile
 (Claude Sonnet 5.5, Opus 5.5 and Fable 5.2; GPT, GPT-6.2 Sol and GPT-6.3 Astra; KAN-168, KAN-361), each as its own
@@ -61,8 +59,7 @@ grader did not score, or left any task without a label, is imported flagged, for
 WebArena-Verified runs (KAN-496: 25 fixed tasks on one site, the shop admin, graded by its official checker in the
 run's own job; a run with any task the checker gave no verdict for is imported flagged, for its spend only) can use
 the same model profiles. One site (shop admin) only: compares only roughly with published scores over all 812
-tasks. WebGames runs (KAN-483: 52 fixed browser puzzles, passed only by naming the password a solved page shows, so
-no grader) can use them too. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
+tasks. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
 
 - `index.html`, `app.js`, `style.css`: the page. Plain JS and inline SVG charts, no build step.
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
@@ -70,8 +67,8 @@ no grader) can use them too. Earlier runs of any other model still in the databa
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
 - `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task and cost views.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists.
-- `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost.
-- `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The Nightly check tab draws one small chart per number, with a marker between nights that merged PRs.
+- `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
+- `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
 - `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config, not the database. `server/bill.js` reads and checks it.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
@@ -81,7 +78,7 @@ Set `MONTHLY_BUDGET_USD` in the Vercel project's environment variables to see ho
 much of the monthly budget this month's test runs use (the first line under "More spend charts"). Without it
 that line shows spend and pace only.
 
-"What test runs used" counts what benchmark runs, grounding evals and judge checks spent. It
+"What test runs used" counts what benchmark runs and grounding evals spent. It
 leaves out spend outside them: the benchmark VM's time (a run's page on Results shows it), local runs, the Azure
 desktop VM, and GPU VM hours while idle. The bill at the top of the Cost tab has what Operon is charged; each provider's billing page is the source.
 
@@ -121,7 +118,7 @@ A month is left out whole, and the page says why, when it breaks any of these ru
 - `basis` is `billed`, `estimated`, `from you`, `free plan` or `unknown`; `unknown` needs `usd` `null`.
 - `counted` is `true` or `false` (`false` is shown but left out of the totals); `note` is text or absent.
 
-A cost with `usd` `null` shows as "Unknown", is named under the total and is never counted as $0.
+A cost with `usd` `null` shows as "Not logged", is named under the total and is never counted as $0.
 
 ## Access
 
@@ -147,7 +144,7 @@ GRANT SELECT ON bench_runs, bench_task_results TO dashboard_ro;
 GRANT SELECT ON judge_checks TO dashboard_ro;
 ```
 
-The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist. Until the table exists the Nightly check tab says there is no check yet.
+The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist.
 
 Then add a Vercel environment variable `DASHBOARD_DATABASE_URL` with that role's
 connection string and publish again (see Deploy on Vercel). The API reads it before `DATABASE_URL`, which the

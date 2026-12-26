@@ -313,6 +313,7 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 
 ## Cost records (KAN-521)
 
+The dashboard shows only paid runs of the five focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, ScreenSpot-Pro; KAN-543); it has no nightly check tab, and the rest stays in the database.
 The Cost tab's per-model spend and cache chart read a run's summary (`by_model`, the token sums, `unpriced_calls`);
 a run opened on Results shows what it cost from its summary and `run_costs` (model, VM, grader, total; KAN-543);
 the tasks' `usage` is not shown yet. A number that is not known is null or flagged, never a silent 0.

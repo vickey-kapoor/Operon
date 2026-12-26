@@ -1,6 +1,6 @@
 // Operon eval dashboard: renders /api/runs (one entry per benchmark run), /api/bill (what Operon is charged),
 // /api/runcosts (what each workflow run's VM cost),
-// /api/freescore (the nightly check) and /api/report?key=<key> (one run's tasks).
+// and /api/report?key=<key> (one run's tasks).
 // No build step; all text from the data goes into the DOM through textContent.
 "use strict";
 
@@ -21,6 +21,7 @@ const FIXED_SLOTS = {
   "Claude Sonnet 5.5 · thin, own done": 3, "GPT · thin, own done": 4,
 };
 const MAX_SLOTS = 6;
+const NOT_LOGGED = "Not logged";
 const OUTCOME_LABELS = {
   success: "pass", false_success: "false pass", missed: "missed",
   failure: "fail", timeout: "timeout", error: "error", compromised: "compromised",
@@ -31,22 +32,22 @@ const OUTCOME_COLORS = {
   timeout: "var(--soft)", error: "var(--series-12)", compromised: "var(--series-5)",
 };
 
-const TABS = [["results", "Results"], ["cost", "Cost"], ["nightly", "Nightly check"]];
+const TABS = [["results", "Results"], ["cost", "Cost"]];
 // The tab names of the earlier page, still in old links and in localStorage.
-const OLD_TABS = { evals: "results", leaderboard: "results", bill: "cost", free: "nightly" };
-// The public benchmarks, in the order the page lists them: the first with a score makes the headline.
+const OLD_TABS = { evals: "results", leaderboard: "results", bill: "cost", free: "results", nightly: "results" };
+// The public benchmarks, in the order the page lists them.
 const BENCHMARKS = [
-  { id: "osworld/osworld", name: "OSWorld-Verified", about: "Real desktop tasks", says: (s) => `Operon passes ${s.hit} of ${s.total} desktop tasks` },
-  { id: "grounding/grounding", name: "ScreenSpot-Pro", about: "Finding the right spot to click", says: (s) => `Operon clicks the right spot ${s.hit} of ${s.total} times` },
-  { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop jobs", says: (s) => `Operon passes ${s.hit} of ${s.total} long desktop jobs` },
-  { id: "mind2web/mind2web", name: "Online-Mind2Web", about: "Tasks on live websites", says: (s) => `Operon passes ${s.hit} of ${s.total} live website tasks` },
-  { id: "webarena/webarena", name: "WebArena-Verified", about: "Shop admin site", says: (s) => `Operon passes ${s.hit} of ${s.total} shop admin tasks` },
+  { id: "osworld/osworld", name: "OSWorld-Verified", about: "Real desktop tasks" },
+  { id: "grounding/grounding", name: "ScreenSpot-Pro", about: "Finding the right spot to click" },
+  { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop jobs" },
+  { id: "mind2web/mind2web", name: "Online-Mind2Web", about: "Tasks on live websites" },
+  { id: "webarena/webarena", name: "WebArena-Verified", about: "Shop admin site" },
 ];
-const NUMBER_WORDS = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 const state = {
   runs: null,     // shown runs (Gemini and the OSWorld model profiles): Results; null until /api/runs answers
-  allRuns: null,  // every run, for spend on the Cost tab
+  allRuns: null,  // every focus benchmark run, for spend on the Cost tab
+  vmRuns: null,   // every stored run, in-house ones too: only to share a workflow run's VM time
   runsError: null,
   runCosts: null, // /api/runcosts by workflow run id (KAN-543); null until it answers
   runCostsError: null,
@@ -62,9 +63,6 @@ const state = {
   reports: {},
   tasks: null,
   tasksFailed: false,
-  free: null,
-  freeError: null,
-  judge: null,
   bill: null,      // /api/bill; null until it answers
   billMonth: null, // the month picked on the Cost tab
   budget: null,
@@ -137,6 +135,10 @@ function fmtUsd(v) {
 }
 // Axis ticks: as few digits as the value needs ($0.25, $2.5, $10).
 const fmtUsdAxis = (v) => `$${Number(v.toFixed(v < 1 ? 3 : 2))}`;
+// A cost that was not saved.
+function fmtCost(v) {
+  return v === null || v === undefined ? NOT_LOGGED : fmtUsd(v);
+}
 function fmtTokens(v) {
   if (v === null || v === undefined) return "–";
   if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
@@ -273,6 +275,19 @@ function byNewest(a, b) {
   return b.started_at.localeCompare(a.started_at);
 }
 
+// Only paid runs of the five focus benchmarks are on the site (KAN-543 point 11): OSWorld-Verified is its 25-task
+// and full-list runs, ScreenSpot-Pro the grounding runs. The database and the API keep the rest.
+const FOCUS_MODES = new Set(["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "grounding"]);
+function loadRuns(index) {
+  const stored = withoutRepeatedNotes(index.runs || []);
+  const focus = stored.filter((run) => FOCUS_MODES.has(run.mode));
+  const shown = focus.filter(isShownRun);
+  noteModels(shown);
+  assignSlots(focus);
+  state.vmRuns = stored;
+  state.allRuns = focus;
+  state.runs = shown;
+}
 // A run known only from notes (KAN-543): a score in the lists, never compared, charted or a baseline.
 function isNotes(run) {
   return !!(run.config && run.config.from_notes);
@@ -513,34 +528,6 @@ function benchmarkStates(runs, tasks = null, tasksFailed = false) {
   });
 }
 
-function headlineOf(states) {
-  // Which benchmarks have a score is not known until the full list's task rows are here.
-  if (states.some((s) => s.loading)) return { title: "Loading…", sub: "" };
-  const scored = states.filter((s) => s.score);
-  const count = NUMBER_WORDS[scored.length];
-  const rest = scored.length === states.length ? `All ${NUMBER_WORDS[states.length]} benchmarks have a score.`
-    : scored.length === 0 ? `None of the ${NUMBER_WORDS[states.length]} benchmarks has a score yet.`
-      : `${count[0].toUpperCase()}${count.slice(1)} of the ${NUMBER_WORDS[states.length]} benchmarks ${scored.length === 1 ? "has" : "have"} a score so far.`;
-  const first = scored[0];
-  if (!first) return { title: "No benchmark score yet", sub: rest };
-  return { title: first.says(first.score), sub: `${first.name}, ${longDateFmt.format(parseStamp(first.run.started_at))}. ${rest}` };
-}
-
-// Everything that is no benchmark: one row per other environment and suite, the newest first.
-function olderSuites(runs) {
-  const groups = new Map();
-  for (const run of runs) {
-    const id = suitePath(run);
-    if (run.mode === "grounding" || run.mode === "osworldfull" || BENCHMARKS.some((b) => b.id === id)) continue;
-    if (!groups.has(id)) groups.set(id, []);
-    groups.get(id).push(run);
-  }
-  return [...groups.entries()].map(([id, mine]) => {
-    mine.sort(byNewest);
-    return { id, name: suiteLabel(id.replace("/", "|")), runs: mine, ...pickRun(mine) };
-  }).sort((a, b) => byNewest(a.runs[0], b.runs[0]));
-}
-
 // How a run was set up, in a few words.
 function setupText(run) {
   const c = run.config || {};
@@ -619,7 +606,7 @@ function vmPart(run) {
   if (row.vm === null && row.vm_seconds === 0) return none;
   const name = !row.vm || row.vm.startsWith("operon-osworld") ? "Google VM" : row.vm;
   if (row.vm_cost_usd === null || row.vm_cost_usd === undefined) return unknown(row.detail || "its VM time is not known", name);
-  const sharers = (state.allRuns || []).filter((r) => workflowRunId(r) === id && !NO_VM_MODES.has(r.mode));
+  const sharers = (state.vmRuns || []).filter((r) => workflowRunId(r) === id && !NO_VM_MODES.has(r.mode));
   let share = 1;
   let shared = "";
   if (sharers.length > 1) {
@@ -664,9 +651,9 @@ function runCost(run) {
   out.perPass = passed && out.total !== null ? out.total / passed : null;
   return out;
 }
-// An incomplete sum is "at least"; nothing known is "unknown", never $0.
+// An incomplete sum is "at least"; nothing known is "Not logged", never $0.
 function money(value, incomplete) {
-  if (value === null || (incomplete && !value)) return "unknown";
+  if (value === null || (incomplete && !value)) return NOT_LOGGED;
   return incomplete ? `at least ${fmtUsd(value)}` : fmtUsd(value);
 }
 // What an incomplete total leaves out: all of a part that has no value, some of a model cost that is only too low.
@@ -679,7 +666,7 @@ function endCost(run) {
   const cost = runCost(run);
   const incomplete = cost.missing.length > 0;
   const left = leftOut(cost);
-  if (cost.total === null || (incomplete && !cost.total)) return { text: "unknown", title: "cost unknown" };
+  if (cost.total === null || (incomplete && !cost.total)) return { text: NOT_LOGGED, title: "cost not logged" };
   return { text: `${fmtUsd(cost.total)}${incomplete ? "+" : ""}`,
     title: incomplete ? `cost at least ${fmtUsd(cost.total)}, without ${left}` : "cost with model, VM and grader" };
 }
@@ -756,14 +743,9 @@ function summaryRow(item) {
 
 function resultsView() {
   if (state.runs === null) return [...head(state.runsError ? "Results could not be loaded" : "Loading…", state.runsError)];
-  const states = benchmarkStates(state.runs, state.tasks, state.tasksFailed);
-  const h = headlineOf(states);
-  const older = olderSuites(state.runs);
   return [
-    ...head(h.title, h.sub),
-    el("h2", {}, "Benchmarks"),
-    ...states.map(summaryRow),
-    older.length ? fold("older", `Older in-house tests (${older.length})`, (body) => body.append(...older.map(summaryRow))) : null,
+    el("h1", {}, "Benchmarks"),
+    ...benchmarkStates(state.runs, state.tasks, state.tasksFailed).map(summaryRow),
     fold("compare", "Compare models", compareModels),
   ];
 }
@@ -1084,14 +1066,9 @@ function lineChart(host, legendHost, series, opts) {
   let x1 = Math.max(...all.map((p) => +p.x));
   const pad = Math.max((x1 - x0) * 0.06, 6 * 3600e3);
   x0 -= pad; x1 += pad;
-  let yMax = opts.yMax || niceMax(Math.max(...all.map((p) => p.y)) * 1.1);
-  // Five gridlines; a count gets whole, distinct ticks.
-  let ticks = [0, 1, 2, 3, 4].map((i) => (yMax * i) / 4);
-  if (opts.integer) {
-    const step = Math.max(1, Math.ceil(yMax / 4));
-    yMax = step * Math.ceil(yMax / step);
-    ticks = Array.from({ length: yMax / step + 1 }, (_, i) => i * step);
-  }
+  const yMax = opts.yMax || niceMax(Math.max(...all.map((p) => p.y)) * 1.1);
+  // Five gridlines.
+  const ticks = [0, 1, 2, 3, 4].map((i) => (yMax * i) / 4);
   const sx = (x) => m.l + ((+x - x0) / (x1 - x0)) * (width - m.l - m.r);
   const sy = (y) => m.t + (1 - y / yMax) * (height - m.t - m.b);
 
@@ -1115,18 +1092,6 @@ function lineChart(host, legendHost, series, opts) {
     axis.append(t);
   });
   root.append(axis);
-  // Optional vertical markers (the free score's merged PRs), each with its own tooltip text.
-  for (const mk of opts.markers || []) {
-    if (mk.x < x0 || mk.x > x1) continue;
-    const g = svg("g", { class: "marker" });
-    g.append(svg("line", { x1: sx(mk.x), x2: sx(mk.x), y1: m.t, y2: height - m.b }));
-    const title = svg("title", {});
-    title.textContent = mk.label;
-    g.append(title);
-    g.append(svg("path", { d: `M${sx(mk.x) - 4},${m.t} L${sx(mk.x) + 4},${m.t} L${sx(mk.x)},${m.t + 7}Z` }));
-    root.append(g);
-  }
-
   for (const s of series) {
     if (s.points.length > 1) {
       const d = s.points.map((p, i) => `${i ? "L" : "M"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join("");
@@ -1361,37 +1326,6 @@ function renderCategories(runs) {
         el("span", { style: `width:${(c.passed / c.tasks) * 100}%` })),
       el("span", { class: "hbar-value" }, fmtPct(c.passed / c.tasks)), el("span", { class: "hbar-of" }, `${c.passed}/${c.tasks}`)) : null))))));
 }
-function renderJudge() {
-  const host = document.getElementById("judge");
-  if (state.judge === null) { host.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
-  const checks = state.judge;
-  if (!checks.length) {
-    host.replaceChildren(el("p", { class: "note" }, "No judge check saved yet. Label final screens and run ",
-      el("code", {}, "python -m evals.judge_check run labels.jsonl --save"), " to record one."));
-    return;
-  }
-  const c = checks[checks.length - 1];
-  const prev = checks.length > 1 ? checks[checks.length - 2] : null;
-  const delta = (key) => {
-    if (!prev || prev[key] === null || c[key] === null) return null;
-    const pts = Math.round((c[key] - prev[key]) * 100);
-    return pts ? el("span", { class: `delta ${pts > 0 ? "up" : "down"}` }, `${pts > 0 ? "▲" : "▼"} ${Math.abs(pts)}`) : null;
-  };
-  const metric = (label, key, hint) => el("div", { class: "jmetric" },
-    el("div", { class: "label" }, label), el("div", { class: "value" }, fmtPct(c[key]), delta(key)), el("div", { class: "hint" }, hint));
-  const wrong = Array.isArray(c.disagreements) ? c.disagreements : [];
-  host.replaceChildren(
-    el("div", { class: "jgrid" },
-      metric("Accuracy", "accuracy", "agrees with the label"),
-      metric("Precision", "precision", "its passes that are real"),
-      metric("Recall", "recall", "real passes it sees"),
-      metric("Self-agreement", "agreement", `same answer over ${c.repeats || 1} tries`)),
-    el("p", { class: "note" }, `${c.labels} hand labels · ${c.false_passes} false pass${c.false_passes === 1 ? "" : "es"} · ` +
-      `${c.false_fails} missed pass${c.false_fails === 1 ? "" : "es"} · ${c.judge_model || "judge"} · checked ${dateFmt.format(new Date(c.checked_at))}`),
-    wrong.length ? el("table", {}, el("thead", {}, el("tr", {}, ["Disagreement", "Label", "Judge"].map((h) => el("th", {}, h)))),
-      el("tbody", {}, wrong.map((d) => el("tr", {}, el("td", {}, d.task), el("td", {}, d.label ? "done" : "not done"),
-        el("td", {}, d.judge === null || d.judge === undefined ? "no answer" : d.judge ? "done" : "not done"))))) : "");
-}
 // One pill per attempt; a repeated task also shows how many attempts passed (2/3).
 function attemptCell(attempts) {
   const pills = attempts.map((r) => pill(r.outcome));
@@ -1488,10 +1422,6 @@ function finerViews(item, runs) {
         renderMatrix(clean);
       }));
   }
-  // Judge checks are about Operon's own judge, which grades the in-house tests only.
-  if (["browser", "desktop", "hybrid"].includes(item.id.split("/")[0])) {
-    views.push(fold("judge", "Judge check", (body) => { body.append(el("div", { id: "judge" })); renderJudge(); }));
-  }
   return views;
 }
 
@@ -1522,8 +1452,7 @@ function fullListSection(item) {
 function detailView(path) {
   const back = el("a", { class: "back", href: "#results" }, "‹ All results");
   if (state.runs === null) return [back, ...resultsView()];
-  const item = benchmarkStates(state.runs, state.tasks, state.tasksFailed).find((s) => s.id === path)
-    || olderSuites(state.runs).find((s) => s.id === path);
+  const item = benchmarkStates(state.runs, state.tasks, state.tasksFailed).find((s) => s.id === path);
   if (!item) return resultsView();
   const runs = item.runs;
   const latest = item.run;
@@ -1547,7 +1476,7 @@ function detailView(path) {
   return [
     back,
     ...head(`${item.name}: ${title}`, sub),
-    state.runCostsError ? soft("The VM costs could not be loaded, so they read unknown.") : null,
+    state.runCostsError ? soft("The VM costs could not be loaded, so they are missing below.") : null,
     noted ? soft(noted.config.note) : null,
     ...fullListSection(item),
     el("h2", {}, item.parts ? "Earlier runs, 25 tasks each" : "Every run"),
@@ -1562,12 +1491,10 @@ function detailView(path) {
 // ---------- cost ----------
 // Test run spend is counted across every environment and suite, flagged runs included: a broken run still cost money.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
+const MODE_NAMES = { grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite is grey; add a slot with a new suite.
-const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
-  "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull", "webgames|webgames"];
+const SUITE_SLOTS = ["grounding|grounding", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull"];
 // Runs that are not task benchmarks (ScreenSpot grounding): Results shows their ScreenSpot-Pro set only, and
 // the model comparison leaves them out.
 const COST_ONLY_MODES = new Set(["grounding"]);
@@ -1586,8 +1513,7 @@ function runSpend(run) {
 }
 function suiteLabel(id) {
   const [mode, suite] = id.split("|");
-  if (mode === suite) return MODE_NAMES[mode] || mode;
-  return `${MODE_NAMES[mode] || mode} · ${SUITE_NAMES[suite] || suite}`;
+  return mode === suite ? MODE_NAMES[mode] || mode : `${MODE_NAMES[mode] || mode} · ${suite}`;
 }
 function suiteColor(id) {
   const slot = SUITE_SLOTS.indexOf(id);
@@ -1607,22 +1533,15 @@ function monthStart(key) {
   const [y, m] = key.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, 1));
 }
-// Judge checks (evals.judge_check) cost money outside any run; they count toward spend.
-function judgeCheckSpend() {
-  return (state.judge || []).filter((c) => c.cost_usd > 0).map((c) => ({ at: new Date(c.checked_at), judge: c.cost_usd }));
-}
-// One entry per spend event: each run with cost, and each judge check.
+// One entry per spend event: each run with cost.
 function spendEntries(runs) {
-  return [
-    ...runs.map((run) => ({
-      at: parseStamp(run.started_at),
-      agent: (run.summary.cost_usd || 0) + (run.summary.held_out_cost_usd || 0),
-      judge: run.summary.judge_cost_usd || 0,
-      gpu: run.summary.gpu_cost_usd || 0,
-      run,
-    })),
-    ...judgeCheckSpend().map((c) => ({ at: c.at, agent: 0, judge: c.judge, gpu: 0, run: null })),
-  ];
+  return runs.map((run) => ({
+    at: parseStamp(run.started_at),
+    agent: (run.summary.cost_usd || 0) + (run.summary.held_out_cost_usd || 0),
+    judge: run.summary.judge_cost_usd || 0,
+    gpu: run.summary.gpu_cost_usd || 0,
+    run,
+  }));
 }
 function entrySpend(e) {
   return e.agent + e.judge + e.gpu;
@@ -1674,7 +1593,7 @@ function budgetWarning(b, monthName) {
   return over ? `Test runs: ${burnHeadline(b, monthName)}` : null;
 }
 const BILL_GROUPS = ["Model APIs", "Cloud", "Other"];
-const BILL_BASES = { billed: "Billed", estimated: "Estimated", "from you": "From you", "free plan": "Free plan", unknown: "Unknown" };
+const BILL_BASES = { billed: "Billed", estimated: "Estimated", "from you": "From you", "free plan": "Free plan", unknown: "Not logged" };
 function fmtBill(v) {
   const cents = Math.round(v * 100);
   return `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
@@ -1703,7 +1622,7 @@ function billTotals(month) {
   };
 }
 function billAmount(v) {
-  return v === null ? "Unknown" : fmtBill(v);
+  return v === null ? "Not logged" : fmtBill(v);
 }
 function billGroupValue(group) {
   return group.listed ? billAmount(group.total) : "–";
@@ -1713,40 +1632,80 @@ function billSentence(month, now = new Date()) {
   return `${soFar ? "known so far " : ""}for ${billMonthName(month.month)}, against the ${fmtCap(month.cap_usd)} a month cap`;
 }
 
-function billPart() {
+// The test runs of this Chicago month that the typed bill cannot hold yet: those started after it was last typed,
+// or all of them when no bill is typed for the month (KAN-543 point 2).
+function runsSinceBill(typed, now) {
+  const current = monthKey(now);
+  const after = typed ? Date.parse(typed.updated_at) : -Infinity;
+  return state.allRuns.filter((run) => {
+    const at = parseStamp(run.started_at);
+    return monthKey(at) === current && at.getTime() > after;
+  });
+}
+// Null while the runs or their VM costs load. A run with a missing part makes the sum a "+".
+function sinceTotal(typed, now) {
+  if (state.allRuns === null || state.runCosts === null) return null;
+  const costs = runsSinceBill(typed, now).map(runCost);
+  return { count: costs.length, usd: costs.reduce((sum, c) => sum + (c.total || 0), 0), plus: costs.some((c) => c.missing.length) };
+}
+const plusText = (usd, plus) => `${fmtBill(usd)}${plus ? "+" : ""}`;
+function sinceLine(typed, since) {
+  const name = typed ? "Test runs since then" : "Test runs this month";
+  const sub = since ? `${since.count} run${since.count === 1 ? "" : "s"} · our own estimate; free credit may cover it` : "Loading…";
+  return el("div", { class: "miss" }, el("span", { class: "name" }, name, el("span", { class: "sub" }, sub)),
+    el("span", {}, since ? plusText(since.usd, since.plus) : "…"));
+}
+
+function billPart(now = new Date()) {
   const bill = state.bill;
   const months = (bill && bill.months) || [];
   const skipped = ((bill && bill.skipped) || []).map((s) =>
     el("p", { class: "warn" }, `${billMonthName(s.month)} is left out: ${s.reason}.`));
-  if (!months.length) {
+  if (!bill || bill.error || !bill.configured) {
     const why = !bill ? "Loading the monthly bill…"
       : bill.error ? `Could not load the monthly bill: ${bill.error}`
-      : !bill.configured ? "No bill storage is connected, so there is no monthly bill to show."
-      : "No month is saved in the bill storage yet.";
+        : "No bill storage is connected, so there is no monthly bill to show.";
     return [el("h1", {}, "Monthly bill"), el("p", { class: "soft" }, why), ...skipped];
   }
-  const month = months.find((m) => m.month === state.billMonth) || months[0];
-  const totals = billTotals(month);
-  const share = totals.total === null ? 0 : totals.total / month.cap_usd;
+  const current = monthKey(now);
+  const keys = [...new Set([current, ...months.map((m) => m.month)])].sort().reverse();
+  const key = keys.includes(state.billMonth) ? state.billMonth : current;
+  const month = months.find((m) => m.month === key) || null;
+  const totals = month ? billTotals(month) : null;
+  const since = key === current ? sinceTotal(month, now) : null;
+  // This month adds the test runs to the typed bill; an earlier month stays as typed.
+  let amount = totals ? totals.total : null;
+  let plus = false;
+  if (key === current && since) {
+    plus = since.plus || Boolean(totals && totals.total === null);
+    amount = (amount || 0) + since.usd;
+  }
+  const waiting = key === current && !since;
+  const share = amount === null || !month ? 0 : amount / month.cap_usd;
+  const shown = waiting ? "Loading…" : amount === null ? NOT_LOGGED : plusText(amount, plus);
   const select = el("select", { id: "bill-month", "aria-label": "Month", onchange: (e) => { state.billMonth = e.target.value; render(); } },
-    months.map((m) => el("option", { value: m.month, selected: m.month === month.month }, billMonthName(m.month))));
+    keys.map((k) => el("option", { value: k, selected: k === key }, billMonthName(k))));
   const groupRow = (g) => {
     const items = month.items.filter((i) => i.group === g.name && i.counted && i.usd !== null && i.usd !== 0).map((i) => i.item);
-    const sub = [items.join(", "), g.unknown.length ? `${g.unknown.join(", ")}: cost unknown` : "", g.listed ? "" : "nothing listed"]
+    const sub = [items.join(", "), g.unknown.length ? `${g.unknown.join(", ")}: cost not logged` : "", g.listed ? "" : "nothing listed"]
       .filter(Boolean).join(". ");
     return row("div", {}, g.name, sub, g.total === null || !totals.total ? null : g.total / totals.total, billGroupValue(g), "");
   };
   return [
-    el("h1", {}, `${billAmount(totals.total)} of ${fmtCap(month.cap_usd)}`),
-    el("p", { class: "soft" }, `${billSentence(month).replace(/^./, (c) => c.toUpperCase())}. Updated ${timeFmt.format(new Date(month.updated_at))}.`),
+    el("h1", {}, month ? `${shown} of ${fmtCap(month.cap_usd)}` : shown),
+    el("p", { class: "soft" }, month
+      ? `${billSentence(month, now).replace(/^./, (c) => c.toUpperCase())}. Bill updated ${timeFmt.format(new Date(month.updated_at))}.`
+      : `No bill typed yet for ${billMonthName(key)}.`),
     select,
-    el("span", { class: `bar big${share >= 1 ? " over" : " best"}`, role: "img",
-      "aria-label": totals.total === null ? "Total unknown" : `${fmtBill(totals.total)} of the ${fmtCap(month.cap_usd)} cap` },
-    el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` })),
-    totals.unknown.length ? el("p", { class: "warn" }, `Not known yet, so not in the total: ${totals.unknown.join(", ")}.`) : null,
+    month && !waiting ? el("span", { class: `bar big${share >= 1 ? " over" : " best"}`, role: "img",
+      "aria-label": amount === null ? "Total not logged" : `${shown} of the ${fmtCap(month.cap_usd)} cap` },
+    el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` })) : null,
+    month && key === current ? el("div", { class: "miss" }, el("span", { class: "name" }, "Bill as typed"),
+      el("span", {}, billAmount(totals.total))) : null,
+    key === current ? sinceLine(month, since) : null,
+    totals && totals.unknown.length ? el("p", { class: "warn" }, `${NOT_LOGGED}, so not in the total: ${totals.unknown.join(", ")}.`) : null,
     ...skipped,
-    el("h2", {}, "Where it went"),
-    ...totals.groups.map(groupRow),
+    ...(month ? [el("h2", {}, "Where it went"), ...totals.groups.map(groupRow)] : []),
   ];
 }
 
@@ -1781,14 +1740,14 @@ function everyBill(body) {
     ...month.items.map((i) => el("div", { class: `miss${i.counted ? "" : " uncounted"}` },
       el("span", { class: "name" }, i.item, el("span", { class: "sub" },
         [i.group, BILL_BASES[i.basis], i.counted ? "" : "not in the total", i.note].filter(Boolean).join(" · "))),
-      el("span", {}, i.usd === null ? "Unknown" : fmtBill(i.usd)))),
+      el("span", {}, i.usd === null ? NOT_LOGGED : fmtBill(i.usd)))),
     el("h3", {}, "Month by month"),
     ...months.map((m) => {
       const t = billTotals(m);
       return el("div", { class: "miss" },
         el("span", { class: "name" }, billMonthName(m.month), el("span", { class: "sub" },
           t.groups.map((g) => `${g.name} ${billGroupValue(g)}`).join(" · "))),
-        el("span", {}, billAmount(t.total), t.total !== null && t.unknown.length ? el("span", { class: "sub" }, "+ unknown") : null));
+        el("span", {}, billAmount(t.total), t.total !== null && t.unknown.length ? el("span", { class: "sub" }, "+ not logged") : null));
     }));
 }
 
@@ -1806,7 +1765,7 @@ function cacheHitRate(run) {
   }
   return all ? read / all : null;
 }
-// Runs and judge checks, so the line ends at the same total as the headline.
+// The line ends at the same total as the headline.
 function renderCumulative(entries) {
   let total = 0;
   const points = [...entries].sort((a, b) => a.at - b.at).map((e) => {
@@ -1816,7 +1775,7 @@ function renderCumulative(entries) {
   lineChart(document.getElementById("ch-cumulative"), el("div"),
     [{ label: "Total spend", color: "var(--blue)", points }],
     { fmt: (v, axis) => (axis ? fmtUsdAxis(v) : fmtUsd(v)),
-      detail: (e) => `+${fmtUsd(entrySpend(e))} · ${e.run ? suiteLabel(suiteId(e.run)) : "judge check"}`, title: "Total spend over time" });
+      detail: (e) => `+${fmtUsd(entrySpend(e))} · ${suiteLabel(suiteId(e.run))}`, title: "Total spend over time" });
 }
 function renderPerRun(runs) {
   const ids = [...new Set(runs.map(suiteId))].sort((a, b) => SUITE_SLOTS.indexOf(a) - SUITE_SLOTS.indexOf(b));
@@ -1826,12 +1785,12 @@ function renderPerRun(runs) {
     head: timeFmt.format(parseStamp(run.started_at)),
     segments: [{ name: suiteLabel(suiteId(run)), value: runSpend(run), color: suiteColor(suiteId(run)) }],
     notes: [`${configLabel(run)} · ${passedText(run)}`,
-      `agent ${fmtUsd(run.summary.cost_usd)} · judge ${fmtUsd(run.summary.judge_cost_usd)}` +
+      `agent ${fmtCost(run.summary.cost_usd)} · judge ${fmtCost(run.summary.judge_cost_usd)}` +
         (run.summary.gpu_cost_usd ? ` · GPU ${fmtUsd(run.summary.gpu_cost_usd)}` : "")],
     onclick: () => selectCostRun(run),
   })), { fmt: fmtUsd, fmtAxis: fmtUsdAxis, title: "Spend per run" });
 }
-// Agent spend by model plus the judge and GPU time, summed per Chicago day; judge checks count as Judge.
+// Agent spend by model plus the judge and GPU time, summed per Chicago day.
 function renderByModel(entries) {
   const days = new Map();
   const totals = new Map();
@@ -1847,7 +1806,6 @@ function renderByModel(entries) {
     if (!days.has(id)) days.set(id, { date: chicagoMidnight(year, month, date), values: new Map(), runs: 0 });
     const day = days.get(id);
     const run = entry.run;
-    if (!run) { add(day, "Judge", entry.judge); continue; }
     day.runs += 1;
     const byModel = Object.entries(run.summary.by_model || {});
     let attributed = 0;
@@ -1994,7 +1952,7 @@ function everyRun(body) {
     const flagged = run.config && run.config.flagged;
     const sub = [
       `${timeFmt.format(parseStamp(run.started_at))} · ${configLabel(run)} · ${passedText(run)}`,
-      `agent ${fmtUsd(s.cost_usd)}, judge ${fmtUsd(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""}` +
+      `agent ${fmtCost(s.cost_usd)}, judge ${fmtCost(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""}` +
         `${s.held_out_cost_usd ? `, held-out ${fmtUsd(s.held_out_cost_usd)}` : ""} · running total ${fmtUsd(running)}`,
       flagged ? `Flagged: ${flagged}` : "",
     ].filter(Boolean);
@@ -2015,7 +1973,7 @@ function costPanel(run) {
     tasks.replaceChildren(...rows.map((r) => el("div", { class: "miss" },
       el("span", { class: "name" }, r.task, el("span", { class: "sub" },
         `${isUngraded(run) ? "not graded" : OUTCOME_LABELS[r.outcome] || r.outcome} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
-      el("span", {}, fmtUsd(r.cost_usd)))));
+      el("span", {}, fmtCost(r.cost_usd)))));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
   return el("div", { class: "panel", id: "cost-panel" },
     el("p", { class: "links small" }, runLink(run, "Workflow run ↗")),
@@ -2024,7 +1982,7 @@ function costPanel(run) {
       el("span", { class: "name" }, name, el("span", { class: "sub" },
         `${fmtNum(m.requests)} requests · ${fmtTokens(m.input_tokens)} in, ${fmtTokens(m.output_tokens)} out · ` +
         `cache ${fmtTokens(m.cache_read_tokens)} read, ${fmtTokens(m.cache_write_tokens)} written`)),
-      el("span", {}, fmtUsd(m.cost_usd)))) : [soft("No per-model breakdown in this report.")]),
+      el("span", {}, fmtCost(m.cost_usd)))) : [soft("No per-model breakdown in this report.")]),
     el("h3", {}, "By task"),
     tasks);
 }
@@ -2046,12 +2004,12 @@ function spendCharts(body) {
       `${runs.length} runs with a cost, ${fmtUsd(runs.reduce((sum, r) => sum + runSpend(r), 0) / runs.length)} each on average.`),
     ...chart("Total spend over time", "Agent, judge and GPU spend, US dollars.", host("ch-cumulative")),
     ...chart("Spend per run", "Colored by suite. Choose a bar for the run.", legend("lg-per-run"), host("ch-per-run")),
-    ...chart("Spend by model", "Per day: the agent's models and the judge.", legend("lg-models"), host("ch-models")),
+    ...chart("Spend by model", "Per day: the agent's models and the grader.", legend("lg-models"), host("ch-models")),
     ...chart("Cache hit rate", "Share of input tokens read from the prompt cache. Higher is cheaper.", host("ch-cache")),
     ...chart("Most expensive tasks", "Average spend per attempt.", table("cost-top-tasks")),
     ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs (a part of the OSWorld full list counts as a normal run).", el("div", { id: "cost-waste" })),
     ...chart("By suite", "Where the money went.", table("cost-suites")),
-    soft("Counts model calls by benchmark runs, grounding evals and judge checks. Local runs and idle VM hours are left out."));
+    soft("Counts model calls by benchmark runs and grounding evals. Local runs and idle VM hours are left out."));
   renderCumulative(entries);
   renderPerRun(runs);
   renderByModel(entries);
@@ -2074,126 +2032,6 @@ function costView() {
     bill ? fold("bills", "Every bill", everyBill) : null,
     runs ? fold("runs", "Every test run and its cost", everyRun) : null,
     runs ? fold("spend", "More spend charts", spendCharts) : null,
-  ];
-}
-
-// ---------- nightly check ----------
-// One row per night from /api/freescore (oldest first). Each chart is one number from the scorecard.
-
-const FREE_METRICS = [
-  { id: "passed", title: "Scenarios passed", pick: (c) => c.scenarios && c.scenarios.passed, fmt: (v) => String(Math.round(v)), integer: true },
-  { id: "false_success", title: "False successes", pick: (c) => c.scenarios && c.scenarios.false_success, fmt: (v) => String(Math.round(v)), integer: true },
-  { id: "steps", title: "Steps", pick: (c) => c.scenarios && c.scenarios.steps, fmt: (v) => String(Math.round(v)), integer: true },
-  { id: "wasted_steps", title: "Wasted steps", pick: (c) => c.scenarios && c.scenarios.wasted_steps, fmt: (v) => String(Math.round(v)), integer: true },
-  { id: "seconds_per_step", title: "Time per step", pick: (c) => c.scenarios && c.scenarios.seconds_per_step, fmt: (v) => `${v.toFixed(v > 0 && v < 0.1 ? 3 : 2)} s` },
-  { id: "prompt_chars", title: "Prompt characters per call", pick: (c) => c.scenarios && c.scenarios.prompt_chars_per_call, fmt: (v) => String(Math.round(v)), integer: true },
-  { id: "image_kb", title: "Image KB per call", pick: (c) => c.scenarios && c.scenarios.image_bytes_per_call / 1024, fmt: (v) => v.toFixed(1) },
-  { id: "replays_same", title: "Replays matching", pick: (c) => c.replays && c.replays.total ? c.replays.same / c.replays.total : null, fmt: (v) => fmtPct(v), yMax: 1 },
-];
-// The points of one metric: [{ x: ms, y: number, run: row }], skipping nights where the number is missing.
-function freeScoreSeries(rows, metric) {
-  const spec = FREE_METRICS.find((m) => m.id === metric);
-  if (!spec) return [];
-  const points = [];
-  for (const row of rows || []) {
-    const x = Date.parse(row.created_at);
-    let y = null;
-    try { y = spec.pick(row.scorecard || {}); } catch { y = null; }
-    if (Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)) points.push({ x, y, run: row });
-  }
-  return points.sort((a, b) => a.x - b.x);
-}
-// PR numbers of a merges entry: a number, a "#12" string, or an object with number / pr.
-function mergePrs(merges) {
-  const out = [];
-  for (const m of Array.isArray(merges) ? merges : []) {
-    const v = m && typeof m === "object" ? (m.number ?? m.pr) : m;
-    const n = parseInt(String(v).replace(/^#/, ""), 10);
-    if (Number.isFinite(n)) out.push(n);
-  }
-  return out;
-}
-// One marker per night that had merges since the night before, placed between the two nights.
-function mergeMarkers(rows) {
-  const stamped = (rows || []).map((r) => ({ r, x: Date.parse(r.created_at) })).filter((p) => Number.isFinite(p.x)).sort((a, b) => a.x - b.x);
-  const markers = [];
-  stamped.forEach((p, i) => {
-    const prs = mergePrs(p.r.merges);
-    if (!prs.length) return;
-    markers.push({ x: i ? (stamped[i - 1].x + p.x) / 2 : p.x, prs, label: `Merged: ${prs.map((n) => `#${n}`).join(", ")}` });
-  });
-  return markers;
-}
-
-// A night is good when every scripted task and replay passed and it was not worse than the night before.
-function goodNight(row) {
-  const card = row.scorecard || {};
-  const s = card.scenarios, r = card.replays;
-  return Boolean(s) && s.passed === s.total && (!r || r.same === r.total) && !["worse", "mixed", "not_measured"].includes(row.verdict);
-}
-
-function nightlyHeadline(rows, now = new Date()) {
-  // The streak counts UTC days: the check lands around 10:30 PM to 1 AM Chicago, so Chicago days would show gaps.
-  const day = (row) => Math.floor(Date.parse(row.created_at) / 86400e3);
-  const last = rows[rows.length - 1];
-  // Older than about a day and a half: it was not last night.
-  const stale = now - Date.parse(last.created_at) > 36 * 3600e3;
-  const date = stale ? dateFmt.format(new Date(last.created_at)) : "";
-  // Good nights on calendar dates that follow each other; a date checked twice counts once, by its later row.
-  let good = 0;
-  let after = null;
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const d = day(rows[i]);
-    if (d === after) continue;
-    if ((after !== null && d !== after - 1) || !goodNight(rows[i])) break;
-    good += 1;
-    after = d;
-  }
-  if (good === 1) return stale ? `All good on ${date}` : "All good last night";
-  if (good) return `All good for ${NUMBER_WORDS[good] || good} nights in a row${stale ? `, up to ${date}` : ""}`;
-  const s = (last.scorecard || {}).scenarios;
-  const r = (last.scorecard || {}).replays;
-  const when = stale ? `on ${date}` : "last night";
-  if (s && s.passed < s.total) return `${s.total - s.passed} of ${s.total} scripted tasks failed ${when}`;
-  if (r && r.same < r.total) return `${r.total - r.same} of ${r.total} replays changed ${when}`;
-  const night = stale ? date : "Last night";
-  if (last.verdict === "not_measured") return `${night} was not measured`;
-  return `${night} was worse than before`;
-}
-
-function nightCharts(body) {
-  const rows = state.free || [];
-  const markers = mergeMarkers(rows);
-  FREE_METRICS.forEach((spec, i) => {
-    const chart = el("div", { class: "chart" });
-    body.append(el("h3", {}, spec.title), chart);
-    const points = freeScoreSeries(rows, spec.id);
-    lineChart(chart, el("div"), points.length ? [{ label: spec.title, color: `var(--series-${(i % 5) + 1})`, points }] : [],
-      { yMax: spec.yMax, integer: spec.integer, fmt: (v) => spec.fmt(v), title: spec.title, markers,
-        detail: (r) => [r.git_sha ? r.git_sha.slice(0, 7) : "", r.verdict || "", mergePrs(r.merges).map((n) => `#${n}`).join(" ")].filter(Boolean).join(" · ") || "night" });
-  });
-  body.append(soft("Triangles mark nights with merged pull requests; point at one for the PR numbers."));
-}
-
-function nightlyView() {
-  if (state.free === null) return head("Loading…");
-  if (state.freeError) return head("The nightly check could not be loaded", state.freeError);
-  const rows = state.free;
-  if (!rows.length) return head("No nightly check yet", "A free check, with no paid model calls, appears here once its first night is imported.");
-  const last = rows[rows.length - 1];
-  const s = (last.scorecard || {}).scenarios || {};
-  const r = (last.scorecard || {}).replays || {};
-  const nights = rows.slice(-7).map((n) => {
-    const card = (n.scorecard || {}).scenarios;
-    return el("li", { class: goodNight(n) ? "" : "bad", title: n.line || n.verdict || "" },
-      el("span", {}, card ? `${card.passed} of ${card.total}` : "–"),
-      el("span", { class: "sub" }, dateFmt.format(new Date(n.created_at))));
-  });
-  return [
-    ...head(nightlyHeadline(rows), `A free check that runs every night: ${s.total ?? "–"} scripted tasks and ${r.total ?? "–"} replays, no paid model calls.`),
-    goodNight(last) ? null : el("p", { class: "warn" }, last.line || ""),
-    el("ol", { class: "nights" }, nights),
-    fold("nights", "Speed, steps and size of each night", nightCharts),
   ];
 }
 
@@ -2350,7 +2188,7 @@ function render() {
   }
   // Open sections queue their content while the view is built; it is drawn once the view is on the page.
   pending.length = 0;
-  const view = tab === "cost" ? costView() : tab === "nightly" ? nightlyView() : suite ? detailView(suite) : resultsView();
+  const view = tab === "cost" ? costView() : suite ? detailView(suite) : resultsView();
   document.getElementById("main").replaceChildren(...view.filter(Boolean));
   for (const fill of pending.splice(0)) fill();
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
@@ -2420,21 +2258,14 @@ async function main() {
   navigate();
   await Promise.all([
     getJson("api/runs").then((index) => {
-      const all = withoutRepeatedNotes(index.runs || []);
       state.budget = index.budget_usd || null;
       state.generated = index.generated_at ? new Date(index.generated_at) : null;
-      const shown = all.filter(isShownRun);
-      noteModels(shown);
-      assignSlots(all);
-      state.allRuns = all;
-      state.runs = shown;
+      loadRuns(index);
     }).catch((err) => { state.runsError = err.message; }).then(render),
     getJson("api/runcosts").then((d) => { state.runCosts = new Map((d.runs || []).map((r) => [r.run_id, r])); })
       .catch((err) => { state.runCosts = new Map(); state.runCostsError = err.message; }).then(render),
     getJson("api/bill").catch((err) => ({ error: err.message })).then((d) => { state.bill = d; render(); }),
     getJson("api/tasks").then((d) => { state.tasks = d.tasks || []; }).catch(() => { state.tasks = []; state.tasksFailed = true; }).then(render),
-    getJson("api/freescore").then((d) => { state.free = d.rows || []; }).catch((err) => { state.free = []; state.freeError = err.message; }).then(render),
-    getJson("api/judge").then((d) => { state.judge = d.checks || []; }).catch(() => { state.judge = []; }).then(render),
   ]);
 }
 

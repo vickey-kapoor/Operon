@@ -45,7 +45,7 @@ def test_the_parts_of_one_pass_are_the_osworld_score() -> None:
     out([s.score.hit, s.score.total, s.run.key, s.run.summary.cost_usd]);""")
     assert state == [8, 10, "pass:a", 2]
     page = _show("resultsView()", ONE_PASS)
-    assert "Operon passes 8 of 10 desktop tasks|OSWorld-Verified, December 25." in page
+    assert page.startswith("Benchmarks|OSWorld-Verified|")
     assert "Dec 25, Gemini, pixels only, 8 of 10, 1 task has no score yet|80%" in page
     assert "full list, in parts" not in page and "Older in-house" not in page
 
@@ -82,13 +82,6 @@ def test_an_older_part_with_no_profile_joins_a_profiled_part_of_the_same_model()
     assert found == [[2, 2, 10, ["b", "a"]]]
 
 
-@pytest.mark.parametrize(("suite", "judged"), [("browser", True), ("desktop", True), ("hybrid", True), ("webgames", False)])
-def test_only_an_in_house_page_has_a_judge_check(suite: str, judged: bool) -> None:
-    page = _show(f'detailView("{suite}/{suite}")', f"""
-    state.runs = [run("a", "20261201T000000Z", 1, 1, {{}}, {{}}, "{suite}")]; state.tasks = [];""")
-    assert ("Judge check" in page) is judged
-
-
 @pytest.mark.parametrize("flag", ["partial: 1 of 10 tasks", "partial: 2 of 10 tasks"])
 def test_a_repeated_failed_task_starts_a_new_pass_and_is_never_summed_twice(flag: str) -> None:
     # A "failure" row may be a breakdown, but it cannot be told apart from a real score.
@@ -123,7 +116,7 @@ def test_a_pass_with_a_flagged_part_is_no_score_and_says_why(flag: str) -> None:
     page = _show('detailView("osworld/osworld")', setup)
     assert "OSWorld-Verified: 22 of 25" in page and f"was flagged: {flag}" in page
     alone = _show("resultsView()", setup + "state.runs = [a, b];")
-    assert f"Full list: flagged: {flag}" in alone and "passes 10 of 10" not in alone
+    assert f"Full list: flagged: {flag}" in alone and "100%" not in alone
 
 
 def test_an_unknown_cost_of_a_part_is_not_summed_as_complete() -> None:
@@ -155,7 +148,7 @@ def test_while_the_task_results_load_no_25_task_score_is_flashed() -> None:
     page = _show("resultsView()", ONE_PASS + "state.tasks = null;")
     assert "full list is loading" in page and "22 of 25" not in page and "88%" not in page
     detail = _show('detailView("osworld/osworld")', ONE_PASS + "state.tasks = null;")
-    assert "22 of 25 desktop" not in detail and "OSWorld-Verified: 22 of 25" not in detail
+    assert "OSWorld-Verified: 22 of 25" not in detail
 
 
 @pytest.mark.parametrize("broken", ["state.tasks = []; state.tasksFailed = true;", "state.tasks = tasks.filter((t) => t.run_key !== 'b');"])
@@ -217,7 +210,6 @@ state.runs = [w]; state.tasks = [];
 def test_a_partial_run_is_shown_as_a_sample_and_never_as_a_score() -> None:
     page = _show("resultsView()", SAMPLE)
     assert "WebArena-Verified|Dec 26, Gemini|4 of 5 (sample)" in page
-    assert "None of the five benchmarks" in page
     detail = _show('detailView("webarena/webarena")', SAMPLE)
     assert "WebArena-Verified: 4 of 5 (sample)" in detail and "4 of 5 (sample)" in detail.split("Every run")[1]
     assert _run(SAMPLE + "process.stdout.write(JSON.stringify([counts(w), latestByConfig([w]).length]));") == [False, 0]
@@ -309,7 +301,7 @@ def test_a_chart_day_starts_at_chicago_midnight_on_both_sides_of_a_clock_change(
 
 def test_spend_per_day_is_per_chicago_day() -> None:
     found = _run("""
-    const e = (at) => ({ at: new Date(at), judge: 1, run: null });
+    const e = (at) => ({ at: new Date(at), judge: 1, run: { summary: { judge_cost_usd: 1 } } });
     const host = new Node("div"); host.clientWidth = 900;
     document.getElementById = (id) => (id === "ch-models" ? host : new Node("div"));
     renderByModel([e("2026-11-01T04:30:00Z"), e("2026-11-01T05:30:00Z"), e("2026-11-02T05:30:00Z"), e("2026-11-02T06:30:00Z")]);

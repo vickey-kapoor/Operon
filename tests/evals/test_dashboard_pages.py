@@ -1,5 +1,5 @@
 """The pages of dashboard/app.js (KAN-518), drawn in Node with a tiny stand-in for the browser: what a
-reader sees for unfair, ungraded and grounding runs, and on Cost and Nightly check. All data is made up."""
+reader sees for unfair, ungraded and grounding runs, and on Cost. All data is made up."""
 
 from __future__ import annotations
 
@@ -193,29 +193,10 @@ def test_cost_opens_with_the_budget_only_when_over_or_on_pace_to_go_over() -> No
     setup = """
     const now = new Date();
     const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\\.\\d+/, "");
-    state.allRuns = [run("a", stamp, 1, 1, {}, { cost_usd: 500 })]; state.budget = 100; state.judge = [];
+    state.allRuns = [run("a", stamp, 1, 1, {}, { cost_usd: 500 })]; state.budget = 100;
     state.bill = { months: [] };"""
     assert _show("costView()", setup).startswith("Test runs: $500.00 spent: the $100.00 budget")
     assert not _show("costView()", setup + "state.budget = 100000;").startswith("Test runs:")
-
-
-@needs_node
-@pytest.mark.parametrize(("value", "ticks"), [(0, ["0", "1"]), (2, ["0", "1", "2", "3"]), (17, ["0", "5", "10", "15", "20"])])
-def test_a_count_chart_has_whole_distinct_axis_ticks(value: int, ticks: list[str]) -> None:
-    body = f"""state.free = [{{ created_at: "2026-12-01T06:00:00Z", scorecard: {{ scenarios: {{ false_success: {value} }} }} }}];
-    const body = new Node("div"); nightCharts(body);
-    const labels = all(body, (n) => n.tag === "text" && n.attrs["text-anchor"] === "end").map(text);
-    process.stdout.write(JSON.stringify(labels));"""
-    assert _run(body) == ticks
-
-
-@needs_node
-def test_very_short_step_times_have_distinct_axis_ticks() -> None:
-    body = """state.free = [{ created_at: "2026-12-01T06:00:00Z", scorecard: { scenarios: { seconds_per_step: 0.0085 } } }];
-    const body = new Node("div"); nightCharts(body);
-    process.stdout.write(JSON.stringify(all(body, (n) => n.tag === "text" && n.attrs["text-anchor"] === "end").map(text)));"""
-    ticks = _run(body)
-    assert len(ticks) == len(set(ticks)) == 5
 
 
 @needs_node

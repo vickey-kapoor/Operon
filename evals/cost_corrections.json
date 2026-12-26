@@ -1,0 +1,22 @@
+{
+  "51736975615": {
+    "added_usd": 0.6068,
+    "why": "The report priced stored (cache-written) input tokens at the plain input rate; OpenAI bills them at 1.25x (KAN-543).",
+    "checked": "2026-12-26: recomputed from the cache_write_tokens in the run's saved model replies and OpenAI's prompt caching docs."
+  },
+  "51796085005": {
+    "added_usd": 0.0824,
+    "why": "The report priced stored (cache-written) input tokens at the plain input rate; OpenAI bills them at 1.25x (KAN-543).",
+    "checked": "2026-12-26: recomputed from the cache_write_tokens in the run's saved model replies and OpenAI's prompt caching docs."
+  },
+  "51810302753": {
+    "added_usd": 4.0035,
+    "why": "The report priced stored (cache-written) input tokens at the plain input rate; OpenAI bills them at 1.25x (KAN-543).",
+    "checked": "2026-12-26: recomputed from the cache_write_tokens in the run's saved model replies and OpenAI's prompt caching docs."
+  },
+  "51873084652": {
+    "added_usd": 4.0513,
+    "why": "The report priced stored (cache-written) input tokens at the plain input rate; OpenAI bills them at 1.25x (KAN-543).",
+    "checked": "2026-12-26: recomputed from the cache_write_tokens in the run's saved model replies and OpenAI's prompt caching docs."
+  }
+}

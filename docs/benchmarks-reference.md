@@ -317,6 +317,11 @@ the tasks' `usage` and `run_costs` are not shown yet. A number that is not known
 Known gap: a done check or start plan whose request failed after it was sent is not counted (KAN-443), nor is a
 failed or blocked Gemini request that raises.
 
+- **Corrections to past runs** (KAN-543): `evals/cost_corrections.json` names, by GitHub run id, money a run's own
+  report missed (`added_usd`, `why`, `checked`). Every `evals.dashboard import` ends by adding it once to that run's
+  `summary.cost_usd` and `cost_per_task_usd` (kept in `summary.cost_corrected`) and to `run_costs.model_cost_usd`.
+  Task rows and `by_model` are left alone, so the Cost tab shows the added money as "Unattributed". A run with more
+  than one report, or whose report already counted cache writes, is not touched.
 - **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test (never imported) result has `usage` (`bench_runner.run_usage`:
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`

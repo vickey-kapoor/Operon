@@ -142,6 +142,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS bench_task_results_attempt ON bench_task_resul
 
 DASHBOARD_URL = "https://operon-evals.vercel.app"
 BLOB_SCRIPT = Path(__file__).resolve().parents[1] / "dashboard" / "scripts" / "blob-upload.mjs"
+# Money a finished run's report missed, by GitHub run id (KAN-543).
+COST_CORRECTIONS = Path(__file__).with_name("cost_corrections.json")
 # A task's step screens beyond this many are left out of the dashboard (the zip has them all).
 MAX_STEP_SCREENS = 40
 # KAN-386: a task that did not fail outright (a timeout, an error, a false success) keeps only its last steps.
@@ -1625,6 +1627,42 @@ def fill_changes(conn) -> int:
     return filled
 
 
+def _priced_stored_tokens(summary: dict) -> bool:
+    """Whether the report's own usage counted cache writes, so its cost already has them."""
+    buckets = [summary, *(summary.get("by_model") or {}).values()]
+    return any((bucket.get("cache_write_tokens") or 0) > 0 for bucket in buckets)
+
+
+def apply_cost_corrections(conn) -> int:
+    """Add each ``COST_CORRECTIONS`` amount to its run's stored cost, once, and to that run's ``run_costs`` row.
+    Returns how many runs it corrected. A re-import writes the report's cost again, and the next call corrects it."""
+    corrected = 0
+    for run_id, entry in json.loads(COST_CORRECTIONS.read_text(encoding="utf-8")).items():
+        rows = conn.execute(
+            "SELECT key, summary FROM bench_runs WHERE github_run_url LIKE %s", (f"%/actions/runs/{run_id}",)
+        ).fetchall()
+        if len(rows) > 1:  # the amount is for the run as a whole
+            print(f"::warning::Run {run_id} has {len(rows)} reports; its cost correction is not applied", file=sys.stderr)
+            continue
+        if not rows:
+            continue
+        key, summary = rows[0]
+        if "cost_corrected" not in summary:
+            old = summary.get("cost_usd")
+            if old is None or _priced_stored_tokens(summary):
+                continue
+            new = round(old + entry["added_usd"], 4)
+            tasks = summary.get("tasks")
+            summary = {**summary, "cost_usd": new, "cost_per_task_usd": round(new / tasks, 4) if tasks else None,
+                       "cost_corrected": {"from_usd": old, "added_usd": entry["added_usd"], "why": entry["why"]}}
+            conn.execute("UPDATE bench_runs SET summary = %s::jsonb WHERE key = %s", (json.dumps(summary), key))
+            corrected += 1
+        if conn.execute("SELECT to_regclass('run_costs')").fetchone()[0]:
+            conn.execute("UPDATE run_costs SET model_cost_usd = %s WHERE run_id = %s", (summary["cost_usd"], int(run_id)))
+    conn.commit()
+    return corrected
+
+
 def comment_row(report: dict) -> dict:
     config = report["config"]
     return {"cell": cell_name(report), "summary": report["summary"], "run_url": config.get("github_run_url"),
@@ -1707,6 +1745,13 @@ def import_reports(
     except Exception as exc:
         conn.rollback()
         print(f"::warning::Could not fill changes for earlier runs: {exc}", file=sys.stderr)
+    try:
+        corrected = apply_cost_corrections(conn)
+        if corrected:
+            print(f"corrected the cost of {corrected} earlier runs")
+    except Exception as exc:
+        conn.rollback()
+        print(f"::warning::Could not correct the cost of earlier runs: {exc}", file=sys.stderr)
     return keys
 
 

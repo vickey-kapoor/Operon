@@ -2024,3 +2024,128 @@ def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
     assert run["flagged"].startswith("incomplete") and len(tasks) == 4
     assert (run["summary"]["tasks"], run["summary"]["success"], run["summary"]["error"]) == (3, 3, 0)
     assert run["summary"]["cost_usd"] == 0.8
+
+
+class _CorrectionConn:
+    """The rows the cost corrections read and write: bench_runs summaries by key, and run_costs by run id."""
+
+    def __init__(self, runs: dict[str, tuple[str, dict]], costs: dict[int, float] | None = None) -> None:
+        self.runs = runs
+        self.costs = costs
+        self._rows: list = []
+
+    def execute(self, sql, params=None):
+        if sql.startswith("SELECT key, summary FROM bench_runs"):
+            suffix = params[0].lstrip("%")
+            self._rows = [(k, json.loads(json.dumps(s))) for k, (url, s) in self.runs.items() if url.endswith(suffix)]
+        elif sql.startswith("UPDATE bench_runs"):
+            self.runs[params[1]] = (self.runs[params[1]][0], json.loads(params[0]))
+        elif sql.startswith("SELECT to_regclass"):
+            self._rows = [(None if self.costs is None else "run_costs",)]
+        elif sql.startswith("UPDATE run_costs"):
+            if params[1] in self.costs:
+                self.costs[params[1]] = params[0]
+        return self
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0]
+
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...
+
+
+def _url(run_id: int) -> str:
+    return f"https://github.com/o/r/actions/runs/{run_id}"
+
+
+CORRECTIONS = {"77": {"added_usd": 0.5, "why": "stored text", "checked": "2026-12-26"}}
+
+
+def _corrections(tmp_path, monkeypatch, entries: dict = CORRECTIONS) -> None:
+    from evals import dashboard
+
+    path = tmp_path / "cost_corrections.json"
+    path.write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "COST_CORRECTIONS", path)
+
+
+def test_a_cost_correction_is_added_once_and_again_after_a_reimport(tmp_path, monkeypatch) -> None:
+    from evals.dashboard import apply_cost_corrections
+
+    _corrections(tmp_path, monkeypatch)
+    old = {"cost_usd": 1.25, "tasks": 4, "cost_per_task_usd": 0.3125, "cache_write_tokens": None}
+    conn = _CorrectionConn({"k": (_url(77), dict(old)), "other": (_url(177), dict(old))}, costs={77: 1.25})
+    assert apply_cost_corrections(conn) == 1
+    summary = conn.runs["k"][1]
+    assert (summary["cost_usd"], summary["cost_per_task_usd"]) == (1.75, 0.4375)
+    assert summary["cost_corrected"] == {"from_usd": 1.25, "added_usd": 0.5, "why": "stored text"}
+    assert conn.costs == {77: 1.75} and conn.runs["other"][1] == old
+    assert apply_cost_corrections(conn) == 0 and conn.runs["k"][1] == summary
+    conn.runs["k"] = (_url(77), dict(old))  # a re-import writes the report's own numbers again
+    assert apply_cost_corrections(conn) == 1 and conn.runs["k"][1] == summary
+
+
+@pytest.mark.parametrize("extra", [
+    {"cache_write_tokens": 10},
+    {"by_model": {"gpt-6.3-astra": {"cache_write_tokens": 10}}},
+    {"cost_usd": None},
+])
+def test_a_report_that_priced_its_stored_tokens_or_has_no_cost_is_not_corrected(tmp_path, monkeypatch, extra) -> None:
+    from evals.dashboard import apply_cost_corrections
+
+    _corrections(tmp_path, monkeypatch)
+    summary = {"cost_usd": 1.0, "tasks": 1, **extra}
+    conn = _CorrectionConn({"k": (_url(77), dict(summary))})
+    assert apply_cost_corrections(conn) == 0 and conn.runs["k"][1] == summary
+
+
+def test_a_run_with_two_reports_is_refused_not_split(tmp_path, monkeypatch, capsys) -> None:
+    from evals.dashboard import apply_cost_corrections
+
+    _corrections(tmp_path, monkeypatch)
+    conn = _CorrectionConn({k: (_url(77), {"cost_usd": 1.0, "tasks": 1}) for k in "ab"}, costs={77: 2.0})
+    assert apply_cost_corrections(conn) == 0 and conn.costs == {77: 2.0}
+    assert all("cost_corrected" not in s for _, s in conn.runs.values())
+    assert "77" in capsys.readouterr().err
+
+
+def test_every_import_applies_the_cost_corrections(tmp_path, monkeypatch) -> None:
+    from evals import dashboard
+
+    _corrections(tmp_path, monkeypatch)
+    monkeypatch.setattr(dashboard, "fill_changes", lambda conn: 0)
+
+    conn = _CorrectionConn({"k": (_url(77), {"cost_usd": 1.0, "tasks": 1})})
+    assert import_reports([tmp_path / "none"], conn, {}) == []
+    assert conn.runs["k"][1]["cost_usd"] == 1.5
+
+
+def test_the_corrections_file_names_the_four_runs_that_missed_stored_tokens() -> None:
+    from evals import dashboard
+
+    entries = json.loads(dashboard.COST_CORRECTIONS.read_text(encoding="utf-8"))
+    assert {k: v["added_usd"] for k, v in entries.items()} == {
+        "51736975615": 0.6068, "51796085005": 0.0824, "51810302753": 4.0035, "51873084652": 4.0513}
+    assert all(v["why"] and v["checked"] for v in entries.values())
+
+
+@pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
+def test_a_cost_correction_reaches_a_real_database(tmp_path, monkeypatch) -> None:
+    psycopg = pytest.importorskip("psycopg")
+    from evals.dashboard import apply_cost_corrections
+
+    _corrections(tmp_path, monkeypatch)
+    path = tmp_path / "full-20261024T012945Z.json"
+    path.write_text(json.dumps(_report(summary={"tasks": 2, "success": 1, "success_rate": 0.5, "cost_usd": 1.0})))
+    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+        conn.execute("DROP TABLE IF EXISTS bench_task_results, bench_runs, run_costs")
+        conn.commit()
+        import_reports([path], conn, {"github_run_url": _url(77)})
+        import_reports([path], conn, {"github_run_url": _url(77)})
+        assert apply_cost_corrections(conn) == 0
+        (summary,) = conn.execute("SELECT summary FROM bench_runs").fetchone()
+    assert summary["cost_usd"] == 1.5 and summary["cost_corrected"]["from_usd"] == 1.0

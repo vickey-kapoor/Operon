@@ -323,7 +323,7 @@ def test_the_workflow_runs_once_a_day_and_only_on_main() -> None:
     workflow = yaml.safe_load(text)
     on = workflow[True]
     assert set(on) == {"schedule", "workflow_dispatch"}
-    assert on["schedule"] == [{"cron": "7 0 * * *", "timezone": "America/Chicago"}]
+    assert on["schedule"] == [{"cron": "7 17 * * *", "timezone": "America/Chicago"}]
     assert not on["workflow_dispatch"]
     assert workflow["permissions"] == {}
     assert workflow["concurrency"]["cancel-in-progress"] is False

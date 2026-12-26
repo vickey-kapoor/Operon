@@ -13,8 +13,9 @@ name: Publish the eval site (daily, midnight Chicago)
 
 on:
   schedule:
-    # 7 past: GitHub delays schedules most at the start of an hour.
-    - cron: "7 0 * * *"
+    # Asks for 5:07 PM so the site publishes around midnight: GitHub started the 12:07 AM schedule about 7 hours late
+    # (2026-12-25 and 2026-12-26). 7 past: GitHub delays schedules most at the start of an hour.
+    - cron: "7 17 * * *"
       timezone: "America/Chicago"
   workflow_dispatch:
 

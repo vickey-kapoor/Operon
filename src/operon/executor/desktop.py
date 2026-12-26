@@ -919,7 +919,8 @@ class DesktopExecutor(Executor):
     async def context_reset(self) -> None:
         """Dismiss open modals/dropdowns, clear focus traps, scroll to top.
 
-        The recovery ladder runs this without the model choosing it, so it never clicks
+        The loop still has this method for CONTEXT_RESET if a recovery decision names it.
+        ThinRecovery never chooses it; tests inject it. It never clicks
         blind: the click (which only puts focus on the window background) goes to a point
         whose region is blank in the current screen, or is skipped. Each step taken or
         skipped is noted in ``last_reset_actions`` for the run's trace.

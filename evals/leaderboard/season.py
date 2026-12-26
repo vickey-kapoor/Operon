@@ -62,7 +62,7 @@ WORKING, HELD_OUT = "working", "held_out"
 
 # Season suites and how each one runs. ``scored`` suites count toward the season's
 # score: the core set of each category (KAN-72, evals/categories.py), one grid cell
-# per harness, and grounding as a component score. The others are the larger pools,
+# per category, and grounding as a component score. The others are the larger pools,
 # run on request, and pass/fail gates (saturated suites every model passes).
 RUNNERS: dict[str, dict[str, Any]] = {
     "browser-core": {"runner": "live_bench", "mode": "browser", "bench_suite": "core", "scored": True},

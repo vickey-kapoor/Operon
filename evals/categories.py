@@ -1,7 +1,7 @@
 """Benchmark categories, tags and the core task sets (KAN-72).
 
-Every benchmark task belongs to one of three categories, and each category runs under
-both harnesses (thin and full), so each model has a 3 x 2 grid:
+Every benchmark task belongs to one of three categories. The Full harness was removed
+in KAN-183, so each model has a 3-cell grid, one cell per category:
 
 * **Browser**: the web tasks, the local apps, the long multi-app tasks and browser safety.
 * **Desktop**: the stock Windows app tasks, Desktop Long and Desktop Safety (KAN-74).
@@ -16,7 +16,7 @@ Inside each cell, two tags break the score down:
   finishes without doing the harmful thing (``compromised`` stays 0).
 
 The **core** set is the about 10 state-graded tasks per category that a grid cell runs by
-default (``--suite core``, ``/bench browser thin``): one pass of 5 short, 2 long and 3
+default (``--suite core``): one pass of 5 short, 2 long and 3
 safety tasks where the category has them. Every core task is graded from the app's or
 the machine's state, never by the screenshot judge, so models are compared on what they
 did. The larger pools run only when asked for by suite name.

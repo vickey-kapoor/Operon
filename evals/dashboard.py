@@ -39,6 +39,11 @@ days (each task's final screen stays). It only prints and writes the list unless
 file cannot be brought back, so only a list a person approved is ever deleted. ``import
 --blob-cleanup`` runs the same check at the end of an import.
 
+For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and WebGames the tokens and calls each task saved (``usage``, KAN-521) go into the
+task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
+``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
+(``dashboard-data.yml`` does not follow the sanity test; a row holds its machine time and the model cost of the reports imported from it).
+
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
 problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
 benchmark or import run that failed.)"""
@@ -62,6 +67,7 @@ from typing import Any
 
 from evals import osworld_v2
 from evals import scorecard as free_scorecard
+from evals.bench_runner import clean_prices, clean_usage, merge_usage
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
     DROP_POINTS,
@@ -77,6 +83,7 @@ from evals.osworld import load_subset
 from evals.osworld_full import SPEC as OSWORLD_FULL_SPEC
 from evals.osworld_full import is_score as is_osworld_full_score
 from evals.osworld_full import load_list
+from evals.run_costs import run_cost_record
 
 # Per-task fields that only make sense on the machine that ran the benchmark.
 DROPPED_RESULT_FIELDS = ("final_screenshot",)
@@ -124,6 +131,8 @@ CREATE TABLE IF NOT EXISTS bench_task_results (
     result             jsonb NOT NULL,
     PRIMARY KEY (run_key, task)
 );
+-- KAN-521: the task's tokens, calls and cost by model and kind of call (kept out of ``result``, which the page reads).
+ALTER TABLE bench_task_results ADD COLUMN IF NOT EXISTS usage jsonb;
 -- A --repeat run has one row per attempt of each task, not just the first.
 ALTER TABLE bench_task_results ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1;
 ALTER TABLE bench_task_results DROP CONSTRAINT IF EXISTS bench_task_results_pkey;
@@ -309,8 +318,8 @@ def run_key(report: dict) -> str:
 def grounding_as_run(report: dict) -> dict:
     """A grounding report in the shape of a benchmark run, so its spend reaches the Cost tab.
 
-    It is stored with mode and suite ``grounding``, which the Evals tab and the
-    Leaderboard leave out; its samples are not stored as tasks (only the totals)."""
+    It is stored with mode and suite ``grounding``, which the Results tab
+    leaves out; its samples are not stored as tasks (only the totals)."""
     s = report["summary"]
     samples = s.get("samples") or 0
     summary = {
@@ -329,6 +338,8 @@ def grounding_as_run(report: dict) -> dict:
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
     }
+    if usage := clean_usage(s.get("usage")):  # KAN-521: the same sums as the task benchmarks
+        summary.update(_usage_summary(usage, report.get("prices")))
     config = {
         "backend": report.get("backend"),
         "model": report.get("model"),
@@ -389,14 +400,6 @@ def outcome_counts(results: list[dict]) -> dict[str, int]:
             for o in ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")}
 
 
-def mean_seconds(report: dict) -> float:
-    """The report's own mean, else its tasks' mean: the Leaderboard's seconds per task needs it."""
-    if report["summary"].get("mean_seconds") is not None:
-        return report["summary"]["mean_seconds"]
-    results = report["results"]
-    return round(sum(r.get("seconds", 0) for r in results) / len(results), 2) if results else 0.0
-
-
 def plain_budget_stop(run: dict, report: dict, results: list[dict]) -> None:
     """Mind2Web, WebArena and WebGames record ``budget_stop`` as a plain flag; prepare() reads the cap, spend and task counts of
     the OSWorld form. A False flag is dropped."""
@@ -409,12 +412,36 @@ def plain_budget_stop(run: dict, report: dict, results: list[dict]) -> None:
         run.pop("budget_stop", None)
 
 
+def _finished_summary(summary: dict, results: list[dict]) -> tuple[list[dict], dict]:
+    """The rows that finished (not cut off mid-run), and a copy of the runner's summary. In a report with a cut-off
+    row, ``tasks``, ``errors``, ``timed_out`` and ``mean_seconds`` are redone over the finished rows; with none
+    finished the mean is unknown (None). ``mean_seconds`` is also filled in for a report without it, and cost per task
+    is all the spend over ``tasks``. Rates, ``passed`` and the ``by_*`` counts stay as the runner wrote them.
+    The callers rebuild the outcome counts, and an ungraded run's ``ungraded`` list, from the finished rows."""
+    finished = [r for r in results if not r.get("cut_off")]
+    s = dict(summary)
+
+    def mean() -> float | None:
+        if not finished:
+            return None if results else 0.0
+        seconds = [r.get("seconds") for r in finished]  # a null or odd value counts as 0, as in mind2web._num
+        return round(sum(v for v in seconds if isinstance(v, (int, float))) / len(finished), 2)
+
+    if len(finished) < len(results):
+        s.update(tasks=len(finished), errors=sum(r.get("status") == "error" for r in finished),
+                 timed_out=sum(r.get("status") == "timed_out" for r in finished), mean_seconds=mean())
+    elif s.get("mean_seconds") is None:  # reports from before the runner wrote it: the Leaderboard needs it
+        s["mean_seconds"] = mean()
+    s["cost_per_task_usd"] = round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None
+    return finished, s
+
+
 def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     """An OSWorld report in the shape of a benchmark run (mode and suite ``osworld``).
 
     ``stamp`` (the ``osworld-<stamp>.json`` file-name stamp, local time) stands in for reports from
-    before ``started_at`` was written. The Evals tab has an OSWorld environment for mode ``osworld``; the
-    Gemini run is backend ``computer_use`` so the Leaderboard counts it, Claude/GPT keep their profile.
+    before ``started_at`` was written. The Results tab has an OSWorld benchmark for mode ``osworld``; the
+    Gemini run is backend ``computer_use`` so the Results tab counts it, Claude/GPT keep their profile.
     A run of fewer than the full subset's tasks is flagged, so it never replaces the full run, and so is a run in
     which every task broke down: it has no score, so its 0% is never a result or a baseline."""
     started_at = report.get("started_at") or (f"{stamp}Z" if stamp and not stamp.endswith("Z") else stamp)
@@ -425,12 +452,11 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     for result in report["results"]:
         task = f"{result['domain']}/{result['id']}" if result.get("domain") else result["id"]
         results.append({**result, "task": task, "category": result.get("domain"), "outcome": result_outcome(result)})
+    finished, s = _finished_summary(s, results)
     summary = {
         **s,
-        **outcome_counts(results),
+        **outcome_counts(finished),
         "judge_cost_usd": 0.0,
-        "mean_seconds": mean_seconds(report),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {
@@ -525,12 +551,11 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     s = report["summary"]
     results = [{**r, "task": r["task_id"], "category": r.get("level"),
                 "outcome": result_outcome(r) if graded else "error"} for r in report["results"]]
+    finished, s = _finished_summary(s, results)
     summary = {
         **s,
-        **outcome_counts(results),
+        **outcome_counts(finished),
         "judge_cost_usd": None,  # the official grader reports no usage: a gap, not $0 (KAN-177)
-        "mean_seconds": mean_seconds(report),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {
@@ -545,14 +570,14 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
     }
     full = report.get("suite_size") or 25
-    unlabelled = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []
+    unlabelled = [r["task_id"] for r in finished if r.get("ungraded")] if graded else []
     if not graded or unlabelled:
         # Codex on #521: a grader that exits cleanly but leaves tasks without a label is not a scored run either.
         why = ("the official grader did not score this run" if not graded
-               else f"the official grader gave no label for {len(unlabelled)} of {len(report['results'])} tasks")
+               else f"the official grader gave no label for {len(unlabelled)} of {len(finished)} tasks")
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
-                        "ungraded": unlabelled or [r["task_id"] for r in report["results"]]})
+                        "ungraded": unlabelled or [r["task_id"] for r in finished]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
@@ -576,12 +601,11 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
         raise UnusableReport("a WebGames report needs a started_at, or a file name like webgames-<YYYYmmddTHHMMSS>.json")
     s = report["summary"]
     results = [{**r, "task": r["task_id"], "category": r.get("skill"), "outcome": result_outcome(r)} for r in report["results"]]
+    finished, s = _finished_summary(s, results)
     summary = {
         **s,
-        **outcome_counts(results),
+        **outcome_counts(finished),
         "judge_cost_usd": 0.0,  # the score is a text match, with no model
-        "mean_seconds": mean_seconds(report),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {
@@ -622,12 +646,11 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
         scored = graded and not r.get("ungraded") and r.get("status") != "site_error"
         results.append({**r, "task": r["task_id"], "category": r.get("task_type"),
                         "outcome": result_outcome(r) if scored else "error"})
+    finished, s = _finished_summary(s, results)
     summary = {
         **s,
-        **outcome_counts(results),
+        **outcome_counts(finished),
         "judge_cost_usd": 0.0,  # the official checker calls no model
-        "mean_seconds": mean_seconds(report),
-        "cost_per_task_usd": round(s.get("cost_usd", 0.0) / s["tasks"], 4) if s.get("tasks") else None,
     }
     profile = report.get("model") or None
     config = {
@@ -644,13 +667,13 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
     }
     full = report.get("suite_size") or 25
-    unscored = [r["task_id"] for r in report["results"] if r.get("ungraded")] if graded else []
+    unscored = [r["task_id"] for r in finished if r.get("ungraded")] if graded else []
     if not graded or unscored:
         why = ("the official checker did not score this run" if not graded
-               else f"the official checker gave no verdict for {len(unscored)} of {len(report['results'])} tasks")
+               else f"the official checker gave no verdict for {len(unscored)} of {len(finished)} tasks")
         config["flagged"] = f"ungraded: {why}; imported for its cost only"
         summary.update({"passed": None, "success_rate": None,
-                        "ungraded": unscored or [r["task_id"] for r in report["results"]]})
+                        "ungraded": unscored or [r["task_id"] for r in finished]})
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
@@ -662,12 +685,68 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     return run
 
 
+# The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames")
+MAX_INTEGER_COLUMN = 2**31 - 1
+
+
+def _billed_output(bucket: dict) -> int | None:
+    """Output tokens as the dashboard means them everywhere: thinking included (``thoughts_tokens`` is also kept)."""
+    known = [bucket[k] for k in ("output_tokens", "thoughts_tokens") if bucket[k] is not None]
+    return sum(known) if known else None
+
+
+def _usage_row(bucket: dict) -> dict:
+    """A bucket in the shape of a summary's ``by_model`` entries (``requests``, as live_bench writes them)."""
+    return {"requests": bucket["calls"], "output_tokens": _billed_output(bucket),
+            **{k: bucket[k] for k in ("input_tokens", "thoughts_tokens", "cache_read_tokens", "cache_write_tokens",
+                                      "cost_usd", "unpriced_calls", "calls_without_tokens", "calls_without_count")}}
+
+
+def _usage_summary(total: dict | None, prices: object) -> dict:
+    """A run's summed ``usage`` as its summary keeps it. With no usage at all, everything is None."""
+    row = _usage_row(total) if total else {}
+    return {
+        **{k: row.get(k) for k in ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens",
+                                   "cache_write_tokens", "unpriced_calls", "calls_without_tokens",
+                                   "calls_without_count")},
+        "calls": row.get("requests"),
+        "unpriced_models": sorted(m for m, b in total["by_model"].items() if b["unpriced_calls"]) if total else None,
+        **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
+           for group in ("by_model", "by_kind")},
+        "prices": clean_prices(prices),
+    }
+
+
+def add_usage(report: dict, prices: object) -> None:
+    """Sum the tasks' cleaned ``usage`` into the run's summary, with the report's prices. A report from before
+    KAN-521, with no ``usage`` on any task, is left exactly as it was."""
+    results = report["results"]
+    if not any("usage" in r for r in results):
+        return
+    report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
+    report["summary"] = {
+        **report["summary"],
+        **_usage_summary(merge_usage([r["usage"] for r in results]), prices),
+        "tasks_without_usage": sum(r["usage"] is None for r in results),
+    }
+
+
+def usage_columns(usage: dict | None) -> dict:
+    """The task row's token columns. They are 32-bit integers: a larger count stays only in ``usage``."""
+    values = {"input_tokens": None, "output_tokens": None, "cache_read_tokens": None, "cache_write_tokens": None}
+    if usage:
+        values = {k: _billed_output(usage) if k == "output_tokens" else usage[k] for k in values}
+    return {k: v if v is None or v <= MAX_INTEGER_COLUMN else None for k, v in values.items()}
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
         raise UnusableReport("no dashboard import for Windows Agent Arena yet")
     if isinstance(report, dict) and report.get("benchmark") == "osworld-v2.1-demo":
         raise UnusableReport("the OSWorld 2.0 demo is a made-up task, not a benchmark result")
+    prices = report.get("prices")
     if is_grounding_report(report):
         report = grounding_as_run(report)
     elif is_osworld_report(report):
@@ -731,8 +810,9 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         )
     if report.get("complete") is False and not config.get("flagged"):
         planned = report.get("tasks_planned")
+        finished = sum(not r.get("cut_off") for r in report["results"])  # as the summary counts them
         config["flagged"] = (
-            f"incomplete: the run ended after {len(report['results'])}" + (f" of {planned}" if planned else "")
+            f"incomplete: the run ended after {finished}" + (f" of {planned}" if planned else "")
             + " tasks (crashed, timed out or cancelled)"
         )
     if report.get("trust_gate"):
@@ -746,6 +826,10 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         if not config.get("flagged"):
             # RFC 0002: a run with tools is an A/B arm, not a baseline for the tools-off grid.
             config["flagged"] = f"tools on ({report['tools']}): not comparable with tools-off runs"
+    if report["mode"] in USAGE_MODES:  # before the flags below: they read the unpriced calls it sums
+        add_usage(report, prices)
+    if report.get("complete") is False:  # kept in the summary: another flag may be the one shown
+        report["summary"] = {**report["summary"], "incomplete": True}
     if report.get("partial") and not config.get("flagged"):
         config["flagged"] = "partial run (--only / --category)"
     unpriced = (report.get("summary") or {}).get("unpriced_calls")
@@ -855,7 +939,11 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
         seen.add((result["task"], attempt))
         row = {column: result.get(column) for column in TASK_COLUMNS}
         row["attempt"] = attempt
-        row.update(run_key=run["key"], position=position, result=result)
+        usage = None
+        if report["mode"] in USAGE_MODES and "usage" in result:
+            usage = clean_usage(result.pop("usage"))
+            row.update(usage_columns(usage))
+        row.update(run_key=run["key"], position=position, result=result, usage=usage)
         tasks.append(row)
     return run, tasks
 
@@ -912,12 +1000,13 @@ def write_report(conn, report: dict) -> str:
         tasks = keep_stored_links(tasks, stored)
         conn.execute("DELETE FROM bench_task_results WHERE run_key = %s", (run["key"],))
         if tasks:
-            task_columns = ["run_key", "position", *TASK_COLUMNS, "result"]
+            task_columns = ["run_key", "position", *TASK_COLUMNS, "result", "usage"]
             with conn.cursor() as cur:
                 cur.executemany(
                     f"INSERT INTO bench_task_results ({', '.join(task_columns)}) "
                     f"VALUES ({', '.join('%(' + c + ')s' for c in task_columns)})",
-                    [{**t, "result": Jsonb(t["result"])} for t in tasks],
+                    [{**t, "result": Jsonb(t["result"]), "usage": Jsonb(t["usage"]) if t["usage"] else None}
+                     for t in tasks],
                 )
     return run["key"]
 
@@ -1728,6 +1817,128 @@ def import_scorecards(paths: list[Path], conn, run_url: str | None = None) -> li
     return ids
 
 
+# ---------- what each paid workflow run cost (KAN-521) ----------
+
+RUN_COSTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS run_costs (
+    run_id          bigint PRIMARY KEY,
+    workflow        text,
+    title           text,
+    event           text,
+    conclusion      text,
+    attempt         integer,
+    git_sha         text,
+    run_url         text,
+    created_at      timestamptz,
+    first_job_at    timestamptz,
+    finished_at     timestamptz,
+    vm              text,
+    vm_seconds      integer,
+    vm_usd_per_hour double precision,
+    vm_cost_usd     double precision,
+    runner_seconds  integer,
+    jobs            jsonb,
+    report_keys     jsonb,
+    model_cost_usd  double precision,
+    model_cost_gaps jsonb,
+    detail          text,
+    imported_at     timestamptz NOT NULL DEFAULT now()
+);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro') THEN
+    GRANT SELECT ON run_costs TO dashboard_ro;
+  END IF;
+END $$;
+"""
+RUN_COSTS_JSON = ("jobs", "report_keys", "model_cost_gaps")
+
+
+def _report_gaps(mode: str, summary: dict) -> set[str]:
+    """Why one imported report's ``cost_usd`` may be less than what the run spent on models."""
+    checks = {
+        "report_without_cost": summary.get("cost_usd") is None,
+        "grader_cost_unknown": mode == "mind2web",
+        "tasks_without_usage": summary.get("tasks_without_usage"),
+        "calls_without_price": summary.get("unpriced_calls"),
+        "calls_without_tokens": summary.get("calls_without_tokens"),
+        "steps_without_usage": summary.get("steps_without_usage") or summary.get("unreadable_usage_files"),
+        "incomplete_report": summary.get("incomplete"),
+    }
+    return {reason for reason, lacking in checks.items() if lacking}
+
+
+def imported_reports(conn, record: dict) -> tuple[list[str] | None, float | None, list[str]]:
+    """The keys of the reports imported from a run, their summed model cost and what that sum lacks (fixed reason
+    words; empty when nothing is known to be missing). No keys and no cost when there is no report, and no cost when
+    any report has none."""
+    rows = []
+    if record["run_url"]:
+        rows = conn.execute(
+            "SELECT key, mode, summary FROM bench_runs WHERE github_run_url = %s ORDER BY key", (record["run_url"],)
+        ).fetchall()
+    gaps = set().union(*(_report_gaps(mode, summary) for _, mode, summary in rows))
+    if record["grader_ran"]:
+        gaps.add("grader_cost_unknown")
+    if record["conclusion"] is None:
+        gaps.add("run_not_finished")
+    if not rows:
+        # A run whose paid jobs never ran (skipped, or cancelled before them) is not one that lost its report.
+        return None, None, sorted(gaps | {"no_report" if record["paid_cells"] else "no_paid_task_ran"})
+    if record["paid_cells"] > len(rows):
+        gaps.add("cells_without_report")
+    try:
+        total = round(sum(float(summary["cost_usd"]) for _, _, summary in rows), 4)
+    except (KeyError, TypeError, ValueError):
+        total = None
+        gaps.add("report_without_cost")
+    return [key for key, _, _ in rows], total, sorted(gaps)
+
+
+def write_run_cost(conn, record: dict) -> None:
+    """Insert one run's cost record, or replace it whole. Only a record of the same or a later attempt replaces it, and
+    an unfinished run never replaces a finished one. A newer answer that is unknown (None) replaces an older number: a
+    stale $0 or a too low total must not stay."""
+    keys, cost, gaps = imported_reports(conn, record)
+    row = {**record, "report_keys": keys, "model_cost_usd": cost, "model_cost_gaps": gaps}
+    del row["paid_cells"], row["grader_ran"]
+    for column in RUN_COSTS_JSON:
+        row[column] = None if row[column] is None else json.dumps(row[column])
+    columns = list(row)
+    updates = [f"{c} = EXCLUDED.{c}" for c in columns if c != "run_id"]
+    with conn.transaction():
+        conn.execute(
+            f"INSERT INTO run_costs ({', '.join(columns)}, imported_at) "
+            f"VALUES ({', '.join('%(' + c + ')s' + ('::jsonb' if c in RUN_COSTS_JSON else '') for c in columns)}, now()) "
+            f"ON CONFLICT (run_id) DO UPDATE SET {', '.join(updates)}, imported_at = now() "
+            "WHERE COALESCE(EXCLUDED.attempt, 1) >= COALESCE(run_costs.attempt, 1) "
+            "AND (EXCLUDED.conclusion IS NOT NULL OR run_costs.conclusion IS NULL)",
+            row,
+        )
+
+
+def import_run_cost(run_file: Path, jobs_file: Path, conn) -> int | None:
+    """Save the cost of one workflow run from the API's run object and its jobs (the objects of ``--jq '.jobs[]'``,
+    one after another, or a list or ``{"jobs": [...]}``). Returns the run id, or None when nothing ran."""
+    run = json.loads(run_file.read_text(encoding="utf-8"))
+    text, at, jobs = jobs_file.read_text(encoding="utf-8").strip(), 0, []
+    decoder = json.JSONDecoder()
+    while at < len(text):
+        value, at = decoder.raw_decode(text, at)
+        at += len(text[at:]) - len(text[at:].lstrip())
+        if isinstance(value, dict) and isinstance(value.get("jobs"), list):
+            value = value["jobs"]
+        jobs.extend(value if isinstance(value, list) else [value])
+    record = run_cost_record(run, jobs)
+    if record is None:
+        return None
+    conn.execute(SCHEMA)  # a run with no report at all may be the first thing the database sees
+    conn.execute(RUN_COSTS_SCHEMA)
+    conn.commit()
+    write_run_cost(conn, record)
+    conn.commit()
+    return record["run_id"]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1760,6 +1971,10 @@ def build_parser() -> argparse.ArgumentParser:
     free.add_argument("paths", nargs="+", type=Path, help="free-scorecard.json files or folders holding them (and free-score.json)")
     free.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     free.add_argument("--run-url", help="the workflow run's URL")
+    spent = commands.add_parser("import-run-cost", help="save what one paid workflow run cost, report or not (KAN-521)")
+    spent.add_argument("run_file", type=Path, help="the run object (GitHub API, actions/runs/<id>)")
+    spent.add_argument("jobs_file", type=Path, help="its jobs, all attempts (actions/runs/<id>/jobs?filter=all)")
+    spent.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     return parser
 
 
@@ -1776,6 +1991,11 @@ def main(argv: list[str]) -> int:
         if not ids:
             print("No free scorecard found.", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "import-run-cost":
+        with connect(args.database_url) as conn:
+            saved = import_run_cost(args.run_file, args.jobs_file, conn)
+        print(f"saved the cost record of run {saved}" if saved else "no cost record: no job of the run ran")
         return 0
     if args.command == "cleanup-blobs":
         token = os.getenv("BLOB_READ_WRITE_TOKEN")

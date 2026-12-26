@@ -424,6 +424,23 @@ def test_grade_sets_labels_and_the_summary(tmp_path: Path, monkeypatch, capsys) 
     assert KEY not in seen.out + seen.err and KEY not in report.read_text(encoding="utf-8")
 
 
+def test_grade_neither_passes_nor_fails_a_task_that_was_cut_off(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    grader = fake_grader_dir(tmp_path, monkeypatch)
+    report, traj = report_for(tmp_path, ["pass1", "fail1"])
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["results"][1].update(status="error", cut_off=True, steps=0)
+    report.write_text(json.dumps(data), encoding="utf-8")
+    capsys.readouterr()
+    assert m.main(["grade", "--report", str(report), "--trajectories", str(traj), "--grader-dir", str(grader),
+                   "--grader-python", sys.executable]) == 0
+    assert "graded 1 tasks: 1 passed (100.0%)" in capsys.readouterr().out
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["results"][1]["passed"] is None and "stopped" in data["results"][1]["grade_note"]
+    s = data["summary"]
+    assert (s["passed"], s["success_rate"], s["cost_usd"], s["ungraded"]) == (1, 1.0, 0.5, [])
+
+
 def test_grade_refuses_without_the_key(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     grader = fake_grader_dir(tmp_path, monkeypatch)

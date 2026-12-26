@@ -96,7 +96,7 @@ def run_one(env: Any, task: dict[str, str], config: dict[str, Any], *, max_steps
 
 def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
                      run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
-    """One captioned MP4 per finished task (KAN-185): ``<out>/videos/<id prefix>-<pass|fail>.mp4``.
+    """One captioned MP4 per finished task (KAN-185): ``<out>/videos/<id prefix>-<pass|fail|cut-off>.mp4``.
 
     Rendered by ``python -m evals.run_video`` under ``python`` (the venv that runs ``operon run``,
     which has OpenCV), since this script's own venv may not. Never raises."""
@@ -109,7 +109,7 @@ def save_task_videos(results: list[dict[str, Any]], out: Path, python: str,
             run_dir = runs_root / str(r.get("run_id") or "")
             if not r.get("run_id") or not run_dir.is_dir():
                 continue
-            verdict = "pass" if r.get("passed") else "fail"
+            verdict = "cut-off" if r.get("cut_off") else "pass" if r.get("passed") else "fail"
             (out / "videos").mkdir(parents=True, exist_ok=True)
             target = out / "videos" / f"{short}-{verdict}.mp4"
             cmd = [python, "-m", "evals.run_video", "--run", str(run_dir.resolve()), "--out", str(target.resolve()),
@@ -137,7 +137,7 @@ def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
     Made by ``python -m evals.replay record`` under ``python`` (the Operon venv, so this venv never imports Operon),
     then given an ``osworld`` block (domain, id, score, passed, git sha) that ``evals.osworld_free`` reads to replay
     the task on a free desktop. Never raises; a run that cannot be recorded (a hybrid run, a full-harness run) is
-    logged and skipped. A done-check run is skipped whole: the recording holds only the computer-use answers, so
+    logged and skipped, as is a task cut off mid-run (``cut_off``: it has no score). A done-check run is skipped whole: the recording holds only the computer-use answers, so
     its replay would call the real done checker (KAN-249)."""
     if done_check:
         return 0
@@ -148,7 +148,7 @@ def save_recordings(results: list[dict[str, Any]], out: Path, python: str,
         short = str(r.get("id", ""))[:8]
         try:
             run_dir = runs_root / str(r.get("run_id") or "")
-            if not r.get("run_id") or not run_dir.is_dir():
+            if r.get("cut_off") or not r.get("run_id") or not run_dir.is_dir():
                 continue
             cmd = [python, "-m", "evals.replay", "record", str(run_dir.resolve()), "--task", f"osw_{short}",
                    "--mode", "desktop"]

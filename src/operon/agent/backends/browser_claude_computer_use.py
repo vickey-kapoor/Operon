@@ -607,7 +607,7 @@ def _record_usage(usages: list[ModelUsage], path: Path) -> ModelUsage | None:
         fields = (
             "input_tokens", "output_tokens", "total_tokens", "cache_creation_input_tokens",
             "cache_read_input_tokens", "thoughts_tokens", "input_cost_usd", "output_cost_usd",
-            "estimated_cost_usd",
+            "estimated_cost_usd", "request_count",
         )
         summed = {}
         for name in fields:

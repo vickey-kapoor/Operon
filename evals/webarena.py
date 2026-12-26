@@ -49,9 +49,12 @@ from evals.bench_runner import (
     find_run_since,
     new_run_folder,
     parse_run_id,
+    record_stopped_task,
     run_cost,
     run_failure,
+    run_prices,
     run_state,
+    run_usage,
     run_usage_gaps,
     write_task_log,
 )
@@ -456,7 +459,13 @@ def site_error_result(task: dict[str, Any], why: str, seconds: int) -> dict[str,
     return {**_result_base(task), "run_id": None, "status": "site_error", "stop_reason": None, "run_status": None,
             "failure_cause": "bench_error", "error": why, "cost_usd": 0.0, "seconds": seconds, "steps": 0,
             "passed": None, "score": None, "ungraded": True, "grade_note": f"the site was not ready: {why}",
-            "steps_without_usage": 0, "unreadable_usage_files": 0}
+            "steps_without_usage": 0, "unreadable_usage_files": 0, "usage": None}
+
+
+def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """The row of a task cut off before the checker saw it (``record_stopped_task`` fills in what it spent)."""
+    return {**site_error_result(task, "stopped", 0), "run_id": run_id, "status": "error",
+            "grade_note": "the run was stopped during this task"}
 
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, checker_python: str,
@@ -536,7 +545,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
-                **run_usage_gaps(run_id, runs_root)}
+                **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root)}
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)
@@ -546,15 +555,17 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(r.get("passed") is True for r in results)
-    ungraded = [r["task_id"] for r in results if r.get("ungraded")]
-    rate = None if ungraded else round(passed / n, 3) if n else 0.0  # no score while a task is ungraded
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+    n = len(finished)
+    passed = sum(r.get("passed") is True for r in finished)
+    ungraded = [r["task_id"] for r in finished if r.get("ungraded")]
+    # no score while a finished task is ungraded, or when every task was cut off
+    rate = None if ungraded or (results and not n) else round(passed / n, 3) if n else 0.0
     return {**m.summarize(results), "passed": passed, "success_rate": rate,
-            "by_type": {k: {"tasks": sum(r["task_type"] == k for r in results),
-                            "passed": sum(r["task_type"] == k and r.get("passed") is True for r in results)}
+            "by_type": {k: {"tasks": sum(r["task_type"] == k for r in finished),
+                            "passed": sum(r["task_type"] == k and r.get("passed") is True for r in finished)}
                         for k in TYPE_QUOTA},
-            "by_cause": by_cause(r.get("failure_cause") for r in results if r.get("passed") is not True),
+            "by_cause": by_cause(r.get("failure_cause") for r in finished if r.get("passed") is not True),
             "ungraded": ungraded}
 
 
@@ -609,7 +620,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                   "budget_stop": state["budget_stop"], "graded": state["graded"],
                   "grader": {"name": "webarena-verified", "version": CHECKER_VERSION,
                              "evaluator_checksum": EVALUATOR_CHECKSUM, "data_checksum": DATA_CHECKSUM},
-                  "note": NOTE, "summary": summarize(results), "results": results}
+                  "note": NOTE, "summary": summarize(results), "results": results,
+                  "prices": run_prices(results, started_at)}
         target.write_text(scrub(json.dumps(report, indent=1)), encoding="utf-8")
 
     spent, infra_failures, finished = 0.0, 0, False
@@ -619,10 +631,11 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                 state["budget_stop"] = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
                 break
-            result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
-                                       checker_python=args.checker_python, python=args.operon_python,
-                                       model=args.model, gemini_model=args.gemini_model,
-                                       gemini_base_url=args.gemini_base_url, site=site, run=run)
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id)):
+                result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+                                 checker_python=args.checker_python, python=args.operon_python,
+                                 model=args.model, gemini_model=args.gemini_model,
+                                 gemini_base_url=args.gemini_base_url, site=site, run=run)
             spent += result["cost_usd"]
             state["graded"] = state["graded"] or result["passed"] is not None
             results.append(result)

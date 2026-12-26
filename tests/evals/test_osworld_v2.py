@@ -511,9 +511,12 @@ def test_ctrl_c_removes_the_private_folder_and_every_process(world: World,
         finished.set()
         sender.join()
     assert signal.getsignal(signal.SIGINT) is before
-    world.said(capfd)
-    (row,) = world.report()[0]["results"]
+    out = world.said(capfd)
+    report = world.report()[0]
+    (row,) = report["results"]
     assert row["cost_usd"] == 0.2  # money already spent is still counted
+    assert row["cut_off"] is True and report["summary"]["mean_score"] is None  # KAN-521
+    assert "mean score none" in out
     all_gone(world)
 
 

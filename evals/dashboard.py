@@ -1436,7 +1436,7 @@ def previous_comparable(conn, run: dict, season: object = None) -> dict | None:
             WHERE mode = %s AND suite = %s AND backend IS NOT DISTINCT FROM %s
               AND harness_profile IS NOT DISTINCT FROM %s AND model IS NOT DISTINCT FROM %s
               AND (config->>'season') IS NOT DISTINCT FROM %s
-              AND flagged IS NULL AND started_at < %s AND key <> %s
+              AND flagged IS NULL AND NOT (config ? 'from_notes') AND started_at < %s AND key <> %s
             ORDER BY started_at DESC LIMIT 1""",
         (run["mode"], run["suite"], run["backend"], run["harness_profile"], run["model"],
          None if season is None else str(season), run["started_at"], run["key"]),
@@ -1950,7 +1950,8 @@ def _noted_report(noted: dict) -> dict:
         "from_notes": True, "source": noted["source"],
     }
     summary = {"tasks": noted["tasks"], "passed": noted["passed"], "success": noted["passed"],
-               "success_rate": round(noted["passed"] / noted["tasks"], 4), "cost_usd": noted["cost_usd"]}
+               "success_rate": round(noted["passed"] / noted["tasks"], 4), "cost_usd": noted["cost_usd"],
+               **({"cost_may_be_low": True} if noted.get("cost_may_be_low") else {})}
     return {"suite": "osworld", "mode": "osworld", "started_at": noted["started_at"], "judge_model": None,
             "notes_key": f"notes-{noted['run_id']}", "config": config, "summary": summary, "results": []}
 

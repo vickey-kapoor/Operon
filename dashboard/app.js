@@ -385,7 +385,8 @@ function passedText(run) {
 // before a hybrid one or one with a plan. Without any score, `why` says what is wrong with the newest run and
 // `sample` is the newest run that has one.
 function pickRun(runs) {
-  const newest = [...runs].sort(byNewest);
+  // A run from notes is listed but never stands for its row.
+  const newest = [...runs].sort(byNewest).filter((r) => !(r.config || {}).from_notes);
   const scored = newest.filter(counts);
   if (scored.length) {
     const day = chicagoDay(parseStamp(scored[0].started_at));
@@ -395,7 +396,8 @@ function pickRun(runs) {
   }
   const last = newest.length ? scoreOf(newest[0]) : null;
   const says = last && (last.why || (last.odd === "zoom" ? "had zoom on" : "was a small run"));
-  const why = last ? `${dateFmt.format(parseStamp(newest[0].started_at))} run${last.broke ? ":" : ""} ${says}` : "No run yet";
+  const why = last ? `${dateFmt.format(parseStamp(newest[0].started_at))} run${last.broke ? ":" : ""} ${says}`
+    : runs.length ? "Only a run from notes" : "No run yet";
   const small = newest.find(sampleOf);
   return { run: null, score: null, why, sample: small ? { run: small, ...sampleOf(small) } : null };
 }
@@ -589,16 +591,19 @@ function workflowRunId(run) {
 }
 const durationText = (seconds) => (seconds >= 3600 ? `${(seconds / 3600).toFixed(1)} h` : `${Math.round(seconds / 60)} min`);
 
-// { value: USD or null when unknown, note }
+// What marks a run's model cost as less than what it spent; cost_may_be_low is said by the notes file.
+const LOW_MODEL_COST = ["unpriced_calls", "steps_without_usage", "unreadable_usage_files", "calls_without_tokens",
+  "tasks_without_usage", "incomplete", "cost_may_be_low"];
+// { value: USD or null when unknown, note, low: the value is known to be too low }
 function modelPart(run) {
   const s = run.summary;
   if (!hasCost(run)) return { value: null, note: "not recorded" };
   const id = workflowRunId(run);
   const row = id && state.runCosts ? state.runCosts.get(id) : null;
   const gaps = (row && row.model_cost_gaps) || [];
-  const low = s.unpriced_calls > 0 || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
+  const low = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
   const notes = [isNotes(run) ? "from notes" : "", low ? "may be too low: some of it was not recorded" : ""];
-  return { value: s.cost_usd + (s.held_out_cost_usd || 0) + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", ") };
+  return { value: s.cost_usd + (s.held_out_cost_usd || 0) + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
 }
 // One workflow run can hold several benchmark runs on one VM: each takes its share by the time its tasks ran.
 function vmPart(run) {
@@ -637,14 +642,14 @@ function graderPart(run) {
   return run.judge_model ? { value: null, note: `the cost of judge ${run.judge_model} is not recorded` } : { value: 0, note: "no grader" };
 }
 // The parts of one run, or of a pass of the full list (its parts added up). An unknown part is never 0: it is null,
-// or for a pass the sum of what is known, and `missing` names it either way.
+// or for a pass the sum of what is known, and `missing` names it either way, as it does a model cost known to be low.
 function runCost(run) {
   const pieces = (run.parts || [run]).map((r) => [modelPart(r), vmPart(r), graderPart(r)]);
   const out = { notes: {}, missing: [], vmName: pieces[0][1].name };
   ["model", "vm", "other"].forEach((field, i) => {
     const known = pieces.map((p) => p[i].value).filter((v) => v !== null);
     out[field] = known.length ? known.reduce((a, b) => a + b, 0) : null;
-    if (known.length < pieces.length) out.missing.push(["model", "VM", "grader"][i]);
+    if (known.length < pieces.length || pieces.some((p) => p[i].low)) out.missing.push(["model", "VM", "grader"][i]);
     const notes = [...new Set(pieces.map((p) => p[i].note).filter(Boolean))];
     out.notes[field] = notes.join(", ");
   });
@@ -664,12 +669,16 @@ function money(value, incomplete) {
   if (value === null || (incomplete && !value)) return "unknown";
   return incomplete ? `at least ${fmtUsd(value)}` : fmtUsd(value);
 }
+// What an incomplete total leaves out: all of a part that has no value, some of a model cost that is only too low.
+function leftOut(cost) {
+  return cost.missing.map((m) => (m === "model" && cost.model !== null ? `some of ${LEFT_OUT[m]}` : LEFT_OUT[m])).join(" and ");
+}
 // The amount at the end of a list row, and what the row's title says about it.
 function endCost(run) {
   if (state.runCosts === null) return { text: "…", title: "cost loading" };
   const cost = runCost(run);
   const incomplete = cost.missing.length > 0;
-  const left = cost.missing.map((m) => LEFT_OUT[m]).join(" and ");
+  const left = leftOut(cost);
   if (cost.total === null || (incomplete && !cost.total)) return { text: "unknown", title: "cost unknown" };
   return { text: `${fmtUsd(cost.total)}${incomplete ? "+" : ""}`,
     title: incomplete ? `cost at least ${fmtUsd(cost.total)}, without ${left}` : "cost with model, VM and grader" };
@@ -677,7 +686,7 @@ function endCost(run) {
 function costRows(run) {
   const cost = runCost(run);
   const incomplete = cost.missing.length > 0;
-  const left = cost.missing.map((m) => LEFT_OUT[m]).join(" and ");
+  const left = leftOut(cost);
   const line = (name, note, value) => el("div", { class: "miss" },
     el("span", { class: "name" }, name, note ? el("span", { class: "sub" }, note) : null), el("span", {}, value));
   const part = (name, value, note, id) => line(name, note, money(value, cost.missing.includes(id)));
@@ -902,7 +911,7 @@ function runRow(run, best) {
     return row("button", { ...attrs, class: "none" }, setupText(run), `${day}${why}`, null, sample ? sampleText(sample) : "–", cost);
   }
   return row("button", attrs, setupText(run), `${day}, ${score.hit} of ${score.total}`, score.rate, fmtPct(score.rate), cost,
-    !score.odd && score.rate === best ? "best" : "");
+    !score.odd && !isNotes(run) && score.rate === best ? "best" : "");
 }
 
 // What makes a list row a button that opens its panel.
@@ -1524,7 +1533,7 @@ function detailView(path) {
   const when = latest ? `${item.pass ? "Latest full list" : "Latest run"} ${dateFmt.format(parseStamp(latest.started_at))}, ${setupText(latest)}.`
     : `${item.why.replace(/…$/, "")}.`;
   const sub = [item.about ? `${item.about}.` : "", when, h ? `${h.lead}${h.count}${h.rest}` : ""].filter(Boolean).join(" ");
-  const clean = runs.filter(counts);
+  const clean = runs.filter((r) => counts(r) && !isNotes(r));
   const rates = clean.map((r) => scoreOf(r).rate);
   const best = rates.length > 1 ? Math.max(...rates) : null;
   const title = item.score ? `${item.score.hit} of ${item.score.total}` : item.loading ? "loading…"

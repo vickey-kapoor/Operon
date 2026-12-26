@@ -120,7 +120,8 @@ def test_the_noted_runs_are_stored_like_osworld_runs_with_no_invented_numbers(mo
     for row in rows.values():
         assert (row["mode"], row["suite"], row["backend"], row["harness_profile"]) == ("osworld", "osworld", "computer_use", "thin")
         assert row["config"]["from_notes"] is True and row["config"]["source"]
-        assert set(row["summary"]) == {"tasks", "passed", "success", "success_rate", "cost_usd"}
+        low = {"cost_may_be_low"} if row is gpt else set()  # its $1.42 was counted before cache writes were priced
+        assert set(row["summary"]) == {"tasks", "passed", "success", "success_rate", "cost_usd"} | low
         assert row["summary"]["tasks"] == 25
     assert (gemini["model"], gemini["model_profile"], gemini["summary"]["success"], gemini["summary"]["cost_usd"]) == (
         "gemini-3.5-flash", None, 21, 3.11)
@@ -163,6 +164,15 @@ def test_the_noted_runs_are_no_baseline_of_any_comparison(monkeypatch) -> None:
     conn = _Conn()
     dashboard.fill_changes(conn)
     assert "NOT (config ? 'from_notes')" in conn.calls[0][0]
+
+
+def test_the_noted_runs_are_no_comparable_run_for_an_alert() -> None:
+    seen: list[str] = []
+    conn = types.SimpleNamespace(execute=lambda sql, params: seen.append(sql) or types.SimpleNamespace(fetchone=lambda: None))
+    run = {"mode": "osworld", "suite": "osworld", "backend": "computer_use", "harness_profile": "thin", "model": "m",
+           "started_at": "x", "key": "k"}
+    assert dashboard.previous_comparable(conn, run) is None
+    assert "NOT (config ? 'from_notes')" in seen[0]
 
 
 def test_the_model_cost_of_a_noted_run_is_marked_as_from_notes() -> None:

@@ -3,6 +3,8 @@ kept only in notes are a score but never a baseline. Run in Node like test_dashb
 
 from __future__ import annotations
 
+import pytest
+
 from tests.evals.test_dashboard_pages import _run, _show, needs_node
 
 pytestmark = needs_node
@@ -182,3 +184,41 @@ def test_the_full_list_pass_opens_to_the_parts_costs_and_passes_by_app() -> None
     assert "3 of 4 (75%)" in head
     assert "Passed by app, of the tasks that have a result (4 of 4)" in head and "chrome|1 of 2" in head and "vlc|2 of 2" in head
     assert "chrome/2" in head and "Its 2 parts" in head
+
+
+@pytest.mark.parametrize("low", [
+    "{ unpriced_calls: 1 }", "{ steps_without_usage: 2 }", "{ calls_without_tokens: 1 }", "{ unreadable_usage_files: 1 }",
+    "{ tasks_without_usage: 1 }", "{ incomplete: true }", "{ cost_may_be_low: true }",
+])
+def test_a_model_cost_known_to_be_too_low_makes_the_total_at_least(low: str) -> None:
+    setup = SETUP + f"""
+    costs(vmRow(1, 3600, 0.5));
+    const r = bare("a", "osworld", 1, {low});
+    state.allRuns = [r]; state.tasks = []; state.reports.a = {{ results: [] }};"""
+    assert _run(setup + "out([runCost(r).model, runCost(r).missing]);") == [1, ["model"]]
+    page = _show("runPanel(r, [r])", setup)
+    assert "may be too low" in page and "|at least $1.00|" in page
+    assert "Total|without some of the model cost|at least $1.50" in page
+    assert "$1.50+" in _show("runRow(r, null)", setup)
+    nothing = _show("runPanel(r, [r])", setup + "r.summary.cost_usd = 0;")
+    assert "|unknown|Google VM" in nothing and "Total|without some of the model cost|at least $0.500" in nothing
+
+
+def test_a_low_gap_on_the_cost_record_counts_and_the_grader_and_notes_gaps_do_not() -> None:
+    found = _run(SETUP + """
+    costs(vmRow(1, 60, 0.1, { model_cost_gaps: ["grader_cost_unknown", "from_notes"] }),
+          vmRow(2, 60, 0.1, { model_cost_gaps: ["cells_without_report"] }));
+    const a = bare("a", "osworld", 1), b = bare("b", "osworld", 2);
+    state.allRuns = [a, b];
+    out([runCost(a).missing, runCost(b).missing]);""")
+    assert found == [[], ["model"]]
+
+
+def test_a_run_from_notes_is_never_the_headline_score_or_the_best_bar() -> None:
+    setup = NOTES + "state.runs = [older, notes]; state.allRuns = state.runs; notes.summary.success = 25;"
+    assert _run(setup + "out([pickRun(state.runs).run.key, pickRun([notes]).run, pickRun([notes]).why]);") == [
+        "o", None, "Only a run from notes"]
+    assert _run(setup + """
+    const view = detailView("osworld/osworld");
+    out(all(view, (n) => String(n.className || "").split(" ").includes("best")).length);""") == 0
+    assert "from notes|Nov 14, 25 of 25" in _show('detailView("osworld/osworld")', setup)

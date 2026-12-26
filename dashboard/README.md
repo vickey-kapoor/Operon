@@ -8,7 +8,10 @@ keeps your place (`#results`, `#cost`, or one test such as `#osworld/osworld`), 
 names and removed pages lead to Results.
 
 **Results** lists five public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
-grounding run), OSWorld 2.0, Online-Mind2Web and WebArena-Verified. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
+grounding run), Online-Mind2Web, WebArena-Verified and OSWorld 2.0, as columns "Latest main run", "Passed" and "Run
+cost". A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one. A
+score more than 45 days old says how old it is, a sample shows one block per task, and OSWorld 2.0 shows the 44.4%
+goal until it has a score.
 
 OSWorld-Verified is scored from the full list of 360 tasks, run in parts. Parts of the same setup, task list and
 OSWorld version make one pass; a part that runs a task again that did not end in error starts a new pass. A task counts once, and a task
@@ -17,27 +20,34 @@ row shows the runs of 25 tasks. A pass with a part flagged for anything else (to
 score either, and its line says why. If the task results cannot be loaded, the parts are not added up.
 
 A run that is flagged, partial, ungraded or all errors is never shown as a score or compared. A small run (a partial
-one, or ScreenSpot-Pro with fewer than 100 samples per set) is shown as "4 of 5 (sample)" where there is no score. A
-run in which every task broke down says so. ScreenSpot-Pro with zoom on is listed, marked "zoom", but is no score.
-ScreenSpot-Pro leaves errored samples out, as the official rate does. Below the benchmarks, "Compare models" has
-pass rate by benchmark, totals per configuration and cost against success.
+one, or ScreenSpot-Pro with fewer than 100 samples per set) is shown as "4 of 5" marked "sample" where there is no
+score. A run in which every task broke down says so. ScreenSpot-Pro with zoom on is listed, marked "zoom", but is no
+score. ScreenSpot-Pro leaves errored samples out, as the official rate does. Under the list, "Compare models by score
+and cost" has one table per benchmark (OSWorld-Verified full list and 25 tasks, ScreenSpot-Pro), one row per model
+(its newest main run that is a score, pixels only before hybrid; other runs are named under the table) and the models
+not run yet.
 
 All dates and times are Chicago time, and a month is a Chicago month.
 
-A benchmark row opens its page: for OSWorld-Verified the full list first (one line per pass, its parts folded
-under it), then every run (flagged ones listed with their reason and no bar), the tasks
-to fix with the likely cause (the judge's or grader's reason, or how the run ended), and, closed, the trend
-(pass rate, speed, steps, cost), how runs end, pass rate by category and tasks side by side.
+A benchmark row opens its page on its main run: **What this run cost** (total, cost per passed task, then the model,
+the grader where there is one, the Google VM, its network and disk, the GitHub machine), then **Score**, then the
+rest, closed: failed tasks, tasks with no score, the parts of a full-list pass and the smaller or earlier runs. A small
+sample has a table of every task, and ScreenSpot-Pro a table of every run. A run in a table opens to its own panel
+(cost first, then its tasks, screenshots and traces). A part that was not saved reads "Not logged", never $0, and the
+total then ends in "+" ("$0.12+"), as does every GPT run's, whose price count was too low. The VM's cost is its time
+at list price, without credits; the network line is $0.00 from Google's last report and the disk ($15 a month, one
+constant in `app.js`) is not in any run's total. Runs on the older Azure VM have no VM cost recorded. Modes that never
+use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is shared among its
+runs by the time their tasks ran.
 
-A run (and a full-list pass) opens to **What this run cost** (model, the Google VM, the grader, total, cost per passed
-task), then **Score**, then the rest: its tasks, screenshots and traces. The amount at the end of a row is that total.
-A part that was not saved reads "Not logged", never $0, and the total then reads "at least" ("$0.12+" in a row). The VM's cost
-is its time at list price, without disk, network or credits; runs on the older Azure VM have none recorded. Modes that
-never use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is
-shared among its runs by the time their tasks ran.
+The OSWorld full-list page also has the score by app, out of every listed task, and "What to fix first". Two files
+served with the page hold what the database does not: `data-files/osworld-list.json` (tasks per app for each OSWorld
+commit; a test keeps it equal to `evals/osworld_full.json`) and `data-files/run-reviews.json`, a person's review of a
+pass's failures, keyed by its sorted workflow run ids. After a later part is added, the review still shows and says
+which parts it read. A pass with no review shows no reasons.
 
 Three OSWorld 25-task runs whose files are gone are kept from notes (`evals/osworld_from_notes.json`), marked "from
-notes": they are scores, but have no tasks and are never compared, charted or a baseline.
+notes": they are scores and can stand in the compare tables, but have no tasks and are never a baseline.
 
 **Filling in past runs.** Actions > "Save run results to dashboard" > Run workflow, tick `fill_history` (free, starts no
 test run). It stores the noted runs and makes a `run_costs` row for every stored run of this repository that has none,
@@ -62,6 +72,7 @@ the same model profiles. One site (shop admin) only: compares only roughly with 
 tasks. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
 
 - `index.html`, `app.js`, `style.css`: the page. Plain JS and inline SVG charts, no build step.
+- `data-files/`: the OSWorld task counts and the run reviews the OSWorld page reads (see above).
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.

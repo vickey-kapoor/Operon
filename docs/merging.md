@@ -35,7 +35,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   The PC verifier does not have to be on. Nothing here allows a paid run.
 - **Needs-vickey PRs merge without Vickey (Vickey, 2026-12-21: "needs-vickey can be merged too without me").** Only her
   "merge" step is gone; every check and review stays. The gate still never merges these, so the story thread merges the
-  PR by hand under the conditions above. Right before that it must post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336).
+  PR by hand under the conditions above. Right before that it must post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run).
   This replaces her per-PR "merge" everywhere it is still written.
   Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
   waits for her own "merge", because it is about paid runs: one that removes or weakens that Approve step or the no-paid-run
@@ -52,7 +52,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
   runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script and eval changes that cannot start
-  or fund a paid run still auto-merge, and the verifier and Fable review only needs-vickey PRs, so they do not wait for either review). Since 2026-12-21 "waits for Vickey" in this list means: the gate does not merge it, and it needs the verifier, Fable and the hand merge described above, not her "merge".
+  or fund a paid run still auto-merge, and the verifier and Fable review only needs-vickey PRs, so they do not wait for either review). Since 2026-12-21 "waits for Vickey" in this list means: the gate does not merge it, and it needs the hand merge described above (with the verifier and Fable where they apply), not her "merge".
   - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
     too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
     scanning it), except an edit to the four non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,

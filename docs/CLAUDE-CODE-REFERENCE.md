@@ -54,8 +54,8 @@ Approve), `~/.operon` and a local `.env`.
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
   per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
-  verifier and Fable all stay; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
-  post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off
+  verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
+  post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
@@ -80,7 +80,7 @@ Approve), `~/.operon` and a local `.env`.
   the head (Vickey, 2026-12-08). The operon-verifier app's check runs are not required. A comment does not count as the Codex review. Fable and the verifier (any model), where they apply, remain the review before the merge of a needs-vickey PR. The gate does the merging; agents never merge by hand except as `docs/merging.md` allows. `needs-vickey` PRs
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, the code owners file, `infra/**`, Claude settings) are
-  merged by the story thread after the verifier and Fable pass (2026-12-21). Paid-run approval is per run: her standing OK for merges, a "yes" to another
+  merged by the story thread after the verifier and Fable pass where they apply (2026-12-21). Paid-run approval is per run: her standing OK for merges, a "yes" to another
   question, green checks, a clean Codex review or a reviewer PASS do not count. The rules files (including this one) are only
   `risky`; every `.claude/` file, skill files too, is `needs-vickey` since KAN-343.
 - The benchmark VM runners are one-job (JIT) runners

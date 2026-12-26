@@ -180,3 +180,30 @@ def test_anthropic_client_tests_do_not_mention_the_full_harness_critic() -> None
     text = _read("tests/clients/test_anthropic_client.py")
     assert "full harness's critic" not in text
     assert "the planner uses it" in text
+
+
+def test_local_apps_doc_does_not_present_bench_apps_as_a_current_pr_command() -> None:
+    text = _read("docs/reports/local-apps.md")
+    intro = text.split("## How grading works", 1)[0]
+    assert "/bench apps` on a PR" not in intro
+    assert "live_bench --suite apps" in intro
+    # Historical run quotes later in the file still name past /bench apps run ids.
+    assert "Run 40260176479 (`/bench apps`)" in text
+    assert "Run 40451042257 (`/bench apps`)" in text
+
+
+def test_local_apps_doc_says_live_bench_is_local() -> None:
+    text = _read("docs/reports/local-apps.md")
+    assert "hosted Ubuntu runner" not in text
+    assert "a Windows laptop" in text
+    assert "the Azure VM" in text
+    assert "another machine you run it on" in text
+
+
+def test_loop_pause_test_docstring_does_not_mention_retry_gating() -> None:
+    text = _read("tests/agent/test_loop_pause_and_retry_gates.py")
+    first = text.splitlines()[0]
+    assert "retry gating" not in text
+    assert "pause" in first.lower()
+    assert "correction" in first.lower()
+    assert "run selection" in first.lower()

@@ -1,4 +1,4 @@
-"""Manual pause, correction delivery, retry gating and per-step run selection in the loop."""
+"""Manual pause, correction delivery and per-step run selection in the loop."""
 
 from __future__ import annotations
 

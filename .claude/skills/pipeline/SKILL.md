@@ -1,6 +1,6 @@
 ---
 name: pipeline
-description: Operon's coding pipeline for any code change - Claude plans, Haiku scanners find, Sonnet coders write the code in isolated worktrees. Codex reviews an ordinary PR. A needs-vickey PR also gets a verifier of any model and a Fable review. Use for every story and every code change, small ones included.
+description: Operon's coding pipeline for any code change - Claude plans, Haiku scanners find, Sonnet coders write the code in isolated worktrees. Codex reviews an ordinary PR. A needs-vickey PR also gets a Fable review, and first a verifier if it touches paid runs, costs or the merge check. Use for every story and every code change, small ones included.
 ---
 
 # Pipeline: Claude plans, Haiku scans, Sonnet codes
@@ -20,9 +20,9 @@ integrates. It does not write the code itself, except under the light pipeline b
   not count as a second file.
 - Step 3's test rule still applies: the test must fail without the fix (or the `no-red-test` label rules apply).
 - Steps 1, 4 and 5 still apply: the real $0 check always runs. Codex is the independent review for a low-risk or
-  risky PR (Vickey, 2026-12-08). Step 6, a verifier of any model, and a Fable review are for a needs-vickey PR only.
+  risky PR (Vickey, 2026-12-08). Step 6, a Fable review and, where it applies (below), a verifier of any model, is for a needs-vickey PR only.
 - Anything bigger uses the full pipeline. Name the light pipeline in the "Who did what" line, for example
-  `Plan+Code: Claude (Opus, light pipeline)`. A needs-vickey PR adds `· Verify: any model · Review: Fable 5.2`.
+  `Plan+Code: Claude (Opus, light pipeline)`. A needs-vickey PR adds `· Review: Fable 5.2`, and `· Verify: any model` when the verifier ran.
 
 ## 1. Plan (main session, Opus)
 - Read the story and the code it touches. Write a short step-by-step plan: what to change, where, and the exact
@@ -30,7 +30,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 - If the story fixes a failure found in a paid run, plan its free check too. A story that fixes a failure found in a paid run adds a free check: a scripted scenario in `evals/scenarios.py` that fails without the fix (the default; required when the fix changes what the model sees or how the loop acts), or, for an executor fix, keeps the failing task's recording `evals/recordings/osw_*.json` with `expected_score` so the free OSWorld replay tracks it. The PR body names it on a "Free guard:" line (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
 - Post the plan in the thread and carry on. Stop for Vickey only where `docs/merging.md` says she decides: paid
   runs, and the "merge" of a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap.
-  Other `needs-vickey` PRs do not stop for her. `needs-vickey` PRs get the verifier and Fable (step 6): every workflow
+  Other `needs-vickey` PRs do not stop for her. `needs-vickey` PRs get Fable, and the verifier where it applies (step 6): every workflow
   and action file, except an edit to the four non-paid workflows (ci.yml, security.yml, red-test.yml,
   dashboard-data.yml), which is risky; paid-run and merge-check changes, the Terraform in `infra/`, the code owners
   file and every `.claude/` file (see the list in `docs/merging.md`).
@@ -57,7 +57,7 @@ integrates. It does not write the code itself, except under the light pipeline b
   scenario fails without the fix (or that the kept `osw_*` recording has `expected_score`); see the rule in step 1.
 
 ## 4b. Look-alike check (every PR)
-- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Sonnet, read-only) on every PR, whatever its label (low-risk, risky or needs-vickey; a needs-vickey PR also gets the verifier in step 6), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
+- After integration and before marking the PR ready, run the `lookalike` agent (`.claude/agents/lookalike.md`, Sonnet, read-only) on every PR, whatever its label (low-risk, risky or needs-vickey; a needs-vickey PR also gets step 6), giving it the base and head. Under the light pipeline too: there the main session runs it and fixes a hit itself only while the PR stays one file plus its test; a hit that needs another file moves the work to the full pipeline (a coder fixes it), or becomes its own story if it is outside this change. It finds other places in the repo that do the same kind of thing as the change (KAN-242).
 - In the full pipeline the main session sends each "should be covered" hit back to a coder like a verifier finding, and checks those places in the new diff itself. It runs the agent again only when the fix changed what the PR protects. "Unsure" hits get a look from the main session; say in the PR what was decided.
 - Record the result in "Who did what", for example `Look-alike: 3 hits, 2 fixed`, or `Look-alike: none found`.
 
@@ -89,7 +89,7 @@ integrates. It does not write the code itself, except under the light pipeline b
 ## Record who did what
 - Show each stage on the progress checklist with the model that ran it.
 - Add one line to the PR body, for example:
-  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`. Add `· Look-alike: N hits, M fixed`. A needs-vickey PR adds `· Verify: any model · Review: Fable 5.2`.
+  `Who did what: Plan: Claude (Opus) · Scan: Haiku x2 · Code: Sonnet x1`. Add `· Look-alike: N hits, M fixed`. A needs-vickey PR adds `· Review: Fable 5.2`, and `· Verify: any model` when the verifier ran.
 - If a stage was handed to a different model, name it and say why.
 - Update the line in the PR body each time a stage passes, and, for a needs-vickey PR, before posting the verifier note and the top-review marker.
 - Write the result (for example "Review: Fable 5.2 (PASS on <short sha>)"), never a placeholder such as "pending" or "in progress".

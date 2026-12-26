@@ -37,6 +37,11 @@ def test_the_size_check_can_fail() -> None:
     assert not _IMPORT.search("see `docs/local-playbook.md` and @codex review")
 
 
+def test_claude_md_keeps_the_rules_that_must_always_load() -> None:
+    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "No paid run without Vickey's explicit OK" in text and "`auto-work-paused`" in text
+
+
 def test_every_file_claude_md_points_to_exists() -> None:
     text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
     named = set(re.findall(r"`(docs/[\w./-]+\.md)`", text))

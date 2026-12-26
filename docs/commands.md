@@ -1,0 +1,87 @@
+# Commands
+
+The everyday commands are in the root `CLAUDE.md`, "Commands". On Linux (cloud sessions) use `.venv/bin/` in place of `.venv\Scripts\`, and
+`GEMINI_API_KEY=fake-test-key` in front in place of the `$env:` line.
+
+The full list, as typed on Windows:
+
+```powershell
+# Run the API
+.venv\Scripts\python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+# Front door (KAN-89): starts the API; one task here, or sent to a running API
+.venv\Scripts\operon serve
+.venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan]
+.venv\Scripts\operon run --request "task"
+.venv\Scripts\operon open [--run RUN_ID]   # KAN-389: open the Run room page (start and watch a run) in the browser; the key goes in the URL fragment, never printed
+.venv\Scripts\operon app [--port N] [--start-with-windows on|off]   # KAN-405: the Run room in its own pywebview window (pip install operon-agent[app]); starts and stops the API on loopback
+# KAN-103 part 2 (OPERON_SECRETS=on): the model types {{secret:NAME}} and never sees the value; the value is asked for hidden
+.venv\Scripts\operon secrets set NAME     # also: operon secrets list (names only) / operon secrets rm NAME; see docs/secrets.md
+.venv\Scripts\operon keys set NAME        # KAN-186: model API key in the OS credential store (Windows Credential Manager); also: keys list / keys rm NAME / keys import; see docs/secrets.md
+.venv\Scripts\operon envs      # KAN-80: list desktop run environments and whether each is ready here
+
+# Offline test suite (no network, no browser)
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests -q
+# One file or one test (tests/conftest.py sets the safe-mode, strict-errors and no-auth env defaults)
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/api/test_ws_browser_frames.py -q -k parallel
+
+# Free desktop end-to-end (KAN-166; CI job "Desktop (Linux container)"): real loop + real XFCE desktop
+# in Docker, scripted model ($0). Needs Docker; deselected by default.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desktop_e2e -m desktop_container -o addopts=""
+
+# Free Windows runner e2e (KAN-285): the same real loop on the real desktop of the machine it runs on, scripted model ($0).
+# Needs a real interactive Windows desktop (GitHub's windows-latest has one); runs in CI job "Desktop (Windows runner)"; deselected by default.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/desktop_e2e_windows_runner -m windows_runner -o addopts=""
+# Free browser end-to-end: real loop + real NativeBrowserExecutor on headless Chromium against a local
+# fixture site, scripted model ($0, ~3 min). Needs Playwright's Chromium; deselected by default.
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/browser_e2e -m browser_e2e -o addopts=""
+
+# Free WebArena-Verified check (KAN-496; workflow "Check WebArena on the real site (free)"): the real shop admin site in
+# Docker, real Chromium, real `operon run`, the official checker, scripted model ($0). Needs Docker and the checker's own
+# venv, made as the workflow makes it (evals/webarena_checker_requirements.txt).
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.webarena_free --checker-python .checker-venv\Scripts\python.exe
+
+# Free check of the five sanity tasks (KAN-526; workflow "Check the sanity tasks with scripted answers (free)"): OSWorld's
+# docker desktop (Linux with KVM and Docker, set up by scripts/sanity-setup.sh), real `operon run`, scripted model ($0).
+# In OSWorld's Python: PYTHONPATH=<this checkout> python -m evals.sanity_free --osworld-repo OSWorld --operon-python <Operon's python>
+
+# Offline eval: scripted scenarios through the real loop (evals/); report table
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals
+
+# Dashboard API route tests (KAN-261; CI job "Scripted evals"): node:test with a fake database, no network
+npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
+
+# Live smoke: a few real browser tasks against a running API (real GEMINI_API_KEY)
+.venv\Scripts\python -m evals.live_smoke
+
+# Paid runs are public benchmarks only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497): OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified (shop admin), WebGames, grounding and Windows Agent Arena (osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml, one part of OSWorld's full list, by hand). Benchmarks, judge check, /bench PR-comment syntax, repo secrets and the eval dashboard:
+# see evals/CLAUDE.md. Benchmarks cost real credits: run only when asked, and name the run by cell
+# when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X".
+# The one exception (Vickey, 2026-12-24, KAN-526): the sanity test, five tasks of our own on real models (sanity.yml, by
+# hand). It is that day's one paid run, needs Vickey's OK and Approve each time, and is never on the leaderboard.
+
+# Lint (exactly what CI runs)
+.venv\Scripts\ruff check src tests evals --select E,F,W,I --ignore E501
+
+# Red test (KAN-280; CI "Tests fail without the fix"): the PR's changed tests must fail on main's code
+.venv\Scripts\python scripts/red_test_check.py --base origin/main
+
+# Type check (KAN-159; CI "Type check" job). Every module is checked (KAN-256 emptied the
+# ignore_errors baseline; don't add one back). Coverage: add --cov to the pytest command.
+.venv\Scripts\mypy
+# CI runs both platforms; bare mypy on Windows is win32, so also check Linux:
+.venv\Scripts\mypy --platform linux
+
+# Workflow lint (KAN-319; CI job "Workflow lint", a required check): the CI job runs only actionlint over every workflow
+# (two kinds of known actionlint misreading, ignored per file in `.github/actionlint.yaml`). The gate's workflow drift tests
+# (the four non-paid workflows name no paid-run environment or model key) run in CI's Test job; the pytest line below is the same check, run locally.
+uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 actionlint -shellcheck shellcheck
+$env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m pytest tests/ci/test_pr_gate.py -q -k "workflow"
+
+# Security checks (the Security workflow, KAN-34); each is a CI check on every PR
+uvx zizmor==1.32.0 --offline --no-progress --min-severity medium .github/workflows
+uv export --locked --all-extras --no-hashes --no-emit-project -o $env:TEMP\requirements.txt   # then:
+uvx pip-audit==2.10.1 -r $env:TEMP\requirements.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940   # temporary, until a fixed Pillow is out (KAN-436)
+uvx --python 3.14 bandit==1.9.4 -r src -ll -q -b .bandit-baseline.json -f txt   # baseline compare needs Linux/WSL (forward-slash paths)
+npm audit --prefix dashboard --package-lock-only --audit-level=high
+gitleaks git --no-banner --redact .      # git mode is the authoritative check (what CI runs); `gitleaks dir` skips allowlisted paths whole and scans .claude/worktrees and __pycache__ copies, so don't rely on it
+```

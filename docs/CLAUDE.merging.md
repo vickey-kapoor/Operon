@@ -1,0 +1,88 @@
+# Merging: the full rule
+
+Moved here from the root `CLAUDE.md` so it is read when needed instead of loading every session. `CLAUDE.md` "Merging" keeps the short
+version and the list of `needs-vickey` paths that `tests/ci/test_pr_gate.py` checks: when a rule changes, change both in the same PR.
+The name starts with `CLAUDE.` on purpose: the gate rates such files `risky`, as it does the other rules files.
+
+**Merging (Vickey, 2026-11-26: "Every PR can auto-merge but no paid runs without my explicit approval").** This is the
+full rule; `CLAUDE.md` "Merging" is the short version, and AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point there.
+- A PR may merge once every automated check is green (`REQUIRED_CHECKS` in `scripts/pr_gate.py`: every job in `ci.yml`,
+  `security.yml` and `red-test.yml` that runs on a PR; a test keeps the list complete. "Desktop (Linux container)", "Desktop (Windows runner)", "Browser end to end (Chromium)", "Live server tests" and "Scripted evals" run on every PR and are required; "Nightly report" never runs on a PR), every Codex finding is answered (at most 3 Codex rounds, then park the PR, see below; the Codex review after a Fable fix commit does not count; see the pipeline skill), its description has a "Real check:" line whose link is a successful workflow run or job of the head commit, or a comment that embeds one (KAN-298), and Codex's review of the head has no unresolved findings, or, on a low-risk or risky PR, a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A needs-vickey PR no longer waits for Vickey (2026-12-21): its story thread merges it by hand after the verifier and Fable pass, see "Needs-vickey PRs merge without Vickey" below. The gate does not require the operon-verifier app's "Operon verifier" or "Operon top review" check runs: the PC that posts them cannot stay on, so an ordinary PR merges on green required checks and a clean Codex review (Vickey, 2026-12-18). A comment does not count as that review. A failed or still-running check of either name still blocks, like any other check.
+- The PR gate (`.github/workflows/pr-gate.yml`, `scripts/pr_gate.py`, KAN-216/KAN-227) labels each PR `low-risk`,
+  `risky` or `needs-vickey` (the PRs the gate never merges, which get a verifier and a Fable review and are then merged by hand: every workflow and action file except an edit to the four non-paid workflows, the paid-run machinery, the merge check, any `.claude/` file, the code owners file and the Terraform in `infra/`, see the Paid-run exception below), and merges ready `low-risk` and `risky` PRs itself when the repo variable `OPERON_AUTO_MERGE`
+  is `on` (it is). It leaves out the `Vercel` commit status on a PR that changes no file under `dashboard/` and no Vercel config file, and counts it when it cannot see the whole file or status list (KAN-320). The gate does the merging; agents never merge by hand, except that a story thread may run
+  `gh pr merge --squash --match-head-commit <sha>` only while no open `auto-work-paused` issue exists, the gate has posted its "would merge" note
+  (`<!-- operon-gate-trial: <head sha> -->`) for that exact head, the PR is not labelled `needs-vickey`, Codex is clean on that head (or a clean backup review stands in), the PR description has a "Real check:" line whose link is a run or job of that head (or a comment embedding one), the branch does not conflict with main, and the thread
+  has first run main's `scripts/pr_gate.py classify` on the PR's files itself and got `low-risk` or `risky` (a same-repo
+  PR's own CI could post a fake note or remove labels, so the note and labels alone prove nothing). A fork PR is
+  never merged by the gate. Never enable GitHub's own auto-merge (it is off repo-wide): it only waits for required
+  checks and skips the Real check, Codex, and the other gate rules. A `needs-vickey` PR is merged by hand only with `gh pr merge --squash --match-head-commit <sha>` and only when: no open `auto-work-paused` issue exists, the verifier and Fable both passed that exact head, Codex's review of that head is clean with every finding answered, the comment below is posted, every required check is green on that head, the description has a "Real check:" line whose link is a run or job of that head, and the branch does not conflict with main. The gate's would-merge note and a `low-risk` or `risky` classify result do not apply to it (KAN-336).
+- **Code owner review (KAN-343).** `.github/CODEOWNERS` names Vickey for every needs-vickey path (a drift test keeps it in step with the gate), and once she turns on code owner review in main's ruleset GitHub blocks every merge of such a PR, by an agent, a bot or the gate, until she approves its head commit. She decided not to turn it on (2026-12-19, KAN-343: "its unnecessary"), and it has to stay off for the rule below to work. Agents never approve a PR and never use a bypass.
+- While an open issue labelled `auto-work-paused` exists (Vickey wrote "pause"), the gate merges nothing and posts no would-merge or real-check notes, so no PR merges, and no agent merges by hand, even with an earlier would-merge note.
+- **Ordinary PRs never wait for Vickey (Vickey, 2026-12-18: "ordinary should not come to me").** The gate merges a PR that main's `scripts/pr_gate.py classify`
+  labels `low-risk` or `risky` itself, without asking her, once CI is clean (every required check green on the head) and
+  Codex is clean on the head with every finding answered (her words: "ordinary PRs can merge once CI and Codex are
+  clean"), the "Real check:" and "Who did what" lines are filled, mergeable_state is clean and no `auto-work-paused` issue is open.
+  The PC verifier does not have to be on. Nothing here allows a paid run.
+- **Needs-vickey PRs merge without Vickey (Vickey, 2026-12-21: "needs-vickey can be merged too without me").** Only her
+  "merge" step is gone; every check and review stays. The gate still never merges these, so the story thread merges the
+  PR by hand under the conditions above. Right before that it must post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336).
+  This replaces her per-PR "merge" everywhere it is still written.
+  Merging starts no paid run: every paid job still waits for her Approve in `paid-runs`. One kind of PR still
+  waits for her own "merge", because it is about paid runs: one that removes or weakens that Approve step or the no-paid-run
+  rule, or raises a cost cap. The verifier and Fable each say in their verdict whether the PR does that.
+- Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does the verifier, which can be any model (Vickey, 2026-12-08). needs-vickey PRs are still never merged by the gate. The story-thread verifier and Fable are the review before the story thread merges those. The auto-merge gate for a low-risk or risky PR does not require the operon-verifier app's check runs. A plain risky PR merges on Codex's clean review of the head, or on a clean backup review of that head against main when Codex has not completed a review of it (KAN-337). A comment does not count as that review. The needs-vickey review is in a fresh session that is
+  not the coordinator and did not write or verify the change, so someone checks on Vickey's behalf. Post its verdict on
+  the PR verbatim, with the marker, in its own comment. That Fable verdict comment is what the hand merge relies on; the auto-merge gate does not trust it. Fix what it finds; once it passes on the head, post
+  `<!-- operon-top-review: PASS <full head sha> -->` in that comment. Run the review once, at the end, on the final commit, not after every fix (Vickey,
+  2026-11-30). If fixing its notes needs a new commit, re-run the verifier, a Codex review (the gate needs one on the
+  head) and one more review on the new head. If that second review or its Codex review still finds problems, park
+  the PR instead of starting another round. Any other new commit also needs a new review.
+- **Park a PR, don't ping (Vickey, 2026-12-21: "Only bug me for paid runs").** When a review limit is reached with findings left, post one
+  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. It shows up in the next scheduled report.
+- **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
+  check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
+  runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script and eval changes that cannot start
+  or fund a paid run still auto-merge, and the verifier and Fable review only needs-vickey PRs, so they do not wait for either review). Since 2026-12-21 "waits for Vickey" in this list means: the gate does not merge it, and it needs the verifier, Fable and the hand merge described above, not her "merge".
+  - Waits for Vickey (`needs-vickey`): `.github/workflows/**` and `.github/actions/**` (a rename into or out of them
+    too), every one, whatever its text (a text check of workflow YAML kept missing tricks, so none is approved by
+    scanning it), except an edit to the four non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
+    `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
+    2026-12-02: they run no paid job, and every paid job waits for her Approve in the `paid-runs` environment; adding,
+    removing or renaming one still waits); every file in a `.claude/` folder at any depth (plain agent definitions and skill files too: `.github/CODEOWNERS` owns the whole folder, KAN-343), and any `.mcp.json`; the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); the code owners file (`.github/CODEOWNERS`, and `CODEOWNERS` or `docs/CODEOWNERS` if one is added, KAN-343); `evals/**` except
+    JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
+    offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
+    no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`; `live_desktop_bench.py`
+    waits, a runner script runs it by hand; running one with a real key still needs Vickey's OK) and an edit to a
+    report helper (`evals/replay.py`, `evals/failure_cause.py`; paid eval modules import them but they set no cost or
+    model); the free ones are `risky`;
+    any other eval module (`evals/__init__.py`, the task files, `live_bench.py`, OSWorld, grounding) and every added
+    eval file waits; `scripts/**` except an edit to `scripts/red_test_check.py` (`risky`); a Markdown file (`.md`) under
+    `evals/`, `infra/` or `scripts/` is `risky` whatever the change (it cannot run; for a rename both names must be
+    Markdown, and not in a dot folder such as a nested `.claude/`); cost caps, model prices, ids, defaults and settings
+    (`src/operon/models/usage.py`, `src/operon/models/catalog.py`, `src/operon/core/settings.py`,
+    `src/operon/agent/backends/model_adapter/registry.py`, `src/operon/agent/backends/model_adapter/models.yaml`,
+    `src/operon/api/runtime_config.py`, `src/operon/api/runtime/services.py`, `src/operon/clients/**`,
+    `src/operon/agent/backends/model_adapter/transports/**`, `src/operon/api/run_usage.py`, the run cost totals; `observer.py` is `risky`, as it only shows the totals
+    `run_usage.py` computes and cannot change them, and so is `run_outcome.py`, the done label it shows); cloud infrastructure
+    (`infra/**`, the Terraform and VM startup script: merging creates nothing, but it sets what the paid machines cost
+    and may reach, KAN-279); a package with the same name as any listed `.py` file (`usage/` next to `usage.py`); any
+    PR with 3000 or more changed files (the file list may be cut short).
+  - No `.claude/` file is read or judged by its text: every one is `needs-vickey` since KAN-343, because CODEOWNERS owns the
+    folder and the gate stays in step with it.
+  - Risky, not Vickey: other GitHub settings files (`dependabot.yml`, issue and PR
+    templates), the rules files (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, any `CLAUDE.md` or
+    `AGENTS.md` in a subfolder), and the free
+    evals and script edits above.
+  - When unsure, or when a file cannot be read, it is `needs-vickey`. A `low-risk` label never overrides this.
+- **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
+  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml` or `sanity.yml`, no local run with a real model key, and no PR whose own CI
+  would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,
+  a clean Codex review or a reviewer PASS do not count. Every paid job runs in the `paid-runs` environment and waits for
+  Vickey's Approve in GitHub (KAN-282); an agent never approves a waiting `paid-runs` run (no pending_deployments call, no
+  bypass), even with her OK for the run. Until agents move to their own account (KAN-343) they act as Vickey's account, so the Approve button is a hard stop against a
+  run starting by accident and a notification to her, but an agent's token could still approve through the API; the
+  no-approve rule is what stops that. After the move only Vickey is a required reviewer of `paid-runs`, so an agent cannot approve. An agent never changes the `paid-runs` environment (reviewers, branch rule, bypass,
+  secrets) and never adds a model key as a repo secret.
+- Marker comments come from the same account that opens PRs, so they are only as trustworthy as the review behind them.
+  Gate merges use `GITHUB_TOKEN` and start no push CI, so the `start-main-ci` job starts `ci.yml` on `main` after a sweep that merged, unless a full run already covers that commit (KAN-283). The gate deletes the branch of a same-repo PR it merged, except `main`, a branch another open PR uses as head or base, or one that moved after the merge (KAN-381).

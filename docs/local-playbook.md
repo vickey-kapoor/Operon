@@ -94,7 +94,9 @@ Fix the real cause in a normal PR. Never skip, disable, xfail, delete or weaken 
 no longer time limit, no looser threshold, no new ignore or baseline entry (bandit baseline, mypy list, gitleaks
 allowlist, ruff ignores, `# noqa`, `# type: ignore`, audit ignores, lower coverage floor). First start a fresh free run of
 the failing workflow on main to check it is still red; never re-run the old run. A cancelled "Test (macOS, Python 3.14)" job
-whose note says it "was not acquired by Runner" is GitHub being short of Macs, not a break. On a PR, re-run that job. One fix try per break. Give up when the
+whose note says it "was not acquired by Runner" is GitHub being short of Macs, not a break. The "Re-run dropped Mac jobs"
+workflow re-runs that job by itself, up to 3 times, when the run is still the newest one and its commit is still current.
+After that (the last attempt on main opens a "No Mac was available" issue), re-run the job by hand. One fix try per break. Give up when the
 cause is outside the code or needs a paid run, and file a Jira story titled "Main broken: <check>". Add a line to the lesson file for that code.
 Open a `main-broken` issue only if one is not open already.
 

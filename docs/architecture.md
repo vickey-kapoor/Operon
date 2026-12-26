@@ -528,6 +528,12 @@ owns its fixture server, and all five repetitions of a reliability scenario run 
 workers each start a separate XFCE container from the same image and keep tests grouped by file.
 Windows desktop and live-server tests remain serial.
 
+GitHub sometimes drops the macOS job because no Mac is free. `.github/workflows/mac-rerun.yml`
+(`scripts/mac_rerun.py`) re-runs that one job, up to 3 times, only in the newest run of its concurrency group and only
+while the run's commit is current. It runs when any CI run finishes, every 30 minutes and by hand, looks at runs of the
+last 24 hours, keeps looking while it waits for its re-runs, and starts the PR gate after a pull request's re-run. "Nightly report" does not call a lone drop a failure; after the fourth attempt it opens
+a "No Mac was available" issue.
+
 Terraform still reports a required check on every PR. It skips the expensive steps only when the
 merge tree matches the base for the infrastructure inputs; its workflow file (`ci.yml`) counts as an
 input. An unavailable diff runs the check. Pushes, scheduled runs and dispatches always run it.

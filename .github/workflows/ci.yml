@@ -633,6 +633,8 @@ jobs:
     #   flaky test; the issue keeps both links.
     # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
     #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
+    # - A Mac job that GitHub dropped for want of a free Mac, with nothing else wrong, is not a failure:
+    #   mac-rerun.yml re-runs it. After the last attempt it gets its own issue. Any doubt reports as a failure.
     name: Nightly report
     needs: [test, test-windows, test-macos, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, live-server, evals]
     if: >-
@@ -647,6 +649,7 @@ jobs:
       contents: read
       issues: write
       actions: read  # KAN-247: download the scorecards of this run and the last scheduled one
+      checks: read  # the Mac job's annotation says whether GitHub dropped it
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -654,6 +657,10 @@ jobs:
       RESULTS: ${{ join(needs.*.result, ' ') }}
       EVENT: ${{ github.event_name }}
       RUN_SHA: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      MAC_RESULT: ${{ needs.test-macos.result }}
+      MAC_MAX_ATTEMPTS: "4"  # MAX_ATTEMPTS in scripts/mac_rerun.py
     steps:
       - name: Open, update or close the nightly-failure issue
         timeout-minutes: 5  # the job's old whole bound, kept for this step now the job allows 20
@@ -669,17 +676,41 @@ jobs:
           existing=$(printf '%s\n' "$open_issues" | head -n 1)
           failed=no
           all_success=yes
+          bad=0
           for r in $RESULTS; do
             # Anything but success or skipped is a failure, so an unknown value fails closed. A skipped job
             # (a path filter, an unmet if) is not a failure (KAN-310), but it is not a pass either: it never closes the issue.
             case "$r" in
               success) ;;
               skipped) all_success=no ;;
-              *) failed=yes; all_success=no ;;
+              *) failed=yes; all_success=no; bad=$((bad + 1)) ;;
             esac
           done
+          # True only when GitHub dropped this attempt's Mac job; an error or anything unexpected is false.
+          mac_dropped() {
+            local id notes
+            id=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "Test (macOS, Python 3.14)" and .conclusion == "cancelled" and .runner_id == 0 and .steps == []) | .id') || return 1
+            [[ "$id" =~ ^[0-9]+$ ]] || return 1
+            notes=$(gh api "repos/$REPO/check-runs/$id/annotations?per_page=100" --jq '.[].message') || return 1
+            grep -q "The job was not acquired by Runner of type hosted" <<< "$notes"
+          }
+          no_mac=no
+          if [ "$bad" = 1 ] && [ "$MAC_RESULT" != success ] && [ "$MAC_RESULT" != skipped ] && mac_dropped; then
+            no_mac=yes
+          fi
           printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
-          if [ "$failed" = yes ]; then
+          if [ "$no_mac" = yes ]; then
+            if [ "$RUN_ATTEMPT" -lt "$MAC_MAX_ATTEMPTS" ]; then
+              echo "::warning::No Mac was available for the Mac tests (attempt $RUN_ATTEMPT of $MAC_MAX_ATTEMPTS): the job will be re-run."
+            else
+              printf '\nGitHub had no Mac for the Mac tests on attempt %s. It is not re-run automatically any more: re-run that job by hand.\n' "$RUN_ATTEMPT" >> body.md
+              if [ -n "$existing" ]; then
+                gh issue comment "$existing" --repo "$REPO" --body-file body.md
+              else
+                gh issue create --repo "$REPO" --title "No Mac was available for the tests on main" --label nightly-failure --body-file body.md
+              fi
+            fi
+          elif [ "$failed" = yes ]; then
             printf '\nJob results: %s\n' "$RESULTS" >> body.md
             if [ -n "$existing" ]; then
               gh issue comment "$existing" --repo "$REPO" --body-file body.md
@@ -753,7 +784,8 @@ jobs:
           retention-days: 30
 
       - name: Free score, comment the line when it is not the same
-        if: github.event_name == 'schedule'
+        # A re-run of the Mac job re-runs this job: comment once a night.
+        if: github.event_name == 'schedule' && github.run_attempt == 1
         continue-on-error: true
         timeout-minutes: 2
         run: |

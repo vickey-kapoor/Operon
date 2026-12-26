@@ -207,3 +207,39 @@ def test_loop_pause_test_docstring_does_not_mention_retry_gating() -> None:
     assert "pause" in first.lower()
     assert "correction" in first.lower()
     assert "run selection" in first.lower()
+
+
+def test_desktop_tasks_docstring_does_not_claim_a_hosted_live_desktop_workflow() -> None:
+    collapsed = " ".join(_read("evals/desktop_tasks.py").split())
+    assert "they also run on a GitHub-hosted" not in collapsed
+    assert "windows-latest" not in collapsed
+    assert "the runner's Documents folder" not in collapsed
+    assert "apps that ship with Windows" in collapsed
+    assert "OperonBench" in collapsed
+    assert "OperonFiles" in collapsed
+    assert "OperonDesk" in collapsed
+
+
+def test_azure_desktop_runner_does_not_compare_calculator_to_a_hosted_runner() -> None:
+    text = _read("docs/azure-desktop-runner.md")
+    assert "as it does on the hosted runner" not in text
+    assert "hosted runner" not in text
+    assert "Server has no Calculator" in text
+    assert "calculator_multiply" in text
+
+
+def test_executor_reset_docstrings_do_not_mention_the_recovery_ladder() -> None:
+    browser = _read("src/operon/executor/browser.py")
+    desktop = _read("src/operon/executor/desktop.py")
+    native = _read("src/operon/executor/browser_native.py")
+    linux = _read("src/operon/executor/linux_desktop.py")
+    assert "recovery ladder" not in browser
+    assert "recovery ladder" not in desktop
+    assert "recovery ladder" not in native
+    assert "recovery ladder" not in linux
+    assert "The default is a no-op" in browser
+    assert "CONTEXT_RESET" in desktop
+    assert "ThinRecovery never chooses it" in desktop
+    assert "tests inject it" in desktop
+    assert "never clicks" in desktop
+    assert "blank" in desktop

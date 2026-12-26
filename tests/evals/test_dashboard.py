@@ -733,28 +733,6 @@ def test_other_kinds_of_run_keep_the_import_commit() -> None:
     assert other["git_sha"] == "abc123"
 
 
-def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("no node")
-    source = (Path(__file__).resolve().parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
-    start = source.index("function trendDetail(")
-    fn = source[start:source.index("\n}\n", start) + 3]
-    script = fn + (
-        'console.log(JSON.stringify([trendDetail({summary:{success:1,tasks:3}}),'
-        'trendDetail({summary:{success:1,tasks:3,mean_steps:4.5}})]));'
-    )
-    # No timeout and UTF-8, like the other app.js tests (tests/evals/test_dashboard_month_spend.py): this is often the first Node
-    # start on a Windows runner, which once took over 30 s (CI run 49600003108), and Windows decodes as cp1252 by default.
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
-                         stdin=subprocess.DEVNULL).stdout
-    assert json.loads(out) == ["1/3", "1/3 · 4.5 steps"]
-
-
 # ---------- the nightly free score (KAN-248) ----------
 
 

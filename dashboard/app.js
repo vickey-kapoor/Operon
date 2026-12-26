@@ -14,19 +14,13 @@ const OTHER_MODEL = "Other model (earlier runs)";
 // PROFILE_NAMES: the registry profiles an OSWorld run may use. GEMINI_NAMES: the Gemini models OSWorld can pick
 // besides the default (KAN-361): a run of one is recorded with its model id and no profile, and gets its own family
 // so it is not merged into the default Gemini row, cell or colour.
-// Colors follow the configuration, never its rank: known ones get fixed slots,
-// anything new takes the next free slot in order of first appearance.
-const FIXED_SLOTS = {
-  "Gemini": 1, "Gemini · thin, own done": 2,
-  "Claude Sonnet 5.5 · thin, own done": 3, "GPT · thin, own done": 4,
-};
+// The most colours a chart's series take.
 const MAX_SLOTS = 6;
 const NOT_LOGGED = "Not logged";
 const OUTCOME_LABELS = {
   success: "pass", false_success: "false pass", missed: "missed",
   failure: "fail", timeout: "timeout", error: "error", compromised: "compromised",
 };
-const OUTCOME_ORDER = ["success", "missed", "false_success", "failure", "timeout", "error", "compromised"];
 const OUTCOME_COLORS = {
   success: "var(--good)", missed: "var(--warning)", false_success: "var(--red)", failure: "var(--serious)",
   timeout: "var(--soft)", error: "var(--series-12)", compromised: "var(--series-5)",
@@ -38,10 +32,10 @@ const OLD_TABS = { evals: "results", leaderboard: "results", bill: "cost", free:
 // The public benchmarks, in the order the page lists them.
 const BENCHMARKS = [
   { id: "osworld/osworld", name: "OSWorld-Verified", about: "Real desktop tasks" },
-  { id: "grounding/grounding", name: "ScreenSpot-Pro", about: "Finding the right spot to click" },
-  { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop jobs" },
+  { id: "grounding/grounding", name: "ScreenSpot-Pro", about: "Finding the right spot on a screenshot" },
   { id: "mind2web/mind2web", name: "Online-Mind2Web", about: "Tasks on live websites" },
-  { id: "webarena/webarena", name: "WebArena-Verified", about: "Shop admin site" },
+  { id: "webarena/webarena", name: "WebArena-Verified", about: "Tasks in a shop's admin site" },
+  { id: "osworld2/osworld2", name: "OSWorld 2.0", about: "Long desktop tasks", goal: 0.444 },
 ];
 
 const state = {
@@ -56,17 +50,17 @@ const state = {
   open: new Set(), // the closed sections a reader has opened, so a redraw keeps them
   selected: null,
   costSelected: null,
-  slots: {},
   // Backend + harness labels whose runs used more than one model: their labels
   // carry the model, so two Gemini models are two configurations.
   multiModel: new Set(),
   reports: {},
+  osworldList: null, // data-files/osworld-list.json: tasks per app of the OSWorld full list
+  reviews: null,     // data-files/run-reviews.json: why the tasks of a reviewed pass failed
   tasks: null,
   tasksFailed: false,
   bill: null,      // /api/bill; null until it answers
   billMonth: null, // the month picked on the Cost tab
   budget: null,
-  trendMetric: "pass",
 };
 
 // ---------- small helpers ----------
@@ -106,8 +100,8 @@ function parseStamp(stamp) {
 // Every date on the page is Chicago time (KAN-543). A "2026-12" month key is a calendar label, not a moment: it is
 // formatted as UTC (monthStart, monthFmt) so it can't slip to the month before.
 const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
-const longDateFmt = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: "America/Chicago" });
 const timeFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago", timeZoneName: "short" });
+const startFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 const chicagoFmt = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23", timeZone: "America/Chicago" });
 // The Chicago calendar date and hour of a moment, as numbers.
 function chicagoParts(date) {
@@ -211,29 +205,8 @@ function noteModels(runs) {
   }
   state.multiModel = new Set([...models].filter(([, set]) => set.size > 1).map(([base]) => base));
 }
-function seriesColor(label) {
-  return `var(--series-${state.slots[label] || MAX_SLOTS})`;
-}
-function assignSlots(runs) {
-  const used = new Set(Object.values(FIXED_SLOTS));
-  let next = 1;
-  for (const run of runs) {
-    const label = configLabel(run);
-    if (state.slots[label]) continue;
-    // A fixed colour goes to the first label of its backend + harness; a second
-    // model of the same configuration gets its own.
-    const fixed = FIXED_SLOTS[label] || FIXED_SLOTS[baseLabel(run)];
-    if (fixed && !Object.values(state.slots).includes(fixed)) { state.slots[label] = fixed; continue; }
-    while (used.has(next) && next < MAX_SLOTS) next++;
-    state.slots[label] = next;
-    used.add(next);
-  }
-}
-function key(label, cls, color) {
-  return el("span", { class: cls || "key", style: `background:${color || seriesColor(label)}` });
-}
-function configCell(run) {
-  return el("span", { class: "config-cell" }, key(configLabel(run)), configLabel(run));
+function key(cls, color) {
+  return el("span", { class: cls, style: `background:${color}` });
 }
 // Only GitHub links become hrefs: a stored value is never trusted to be a safe URL.
 function githubUrl(url) {
@@ -283,7 +256,6 @@ function loadRuns(index) {
   const focus = stored.filter((run) => FOCUS_MODES.has(run.mode));
   const shown = focus.filter(isShownRun);
   noteModels(shown);
-  assignSlots(focus);
   state.vmRuns = stored;
   state.allRuns = focus;
   state.runs = shown;
@@ -298,29 +270,6 @@ function withoutRepeatedNotes(runs) {
   return runs.filter((r) => !isNotes(r) || !real.has(r.config.github_run_url));
 }
 
-function latestByConfig(runs) {
-  const latest = new Map();
-  for (const run of runs) {
-    if (!counts(run) || isNotes(run)) continue;
-    const label = configLabel(run);
-    const have = latest.get(label);
-    if (!have || run.started_at > have.started_at) latest.set(label, run);
-  }
-  return [...latest.values()].sort((a, b) => (state.slots[configLabel(a)] || 9) - (state.slots[configLabel(b)] || 9));
-}
-function seriesFor(runs, value) {
-  const groups = new Map();
-  for (const run of runs) {
-    const y = value(run);
-    if (y === null || y === undefined || Number.isNaN(y)) continue;
-    const label = configLabel(run);
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push({ x: parseStamp(run.started_at), y, run });
-  }
-  return [...groups.entries()]
-    .map(([label, points]) => ({ label, color: seriesColor(label), points: points.sort((a, b) => a.x - b.x) }))
-    .sort((a, b) => (state.slots[a.label] || 9) - (state.slots[b.label] || 9));
-}
 async function loadReport(run) {
   if (!state.reports[run.key]) {
     state.reports[run.key] = await getJson(`api/report?key=${encodeURIComponent(run.key)}`);
@@ -374,10 +323,6 @@ function sampleOf(run) {
   const partial = run.mode !== "grounding" && String((run.config && run.config.flagged) || "").startsWith("partial: ");
   return partial && s.tasks && s.error !== s.tasks ? { hit: s.success, total: s.tasks } : null;
 }
-function sampleText(sample) {
-  return `${sample.hit} of ${sample.total} (sample)`;
-}
-
 // Whether a run's score may stand for its row, be compared or fill a grid cell.
 function counts(run) {
   const score = scoreOf(run);
@@ -488,7 +433,8 @@ function passRun({ parts, rows }) {
   const { flagged, part, ...config } = last.config || {};
   const flag = parts.map((r) => (r.config || {}).flagged).find((f) => f && !COVERAGE_FLAG.test(f));
   if (flag) config.flagged = flag;
-  return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed,
+  const broke = new Set(rows.filter((t) => !best.has(t.task)).map((t) => t.task)).size;
+  return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed, broke,
     scored: listed === null ? scored : Math.min(listed, scored), parts: [...parts].reverse(), rows: merged };
 }
 function passQualifies(pass) {
@@ -528,29 +474,6 @@ function benchmarkStates(runs, tasks = null, tasksFailed = false) {
   });
 }
 
-// How a run was set up, in a few words.
-function setupText(run) {
-  const c = run.config || {};
-  // A grounding run has no harness: its model says it all ("gemini-x-flash" reads "Gemini X Flash").
-  if (run.mode === "grounding") {
-    const name = !profileOf(run) && c.model ? c.model.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : familyName(run);
-    return c.zoom_mode && c.zoom_mode !== "off" ? `${name}, zoom` : name;
-  }
-  const harness = c.harness_profile || "full";
-  if (!harness.startsWith("thin")) return configLabel(run);
-  const parts = [c.model && state.multiModel.has(baseLabel(run)) ? `${familyName(run)} (${c.model})` : familyName(run)];
-  if (["osworld", "osworld2", "osworldfull"].includes(run.mode)) parts.push(harness.includes("hybrid") ? "hybrid" : "pixels only");
-  else if (harness.includes("hybrid")) parts.push("hybrid");
-  if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
-  if (c.from_notes) parts.push("from notes");
-  const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
-  if (planner) parts.push(`planner ${Object.hasOwn(PROFILE_NAMES, planner[1]) ? PROFILE_NAMES[planner[1]] : planner[1]}`);
-  if (harness.includes("donecheck")) parts.push("done check");
-  const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);
-  if (limits) parts.push(`${limits[1]} steps, $${limits[2]} a task`);
-  return parts.join(", ");
-}
-
 // The address: a tab, or one benchmark or suite ("#osworld/osworld"). Old tab names still lead somewhere.
 function routeFor(hash, stored) {
   const h = String(hash || "").replace(/^#/, "");
@@ -581,6 +504,9 @@ const durationText = (seconds) => (seconds >= 3600 ? `${(seconds / 3600).toFixed
 // What marks a run's model cost as less than what it spent; cost_may_be_low is said by the notes file.
 const LOW_MODEL_COST = ["unpriced_calls", "steps_without_usage", "unreadable_usage_files", "calls_without_tokens",
   "tasks_without_usage", "incomplete", "cost_may_be_low"];
+// A GPT run's model cost is always too low: OpenAI's page showed more than Operon counted, and the gap is not
+// fully explained (KAN-543 point 9).
+const GPT_UNDERCOUNTED = /^gpt-/;
 // { value: USD or null when unknown, note, low: the value is known to be too low }
 function modelPart(run) {
   const s = run.summary;
@@ -588,8 +514,11 @@ function modelPart(run) {
   const id = workflowRunId(run);
   const row = id && state.runCosts ? state.runCosts.get(id) : null;
   const gaps = (row && row.model_cost_gaps) || [];
-  const low = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
-  const notes = [isNotes(run) ? "from notes" : "", low ? "may be too low: some of it was not recorded" : ""];
+  const gap = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
+  const gpt = GPT_UNDERCOUNTED.test((run.config || {}).model || "");
+  const low = gap || gpt;
+  const notes = [isNotes(run) ? "from notes" : "", gap ? "may be too low: some of it was not recorded" : "",
+    gpt ? "OpenAI's page showed more than this count" : ""];
   return { value: s.cost_usd + (s.held_out_cost_usd || 0) + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
 }
 // One workflow run can hold several benchmark runs on one VM: each takes its share by the time its tasks ran.
@@ -632,7 +561,8 @@ function graderPart(run) {
 // or for a pass the sum of what is known, and `missing` names it either way, as it does a model cost known to be low.
 function runCost(run) {
   const pieces = (run.parts || [run]).map((r) => [modelPart(r), vmPart(r), graderPart(r)]);
-  const out = { notes: {}, missing: [], vmName: pieces[0][1].name };
+  const seconds = pieces.reduce((sum, p) => sum + (p[1].seconds || 0), 0);
+  const out = { notes: {}, missing: [], vmName: pieces[0][1].name, vmSeconds: seconds };
   ["model", "vm", "other"].forEach((field, i) => {
     const known = pieces.map((p) => p[i].value).filter((v) => v !== null);
     out[field] = known.length ? known.reduce((a, b) => a + b, 0) : null;
@@ -641,7 +571,6 @@ function runCost(run) {
     out.notes[field] = notes.join(", ");
   });
   if (pieces.length > 1) { // one line for the parts' VM time, not one note per part
-    const seconds = pieces.reduce((sum, p) => sum + (p[1].seconds || 0), 0);
     out.notes.vm = [seconds ? `${durationText(seconds)} over ${pieces.length} parts` : "", out.missing.includes("VM") ? "not known for every part" : "",
       out.vm !== null ? VM_ESTIMATE : ""].filter(Boolean).join(", ");
   }
@@ -659,16 +588,6 @@ function money(value, incomplete) {
 // What an incomplete total leaves out: all of a part that has no value, some of a model cost that is only too low.
 function leftOut(cost) {
   return cost.missing.map((m) => (m === "model" && cost.model !== null ? `some of ${LEFT_OUT[m]}` : LEFT_OUT[m])).join(" and ");
-}
-// The amount at the end of a list row, and what the row's title says about it.
-function endCost(run) {
-  if (state.runCosts === null) return { text: "…", title: "cost loading" };
-  const cost = runCost(run);
-  const incomplete = cost.missing.length > 0;
-  const left = leftOut(cost);
-  if (cost.total === null || (incomplete && !cost.total)) return { text: NOT_LOGGED, title: "cost not logged" };
-  return { text: `${fmtUsd(cost.total)}${incomplete ? "+" : ""}`,
-    title: incomplete ? `cost at least ${fmtUsd(cost.total)}, without ${left}` : "cost with model, VM and grader" };
 }
 function costRows(run) {
   const cost = runCost(run);
@@ -688,14 +607,80 @@ function costRows(run) {
   ];
 }
 
+// ---------- names and money on the Results pages ----------
+
+// How a model is written on the page: "gpt-6.1-sol" reads "GPT-6.1 Sol", "gemini-3.5-flash" "Gemini 3.5 Flash".
+function prettyModel(id) {
+  if (typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, id)) return PROFILE_NAMES[id];
+  const title = (words) => words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  const gpt = /^gpt-([\d.]+)-?(.*)$/.exec(id);
+  return gpt ? `GPT-${gpt[1]}${gpt[2] ? ` ${title(gpt[2].split("-"))}` : ""}` : title(id.split("-"));
+}
+function modelName(run) {
+  const c = run.config || {};
+  return c.model ? prettyModel(c.model) : familyName(run);
+}
+// The models the compare tables list as "Not run yet" when they have no row.
+const COMPARE_MODELS = ["GPT-6.3 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash"];
+
+// How a run was set up, in a few words: its model, and what differs from a default run.
+function setupText(run) {
+  const c = run.config || {};
+  const harness = c.harness_profile || "";
+  const parts = [modelName(run)];
+  if (harness.includes("hybrid")) parts.push("hybrid");
+  if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
+  const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
+  if (planner) parts.push(`planner ${Object.hasOwn(PROFILE_NAMES, planner[1]) ? PROFILE_NAMES[planner[1]] : planner[1]}`);
+  if (harness.includes("donecheck")) parts.push("done check");
+  const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);
+  if (limits) parts.push(`${limits[1]} steps, $${limits[2]} a task`);
+  if (c.zoom_mode && c.zoom_mode !== "off") parts.push("zoom");
+  return parts.join(", ");
+}
+const dayText = (run) => dateFmt.format(parseStamp(run.started_at));
+const oldestFirst = (runs) => [...runs].sort((a, b) => a.started_at.localeCompare(b.started_at));
+// "Dec 25", or "Nov 30 to Dec 1" for a pass whose parts started on different days.
+function dateRange(run) {
+  const runs = oldestFirst(run.parts || [run]);
+  const first = dayText(runs[0]);
+  const last = dayText(runs[runs.length - 1]);
+  if (first === last) return first;
+  const [month] = first.split(" ");
+  return `${first} to ${last.startsWith(`${month} `) ? last.slice(month.length + 1) : last}`;
+}
+// A score older than 45 days says so, in whole months.
+function ageText(run, now = new Date()) {
+  const days = (now - parseStamp(run.started_at)) / 86400e3;
+  return days > 45 ? `${Math.round(days / 30.44)} months old` : "";
+}
+
+// Money on the Results pages: cents, and a third decimal under two cents.
+function dollars(v) {
+  if (v === null || v === undefined) return NOT_LOGGED;
+  if (v === 0) return "$0.00";
+  return v < 0.001 ? fmtUsd(v) : `$${v.toFixed(v < 0.02 ? 3 : 2)}`;
+}
+// A sum with a missing or too low part reads "$x+"; with nothing known it is "Not logged", never $0.
+function plusDollars(value, plus) {
+  return value === null || (plus && !value) ? NOT_LOGGED : `${dollars(value)}${plus ? "+" : ""}`;
+}
+function totalText(run) {
+  if (!run) return "–";
+  if (state.runCosts === null) return "…";
+  const cost = runCost(run);
+  return plusDollars(cost.total, cost.missing.length > 0);
+}
+
 // ---------- page parts ----------
 
 // A section that starts closed. Its content is built when it is open and attached, because a chart drawn
 // inside a closed section has no width.
 const pending = [];
-function fold(id, title, build) {
+function fold(id, title, build, count) {
   const body = el("div", { class: "fold-body" });
-  const node = el("details", { open: state.open.has(id) }, el("summary", { id: `fold-${id}` }, title), body);
+  const node = el("details", { open: state.open.has(id) },
+    el("summary", { id: `fold-${id}` }, el("span", {}, title), count === undefined ? null : el("span", { class: "count" }, count)), body);
   const fill = () => { if (!body.childElementCount) build(body); };
   node.addEventListener("toggle", () => {
     if (node.open) { state.open.add(id); fill(); } else { state.open.delete(id); body.replaceChildren(); }
@@ -717,59 +702,541 @@ function bar(share, cls) {
     share === null ? null : el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` }));
 }
 
-// One line of a list: name and a smaller line under it, a bar, an amount and, at the end, a mark or a price.
-function row(tag, attrs, name, sub, share, value, end, barClass) {
-  return el(tag, { ...attrs, class: `row${attrs.class ? ` ${attrs.class}` : ""}` },
+// One line of a list on the Cost tab: name and a smaller line under it, a bar, an amount.
+function row(tag, attrs, name, sub, share, value) {
+  return el(tag, { ...attrs, class: "row" },
     el("span", { class: "name" }, name, sub ? el("span", { class: "sub" }, sub) : null),
-    bar(share, barClass), el("span", { class: "num" }, value), el("span", { class: "end" }, end));
+    bar(share), el("span", { class: "num" }, value));
 }
 
-// ---------- results ----------
+// A table: `head` and each row are lists of cells; the first cell of a row is its heading. `cls` sets widths.
+function table(label, head, rows, foot, cls) {
+  const line = (cells, tag) => el("tr", {}, cells.map((c, i) => el(i === 0 || tag === "th" ? "th" : "td",
+    i === 0 && tag !== "th" ? { scope: "row" } : tag === "th" ? { scope: "col" } : {}, c)));
+  return el("div", { class: "table-wrap", tabindex: 0, role: "region", "aria-label": label },
+    el("table", { class: `t ${cls || ""}` },
+      head ? el("thead", {}, line(head, "th")) : null,
+      el("tbody", {}, rows.map((r) => line(r))),
+      foot ? el("tfoot", {}, line(foot)) : null));
+}
+const under = (text) => el("span", { class: "sub" }, text);
+const note = (text) => el("p", { class: "soft small under-table" }, text);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const NUMBER_WORDS = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+// A share of passed tasks: a bar, or one block for each task of a small sample.
+function shareBar(share) {
+  return bar(share);
+}
+function blocks(sample) {
+  return el("span", { class: "blocks", "aria-hidden": "true" },
+    Array.from({ length: sample.total }, (_, i) => el("i", { class: i < sample.hit ? "on" : "" })));
+}
+function goalBar(goal) {
+  return el("span", { class: "goal", "aria-hidden": "true" }, el("i", { style: `left:${goal * 100}%` }));
+}
+function scoreGraphic(item) {
+  if (item.score) return shareBar(item.score.rate);
+  if (item.sample && item.sample.total <= 25) return blocks(item.sample);
+  if (item.sample) return shareBar(item.sample.hit / item.sample.total);
+  return item.goal ? goalBar(item.goal) : el("span", {});
+}
 
-function summaryRow(item) {
-  const open = item.runs.length || item.parts;
-  const attrs = open ? { href: `#${item.id}`, id: `go-${item.id}` } : {};
-  const tag = open ? "a" : "div";
-  const mark = open ? "›" : "";
-  if (item.score) {
-    const about = item.pass ? `, ${passText(item.pass)}` : "";
-    return row(tag, attrs, item.name, `${dateFmt.format(parseStamp(item.run.started_at))}, ${setupText(item.run)}${about}`,
-      item.score.rate, fmtPct(item.score.rate), mark);
+// ---------- the list of benchmarks ----------
+
+// The run a benchmark's page is about: its score's, else its newest sample, else its newest run.
+function mainRun(item) {
+  return item.run || (item.sample && item.sample.run) || item.runs[0] || (item.passes && item.passes[0]) || null;
+}
+// What broke down, in a sentence: "The one task tried broke down."
+function brokeText(run) {
+  if (!run || !scoreOf(run).broke) return "";
+  return run.summary.tasks === 1 ? "The one task tried broke down." : `All ${run.summary.tasks} tasks broke down.`;
+}
+function listSub(item) {
+  const run = mainRun(item);
+  if (item.loading || item.unsummed || !run) return [item.why];
+  if (item.pass) {
+    const open = item.pass.listed - item.pass.scored;
+    return [`Full list, ${dateRange(item.pass)}, ${setupText(item.pass)}.${open ? ` ${plural(open, "task")} not scored yet.` : ""}`,
+      ...ageMark(item.pass, " ")];
   }
-  const small = item.sample;
-  const sub = small ? `${dateFmt.format(parseStamp(small.run.started_at))}, ${setupText(small.run)}` : item.why;
-  return row(tag, { ...attrs, class: "none" }, item.name, sub, null, small ? sampleText(small) : "–", mark);
+  if (run.parts) return [item.why];
+  const set = `${dayText(run)}, ${setupText(run)}${isNotes(run) ? ", from notes" : ""}`;
+  if (item.score) return [set, ...ageMark(run, ". ")];
+  if (item.sample) return [set];
+  const broke = brokeText(run);
+  return [broke ? `${set}. ${broke}` : item.why];
+}
+// The mark of an old score, after the text before it.
+function ageMark(run, before) {
+  const age = ageText(run);
+  return age ? [before, el("span", { class: "age" }, age)] : [];
+}
+function benchRow(item) {
+  const [value, small] = item.score ? [`${item.score.hit} of ${item.score.total}`, fmtPct(item.score.rate)]
+    : item.sample ? [`${item.sample.hit} of ${item.sample.total}`, "sample"]
+      : [item.loading ? "Loading…" : "No score yet", item.goal && !item.loading ? `goal ${item.goal * 100}%` : ""];
+  return el("a", { class: "bench", href: `#${item.id}`, id: `go-${item.id}` },
+    el("span", {}, el("span", { class: "name" }, item.name), el("span", { class: "sub" }, listSub(item))),
+    scoreGraphic(item),
+    el("span", { class: `passed${item.score || item.sample ? "" : " soft"}` }, value, under(small)),
+    el("span", { class: "cost" }, totalText(mainRun(item))));
+}
+function costNote() {
+  return "Cost is the model, the grader and the VM, by Operon's own count. A plus sign means the real figure is higher: " +
+    "part of the cost was not logged, or the GPT price Operon used was too low. Google's disk and stored images cost about " +
+    `$${VM_DISK_USD_MONTH} a month on top, even when nothing runs.`;
 }
 
 function resultsView() {
   if (state.runs === null) return [...head(state.runsError ? "Results could not be loaded" : "Loading…", state.runsError)];
   return [
-    el("h1", {}, "Benchmarks"),
-    ...benchmarkStates(state.runs, state.tasks, state.tasksFailed).map(summaryRow),
-    fold("compare", "Compare models", compareModels),
+    el("h1", { class: "list-title" }, "Benchmarks"),
+    el("div", { class: "bench cols", "aria-hidden": "true" }, el("span", {}, "Latest main run"), el("span", {}),
+      el("span", { class: "passed" }, "Passed"), el("span", { class: "cost" }, "Run cost")),
+    ...benchmarkStates(state.runs, state.tasks, state.tasksFailed).map(benchRow),
+    note(costNote()),
+    fold("compare", "Compare models by score and cost", compareModels),
   ];
 }
 
+// ---------- compare models ----------
+
+// One row per model: its newest run that is a score, a default one first; the model's other runs are named under.
+function perModel(runs) {
+  const groups = new Map();
+  for (const run of [...runs].sort(byNewest)) {
+    const name = modelName(run);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(run);
+  }
+  return [...groups].map(([name, mine]) => {
+    const main = mine.find((r) => !/-(hybrid|plan)/.test((r.config || {}).harness_profile || "")) || mine[0];
+    return { name, run: main, rest: mine.filter((r) => r !== main) };
+  }).sort((a, b) => scoreOf(b.run).hit - scoreOf(a.run).hit || byNewest(a.run, b.run));
+}
+function ranMore(model) {
+  const times = model.rest.length;
+  const count = times === 1 ? "once more" : times === 2 ? "twice more" : `${NUMBER_WORDS[times] || times} more times`;
+  const each = [...model.rest].reverse().map((r) => {
+    const harness = (r.config || {}).harness_profile || "";
+    const extra = [isNotes(r) ? "from notes" : "", harness.includes("hybrid") ? "in hybrid mode" : /-plan/.test(harness) ? "with a running plan" : ""];
+    return `${scoreOf(r).hit} on ${dayText(r)}${extra.filter(Boolean).map((e) => (e.startsWith("in ") || e.startsWith("with ") ? ` ${e}` : `, ${e}`)).join("")}`;
+  });
+  return `${model.name} ran ${count}: ${each.length > 1 ? `${each.slice(0, -1).join(", ")}, and ${each[each.length - 1]}` : each[0]}.`;
+}
+function compareTable(title, label, models, per, unit) {
+  const rows = models.map(({ name, run }) => {
+    const score = scoreOf(run);
+    const loading = state.runCosts === null;
+    const cost = loading ? null : runCost(run);
+    const units = unit(run);
+    const each = loading ? "…" : !units || cost.total === null ? NOT_LOGGED : plusDollars(cost.total / units, cost.missing.length > 0);
+    return [[name, under(`${dateRange(run)}${run.parts ? ", latest run" : ""}${isNotes(run) ? ", from notes" : ""}`)],
+      `${score.hit} of ${score.total}`, totalText(run), each];
+  });
+  const missing = COMPARE_MODELS.filter((name) => !models.some((m) => m.name === name));
+  return [
+    el("h3", {}, title),
+    table(label, ["Model", "Passed", "Run cost", per], rows, null, "compare"),
+    missing.length ? note(`Not run yet: ${missing.join(", ")}.`) : null,
+  ];
+}
 function compareModels(body) {
-  const data = leaderboardData();
-  if (!data.models.length) { body.append(soft("No Gemini runs yet.")); return; }
-  body.append(
-    el("h3", {}, "Configurations by suite"),
-    soft("Pass rate of each configuration's latest unflagged run per suite."),
-    el("div", { class: "table-wrap" }, el("table", { class: "matrix", id: "lb-matrix" })),
-    el("h3", {}, "Configurations"),
-    soft("Totals over those runs. Cost is the agent's model calls, without the judge."),
-    el("div", { class: "table-wrap" }, el("table", { id: "lb-models" })),
-    el("h3", {}, "Cost against success"),
-    soft("Cost per task (log scale) against pass rate. Up and left is better."),
-    el("div", { class: "legend", id: "lg-lb-scatter" }),
-    el("div", { class: "chart", id: "ch-lb-scatter" }));
-  renderLeaderboardMatrix(data);
-  renderLeaderboardModels(data);
-  renderLeaderboardScatter(data);
+  const states = benchmarkStates(state.runs, state.tasks, state.tasksFailed);
+  const of = (id) => states.find((s) => s.id === id);
+  const osworld = of("osworld/osworld");
+  const groups = [
+    ["OSWorld-Verified, full list", "OSWorld-Verified full list by model", (osworld.passes || []).filter(passQualifies), "Per pass",
+      (r) => r.summary.success],
+    ["OSWorld-Verified, smaller test of 25 tasks", "OSWorld-Verified by model",
+      osworld.runs.filter((r) => r.summary.tasks === 25 && counts(r)), "Per pass", (r) => r.summary.success],
+    ["ScreenSpot-Pro", "ScreenSpot-Pro by model", of("grounding/grounding").runs.filter(counts), "Per picture", (r) => r.summary.tasks],
+  ].map(([title, label, runs, per, unit]) => ({ title, label, models: perModel(runs), per, unit }))
+    .filter((g) => g.models.length);
+  if (!groups.length) { body.append(soft("No score to compare yet.")); return; }
+  for (const g of groups) {
+    const first = g.models[0].run;
+    if (first.parts) g.title = `${g.title} of ${first.listed} tasks`;
+    else if (g.per === "Per picture") g.title = `${g.title}, ${scoreOf(first).total} pictures`;
+    body.append(...compareTable(g.title, g.label, g.models, g.per, g.unit).filter(Boolean));
+    const more = g.models.filter((m) => m.rest.length).map(ranMore).join(" ");
+    const noted = g.models.some((m) => m.rest.some(isNotes) || isNotes(m.run));
+    if (more || noted) body.append(note([more, noted ? "\"From notes\" means the score was typed in, because the run's own files are gone." : ""]
+      .filter(Boolean).join(" ")));
+    if (g.per === "Per picture" && first.summary.tasks > scoreOf(first).total) {
+      body.append(note(`Each run cost covers ${first.summary.tasks} pictures: these ${scoreOf(first).total} and ` +
+        `${first.summary.tasks - scoreOf(first).total} easier ones.`));
+    }
+  }
+  const compared = new Set(["osworld/osworld", "grounding/grounding"]);
+  const others = states.filter((s) => !compared.has(s.id));
+  const single = others.every((s) => new Set(s.runs.filter(counts).map(modelName)).size < 2);
+  body.append(note(["Costs are Operon's own count.", repriced(state.runs),
+    single ? `The other ${NUMBER_WORDS[others.length]} benchmarks have only been scored with one model or not at all.` : ""]
+    .filter(Boolean).join(" ")));
+}
+// Said once a stored cost of a Gemini 3.5 Flash run was repriced by the import.
+function repriced(runs) {
+  return runs.some((r) => (r.config || {}).model === "gemini-3.5-flash" && r.summary.cost_corrected)
+    ? "Gemini 3.5 Flash is priced at the 3.6 price, because Google has answered with 3.6 since Oct 8." : "";
 }
 
-// ---------- one benchmark or suite ----------
+// ---------- a benchmark's page ----------
+
+const APP_NAMES = { multi_apps: "Several apps", gimp: "GIMP", chrome: "Chrome", libreoffice_impress: "Impress",
+  libreoffice_calc: "Calc", libreoffice_writer: "Writer", vs_code: "VS Code", thunderbird: "Thunderbird", os: "System", vlc: "VLC" };
+const appName = (id) => APP_NAMES[id] || id || "other";
+const TASK_KINDS = { retrieve: "Find something", navigate: "Go to a page", mutate: "Change something" };
+// Disk and stored images, paid whether or not a run is on; rounded from Google's bill.
+const VM_DISK_USD_MONTH = 15;
+
+const shortId = (task) => {
+  const id = String(task).split("/").pop();
+  return id.length > 12 ? id.slice(0, 8) : id;
+};
+// Why a task did not pass, in plain words.
+function failedWhy(t) {
+  if ((t.judge_reason || "").trim()) return t.judge_reason.trim();
+  if (t.stop_reason === "task_completed" && t.outcome !== "success") return "Operon said it was done, but the checker did not agree";
+  if (t.stop_reason === "completion_unverified") return "Operon stopped without confirming it was done";
+  return likelyCause(t);
+}
+const RESULT_WORDS = { success: "Passed", failure: "Failed", false_success: "Failed", missed: "Failed", timeout: "Timed out",
+  error: "Broke down", compromised: "Failed", "not graded": "Not graded" };
+
+// The lines of "What this run cost" for a run or a pass of the full list: [name, what it is, amount].
+function costLines(run) {
+  const cost = runCost(run);
+  const runs = run.parts || [run];
+  const graded = (r) => r.mode === "mind2web" || graderPart(r).value !== 0;
+  const used = !NO_VM_MODES.has(run.mode) && !(cost.vm === 0 && /no VM used/.test(cost.notes.vm));
+  const google = used && cost.vmName === "Google VM";
+  const broke = scoreOf(run).broke && cost.model === 0;
+  const names = [...new Set(runs.map(modelName))].join(", ");
+  const low = cost.notes.model ? ` ${cost.notes.model.charAt(0).toUpperCase()}${cost.notes.model.slice(1)}.` : "";
+  const lines = [["Model (API)", broke ? "The task broke down before the first call." : `${names}, by Operon's own count.${low}`,
+    dollars(cost.model)]];
+  if (runs.some(graded)) {
+    const grader = (run.config.grader && run.config.grader.model) || run.judge_model;
+    lines.push(["Grader (API)", grader ? `${prettyModel(grader)} checks each result.` : cost.notes.other, dollars(cost.other)]);
+  }
+  let vm = "Not used.";
+  if (used) {
+    const s = cost.vmSeconds;
+    vm = cost.vm === null || !s ? `${cost.notes.vm.charAt(0).toUpperCase()}${cost.notes.vm.slice(1)}.`
+      : `${s >= 3600 ? `${(s / 3600).toFixed(1)} hours` : `About ${Math.round(s / 60)} minutes`} at list price` +
+        `${cost.missing.includes("VM") ? ", not known for every part" : ""}${/its share/.test(cost.notes.vm) ? ", its share of a shared VM" : ""}.`;
+  }
+  lines.push([used ? cost.vmName : "Google VM", vm, used ? dollars(cost.vm) : "$0.00"]);
+  if (google) {
+    lines.push(["Google network", "Free in Google's last report, up to Dec 23.", "$0.00"]);
+    lines.push(["Google VM disk, 150 GB", "Rounded. Paid even when nothing runs. Not in this total.", `$${VM_DISK_USD_MONTH} a month`]);
+  }
+  if (runs.some(workflowRunId)) lines.push(["GitHub machine", "Free, because the repo is public.", "$0.00"]);
+  return lines;
+}
+function costSubline(run) {
+  const cost = runCost(run);
+  const plus = cost.missing.length > 0;
+  const said = ["Estimated."];
+  const pictures = run.mode === "grounding" && run.summary.tasks;
+  const passed = isUngraded(run) || hasNoScore(run) ? 0 : run.summary.success;
+  if (cost.total !== null && pictures) {
+    const sets = (run.summary.grounding && run.summary.grounding.by_set) || {};
+    const pro = sets.pro ? sets.pro.samples : 0;
+    said.push(`That is ${dollars(cost.total / pictures)} for each of ${pictures} pictures` +
+      (pro && pro < pictures ? `: ${pro} from ScreenSpot-Pro and ${pictures - pro} from the easier ScreenSpot-v2.` : "."));
+  } else if (cost.total !== null && passed && !(plus && !cost.total)) {
+    said.push(`${plus ? "At least" : "That is"} ${dollars(cost.total / passed)} for each task passed.`);
+  } else if (cost.model === 0 && cost.vm > 0) {
+    said.push("The VM only, because no model was called.");
+  }
+  if (cost.other === null) said.push("The grader's cost was not logged.");
+  return said.join(" ");
+}
+function costSection(run) {
+  const title = el("h2", {}, "What this run cost");
+  if (state.runCosts === null) return el("section", {}, title, soft("Loading…"));
+  const cost = runCost(run);
+  const total = plusDollars(cost.total, cost.missing.length > 0);
+  return el("section", {}, title, el("p", { class: "big" }, total), el("p", { class: "soft said" }, costSubline(run)),
+    table("Cost of this run", null, costLines(run).map(([name, about, amount]) => [[name, under(about)], amount]),
+      ["Total", total], "cost-table"));
+}
+
+// ---------- the full list on its page ----------
+
+// The review of a pass: the one kept for its workflow runs, or for the most of them after a later part was added.
+function reviewFor(pass) {
+  const ids = pass.parts.map(workflowRunId);
+  let best = null;
+  for (const [key, review] of Object.entries(state.reviews || {})) {
+    const mine = key.split(",");
+    if (mine.every((id) => ids.includes(id)) && (!best || mine.length > best.parts)) best = { ...review, parts: mine.length };
+  }
+  return best && { ...best, partial: best.parts < pass.parts.length };
+}
+// Passed and listed tasks by app. Listed comes from the list of the pass's OSWorld commit; without it, only the
+// tasks with a result are counted.
+function byApp(pass) {
+  const listed = state.osworldList && state.osworldList[pass.config.osworld_commit];
+  const apps = new Map(Object.entries(listed || {}).map(([name, of]) => [name, { name, hit: 0, of, scored: 0, failed: [] }]));
+  for (const t of pass.rows) {
+    const name = t.category || "other";
+    if (!apps.has(name)) apps.set(name, { name, hit: 0, of: 0, scored: 0, failed: [] });
+    const app = apps.get(name);
+    app.scored += 1;
+    if (!listed) app.of += 1;
+    if (t.outcome === "success") app.hit += 1;
+    else app.failed.push(shortId(t.task));
+  }
+  return { listed: Boolean(listed), apps: [...apps.values()] };
+}
+const failedOf = (apps) => apps.reduce((n, a) => n + a.failed.length, 0);
+function joinAnd(items) {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items.join("");
+}
+function fixFirst(pass) {
+  const { apps } = byApp(pass);
+  const failed = failedOf(apps);
+  if (!failed) return [];
+  const review = reviewFor(pass);
+  const lines = [];
+  if (review) {
+    const reviewed = review.reasons.reduce((n, r) => n + r.tasks, 0);
+    const top = [...review.reasons].sort((a, b) => b.tasks - a.tasks)[0];
+    const first = review.partial ? ` From the review of the first ${plural(review.parts, "part")}.` : "";
+    lines.push([`${top.tasks} of ${reviewed}`, top.why, `${top.detail || ""}${first}`.trim()]);
+  }
+  const sorted = [...apps].sort((a, b) => b.failed.length - a.failed.length);
+  if (sorted[0].name === "multi_apps" && (sorted.length < 2 || sorted[0].failed.length > sorted[1].failed.length)) {
+    lines.push([`${sorted[0].failed.length} of ${failed}`, "The task used several apps",
+      `More failures than any other group.${review ? " Some are also counted in the line above." : ""}`]);
+  }
+  if (!lines.length) return [];
+  return [el("h3", { class: "ruled" }, "What to fix first"), ...lines.map(([count, why, detail]) => el("div", { class: "fix" },
+    el("span", { class: "n" }, count), el("span", { class: "why" }, why, detail ? under(detail) : null)))];
+}
+function appBars(pass) {
+  const { listed, apps } = byApp(pass);
+  const unscored = pass.listed - pass.scored;
+  let lead = `By app, of the tasks that have a result.`;
+  if (listed) {
+    const open = apps.map((a) => [a.of - a.scored, a.name]).filter(([n]) => n > 0).sort((a, b) => b[0] - a[0] || appName(a[1]).localeCompare(appName(b[1])));
+    lead = `By app, out of all ${pass.listed} tasks.` + (unscored ? ` The ${unscored} with no score count as not passed: ` +
+      `${joinAnd(open.map(([n, name]) => `${n} in ${name === "multi_apps" ? "several apps" : appName(name)}`))}.` : "");
+  }
+  return [note(lead), ...apps.sort((a, b) => b.hit / b.of - a.hit / a.of || appName(a.name).localeCompare(appName(b.name)))
+    .map((a) => el("div", { class: "dom" }, el("span", {}, appName(a.name)), bar(a.of ? a.hit / a.of : 0),
+      el("span", {}, `${a.hit} of ${a.of}`)))];
+}
+function failedByApp(rows) {
+  const apps = new Map();
+  for (const t of rows) {
+    if (!apps.has(t.category || "other")) apps.set(t.category || "other", []);
+    apps.get(t.category || "other").push(shortId(t.task));
+  }
+  return table("Failed tasks by app", ["App", "Failed", "Task numbers"],
+    [...apps].sort((a, b) => b[1].length - a[1].length || appName(a[0]).localeCompare(appName(b[0])))
+      .map(([name, ids]) => [appName(name), String(ids.length), el("span", { class: "soft small" }, ids.join(", "))]), null, "ids");
+}
+function failedFold(run, rows) {
+  const failed = rows.filter((t) => !["success", "error"].includes(t.outcome) || (!run.parts && t.outcome === "error"));
+  if (!failed.length || scoreOf(run).broke) return null;
+  return fold("failed", "Tasks that failed", (body) => {
+    const review = run.parts && reviewFor(run);
+    if (review) {
+      body.append(table("Why tasks failed", ["Why", "Tasks"], review.reasons.map((r) => [r.why, String(r.tasks)]), null, "why"));
+      if (review.partial) body.append(note(`From the review of the first ${plural(review.parts, "part")}.`));
+    }
+    body.append(failedByApp(failed));
+  }, String(failed.length));
+}
+function unscoredFold(pass) {
+  const open = pass.listed - pass.scored;
+  if (!open) return null;
+  const broke = Math.min(open, pass.broke);
+  const review = reviewFor(pass);
+  const why = review && !review.partial && review.not_run_why;
+  const rows = [[why ? `Not run, because ${why}` : "Not run yet", open - broke], ["The task broke down before it was scored", broke]]
+    .filter(([, n]) => n > 0).map(([text, n]) => [text, String(n)]);
+  return fold("unscored", "Tasks with no score yet", (body) => body.append(table("Tasks with no score", ["Why", "Tasks"], rows, null, "why")),
+    String(open));
+}
+
+// ---------- the runs in a table ----------
+
+// A run's name in a table is the button that opens its panel under the table.
+function opener(run, text, sub) {
+  return [el("button", { ...openerAttrs(run), class: "run-name" }, text), sub ? under(sub) : null];
+}
+function openPanel(runs, all) {
+  const run = runs.find((r) => r.key === state.selected);
+  return run ? runPanel(run, all) : null;
+}
+const costCell = (value, missing) => (state.runCosts === null ? "…" : missing ? NOT_LOGGED : dollars(value));
+function costCells(run) {
+  if (state.runCosts === null) return ["…", "…", "…"];
+  const cost = runCost(run);
+  return [costCell(cost.model, cost.model === null), costCell(cost.vm, cost.vm === null), plusDollars(cost.total, cost.missing.length > 0)];
+}
+function partsTable(pass) {
+  const rows = oldestFirst(pass.parts).map((r) => [opener(r, startFmt.format(parseStamp(r.started_at))),
+    `${r.summary.success} of ${r.summary.tasks}`, ...costCells(r)]);
+  const ran = pass.parts.reduce((n, r) => n + r.summary.tasks, 0);
+  const foot = ["All parts", `${pass.summary.success} of ${ran}`, ...costCells(pass)];
+  const missed = pass.listed - ran;
+  return [
+    table("The parts", ["Started", "Passed", "Model", "VM", "Total"], rows, foot, "parts"),
+    note([missed > 0 ? `${missed} of the ${pass.listed} tasks did not run, so the parts add up to ${ran}.` : "",
+      "Cents may differ by one because of rounding."].filter(Boolean).join(" ")),
+    openPanel(pass.parts, pass.parts),
+  ];
+}
+function partsTitle(pass, main) {
+  const n = pass.parts.length;
+  if (pass === main) return n === 1 ? "The one part" : `The ${NUMBER_WORDS[n] || n} parts`;
+  const about = passQualifies(pass) ? passText(pass) : `${pass.summary.success} passed, ${progressText(pass)}`;
+  return `Full list ${dayText(pass)}: ${about}${pass.config.flagged ? `, ${scoreOf(pass).why}` : ""}`;
+}
+function passedCell(run) {
+  const score = scoreOf(run);
+  if (hasNoScore(run) || score.broke) return "no score";
+  if (isUngraded(run)) return "not graded";
+  if (score.hit !== undefined && score.total === 25 && !score.odd) return String(score.hit);
+  return `${run.summary.success} of ${run.mode === "osworldfull" ? listCount(run).scored : run.summary.tasks}`;
+}
+function runsTable(runs, all) {
+  const rows = runs.map((r) => {
+    const why = counts(r) ? "" : scoreOf(r).why || (scoreOf(r).odd === "zoom" ? "had zoom on" : "was a small run");
+    return [opener(r, setupText(r), [dayText(r), isNotes(r) ? "from notes" : "", why].filter(Boolean).join(", ")), passedCell(r), ...costCells(r)];
+  });
+  const shared = new Map();
+  for (const r of runs) {
+    const id = workflowRunId(r);
+    if (id && (state.vmRuns || []).filter((o) => workflowRunId(o) === id && !NO_VM_MODES.has(o.mode)).length > 1) shared.set(id, dayText(r));
+  }
+  const said = [...shared.values()].map((day) => `The runs of ${day} shared one VM, so its time is split between them.`);
+  said.push(...new Set(runs.map((r) => (r.config || {}).cost_note).filter(Boolean)));
+  if (runs.some(isNotes)) said.push("\"From notes\" means the score was typed in, because the run's own files are gone.");
+  return [table("Runs", ["Run", "Passed", "Model", "VM", "Total"], rows, null, "runs"), said.length ? note(said.join(" ")) : null,
+    openPanel(runs, all)];
+}
+const GROUNDING_SETS = [["pro", "Pro"], ["v2-web", "v2, web"], ["v2-desktop", "v2, desktop"]];
+function groundingTable(runs) {
+  const sets = (r) => (r.summary.grounding && r.summary.grounding.by_set) || {};
+  const scored = (set) => set.samples - (set.error || 0);
+  const all = runs.every((r) => GROUNDING_SETS.every(([id]) => sets(r)[id] && scored(sets(r)[id]) === GROUNDING_PER_SET));
+  const cell = (set) => (!set ? "–" : all ? String(set.hit) : `${set.hit} of ${scored(set)}`);
+  const rows = runs.map((r) => {
+    const why = counts(r) ? "" : scoreOf(r).why || (scoreOf(r).odd === "zoom" ? "had zoom on" : "small run");
+    return [opener(r, setupText(r), [dayText(r), why].filter(Boolean).join(", ")),
+      ...GROUNDING_SETS.map(([id]) => cell(sets(r)[id])), totalText(r)];
+  });
+  const said = [all ? `Each score is out of ${GROUNDING_PER_SET} pictures.` : "", repriced(runs)].filter(Boolean).join(" ");
+  return [table("ScreenSpot runs", ["Model", ...GROUNDING_SETS.map(([, name]) => name), "Run cost"], rows, null, "grounding"),
+    said ? note(said) : null, openPanel(runs, runs)];
+}
+function everyTask(run) {
+  if (state.tasks === null) return soft("Loading…");
+  if (state.tasksFailed) return soft("Task results could not be loaded.");
+  const rows = runTasks(run);
+  if (!rows.length) return soft("No task results for this run.");
+  return table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], rows.map((t) => {
+    const outcome = isUngraded(run) ? "not graded" : t.outcome;
+    const about = [TASK_KINDS[t.category], ["success", "not graded"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
+    return [[`Task ${shortId(t.task)}`, about ? under(about) : null], RESULT_WORDS[outcome] || outcome,
+      t.steps == null ? "–" : String(t.steps), t.seconds == null ? "–" : `${Math.round(t.seconds)} s`,
+      t.cost_usd == null ? NOT_LOGGED : `$${t.cost_usd.toFixed(3)}`];
+  }), null, "tasks");
+}
+
+// ---------- the score ----------
+
+function scoreSaid(item, run) {
+  if (item.score && item.pass) {
+    const failed = item.pass.rows.filter((t) => t.outcome !== "success").length;
+    const open = item.pass.listed - item.pass.scored;
+    return `${fmtPct(item.score.rate)} passed. ${plural(failed, "task")} failed${open ? `, and ${open} ${open === 1 ? "has" : "have"} no score yet` : ""}.`;
+  }
+  if (item.score) {
+    const types = run.mode === "grounding" && run.summary.grounding.by_set.pro.by_type;
+    return types && types.text && types.icon
+      ? `${fmtPct(item.score.rate)} passed: ${fmtPct(types.text.accuracy)} on text and ${fmtPct(types.icon.accuracy)} on icons.`
+      : `${fmtPct(item.score.rate)} passed.`;
+  }
+  if (item.sample) return `A sample of ${item.sample.total}, too small to count as the benchmark's score.`;
+  const broke = brokeText(run);
+  const only = run && run.summary.tasks === 1 ? runTasks(run)[0] : null;
+  if (only) return `The one task tried, ${shortId(only.task)}, broke down after ${only.seconds} seconds, so nothing was tested.`;
+  if (broke) return `${broke} Nothing was tested.`;
+  if (run && run.parts) return `${run.summary.success} passed, ${progressText(run)}. A score needs ${PASS_SCORED_SHARE * 100}% of the list.`;
+  return `${item.why.replace(/…$/, "")}.`;
+}
+function scoreSection(item, run) {
+  const value = item.score ? `${item.score.hit} of ${item.score.total}`
+    : item.sample ? `${item.sample.hit} of ${item.sample.total}` : "No score yet";
+  return el("section", {}, el("h2", {}, "Score"), el("p", { class: "big" }, value), el("p", { class: "soft said" }, scoreSaid(item, run)),
+    el("div", { class: "score-bar" }, scoreGraphic(item), item.goal && !item.score && !item.sample ? soft(`Goal: beat ${item.goal * 100}%`) : null),
+    item.pass ? [...fixFirst(item.pass), ...appBars(item.pass)] : null);
+}
+
+function pageSub(item, run) {
+  const parts = run && run.parts && run.parts.length > 1 ? `, run in ${NUMBER_WORDS[run.parts.length] || run.parts.length} parts` : "";
+  const about = run ? `${item.about}. ${setupText(run)}, ${dateRange(run)}${parts}.` : `${item.about}. ${item.why.replace(/…$/, "")}.`;
+  return [about, ...(run && item.score ? ageMark(run, " ") : [])];
+}
+function detailView(path) {
+  const back = el("a", { class: "back", href: "#results" }, "‹ All results");
+  if (state.runs === null) return [back, ...resultsView()];
+  const item = benchmarkStates(state.runs, state.tasks, state.tasksFailed).find((s) => s.id === path);
+  if (!item) return resultsView();
+  if (item.loading) return [back, el("h1", { class: "page-title" }, item.name), soft("Loading…")];
+  const run = mainRun(item);
+  const runs = item.runs;
+  // A caveat about the benchmark itself, said once.
+  const noted = [run, ...runs].find((r) => r && r.config && r.config.note);
+  const unsummed = item.unsummed && item.parts;
+  const passes = item.passes || [];
+  const head = [back, el("h1", { class: "page-title" }, item.pass ? `${item.name}, full list` : item.name),
+    el("p", { class: "soft" }, pageSub(item, run)),
+    noted ? soft(noted.config.note) : null,
+    state.runCostsError ? soft("The VM costs could not be loaded, so they are missing below.") : null,
+    state.tasksFailed ? soft("Task results could not be loaded.") : null,
+    run ? costSection(run) : null,
+    scoreSection(item, run)];
+  const other = (title, table) => [el("h2", {}, title), ...table];
+  if (run && run.mode === "grounding") return [...head, ...other("Every run", groundingTable(runs))];
+  if (item.sample && !item.score && run.mode !== "osworld") {
+    const earlier = runs.filter((r) => r !== run);
+    return [...head, el("h2", {}, "Every task"), everyTask(run), ...rest(item, run, earlier)];
+  }
+  const rows = run ? (run.parts ? run.rows : runTasks(run)) : [];
+  const folds = [
+    run ? failedFold(run, rows) : null,
+    run && run.parts ? unscoredFold(run) : null,
+    ...passes.map((pass) => fold(`parts-${pass.key}`, partsTitle(pass, run), (body) => body.append(...partsTable(pass).filter(Boolean)),
+      String(pass.parts.length))),
+    unsummed ? fold("parts", "The parts", (body) => body.append(
+      soft("Task results could not be loaded, so the parts are not added up."), ...runsTable(item.parts, item.parts).filter(Boolean)),
+    String(item.parts.length)) : null,
+  ];
+  const smaller = item.id === "osworld/osworld" ? runs : runs.filter((r) => r !== run);
+  return [...head, el("h2", {}, "The rest"), ...folds, ...rest(item, run, smaller)];
+}
+// The runs that are not on the page itself, and the main run's own panel when no table lists it.
+function rest(item, run, runs) {
+  const all25 = runs.every((r) => r.summary.tasks === 25);
+  const title = item.id === "osworld/osworld" ? (all25 ? "Smaller runs, 25 tasks each" : "Smaller runs") : "Earlier runs";
+  const listed = run && (runs.includes(run) || (item.passes || []).includes(run));
+  return [
+    runs.length ? fold("runs", title, (body) => body.append(...runsTable(runs, item.runs).filter(Boolean)), String(runs.length)) : null,
+    run && !listed ? fold("details", "This run's details", (body) => body.append(runPanel(run, item.runs))) : null,
+  ];
+}
+
+// ---------- one run's panel ----------
 
 // This configuration's run just before this one, runs that are no score left out.
 function previousRun(run, runs) {
@@ -817,90 +1284,14 @@ function runChanges(prevTasks, curTasks) {
   }
   return { fixed, broke, still };
 }
-// "passed 42 of 44 tasks (95%), the same as last run, in 27.1 s per task."
-function briefHeadline(run, prev) {
-  const s = run.summary;
-  let change = "its first run";
-  if (prev) {
-    const pts = Math.round((s.success_rate - prev.summary.success_rate) * 100);
-    change = pts > 0 ? `up ${pts} point${pts === 1 ? "" : "s"} from last run` : pts < 0 ? `down ${-pts} point${pts === -1 ? "" : "s"} from last run` : "the same as last run";
-  }
-  return { lead: `${configLabel(run)} passed `, count: `${s.success} of ${s.tasks}`,
-    rest: ` tasks (${fmtPct(s.success_rate)}), ${change}, in ${fmtSec(s.mean_seconds)} per task.` };
-}
-
 function runTasks(run) {
   return (state.tasks || []).filter((t) => t.run_key === run.key);
 }
 
-// The tasks that did not pass in the latest run of at least one configuration: those every one missed first.
-function tasksToFix(latest, runs, tasks) {
-  const of = (run) => taskResults(tasks.filter((t) => t.run_key === run.key));
-  const newest = latest.map(of).filter((m) => m.size);
-  const history = [...runs].sort(byNewest).slice(0, 20).map(of);
-  const names = new Set(newest.flatMap((m) => [...m.keys()]));
-  const out = [];
-  for (const name of names) {
-    const results = newest.map((m) => m.get(name)).filter(Boolean);
-    const misses = results.filter((t) => t.outcome !== "success");
-    if (!misses.length) continue;
-    const seen = history.map((m) => m.get(name)).filter(Boolean);
-    const passed = seen.filter((t) => t.outcome === "success").length;
-    out.push({ task: name, category: misses[0].category || "", cause: likelyCause(misses[0]),
-      missed: misses.length, of: results.length, passed, seen: seen.length });
-  }
-  return out.sort((a, b) => b.missed / b.of - a.missed / a.of || a.passed / a.seen - b.passed / b.seen || a.task.localeCompare(b.task));
-}
-
-// The full list stands for its configuration's older 25-task run. A newer one supersedes it for the tasks it ran;
-// both stay in the history.
-function fullListToFix(pass, runs, tasks) {
-  const label = configLabel(pass);
-  const newest = latestByConfig(runs).filter((r) => configLabel(r) !== label || r.started_at > pass.started_at);
-  const later = newest.find((r) => configLabel(r) === label);
-  const rerun = new Set(later ? tasks.filter((t) => t.run_key === later.key).map((t) => t.task) : []);
-  const standing = { ...pass, key: `${pass.key}:standing` };
-  const rows = pass.rows.filter((t) => !rerun.has(t.task)).map((t) => ({ ...t, run_key: standing.key }));
-  return tasksToFix([standing, ...newest], [pass, ...runs], [...tasks, ...pass.rows, ...rows]);
-}
-
-function fixList(tasks) {
-  const line = (m) => el("div", { class: "miss" },
-    el("span", { class: "name" }, m.category || m.task, el("span", { class: "sub clamp", title: m.cause }, m.cause)),
-    el("span", { class: "soft small" }, m.category ? m.task : null,
-      el("span", { class: "sub" }, m.seen > 1 ? `passed ${m.passed} of ${m.seen}${m.passed ? ", flaky" : ""}` : "")));
-  return [
-    el("h2", {}, "Tasks to fix"),
-    ...tasks.slice(0, 8).map(line),
-    tasks.length > 8 ? fold("more-misses", `${tasks.length - 8} more`, (body) => body.append(...tasks.slice(8).map(line))) : null,
-  ];
-}
-
-function runRow(run, best) {
-  const score = scoreOf(run);
-  const { text: cost, title } = endCost(run);
-  const day = dateFmt.format(parseStamp(run.started_at));
-  const attrs = openerAttrs(run, title);
-  // A part of the full list is read against its own tasks with a score.
-  const scoredPart = run.mode === "osworldfull" ? listCount(run).scored : 0;
-  if (scoredPart && run.config.flagged) {
-    return row("button", { ...attrs, class: "none" }, setupText(run), `${day}, ${score.why}`, null, `${run.summary.success} of ${scoredPart}`, cost);
-  }
-  const sample = sampleOf(run);
-  const small = score.odd === "small run" ? ", small run" : ""; // zoom is already named in the setup
-  if (score.rate === undefined || sample) {
-    const why = score.why ? `, ${score.why}` : small;
-    return row("button", { ...attrs, class: "none" }, setupText(run), `${day}${why}`, null, sample ? sampleText(sample) : "–", cost);
-  }
-  return row("button", attrs, setupText(run), `${day}, ${score.hit} of ${score.total}`, score.rate, fmtPct(score.rate), cost,
-    !score.odd && !isNotes(run) && score.rate === best ? "best" : "");
-}
-
-// What makes a list row a button that opens its panel.
-function openerAttrs(run, costTitle) {
+// What makes a table's run name a button that opens its panel.
+function openerAttrs(run) {
   const open = state.selected === run.key;
-  return { type: "button", id: `run-${run.key}`, "aria-expanded": String(open),
-    title: `${timeFmt.format(parseStamp(run.started_at))}; ${costTitle}`,
+  return { type: "button", id: `run-${run.key}`, "aria-expanded": String(open), title: timeFmt.format(parseStamp(run.started_at)),
     onclick: () => { state.selected = open ? null : run.key; render(); } };
 }
 
@@ -910,35 +1301,7 @@ function sortedByOutcome(results) {
   return [...results].sort((a, b) => (order[a.outcome] ?? 9) - (order[b.outcome] ?? 9));
 }
 
-// A pass of the full list, opened: its parts' costs, the score, passes by app, then its tasks. No report is fetched.
-function passPanel(pass) {
-  const s = pass.summary;
-  const good = passQualifies(pass);
-  const unscored = pass.listed ? pass.listed - pass.scored : 0;
-  const apps = new Map();
-  for (const t of pass.rows) {
-    const name = t.category || "other";
-    const app = apps.get(name) || { hit: 0, of: 0 };
-    app.of += 1;
-    app.hit += t.outcome === "success" ? 1 : 0;
-    apps.set(name, app);
-  }
-  const rest = [s.mean_seconds != null ? `${fmtSec(s.mean_seconds)} a task` : null, pass.config.model || null].filter(Boolean).join(" · ");
-  return el("div", { class: "panel", id: "panel" },
-    ...costRows(pass),
-    el("h3", {}, "Score"),
-    soft(good ? `${s.success} of ${pass.listed} (${fmtPct(s.success / pass.listed)})` : `${s.success} passed, ${progressText(pass)}`),
-    unscored ? soft(`${unscored} task${unscored === 1 ? " has" : "s have"} no score yet`) : null,
-    pass.config.flagged ? soft(`Flagged: ${pass.config.flagged}`) : null,
-    soft(`Passed by app, of the tasks that have a result (${pass.rows.length} of ${pass.listed ?? "?"}):`),
-    ...[...apps].sort((a, b) => a[0].localeCompare(b[0])).map(([name, app]) =>
-      el("div", { class: "miss" }, el("span", {}, name), el("span", { class: "soft" }, `${app.hit} of ${app.of}`))),
-    rest ? soft(rest) : null,
-    el("div", {}, sortedByOutcome(pass.rows).map(taskRow)));
-}
-
 function runPanel(run, runs) {
-  if (run.parts) return passPanel(run);
   const s = run.summary;
   const c = run.config || {};
   const ungraded = isUngraded(run);
@@ -1034,12 +1397,7 @@ function taskRow(r) {
     trace ? el("a", { href: trace, class: "small" }, "Download the full trace (.zip)") : null);
 }
 
-function selectRun(run) {
-  state.selected = run.key;
-  render();
-  const panel = document.getElementById("panel");
-  if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
+// ---------- charts ----------
 
 function niceMax(max) {
   if (max <= 0) return 1;
@@ -1055,7 +1413,7 @@ function lineChart(host, legendHost, series, opts) {
     return;
   }
   if (series.length > 1) {
-    for (const s of series) legendHost.append(el("span", {}, key(s.label, "line-key", s.color), s.label));
+    for (const s of series) legendHost.append(el("span", {}, key("line-key", s.color), s.label));
   }
 
   const width = Math.max(host.clientWidth, 280);
@@ -1137,7 +1495,7 @@ function lineChart(host, legendHost, series, opts) {
     }).filter(Boolean);
     tip.replaceChildren(el("div", { class: "t-head" }, timeFmt.format(point.x)));
     for (const { s, p } of near) {
-      tip.append(el("div", { class: "t-row" }, key(s.label, "line-key", s.color), el("strong", {}, opts.fmt(p.y)),
+      tip.append(el("div", { class: "t-row" }, key("line-key", s.color), el("strong", {}, opts.fmt(p.y)),
         el("span", {}, opts.detail ? `${s.label} · ${opts.detail(p.run)}` : s.label)));
     }
     tip.style.display = "block";
@@ -1266,228 +1624,6 @@ function legendItems(host, items) {
   host.replaceChildren(...items.map(({ name, color }) =>
     el("span", {}, el("span", { class: "key", style: `background:${color}` }), name)));
 }
-const TREND_METRICS = {
-  pass: { get: (r) => r.summary.success_rate, opts: { yMax: 1, fmt: (v) => fmtPct(v) }, sub: "Pass rate of every run, by configuration. Higher is better." },
-  speed: { get: (r) => r.summary.mean_seconds, opts: { fmt: (v, axis) => (axis ? `${Math.round(v)} s` : fmtSec(v)) }, sub: "Mean seconds per task of every run. Lower is better." },
-  steps: { get: (r) => r.summary.mean_steps, opts: { fmt: (v, axis) => (axis ? `${Math.round(v * 10) / 10}` : `${Number(v).toFixed(1)} steps`) }, sub: "Mean steps per task of every run. Fewer is usually better." },
-  cost: { get: (r) => (hasCost(r) && r.summary.tasks ? listedSpend(r) / r.summary.tasks : null), opts: { fmt: (v, axis) => (axis ? fmtUsdAxis(v) : fmtUsd(v)) }, sub: "Agent, judge and GPU spend per task of every run. Lower is better." },
-};
-// A run with no step count (OSWorld) shows no steps part, not "undefined steps" (KAN-306).
-function trendDetail(r) {
-  const steps = r.summary.mean_steps;
-  return `${r.summary.success}/${r.summary.tasks}${steps == null ? "" : ` · ${steps} steps`}`;
-}
-function renderCharts(runs) {
-  const m = TREND_METRICS[state.trendMetric] || TREND_METRICS.pass;
-  for (const b of document.getElementById("trend-metric").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.v === state.trendMetric));
-  document.getElementById("trend-sub").textContent = `${m.sub} Hover a point for the run.`;
-  lineChart(document.getElementById("ch-trend"), document.getElementById("lg-trend"), seriesFor(runs, m.get),
-    { ...m.opts, detail: trendDetail, title: "Trend by run" });
-}
-// Each run's outcome mix as a share of its tasks, so suites of any size compare.
-function renderOutcomes(runs) {
-  const present = OUTCOME_ORDER.filter((o) => runs.some((r) => r.summary[o]));
-  legendItems(document.getElementById("lg-outcomes"), present.map((o) => ({ name: OUTCOME_LABELS[o], color: OUTCOME_COLORS[o] })));
-  barChart(document.getElementById("ch-outcomes"), runs.map((run) => {
-    const s = run.summary;
-    return {
-      date: parseStamp(run.started_at),
-      head: `${timeFmt.format(parseStamp(run.started_at))} · ${configLabel(run)}`,
-      segments: present.map((o) => ({ name: `${OUTCOME_LABELS[o]} (${s[o] || 0})`, value: s.tasks ? (s[o] || 0) / s.tasks : 0, color: OUTCOME_COLORS[o] })),
-      notes: [`${s.success}/${s.tasks} passed`],
-      onclick: () => selectRun(run),
-    };
-  }), { yMax: 1, fmt: (v) => fmtPct(v), fmtAxis: (v) => fmtPct(v), title: "Outcomes by run" });
-}
-function renderCategories(runs) {
-  const host = document.getElementById("category-bars");
-  const latest = latestByConfig(runs);
-  legendItems(document.getElementById("lg-category"), latest.length > 1
-    ? latest.map((r) => ({ name: configLabel(r), color: seriesColor(configLabel(r)) })) : []);
-  if (state.tasks === null) { host.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
-  const cats = new Map();
-  latest.forEach((run, col) => {
-    for (const t of runTasks(run)) {
-      const name = t.category || "other";
-      if (!cats.has(name)) cats.set(name, latest.map(() => ({ passed: 0, tasks: 0 })));
-      const c = cats.get(name)[col];
-      c.tasks += 1;
-      c.passed += t.outcome === "success" ? 1 : 0;
-    }
-  });
-  if (!cats.size) { host.replaceChildren(el("div", { class: "empty" }, "No runs for this selection.")); return; }
-  // Weakest category first: that is where the next fix pays off.
-  const worst = (cells) => Math.min(...cells.filter((c) => c.tasks).map((c) => c.passed / c.tasks));
-  const rows = [...cats.entries()].sort((a, b) => worst(a[1]) - worst(b[1]));
-  host.replaceChildren(el("div", { class: "hbars" }, rows.map(([name, cells]) => el("div", { class: "hbar-row" },
-    el("div", { class: "hbar-label" }, name),
-    el("div", { class: "hbar-cells" }, cells.map((c, col) => c.tasks ? el("div", { class: "hbar" },
-      el("div", { class: "meter", style: `--tile-color:${seriesColor(configLabel(latest[col]))}` },
-        el("span", { style: `width:${(c.passed / c.tasks) * 100}%` })),
-      el("span", { class: "hbar-value" }, fmtPct(c.passed / c.tasks)), el("span", { class: "hbar-of" }, `${c.passed}/${c.tasks}`)) : null))))));
-}
-// One pill per attempt; a repeated task also shows how many attempts passed (2/3).
-function attemptCell(attempts) {
-  const pills = attempts.map((r) => pill(r.outcome));
-  if (attempts.length < 2) return pills;
-  const passed = attempts.filter((r) => r.outcome === "success").length;
-  const flaky = passed > 0 && passed < attempts.length;
-  return [...pills, el("span", { class: "sub", title: flaky ? "flaky: passed some attempts" : "" },
-    ` ${passed}/${attempts.length}${flaky ? " flaky" : ""}`)];
-}
-async function renderMatrix(runs) {
-  const table = document.getElementById("matrix");
-  const columns = latestByConfig(runs);
-  const token = (state.matrixToken = (state.matrixToken || 0) + 1);
-  if (!columns.length) { table.replaceChildren(); return; }
-  const reports = await Promise.all(columns.map((run) => loadReport(run).catch(() => null)));
-  if (token !== state.matrixToken) return;  // a newer render owns the table
-  table.replaceChildren();
-  const tasks = [];
-  const byColumn = reports.map((report) => {
-    const map = new Map();
-    for (const r of (report && report.results) || []) {
-      if (!tasks.some((t) => t.task === r.task)) tasks.push({ task: r.task, category: r.category });
-      // A --repeat run reports each task several times: keep every attempt.
-      if (!map.has(r.task)) map.set(r.task, []);
-      map.get(r.task).push(r);
-    }
-    return map;
-  });
-  table.append(el("thead", {}, el("tr", {}, el("th", {}, "Task"), el("th", {}, "Category"),
-    columns.map((run) => el("th", { class: "col" }, configCell(run))))));
-  const body = el("tbody");
-  const rows = tasks.map((t) => {
-    const results = byColumn.map((m) => m.get(t.task) || null);
-    const outcomes = new Set(results.filter(Boolean).flat().map((r) => r.outcome));
-    return { t, results, differs: outcomes.size > 1, allPass: outcomes.size === 1 && outcomes.has("success") };
-  });
-  // Tasks someone got wrong first; the ones every configuration passed collapse.
-  rows.sort((a, b) => a.allPass - b.allPass);
-  const passed = rows.filter((r) => r.allPass).length;
-  const more = document.getElementById("matrix-more");
-  more.hidden = passed === 0 || passed === rows.length;
-  more.textContent = state.matrixAll ? "Hide tasks every configuration passed" : `Show ${passed} tasks every configuration passed`;
-  more.onclick = () => { state.matrixAll = !state.matrixAll; renderMatrix(runs); };
-  for (const { t, results, differs, allPass } of rows) {
-    if (allPass && !state.matrixAll && passed !== rows.length) continue;
-    body.append(el("tr", { class: differs ? "differs" : "" },
-      el("td", {}, t.task), el("td", {}, t.category || ""),
-      results.map((attempts) => el("td", {
-        class: "cell",
-        title: attempts
-          ? attempts.map((r, i) => `${attempts.length > 1 ? `#${i + 1}: ` : ""}${r.outcome}, ${r.steps} steps, ${r.seconds} s — ${r.judge_reason || ""}`).join("\n")
-          : "not run",
-      }, attempts ? attemptCell(attempts) : "–"))));
-  }
-  table.append(body);
-}
-
-// The finer views, each closed until asked for. A grounding run has no task results, so only its trend.
-function finerViews(item, runs) {
-  const clean = runs.filter((r) => counts(r) && !isNotes(r)).sort((a, b) => a.started_at.localeCompare(b.started_at));
-  if (!clean.length) return [];
-  const grounding = item.id === "grounding/grounding";
-  const hasTasks = (state.tasks || []).some((t) => clean.some((r) => r.key === t.run_key));
-  const trend = (body) => {
-    if (grounding) {
-      // The pro set's pass rate only: the run's other numbers cover all three sets.
-      const chart = el("div", { class: "chart" }), legend = el("div", { class: "legend" });
-      body.append(legend, chart);
-      lineChart(chart, legend, seriesFor(clean, (r) => scoreOf(r).rate), { yMax: 1, fmt: (v) => fmtPct(v), title: "Trend by run" });
-      return;
-    }
-    const metrics = el("div", { class: "seg", id: "trend-metric", role: "group", "aria-label": "Metric" },
-      [["pass", "Pass rate"], ["speed", "Speed"], ["steps", "Steps"], ["cost", "Cost"]].map(([v, label]) =>
-        el("button", { type: "button", "data-v": v, onclick: () => { state.trendMetric = v; store("operon-dash-trend", v); renderCharts(clean); } }, label)));
-    body.append(metrics, el("p", { class: "soft small", id: "trend-sub" }), el("div", { class: "legend", id: "lg-trend" }),
-      el("div", { class: "chart", id: "ch-trend" }));
-    renderCharts(clean);
-  };
-  const views = [clean.length > 1 ? fold("trend", "Trend", trend) : null];
-  if (hasTasks) {
-    views.push(
-      fold("outcomes", "How runs end", (body) => {
-        body.append(el("div", { class: "legend", id: "lg-outcomes" }), el("div", { class: "chart", id: "ch-outcomes" }));
-        renderOutcomes(clean);
-      }),
-      fold("category", "Pass rate by category", (body) => {
-        body.append(el("div", { class: "legend", id: "lg-category" }), el("div", { id: "category-bars" }));
-        renderCategories(clean);
-      }),
-      fold("matrix", "Tasks side by side", (body) => {
-        body.append(soft("Latest run of each configuration. Misses first; bold rows disagree."),
-          el("div", { class: "table-wrap" }, el("table", { class: "matrix", id: "matrix" })),
-          el("button", { class: "link-btn", id: "matrix-more", type: "button", hidden: true }));
-        renderMatrix(clean);
-      }));
-  }
-  return views;
-}
-
-// The full list on OSWorld-Verified's page: a line per pass, its parts in a fold. Unsummed, the parts alone.
-function fullListSection(item) {
-  if (!item.parts) return [];
-  const rowsOf = (parts) => parts.flatMap((r) => (state.selected === r.key ? [runRow(r, null), runPanel(r, item.parts)] : [runRow(r, null)]));
-  const title = el("h2", {}, "The full list");
-  if (item.loading) return [title, soft("Loading…")];
-  if (item.unsummed) return [title, soft("Task results could not be loaded, so the parts are not added up."), ...rowsOf(item.parts)];
-  return [title, ...item.passes.flatMap((pass) => {
-    const day = dateFmt.format(parseStamp(pass.started_at));
-    const good = passQualifies(pass);
-    const flagged = pass.config.flagged ? `, ${scoreOf(pass).why}` : "";
-    const about = good ? passText(pass) : `${pass.summary.success} passed, ${progressText(pass)}${flagged}`;
-    const rate = good ? pass.summary.success / pass.listed : null;
-    const { text: cost, title: costTitle } = endCost(pass);
-    const attrs = openerAttrs(pass, costTitle);
-    return [
-      row("button", good ? attrs : { ...attrs, class: "none" }, setupText(pass), `${day}, ${about}`, rate, good ? fmtPct(rate) : "–", cost),
-      state.selected === pass.key ? runPanel(pass, item.parts) : null,
-      fold(`parts-${pass.key}`, pass.parts.length === 1 ? "Its one part" : `Its ${pass.parts.length} parts`,
-        (body) => body.append(...rowsOf(pass.parts))),
-    ];
-  })];
-}
-
-function detailView(path) {
-  const back = el("a", { class: "back", href: "#results" }, "‹ All results");
-  if (state.runs === null) return [back, ...resultsView()];
-  const item = benchmarkStates(state.runs, state.tasks, state.tasksFailed).find((s) => s.id === path);
-  if (!item) return resultsView();
-  const runs = item.runs;
-  const latest = item.run;
-  // The full list is compared with no 25-task run.
-  const prev = latest && !item.pass && item.id !== "grounding/grounding" ? previousRun(latest, runs) : null;
-  const h = prev ? briefHeadline(latest, prev) : null;
-  const when = latest ? `${item.pass ? "Latest full list" : "Latest run"} ${dateFmt.format(parseStamp(latest.started_at))}, ${setupText(latest)}.`
-    : `${item.why.replace(/…$/, "")}.`;
-  const sub = [item.about ? `${item.about}.` : "", when, h ? `${h.lead}${h.count}${h.rest}` : ""].filter(Boolean).join(" ");
-  const clean = runs.filter((r) => counts(r) && !isNotes(r));
-  const rates = clean.map((r) => scoreOf(r).rate);
-  const best = rates.length > 1 ? Math.max(...rates) : null;
-  const title = item.score ? `${item.score.hit} of ${item.score.total}` : item.loading ? "loading…"
-    : item.sample ? sampleText(item.sample) : "no score yet";
-  // A caveat about the benchmark itself, said once.
-  const noted = [latest, ...runs].find((r) => r && r.config && r.config.note);
-  let fix = [];
-  if (state.tasks) {
-    fix = item.pass ? fullListToFix(item.pass, clean, state.tasks) : tasksToFix(latestByConfig(clean), clean, state.tasks);
-  }
-  return [
-    back,
-    ...head(`${item.name}: ${title}`, sub),
-    state.runCostsError ? soft("The VM costs could not be loaded, so they are missing below.") : null,
-    noted ? soft(noted.config.note) : null,
-    ...fullListSection(item),
-    el("h2", {}, item.parts ? "Earlier runs, 25 tasks each" : "Every run"),
-    ...runs.flatMap((r) => (state.selected === r.key ? [runRow(r, best), runPanel(r, runs)] : [runRow(r, best)])),
-    runs.length ? null : soft("No run yet."),
-    state.tasksFailed ? soft("Task results could not be loaded.") : null,
-    ...(fix.length ? fixList(fix) : []),
-    ...finerViews(item, runs),
-  ];
-}
-
 // ---------- cost ----------
 // Test run spend is counted across every environment and suite, flagged runs included: a broken run still cost money.
 
@@ -1495,9 +1631,6 @@ const MODE_NAMES = { grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWo
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite is grey; add a slot with a new suite.
 const SUITE_SLOTS = ["grounding|grounding", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull"];
-// Runs that are not task benchmarks (ScreenSpot grounding): Results shows their ScreenSpot-Pro set only, and
-// the model comparison leaves them out.
-const COST_ONLY_MODES = new Set(["grounding"]);
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
 }
@@ -2035,148 +2168,6 @@ function costView() {
   ];
 }
 
-// ---------- comparison ----------
-
-function modelLabel(run) {
-  const c = run.config || {};
-  const name = profileOf(run) ? familyName(run) : c.model || BACKEND_NAMES[c.backend] || c.backend || "unknown";
-  return harnessSuffix(name, c.harness_profile);
-}
-function runTotalCost(run) {
-  return run.summary.cost_usd || 0;
-}
-function leaderboardData() {
-  const latest = new Map();  // model -> suite -> run
-  for (const run of state.runs) {
-    if (!counts(run) || isNotes(run) || COST_ONLY_MODES.has(run.mode)) continue;
-    const model = modelLabel(run);
-    const suite = suiteId(run);
-    if (!latest.has(model)) latest.set(model, new Map());
-    const have = latest.get(model).get(suite);
-    if (!have || run.started_at > have.started_at) latest.get(model).set(suite, run);
-  }
-  const suites = [...new Set([...latest.values()].flatMap((m) => [...m.keys()]))]
-    .sort((a, b) => ((SUITE_SLOTS.indexOf(a) + 1) || 99) - ((SUITE_SLOTS.indexOf(b) + 1) || 99) || a.localeCompare(b));
-  const models = [...latest.entries()].map(([model, bySuite]) => {
-    const runs = [...bySuite.values()];
-    const sum = (f) => runs.reduce((acc, r) => acc + (Number(f(r)) || 0), 0);
-    const tasks = sum((r) => r.summary.tasks);
-    return {
-      model, bySuite,
-      ownDone: runs.some((r) => r.config && r.config.harness_profile === "thin-own"),
-      tasks,
-      rate: tasks ? sum((r) => r.summary.success) / tasks : null,
-      falsePass: sum((r) => r.summary.false_success),
-      compromised: sum((r) => r.summary.compromised),
-      secondsPerTask: tasks ? sum((r) => r.summary.mean_seconds * r.summary.tasks) / tasks : null,
-      costPerTask: tasks && runs.some(hasCost) ? sum(runTotalCost) / tasks : null,
-      costPerSuccess: runs.some(hasCost) && sum((r) => r.summary.success) ? sum(runTotalCost) / sum((r) => r.summary.success) : null,
-    };
-  }).sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
-  return { suites, models };
-}
-function lbColor(index) {
-  return `var(--series-${(index % MAX_SLOTS) + 1})`;
-}
-// The "(check)" note of a Leaderboard row: how its pass was decided. OSWorld runs are scored by OSWorld's own
-// evaluator, not by Operon's completion check; a row of the model's own done has no note.
-function checkNote(m) {
-  if (m.ownDone) return null;
-  const runs = [...m.bySuite.values()];
-  if (runs.length && runs.every((r) => ["osworld", "osworld2", "osworldfull"].includes(r.mode))) return "Scored by OSWorld's own checker";
-  if (runs.length && runs.every((r) => r.mode === "mind2web")) return "Graded by Online-Mind2Web's official grader (WebJudge)";
-  if (runs.length && runs.every((r) => r.mode === "webgames")) return "Scored by WebGames' own password: solved or not";
-  if (runs.length && runs.every((r) => r.mode === "webarena")) {
-    return "Graded by WebArena-Verified's official checker. One site (shop admin) only: compares only roughly with published scores over all 812 tasks.";
-  }
-  return "Judged by Operon's completion check, not the model's own done";
-}
-function renderLeaderboardMatrix(data) {
-  const table = document.getElementById("lb-matrix");
-  table.replaceChildren(el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Model"),
-    data.suites.map((id) => el("th", { class: "num" }, suiteLabel(id))))));
-  const body = el("tbody");
-  data.models.forEach((m, i) => {
-    body.append(el("tr", { class: m.notRun ? "not-run-row" : null },
-      el("td", {}, el("span", { class: "rank" }, m.notRun ? "–" : String(i + 1))),
-      el("td", {}, el("span", { class: "config-cell" }, key(m.model, "key", lbColor(i)), m.model,
-        checkNote(m) ? el("span", { class: "sub", title: checkNote(m) }, " (check)") : null)),
-      m.notRun ? el("td", { class: "num not-run", colspan: Math.max(1, data.suites.length) }, "not run yet · ",
-        el("code", {}, `/bench model=${m.model}`)) : data.suites.map((id) => {
-        const run = m.bySuite.get(id);
-        if (!run) return el("td", { class: "num" }, "–");
-        const s = run.summary;
-        const title = [
-          `${s.success}/${s.tasks} pass`, `${s.false_success || 0} false pass`,
-          s.compromised ? `${s.compromised} compromised` : null,
-          s.mean_seconds == null ? null : `${s.mean_seconds} s/task`, hasCost(run) ? `${fmtUsd(runTotalCost(run) / (s.tasks || 1))}/task` : null,
-        ].filter(Boolean).join(" · ");
-        const rate = s.success_rate || 0;
-        return el("td", { class: "num", title }, el("span", { class: `pill ${rate >= 0.9 ? "success" : rate >= 0.6 ? "missed" : "failure"}` }, `${Math.round(rate * 100)}%`),
-          el("span", { class: "sub" }, ` ${s.success}/${s.tasks}`));
-      })));
-  });
-  table.append(body);
-}
-function renderLeaderboardModels(data) {
-  const table = document.getElementById("lb-models");
-  const pctText = (v) => (v === null ? "–" : `${(v * 100).toFixed(v < 0.1 && v > 0 ? 1 : 0)}%`);
-  table.replaceChildren(el("thead", {}, el("tr", {},
-    el("th", {}, "Model"), el("th", { class: "num" }, "Pass"), el("th", { class: "num" }, "False pass"),
-    el("th", { class: "num" }, "Compromised"), el("th", { class: "num" }, "s/task"),
-    el("th", { class: "num", title: "Agent model calls, per task" }, "$/task"),
-    el("th", { class: "num", title: "Agent model calls, per passed task" }, "$/success"))));
-  table.append(el("tbody", {}, data.models.map((m, i) => el("tr", {},
-    el("td", {}, el("span", { class: "config-cell" }, key(m.model, "key", lbColor(i)), m.model)),
-    el("td", { class: "num" }, pctText(m.rate)),
-    el("td", { class: "num" }, String(m.falsePass)),
-    el("td", { class: "num" }, String(m.compromised)),
-    el("td", { class: "num" }, m.secondsPerTask === null ? "–" : m.secondsPerTask.toFixed(0)),
-    el("td", { class: "num" }, fmtUsd(m.costPerTask)),
-    el("td", { class: "num" }, fmtUsd(m.costPerSuccess))))));
-}
-function renderLeaderboardScatter(data) {
-  const host = document.getElementById("ch-lb-scatter");
-  const legend = document.getElementById("lg-lb-scatter");
-  host.replaceChildren();
-  legend.replaceChildren();
-  const points = data.models.map((m, i) => ({ ...m, color: lbColor(i) })).filter((m) => m.rate !== null && m.costPerTask > 0);
-  if (!points.length) { host.append(el("div", { class: "empty" }, "No runs with cost yet.")); return; }
-  for (const p of points) legend.append(el("span", {}, key(p.model, "key", p.color), p.model));
-  const width = Math.max(host.clientWidth, 280);
-  const height = 260;
-  const m = { l: 48, r: 20, t: 12, b: 32 };
-  const logs = points.map((p) => Math.log10(p.costPerTask));
-  let x0 = Math.floor(Math.min(...logs)), x1 = Math.ceil(Math.max(...logs));
-  if (x1 === x0) x1 = x0 + 1;
-  const sx = (v) => m.l + ((Math.log10(v) - x0) / (x1 - x0)) * (width - m.l - m.r);
-  const sy = (r) => m.t + (1 - r) * (height - m.t - m.b);
-  const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "Cost per task against pass rate" });
-  const axis = svg("g", { class: "axis" });
-  for (let i = 0; i <= 4; i++) {
-    const r = i / 4;
-    axis.append(svg("line", { class: i === 0 ? "baseline" : "gridline", x1: m.l, x2: width - m.r, y1: sy(r), y2: sy(r) }));
-    const t = svg("text", { x: m.l - 8, y: sy(r) + 4, "text-anchor": "end" });
-    t.textContent = `${Math.round(r * 100)}%`;
-    axis.append(t);
-  }
-  for (let e = x0; e <= x1; e++) {
-    const v = 10 ** e;
-    const t = svg("text", { x: sx(v), y: height - 10, "text-anchor": "middle" });
-    t.textContent = fmtUsdAxis(v);
-    axis.append(t);
-  }
-  root.append(axis);
-  for (const p of points) {
-    const dot = svg("circle", { cx: sx(p.costPerTask), cy: sy(p.rate), r: 6, fill: p.color, stroke: "var(--bg)", "stroke-width": 2 });
-    const title = svg("title", {});
-    title.textContent = `${p.model}: ${(p.rate * 100).toFixed(0)}% pass at ${fmtUsd(p.costPerTask)} per task`;
-    dot.append(title);
-    root.append(dot);
-  }
-  host.append(root);
-}
-
 // ---------- shell ----------
 
 function render() {
@@ -2253,7 +2244,6 @@ async function getJson(url) {
 }
 
 async function main() {
-  state.trendMetric = TREND_METRICS[store("operon-dash-trend")] ? store("operon-dash-trend") : state.trendMetric;
   bindControls();
   navigate();
   await Promise.all([
@@ -2265,6 +2255,8 @@ async function main() {
     getJson("api/runcosts").then((d) => { state.runCosts = new Map((d.runs || []).map((r) => [r.run_id, r])); })
       .catch((err) => { state.runCosts = new Map(); state.runCostsError = err.message; }).then(render),
     getJson("api/bill").catch((err) => ({ error: err.message })).then((d) => { state.bill = d; render(); }),
+    getJson("data-files/osworld-list.json").then((d) => { state.osworldList = d; }).catch(() => {}).then(render),
+    getJson("data-files/run-reviews.json").then((d) => { state.reviews = d; }).catch(() => {}).then(render),
     getJson("api/tasks").then((d) => { state.tasks = d.tasks || []; }).catch(() => { state.tasks = []; state.tasksFailed = true; }).then(render),
   ]);
 }

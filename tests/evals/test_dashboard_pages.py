@@ -21,6 +21,8 @@ class Node {
   append(...c) { this.children.push(...c); }
   replaceChildren(...c) { this.children = c; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  // el() sets `open` as an attribute, as a browser reflects it; a fold reads it back to fill itself.
+  get open() { return "open" in this.attrs; }
   addEventListener() {}
   get childElementCount() { return this.children.length; }
   set textContent(v) { this.children = [{ text: String(v) }]; }
@@ -146,11 +148,9 @@ def test_a_small_or_zoomed_grounding_run_is_listed_but_is_not_the_score(config: 
     state.tasks = [];"""
     picked = _run(f"{setup}\nprocess.stdout.write(JSON.stringify([pickRun([normal, odd]).run.key, pickRun([odd]).why]));")
     assert picked == ["n", f"Dec 24 run {why}"]
-    line = _show("runRow(odd, 0.4)", setup)
-    assert mark in line
-    # A small run is a sample, named by its count; a zoomed one keeps its percentage.
-    assert (f"{samples - 1} of {samples} (sample)" if mark == "small run" else f"{(samples - 1) * 100 // samples}%") in line
-    assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(latestByConfig([normal, odd]).map((r) => r.key)));") == ["n"]
+    table = _show("groundingTable([normal, odd])", setup)
+    assert mark in table and f"{samples - 1} of {samples}" in table
+    assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(perModel([normal, odd].filter(counts)).map((m) => m.run.key)));") == ["n"]
 
 
 @needs_node
@@ -165,9 +165,8 @@ def test_flagged_and_errors_only_runs_fill_no_comparison_or_total(unfair: str) -
     state.runs = [good, bad];"""
     found = _run(f"""{setup}
     process.stdout.write(JSON.stringify([
-      leaderboardData().models[0].tasks, latestByConfig([good, bad])[0].key,
-      previousRun(later, [good, bad, later]).key]));""")
-    assert found == [10, "g", "g"]
+      perModel([good, bad].filter(counts)).map((m) => [m.run.key, m.rest.length]), previousRun(later, [good, bad, later]).key]));""")
+    assert found == [[["g", 0]], "g"]
 
 
 @needs_node
@@ -233,16 +232,6 @@ def test_the_priciest_tasks_average_steps_over_finished_attempts_only() -> None:
     renderTopTasks([a]);
     process.stdout.write(JSON.stringify(text(table)));""")
     assert "t1|WebArena|2|100%|6.0|$2.00|$4.00" in body
-
-
-@needs_node
-def test_an_unknown_mean_time_is_left_out_of_a_leaderboard_cell() -> None:
-    title = _run("""
-    const a = run("a", "20261201T000000Z", 1, 1, {}, { mean_seconds: null }, "webarena");
-    const table = new Node("table"); document.getElementById = () => table;
-    renderLeaderboardMatrix({ suites: ["s"], models: [{ model: "m", bySuite: new Map([["s", a]]) }] });
-    process.stdout.write(JSON.stringify(all(table, (n) => n.tag === "td" && n.attrs.title)[0].attrs.title));""")
-    assert title.startswith("1/1 pass") and "s/task" not in title
 
 
 @needs_node

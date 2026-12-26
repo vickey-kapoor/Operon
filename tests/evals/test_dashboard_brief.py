@@ -1,4 +1,4 @@
-"""A benchmark page's latest-run briefing and the Cost tab's headline (dashboard/app.js), run in Node.
+"""A run's comparison with the run before and the Cost tab's headline (dashboard/app.js), run in Node.
 
 Like test_dashboard_month_spend.py, these take the functions out of app.js by name and run
 them with Node; they skip without Node."""
@@ -17,7 +17,7 @@ APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
 # PROFILE_NAMES and GEMINI_NAMES are generated from models.yaml into models.js (KAN-377).
 MODELS_JS = APP_JS.with_name("models.js")
 FUNCTIONS = ("profileOf", "isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
-             "scoreOf", "counts", "previousRun", "briefHeadline", "burnHeadline")
+             "scoreOf", "counts", "previousRun", "burnHeadline")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "GROUNDING_PER_SET", "fmtPct", "fmtSec")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
@@ -94,15 +94,6 @@ def test_previous_run_skips_flagged_runs_and_other_configurations() -> None:
         run('20261106T120000Z', 3, 10, { config: { backend: 'claude_computer_use', harness_profile: 'full' } }),
         run('20261107T000000Z', 9, 10)])""")
     assert prev["started_at"] == "20261103T000000Z"
-
-
-def test_brief_headline_says_how_the_pass_rate_moved() -> None:
-    same = _run("briefHeadline(run('b', 42, 44), run('a', 42, 44))")
-    assert same["lead"] + same["count"] + same["rest"] == \
-        "Gemini passed 42 of 44 tasks (95%), the same as last run, in 27.1 s per task."
-    assert "down 5 points from last run" in _run("briefHeadline(run('b', 40, 44), run('a', 42, 44))")["rest"]
-    assert "up 1 point from last run" in _run("briefHeadline(run('b', 9, 100), run('a', 8, 100))")["rest"]
-    assert "its first run" in _run("briefHeadline(run('b', 9, 10), null)")["rest"]
 
 
 def test_burn_headline_with_and_without_a_budget() -> None:

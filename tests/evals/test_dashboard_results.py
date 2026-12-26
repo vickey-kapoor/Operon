@@ -18,6 +18,11 @@ CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "dateFmt", "GROUNDI
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
 
+def _setup_source() -> str:
+    source = APP_JS.read_text(encoding="utf-8")
+    return "\n".join(_function_source(source, name) for name in ("prettyModel", "modelName", "setupText"))
+
+
 def _run(expression: str):
     source = APP_JS.read_text(encoding="utf-8")
     script = "\n".join(_constant_source(source, name) for name in CONSTANTS)
@@ -36,8 +41,8 @@ def _run(expression: str):
 @needs_node
 def test_the_five_benchmarks_come_in_a_fixed_order() -> None:
     assert _run("benchmarkStates([]).map((s) => [s.name, s.why])") == [
-        ["OSWorld-Verified", "No run yet"], ["ScreenSpot-Pro", "No run yet"], ["OSWorld 2.0", "No run yet"],
-        ["Online-Mind2Web", "No run yet"], ["WebArena-Verified", "No run yet"],
+        ["OSWorld-Verified", "No run yet"], ["ScreenSpot-Pro", "No run yet"], ["Online-Mind2Web", "No run yet"],
+        ["WebArena-Verified", "No run yet"], ["OSWorld 2.0", "No run yet"],
     ]
 
 
@@ -100,16 +105,16 @@ def test_on_one_day_the_default_run_is_shown_before_one_with_a_plan(harness: str
 
 @needs_node
 @pytest.mark.parametrize(("harness", "text"), [
-    ("thin", "M, pixels only"),
+    ("thin", "M"),
     ("thin-hybrid-plan", "M, hybrid, running plan"),
-    ("thin-planner-known-donecheck", "M, pixels only, planner Known model, done check"),
-    ("thin-plan-planner-other-40steps-2usd", "M, pixels only, running plan, planner other, 40 steps, $2 a task"),
+    ("thin-planner-known-donecheck", "M, planner Known model, done check"),
+    ("thin-plan-planner-other-40steps-2usd", "M, running plan, planner other, 40 steps, $2 a task"),
 ])
 def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: str) -> None:
-    source = _function_source(APP_JS.read_text(encoding="utf-8"), "setupText")
+    source = _setup_source()
     script = (
-        "const PROFILE_NAMES = { known: 'Known model' }, state = { multiModel: new Set() };\n"
-        "const familyName = () => 'M', baseLabel = () => 'M', configLabel = () => 'M';\n"
+        "const PROFILE_NAMES = { known: 'Known model' };\n"
+        "const familyName = () => 'M';\n"
         f"{source}\nprocess.stdout.write(setupText({{ mode: 'osworld', config: {{ harness_profile: {json.dumps(harness)} }} }}));"
     )
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
@@ -117,16 +122,14 @@ def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: 
 
 
 @needs_node
-def test_a_full_list_part_says_how_it_saw_the_screen_and_is_never_a_score() -> None:
+def test_a_full_list_part_is_never_a_score_and_says_how_it_ran() -> None:
     part = ("run('osworldfull', '20261224T000000Z', 19, 25, { flagged: 'part 1 of 4: 90 of 360 tasks',"
             " harness_profile: 'thin' })")
     assert _run(f"pickRun([{part}])")["score"] is None
-    source = _function_source(APP_JS.read_text(encoding="utf-8"), "setupText")
-    script = ("const PROFILE_NAMES = {}, state = { multiModel: new Set() };\n"
-              "const familyName = () => 'M', baseLabel = () => 'M', configLabel = () => 'M';\n"
-              f"{source}\nprocess.stdout.write(setupText({{ mode: 'osworldfull', config: {{ harness_profile: 'thin' }} }}));")
+    script = ("const PROFILE_NAMES = {};\nconst familyName = () => 'M';\n"
+              f"{_setup_source()}\nprocess.stdout.write(setupText({{ mode: 'osworldfull', config: {{ harness_profile: 'thin-hybrid' }} }}));")
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-    assert done.stdout == "M, pixels only"
+    assert done.stdout == "M, hybrid"
 
 
 @needs_node

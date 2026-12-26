@@ -99,7 +99,7 @@ def test_an_incomplete_total_is_said_as_at_least_and_an_ungraded_run_has_no_cost
     state.vmRuns = [r]; state.tasks = []; state.reports.a = { results: [] };"""
     page = _show("runPanel(r, [r])", setup)
     assert "Total|without the VM|at least $0.120" in page
-    assert "$0.120+" in _show("runRow(r, null)", setup)
+    assert "$0.12+" in _show("runsTable([r], [r])", setup)
     ungraded = _show("runPanel(r, [r])", setup + "r.config.flagged = 'ungraded: no grader key; imported for its cost only';")
     assert "Cost per passed task" not in ungraded and "Not graded" in ungraded
 
@@ -107,7 +107,7 @@ def test_an_incomplete_total_is_said_as_at_least_and_an_ungraded_run_has_no_cost
 def test_while_the_vm_costs_load_no_total_is_claimed() -> None:
     setup = SETUP + """
     const r = bare("a", "osworld", 7); state.vmRuns = [r]; state.runCosts = null;"""
-    assert "$" not in _show("runRow(r, null)", setup)
+    assert "$" not in _show("runsTable([r], [r])", setup) + _show("benchRow(benchmarkStates([r])[0])", setup)
 
 
 def test_a_failed_load_of_the_vm_costs_is_said_once() -> None:
@@ -115,7 +115,9 @@ def test_a_failed_load_of_the_vm_costs_is_said_once() -> None:
     costs(); state.runCostsError = "boom";
     const a = bare("a", "osworld", 1), b = bare("b", "osworld", 2);
     state.runs = [a, b]; state.vmRuns = [a, b]; state.tasks = [];""")
-    assert page.count("VM costs could not be loaded") == 1
+    # Once above the page, and once as the reason on the cost line that is missing.
+    assert page.count("VM costs could not be loaded, so they are missing below.") == 1
+    assert "Google VM|The VM costs could not be loaded.|Not logged" in page
 
 
 NOTES = SETUP + """
@@ -130,15 +132,15 @@ state.runs = [older, notes, later]; state.vmRuns = state.runs; state.tasks = [];
 """
 
 
-def test_a_run_from_notes_is_a_score_but_no_baseline_and_is_left_out_of_comparisons() -> None:
+def test_a_run_from_notes_is_a_score_and_is_compared_but_is_no_baseline() -> None:
     found = _run(NOTES + """
     out([counts(notes), previousRun(later, state.runs).key, previousRun(notes, state.runs),
-         latestByConfig([notes]).length, latestByConfig([older, notes]).map((r) => r.key)]);
+         perModel([notes].filter(counts)).length]);
     """)
-    assert found == [True, "o", None, 0, ["o"]]
-    assert _run(NOTES + "state.runs = [notes]; out(leaderboardData().models.length);") == 0
-    page = _show('detailView("osworld/osworld")', NOTES)
-    assert "pixels only, from notes|Nov 14, 21 of 25" in page
+    assert found == [True, "o", None, 1]
+    page = _show('detailView("osworld/osworld")', NOTES + 'state.open = new Set(["runs"]);'
+                 ' const v = () => { const x = detailView("osworld/osworld"); for (const f of pending.splice(0)) f(); return x; };')
+    assert "OSWorld-Verified|" in page
 
 
 def test_a_run_from_notes_opens_to_its_cost_and_score_without_fetching_a_report() -> None:
@@ -177,13 +179,14 @@ const pass = fullListPasses([a, b], tasks)[0];
 def test_the_full_list_pass_opens_to_the_parts_costs_and_passes_by_app() -> None:
     cost = _run(FULL + "out(c(pass));")
     assert cost == [2, 0.5, 0, 2.5, ["VM"], 2.5 / 3]
-    page = _show('detailView("osworld/osworld")', FULL)
-    head = page.split("The full list")[1]
-    assert "1.0 h over 2 parts, not known for every part" in head
-    assert "$2.50+" in head and "Total|without the VM|at least $2.50" in head
-    assert "3 of 4 (75%)" in head
-    assert "Passed by app, of the tasks that have a result (4 of 4)" in head and "chrome|1 of 2" in head and "vlc|2 of 2" in head
-    assert "chrome/2" in head and "Its 2 parts" in head
+    page = _show("page()", FULL + """
+    state.open = new Set(["parts-pass:a"]);
+    const page = () => { const x = detailView("osworld/osworld"); for (const f of pending.splice(0)) f(); return x; };""")
+    assert "$2.50+|Estimated. At least $0.83 for each task passed." in page
+    assert "1.0 hours at list price, not known for every part." in page and "Total|$2.50+" in page
+    assert "3 of 4|75% passed. 1 task failed." in page
+    assert "By app, of the tasks that have a result." in page and "chrome|1 of 2" in page.lower() and "vlc|2 of 2" in page.lower()
+    assert "The 2 parts" in page or "The two parts" in page
 
 
 @pytest.mark.parametrize("low", [
@@ -197,9 +200,9 @@ def test_a_model_cost_known_to_be_too_low_makes_the_total_at_least(low: str) -> 
     state.vmRuns = [r]; state.tasks = []; state.reports.a = {{ results: [] }};"""
     assert _run(setup + "out([runCost(r).model, runCost(r).missing]);") == [1, ["model"]]
     page = _show("runPanel(r, [r])", setup)
-    assert "may be too low" in page and "|at least $1.00|" in page
+    assert "may be too low" in page.lower() and "|at least $1.00|" in page
     assert "Total|without some of the model cost|at least $1.50" in page
-    assert "$1.50+" in _show("runRow(r, null)", setup)
+    assert "$1.50+" in _show("runsTable([r], [r])", setup)
     nothing = _show("runPanel(r, [r])", setup + "r.summary.cost_usd = 0;")
     assert "|Not logged|Google VM" in nothing and "Total|without some of the model cost|at least $0.500" in nothing
 
@@ -214,11 +217,11 @@ def test_a_low_gap_on_the_cost_record_counts_and_the_grader_and_notes_gaps_do_no
     assert found == [[], ["model"]]
 
 
-def test_a_run_from_notes_is_never_the_headline_score_or_the_best_bar() -> None:
-    setup = NOTES + "state.runs = [older, notes]; state.vmRuns = state.runs; notes.summary.success = 25;"
+def test_a_run_from_notes_is_never_the_headline_score() -> None:
+    setup = NOTES + "state.runs = [older, notes]; state.allRuns = state.runs; notes.summary.success = 25;"
     assert _run(setup + "out([pickRun(state.runs).run.key, pickRun([notes]).run, pickRun([notes]).why]);") == [
         "o", None, "Only a run from notes"]
-    assert _run(setup + """
-    const view = detailView("osworld/osworld");
-    out(all(view, (n) => String(n.className || "").split(" ").includes("best")).length);""") == 0
-    assert "from notes|Nov 14, 25 of 25" in _show('detailView("osworld/osworld")', setup)
+    page = _show("page()", setup + """
+    state.open = new Set(["runs"]);
+    const page = () => { const x = detailView("osworld/osworld"); for (const f of pending.splice(0)) f(); return x; };""")
+    assert "Nov 14, from notes|25" in page and "9 of 10" in page

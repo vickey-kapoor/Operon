@@ -19,6 +19,7 @@ and Fable have both passed a head of the PR (a PASS that comes with notes counts
 a later commit that only fixes wording needs a clean Codex review of the new head and nothing more from those two: their PASS stands.
 - Wording-only means every line changed since the head they passed is prose in a Markdown file or a code comment, and it says the
   same thing better: a typo, grammar, a clearer sentence, a broken link or a wrong file name put right.
+  In a file that tells agents what to do (anything in `.claude/`, any `CLAUDE.md` or `AGENTS.md`) only a typo, grammar, link or file name fix counts.
 - Not wording-only: a change to what a rule requires, allows or forbids, or to when it applies; a number, date, price, model id,
   cap, command or setting; frontmatter; any text Operon sends to a model (everything under
   `src/operon/prompts/`, and task text in `evals/`); a comment a tool reads (such as `noqa`); any other line of code, a test, a workflow or a
@@ -66,7 +67,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   head) and one more review on the new head. If that second review or its Codex review still finds problems, park
   the PR instead of starting another round. Any other new commit also needs a new review, unless it is wording-only.
 - **Park a PR, don't ping (Vickey, 2026-12-21: "Only bug me for paid runs").** When a review limit is reached with findings left, post one
-  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. It shows up in the next scheduled report.
+  comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. No scheduled report lists parked PRs since the daily 7 AM check ended: the draft PR and the In Review story are the record.
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
   runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script and eval changes that cannot start

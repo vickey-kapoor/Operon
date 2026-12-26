@@ -480,8 +480,8 @@ def test_a_full_report_is_imported_only_from_its_own_artifact(repo, tmp_path, mo
 
 def test_the_full_lists_artifact_gives_no_other_report(tmp_path) -> None:
     path = tmp_path / "osworld-report-full" / "osworld-1.json"
-    assert dashboard.crosses_the_osworld_full_artifact(path, [tmp_path], False)
-    assert not dashboard.crosses_the_osworld_full_artifact(path, [tmp_path], True)
+    assert dashboard.from_another_benchmarks_artifact(path, [tmp_path], "osworld")
+    assert not dashboard.from_another_benchmarks_artifact(path, [tmp_path], "osworldfull")
 
 
 class _Conn:

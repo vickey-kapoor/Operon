@@ -9,6 +9,7 @@ It runs on Python 3.9 too (WAA's container), imports no ``operon`` and nothing t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -192,6 +193,218 @@ def run_cost(run_id: str | None, runs_root: str | Path | None = None) -> float:
     return total
 
 
+# KAN-521: every cost number of a run, saved per task for later use. One bucket per run, per model and per kind of call.
+# ``output_tokens`` excludes thinking: ``thoughts_tokens`` is kept apart (the dashboard's output columns add them).
+# ``input_tokens`` is as the provider reports it (Gemini and OpenAI count cache reads in it, Anthropic does not).
+# A token field that no call reported is None, never 0; such a call is counted in ``calls_without_tokens``.
+# ``calls`` counts billed requests: a usage file's ``request_count``. A file without one (an older Operon) may hold
+# several, so it counts as 1 and once in ``calls_without_count``: ``calls`` is then at least that many.
+USAGE_KINDS = ("acting", "done_check", "intent_check", "planner", "other")
+USAGE_TOKEN_SOURCES = {"input_tokens": "input_tokens", "output_tokens": "output_tokens",
+                       "thoughts_tokens": "thoughts_tokens", "cache_read_tokens": "cache_read_input_tokens",
+                       "cache_write_tokens": "cache_creation_input_tokens"}
+USAGE_COUNTS = ("calls", "unpriced_calls", "calls_without_tokens", "calls_without_count")
+_ACTING_FILES = ("computer_use_usage.json", "model_usage.json", "combined_usage.json", "perception_usage.json",
+                 "policy_usage.json")
+PRICE_FIELDS = ("input", "output", "cache_read", "cache_write")
+MAX_USAGE_MODELS = 16  # a report is data: no more model names than this are kept, the rest are "other"
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+# Prices per million tokens, generated from models.yaml like osworld_models.json (python -m operon.models.catalog --write).
+PRICES_FILE = Path(__file__).with_name("model_prices.json")
+
+
+def _amount(value: Any) -> float | None:
+    """A finite number from 0 up, else None (unknown)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return value if 0 <= value <= 1e15 else None  # NaN and infinity fail the comparison
+
+
+def _model_key(name: Any) -> str:
+    return name if isinstance(name, str) and _MODEL_ID_RE.fullmatch(name) else "other"
+
+
+def _empty_bucket() -> dict[str, Any]:
+    return {"calls": 0, **dict.fromkeys(USAGE_TOKEN_SOURCES), "cost_usd": None, "unpriced_calls": 0,
+            "calls_without_tokens": 0, "calls_without_count": 0}
+
+
+def _add_bucket(into: dict[str, Any], bucket: dict[str, Any]) -> None:
+    for field, value in bucket.items():
+        if field == "cost_usd" and not bucket.get("calls"):
+            continue  # the $0 of no calls must not turn unknown costs into $0
+        if field in into and value is not None:
+            into[field] = value if into[field] is None else into[field] + value
+
+
+def _clean_bucket(value: Any) -> dict[str, Any] | None:
+    """One bucket rebuilt from known keys and finite non-negative numbers; None without a call count."""
+    if not isinstance(value, dict) or _amount(value.get("calls")) is None:
+        return None
+    bucket: dict[str, Any] = {}
+    for field in (*USAGE_COUNTS, *USAGE_TOKEN_SOURCES):
+        number = _amount(value.get(field))
+        bucket[field] = None if number is None else int(number)
+    cost = _amount(value.get("cost_usd"))
+    bucket["cost_usd"] = None if cost is None else round(float(cost), 8)
+    return bucket
+
+
+def _new_usage() -> dict[str, Any]:
+    return {**_empty_bucket(), "by_model": {}, "by_kind": {}}
+
+
+def _add_to(table: dict[str, dict[str, Any]], name: str, bucket: dict[str, Any]) -> None:
+    if name not in table and len(table) >= MAX_USAGE_MODELS:
+        name = "other"
+    _add_bucket(table.setdefault(name, _empty_bucket()), bucket)
+
+
+def _rounded(usage: dict[str, Any]) -> dict[str, Any]:
+    for bucket in (usage, *usage["by_model"].values(), *usage["by_kind"].values()):
+        if bucket["cost_usd"] is not None:
+            bucket["cost_usd"] = round(float(bucket["cost_usd"]), 8)
+    return usage
+
+
+def clean_usage(value: Any) -> dict[str, Any] | None:
+    """A task's ``usage`` read from a report, which is data from an artifact: known keys, finite non-negative numbers,
+    plain model ids (capped in count) and the fixed kinds. None when it is not one. A clean value stays the same."""
+    total = _clean_bucket(value)
+    if total is None:
+        return None
+    usage: dict[str, Any] = {**total, "by_model": {}, "by_kind": {}}
+    for group in ("by_model", "by_kind"):
+        rows = value.get(group)
+        for name, row in (rows.items() if isinstance(rows, dict) else ()):
+            if (bucket := _clean_bucket(row)) is not None:
+                key = _model_key(name) if group == "by_model" else name if name in USAGE_KINDS else "other"
+                _add_to(usage[group], key, bucket)
+    return _rounded(usage)
+
+
+def merge_usage(usages: list[dict[str, Any] | None]) -> dict[str, Any] | None:
+    """The sum of several ``usage`` values (runs or tasks); None when there is none."""
+    known = [u for u in usages if u is not None]
+    if not known:
+        return None
+    total = _new_usage()
+    for usage in known:
+        _add_bucket(total, {k: v for k, v in usage.items() if k not in ("by_model", "by_kind")})
+        for group in ("by_model", "by_kind"):
+            for name, bucket in usage[group].items():
+                _add_to(total[group], name, bucket)
+    if not total["calls"] and any(u["cost_usd"] is not None for u in known):
+        total["cost_usd"] = 0.0
+    return _rounded(total)
+
+
+def usage_kind(filename: str) -> str:
+    """What a usage file's call was for, by the file's name (as operon.api.run_usage reads them)."""
+    if filename == "planner_usage.json" or filename.startswith("subtask_planner_"):
+        return "planner"
+    if filename in ("done_check_usage.json", "intent_check_usage.json"):
+        return filename.removesuffix("_usage.json")
+    return "acting" if filename in _ACTING_FILES else "other"
+
+
+def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
+    """(model, bucket) of one usage file's content; None for one ``run_cost`` cannot read either. A call with no
+    estimated cost has an unknown one (None), not $0. The file's requests share its cost and token state."""
+    try:
+        raw_cost = payload.get("estimated_cost_usd")
+        cost = None if raw_cost is None else float(raw_cost or 0.0)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    tokens: dict[str, int | None] = {}
+    for field, source in USAGE_TOKEN_SOURCES.items():
+        number = _amount(payload.get(source))
+        tokens[field] = None if number is None else int(number)
+    count = _amount(payload.get("request_count"))
+    requests = int(count) if count is not None and count >= 1 else None
+    calls = requests or 1
+    bucket = {"calls": calls, **tokens, "cost_usd": cost,
+              "unpriced_calls": calls if raw_cost is None and any(tokens.values()) else 0,
+              "calls_without_tokens": calls if all(v is None for v in tokens.values()) else 0,
+              "calls_without_count": int(requests is None)}
+    return _model_key(payload.get("model")), bucket
+
+
+def _add_call(usage: dict[str, Any], kind: str, payload: Any) -> None:
+    if (call := _call_bucket(payload)) is None:
+        return
+    model, bucket = call
+    _add_bucket(usage, bucket)
+    _add_to(usage["by_model"], model, bucket)
+    _add_to(usage["by_kind"], kind, bucket)
+
+
+def call_usage(record: Any) -> dict[str, Any]:
+    """The ``usage`` of one acting step from its usage record, for a runner with no run folder (grounding).
+    A step with no record counts as one call, with its tokens, cost and request count unknown."""
+    usage = _new_usage()
+    fields = ("model", "estimated_cost_usd", "request_count", *USAGE_TOKEN_SOURCES.values())
+    _add_call(usage, "acting", {k: getattr(record, k, None) for k in fields})
+    return _rounded(usage)
+
+
+def run_usage(run_id: str | None, runs_root: str | Path | None = None) -> dict[str, Any] | None:
+    """The tokens, calls and USD of a run, from the same files as ``run_cost``, whose total ``cost_usd`` equals
+    (KAN-521). None when there is no run; ``cost_usd`` is None when no call has a price. Unreadable files are left
+    out (``run_usage_gaps`` counts them). Import-free."""
+    if not run_id or runs_root is None:
+        return None
+    run_dir = Path(runs_root) / run_id
+    if not run_dir.is_dir():
+        return None
+    usage = _new_usage()
+    for path in sorted(run_dir.glob("step_*/*_usage.json")) + [run_dir / "planner_usage.json"]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        _add_call(usage, usage_kind(path.name), payload)
+    if not usage["calls"]:
+        usage["cost_usd"] = 0.0
+    return _rounded(usage)
+
+
+def run_prices(results: list[dict[str, Any]], started_at: str) -> dict[str, Any]:
+    """The list prices of the models a report's tasks called, on the day the run started (USD per million tokens), so
+    its token counts can be priced again later. None for a model the price file does not have."""
+    day = f"{started_at[:4]}-{started_at[4:6]}-{started_at[6:8]}"
+    models = sorted({name for r in results if (usage := r.get("usage")) for name in usage["by_model"]} - {"other"})
+    if not models:
+        return {}
+    try:
+        table = json.loads(PRICES_FILE.read_text(encoding="utf-8"))["models"]
+    except (OSError, ValueError, KeyError):
+        table = {}
+    prices: dict[str, Any] = {}
+    for model in models:
+        entry = table.get(model.lower())
+        if entry and (later := entry.get("later")) and day >= later["from"]:
+            entry = later
+        prices[model] = {**{k: entry.get(k) for k in PRICE_FIELDS}, "on": day} if entry else None
+    return prices
+
+
+def clean_prices(value: Any) -> dict[str, Any] | None:
+    """A report's ``prices`` rebuilt like ``clean_usage``; None when it has none."""
+    if not isinstance(value, dict):
+        return None
+    prices: dict[str, Any] = {}
+    for model, row in list(value.items())[:MAX_USAGE_MODELS]:
+        if _model_key(model) == "other":
+            continue
+        day = row.get("on") if isinstance(row, dict) else None
+        if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            prices[model] = {**{k: _amount(row.get(k)) for k in PRICE_FIELDS}, "on": day}
+        else:
+            prices[model] = None
+    return prices
+
+
 def _no_model_call(step: Path, name: str) -> bool:
     """The step's ``<name>_prompt.txt`` says no model call was made (approved calls replayed), so its
     saved answer has, rightly, no usage file."""
@@ -337,23 +550,54 @@ def error_result(task: dict[str, str], note: str, error: str, *, seconds: int = 
     """The result of a task that raised before it could be scored (score 0)."""
     return {"domain": task["domain"], "id": task["id"], "score": 0.0, "passed": False, "run_id": run_id,
             "cost_usd": round(cost_usd, 4), "seconds": seconds, "note": note, "log": log, "status": "error",
-            "stop_reason": None, "run_status": None, "error": error, "failure_cause": "bench_error"}
+            "stop_reason": None, "run_status": None, "error": error, "failure_cause": "bench_error", "usage": None}
+
+
+def _run_folders(runs_root: str) -> set[str]:
+    """The folders of ``runs_root`` in which a run made a step or a plan."""
+    root = Path(runs_root)
+    if not root.is_dir():
+        return set()
+    return {p.name for p in root.iterdir() if p.is_dir() and (any(p.glob("step_*")) or (p / "planner_usage.json").is_file())}
+
+
+@contextlib.contextmanager
+def record_stopped_task(runs_root: str, results: list[dict[str, Any]],
+                        row: Callable[[str], dict[str, Any]]) -> Iterator[None]:
+    """A task cut off by Ctrl+C or another ``BaseException`` still gets a row, with what its runs spent so far and
+    the step folders they made (KAN-521); the exception goes on, so the run stays incomplete. ``row(run_id)`` makes the benchmark's own row. The
+    row is marked ``cut_off``: it was never finished, so a graded score leaves it out. A
+    signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this."""
+    before, started = _run_folders(runs_root), time.monotonic()
+    try:
+        yield
+    except BaseException:
+        new = sorted(_run_folders(runs_root) - before)
+        if new:
+            gaps = [run_usage_gaps(run_id, runs_root) for run_id in new]
+            results.append({**row(new[-1]), "error": "stopped", "cut_off": True, "seconds": round(time.monotonic() - started),
+                            "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
+                            "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
+                            "steps": sum(p.is_dir() for run_id in new for p in (Path(runs_root) / run_id).glob("step_*")),
+                            **{k: sum(g[k] for g in gaps) for k in gaps[0]}})
+        raise
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(1 for r in results if r["passed"])
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+    n = len(finished)
+    passed = sum(1 for r in finished if r["passed"])
     by_domain: dict[str, list[int]] = {}
-    for r in results:
+    for r in finished:
         row = by_domain.setdefault(r["domain"], [0, 0])
         row[0] += int(r["passed"])
         row[1] += 1
-    errors = sum(1 for r in results if r.get("status") == "error")
-    timed_out = sum(1 for r in results if r.get("status") == "timed_out")
+    errors = sum(1 for r in finished if r.get("status") == "error")
+    timed_out = sum(1 for r in finished if r.get("status") == "timed_out")
     return {"tasks": n, "passed": passed, "errors": errors, "timed_out": timed_out,
-            "by_cause": by_cause(r.get("failure_cause") for r in results if not r["passed"]),
-            "success_rate": round(passed / n, 3) if n else 0.0,
-            "mean_seconds": round(sum(r.get("seconds", 0) for r in results) / n, 2) if n else 0.0,
+            "by_cause": by_cause(r.get("failure_cause") for r in finished if not r["passed"]),
+            "success_rate": round(passed / n, 3) if n else None if results else 0.0,
+            "mean_seconds": round(sum(r.get("seconds", 0) for r in finished) / n, 2) if n else None if results else 0.0,
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
@@ -516,7 +760,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     status = "error" if error else "passed" if score >= 1.0 else "timed_out" if timed_out else "failed"
     return {"domain": task["domain"], "id": task["id"], "score": score, "passed": passed,
             "run_id": run_id, "cost_usd": round(run_cost(run_id, runs_root), 4),
-            "seconds": round(time.monotonic() - started),
+            "seconds": round(time.monotonic() - started), "usage": run_usage(run_id, runs_root),
             "note": note, "log": log, "status": status, "stop_reason": stop_reason, "run_status": run_status,
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
@@ -685,7 +929,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   + (" · running plan" if running_plan else "")
                   + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")
                   + (" · done check" if done_check else ""),
-                  "summary": summarize(results), "results": results,
+                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
                   "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
         if amend:
@@ -704,12 +948,15 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
             if stop_before and stop_before(task):
                 break
             started = time.monotonic()
-            try:
-                result = run_task(env, task, runs_root=str(out / f"{spec.prog}-runs"),
-                                  logs_dir=str(out / f"{spec.prog}-logs"))
-            except Exception as exc:  # keep going with the next task
-                error = f"{type(exc).__name__}: {exc}"[:300]
-                result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))
+            runs_root = str(out / f"{spec.prog}-runs")
+            with record_stopped_task(runs_root, results, lambda run_id: error_result(task, "stopped", "stopped",
+                                                                                     run_id=run_id)):
+                try:
+                    result = run_task(env, task, runs_root=runs_root, logs_dir=str(out / f"{spec.prog}-logs"))
+                except Exception as exc:  # keep going with the next task
+                    error = f"{type(exc).__name__}: {exc}"[:300]
+                    result = error_result(task, f"setup error: {error}", error,
+                                          seconds=round(time.monotonic() - started))
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
             spent += result["cost_usd"]

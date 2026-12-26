@@ -78,6 +78,13 @@ test("report: returns the run with its task results in order", async () => {
   assert.ok(!calls[0].sql.includes("k1"));
 });
 
+test("report: a task's token columns are sent with its result, and never its usage", async () => {
+  database((sql) => (/bench_runs/.test(sql) ? { rows: [{ key: "k1" }] } : { rows: [] }));
+  await call("report", "/api/report?key=k1");
+  assert.match(calls[1].sql, /jsonb_strip_nulls\(jsonb_build_object\('input_tokens', input_tokens, 'output_tokens', output_tokens\)\)/);
+  assert.ok(!/usage/.test(calls[1].sql));
+});
+
 test("report: a missing key is 400 and an unknown run is 404", async () => {
   const missing = await call("report");
   assert.equal(missing.status, 400);
@@ -164,4 +171,10 @@ test("no route builds its own connection or runs a write statement", () => {
     assert.ok(!WRITE.test(withoutComments(text)), `${file} has a write statement`);
     assert.ok(/server\/db\.js/.test(text), `${file} does not use server/db.js`);
   }
+});
+
+test("tasks: says which attempts were cut off, so the page leaves them out of the pass rate", async () => {
+  database(() => ({ rows: [] }));
+  assert.equal((await call("tasks")).status, 200);
+  assert.ok(calls.some((c) => /\(result->>'cut_off'\) = 'true' AS cut_off/.test(c.sql)));
 });

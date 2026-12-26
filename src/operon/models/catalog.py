@@ -6,9 +6,10 @@ profiles and the ``catalog:`` entries (Gemini, and older Claude ids). This modul
 registry. OpenAI and open-weight cost still comes from the pricing line of the resolved profile, which a custom
 registry can change.
 
-Two files are generated from it, for code that must not import Operon or PyYAML:
+Three files are generated from it, for code that must not import Operon or PyYAML:
 
 * ``evals/osworld_models.json``: the OSWorld runner's allow-lists and labels.
+* ``evals/model_prices.json``: the list prices the benchmark reports save with their token counts (KAN-521).
 * ``dashboard/models.js``: the eval dashboard's display names (Vercel's root is ``dashboard/``).
 
 ``python -m operon.models.catalog --write`` writes them; ``--check`` fails when they are stale.
@@ -48,6 +49,8 @@ class Catalog:
     osworld_gemini: Mapping[str, str]  # gemini id -> label, default first
     default_gemini: str
     gemini_aliases: Mapping[str, str]  # an old gemini id -> the model Google serves for it
+    # OpenAI and open-weight model ids priced per token by their profile: (input, output, cache read or None).
+    profile_prices: Mapping[str, tuple[float, float, float | None]]
 
     def price(self, provider: str, model: str, on: date) -> Prices | None:
         """The list price of ``model`` (lower case) on the day ``on``; None for an unknown model. Chosen per call,
@@ -81,10 +84,15 @@ def build_catalog(path: Path) -> Catalog:
     entries = load_catalog(path)
     anthropic: dict[str, Prices] = {}
     gemini: dict[str, Prices] = {}
+    others: dict[str, tuple[float, float, float | None]] = {}
     for name, profile in profiles.items():
-        if profile.adapter != "claude_native":
-            continue
         p = profile.pricing
+        if profile.adapter != "claude_native":
+            if p.input_per_mtok is not None and p.output_per_mtok is not None:
+                other = (p.input_per_mtok, p.output_per_mtok, p.cached_input_per_mtok)
+                if others.setdefault(profile.model.lower(), other) != other:
+                    raise ModelRegistryError(f"profile {name}: model {profile.model!r} is also priced differently by another profile")
+            continue
         if p.input_per_mtok is None or p.output_per_mtok is None or p.cached_input_per_mtok is None:
             raise ModelRegistryError(f"profile {name}: a claude_native profile needs input, output and cached input prices")
         key = profile.model.lower()
@@ -125,7 +133,35 @@ def build_catalog(path: Path) -> Catalog:
         dashboard_profiles=MappingProxyType({name: p.dashboard_label or p.label or name for name, p in osworld.items()}),
         osworld_gemini=MappingProxyType(gemini_labels),
         default_gemini=default,
+        profile_prices=MappingProxyType(others),
     )
+
+
+def model_prices_json_text(cat: Catalog | None = None) -> str:
+    """Every priced model id with its list price and dated change (KAN-521), for reports to save with their tokens."""
+    cat = cat or catalog()
+
+    # Imported here: operon.models.usage imports this module.
+    from operon.models.usage import _ANTHROPIC_CACHE_WRITE_MULTIPLIER
+
+    def row(prices: tuple[float, float, float | None], provider: str) -> dict[str, float | None]:
+        # Only Anthropic bills cache writes apart; None where there is no such price.
+        write = round(prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER, 6) if provider == "anthropic" else None
+        return {"input": prices[0], "output": prices[1], "cache_read": prices[2], "cache_write": write}
+
+    models: dict[str, dict[str, object]] = {}
+    for provider, table in (("", cat.profile_prices), ("anthropic", cat.anthropic_prices), ("gemini", cat.gemini_prices)):
+        for model_id, prices in table.items():
+            entry: dict[str, object] = dict(row(prices, provider))
+            if (later := cat.later_prices.get((provider, model_id))) is not None:
+                entry["later"] = {"from": later[0].isoformat(), **row(later[1], provider)}
+            models[model_id] = entry
+    body = {
+        "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by "
+                      "python -m operon.models.catalog --write; do not edit.",
+        "models": dict(sorted(models.items())),
+    }
+    return json.dumps(body, indent=2) + "\n"
 
 
 def osworld_json_text(cat: Catalog | None = None) -> str:
@@ -159,7 +195,8 @@ def dashboard_js_text(cat: Catalog | None = None) -> str:
 
 
 def generated_files() -> dict[Path, str]:
-    return {OSWORLD_JSON: osworld_json_text(), DASHBOARD_JS: dashboard_js_text()}
+    return {OSWORLD_JSON: osworld_json_text(), OSWORLD_JSON.with_name("model_prices.json"): model_prices_json_text(),
+            DASHBOARD_JS: dashboard_js_text()}
 
 
 def stale_files() -> list[Path]:

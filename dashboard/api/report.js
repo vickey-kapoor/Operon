@@ -12,7 +12,9 @@ export default function handler(req, res) {
     );
     if (!run.rows.length) throw Object.assign(new Error("No such run"), { status: 404 });
     const results = await db().query(
-      "SELECT result FROM bench_task_results WHERE run_key = $1 ORDER BY position",
+      // The task's token columns too (KAN-521 keeps them out of ``result``); never ``usage``.
+      "SELECT result || jsonb_strip_nulls(jsonb_build_object('input_tokens', input_tokens, 'output_tokens', output_tokens))"
+        + " AS result FROM bench_task_results WHERE run_key = $1 ORDER BY position",
       [key],
     );
     return { ...run.rows[0], results: results.rows.map((row) => row.result) };

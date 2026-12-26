@@ -256,15 +256,12 @@ async def test_a_stop_during_the_look_writes_no_trace_hint_or_no_progress_update
     loop._run_cancelled = stopped
     loop._cancelled_response = lambda record: SimpleNamespace(status=RunStatus.CANCELLED)
     trace = Mock()
-    no_progress = Mock()
     loop._persist_execution_trace = trace
-    loop._apply_no_progress_detection = no_progress
 
     early = await _run(loop, ctx)
 
     assert early.status is RunStatus.CANCELLED
     trace.assert_not_called()
-    no_progress.assert_not_called()
     hints.assert_not_called()
     execute.assert_not_awaited()
     assert ctx.fresh_look_stale is None

@@ -127,6 +127,22 @@ def test_eval_categories_docstring_does_not_claim_both_harnesses() -> None:
     assert "KAN-183" in text
 
 
+def test_eval_categories_docstring_does_not_present_bench_browser_thin_as_current() -> None:
+    text = _read("evals/categories.py")
+    assert "/bench browser thin" not in text
+    assert "--suite core" in text
+
+
+def test_season_comment_does_not_claim_one_grid_cell_per_harness() -> None:
+    # The comment wraps after "one grid cell", so join lines before matching.
+    collapsed = " ".join(_read("evals/leaderboard/season.py").replace("#", " ").split())
+    assert "one grid cell per harness" not in collapsed
+    assert "one grid cell per category" in collapsed
+    categories = _read("evals/categories.py")
+    assert "3-cell grid" in categories
+    assert "one cell per category" in categories
+
+
 def test_azure_desktop_runner_does_not_claim_a_hosted_hybrid_workflow_sets_edge_policies() -> None:
     text = _read("docs/azure-desktop-runner.md")
     assert "GitHub's hosted runner gets" not in text

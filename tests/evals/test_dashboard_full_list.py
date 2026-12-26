@@ -263,7 +263,7 @@ def test_dates_are_shown_in_chicago_time() -> None:
       monthKey(parseStamp("20261201T030000Z")), monthKey(parseStamp("20261201T060000Z")),
       new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(monthStart("2026-12")),
       monthLongFmt.format(monthStart("2026-12")), billMonthName("2026-12")]));""")
-    assert found == ["Dec 25", "Dec 25, 7:11 PM CST", "Jul 14, 11:00 PM CDT",
+    assert found == ["Dec 25", "Dec 25, 7:11 PM Chicago", "Jul 14, 11:00 PM Chicago",
                      "2026-11", "2026-12", "December", "December", "December 2026"]
 
 

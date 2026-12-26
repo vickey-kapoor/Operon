@@ -113,3 +113,47 @@ def test_a_review_of_the_first_parts_is_kept_and_says_so_after_a_resume() -> Non
     assert "d From the review of the first 1 part." in later
     other = _show('opened("osworld/osworld")', PASS + 'state.reviews = { "7": review };')
     assert "What to fix first" not in other
+
+
+@needs_node
+def test_an_azure_vm_run_is_named_so_and_has_no_google_lines() -> None:
+    page = _show('opened("osworld/osworld")', SETUP + """
+    use(ran("o", "osworld"));
+    state.runCosts = new Map([["5", { run_id: "5", vm: "Azure VM", vm_seconds: 3600, vm_cost_usd: 0.096 }]]);""")
+    assert "Azure VM|1.0 hours at list price.|$0.10|" in page
+    assert "Google network" not in page and "Google VM" not in page
+
+
+@needs_node
+def test_a_stored_cost_note_shows_once_stopped_and_under_its_table() -> None:
+    page = _show('opened("osworld/osworld")', SETUP + """
+    const old = ran("n", "osworld", { from_notes: true }, { cost_note: "Noted as $3.11 at an old price; $1.50 is an estimate.",
+      cost_may_be_low: true }, 21, 25, "20261115T120000Z");
+    use(old, ran("g", "osworld"));
+    state.open = new Set(["runs"]);""")
+    assert "Noted as $3.11 at an old price; $1.50 is an estimate." in page and ".." not in page.split("Smaller runs")[1]
+    main = _show('opened("osworld/osworld")', SETUP + """
+    use(ran("n", "osworld", { from_notes: true }, { cost_note: "An estimate." }));""")
+    assert "From notes, An estimate.|" in main and "estimate.." not in main
+
+
+@needs_node
+def test_the_repriced_line_shows_once_a_stored_gemini_cost_was_corrected() -> None:
+    compare = "(() => { const b = new Node('div'); compareModels(b); return b; })()"
+    said = "Gemini 3.5 Flash is priced at the 3.6 price"
+    assert said not in _show(compare, SETUP + 'use(ran("g", "osworld"));')
+    assert said in _show(compare, SETUP + 'use(ran("g", "osworld", {}, { cost_corrected: { from_usd: 2, set_usd: 1 } }));')
+
+
+@needs_node
+def test_a_broken_down_task_of_an_unscored_part_is_not_said_to_be_not_run() -> None:
+    found = _run(PASS + """
+    const c = part("c", "20261203T120000Z", 10, 10, { flagged: "no score: every task broke down before it could be scored" });
+    use(a, b, c);
+    const [pass] = fullListPasses(state.runs, state.tasks);
+    process.stdout.write(JSON.stringify([pass.broke, pass.scored, pass.rows.length]));""")
+    assert found == [1, 9, 9]
+    page = _show('opened("osworld/osworld")', PASS + """
+    state.open = new Set(["unscored"]);
+    use(a, b, part("c", "20261203T120000Z", 10, 10, { flagged: "no score: every task broke down before it could be scored" }));""")
+    assert "The task broke down before it was scored|1" in page and "Not run yet" not in page

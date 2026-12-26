@@ -100,7 +100,9 @@ function parseStamp(stamp) {
 // Every date on the page is Chicago time (KAN-543). A "2026-12" month key is a calendar label, not a moment: it is
 // formatted as UTC (monthStart, monthFmt) so it can't slip to the month before.
 const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
-const timeFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago", timeZoneName: "short" });
+const clockFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
+// "Dec 26, 8:57 AM Chicago": the zone by its city, not CST or CDT.
+const timeFmt = { format: (at) => `${clockFmt.format(at)} Chicago` };
 const startFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 const chicagoFmt = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23", timeZone: "America/Chicago" });
 // The Chicago calendar date and hour of a moment, as numbers.
@@ -396,13 +398,15 @@ function fullListPasses(runs, tasks) {
     for (const run of parts) {
       // No row of a part whose every task broke down is a result, however it is stored.
       const unscored = String((run.config || {}).flagged || "").startsWith("no score:");
-      const rows = unscored ? [] : tasks.filter((t) => t.run_key === run.key);
+      const own = tasks.filter((t) => t.run_key === run.key);
+      const rows = unscored ? [] : own;
       if (!current || rows.some((t) => current.scored.has(t.task))) {
-        current = { parts: [], rows: [], scored: new Set() };
+        current = { parts: [], rows: [], scored: new Set(), brokeDown: [] };
         passes.push(current);
       }
       current.parts.push(run);
       current.rows.push(...rows);
+      if (unscored) current.brokeDown.push(...own.map((t) => t.task));
       for (const t of rows) if (t.outcome !== "error") current.scored.add(t.task);
     }
   }
@@ -424,7 +428,7 @@ function partFlag(run) {
 }
 // A pass as one run, so that scoreOf, runRow and tasksToFix read it like any other. A task counts once: its
 // passed row, else its last scored row. A task that only broke down has no score yet.
-function passRun({ parts, rows }) {
+function passRun({ parts, rows, brokeDown }) {
   const first = parts[0], last = parts[parts.length - 1];
   const key = `pass:${first.key}`;
   const best = new Map();
@@ -447,7 +451,7 @@ function passRun({ parts, rows }) {
   const { flagged, part, ...config } = last.config || {};
   const flag = parts.map(partFlag).find(Boolean);
   if (flag) config.flagged = flag;
-  const broke = new Set(rows.filter((t) => !best.has(t.task)).map((t) => t.task)).size;
+  const broke = new Set([...rows.map((t) => t.task), ...brokeDown].filter((task) => !best.has(task))).size;
   return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed, broke,
     scored: listed === null ? scored : Math.min(listed, scored), parts: [...parts].reverse(), rows: merged };
 }
@@ -929,7 +933,7 @@ function costLines(run) {
   const google = used && cost.vmName === "Google VM";
   const broke = scoreOf(run).broke && cost.model === 0;
   const names = [...new Set(runs.map(modelName))].join(", ");
-  const low = cost.notes.model ? ` ${cost.notes.model.charAt(0).toUpperCase()}${cost.notes.model.slice(1)}.` : "";
+  const low = cost.notes.model ? ` ${cost.notes.model.charAt(0).toUpperCase()}${cost.notes.model.slice(1).replace(/\.$/, "")}.` : "";
   const lines = [["Model (API)", broke ? "The task broke down before the first call." : `${names}, by Operon's own count.${low}`,
     dollars(cost.model)]];
   if (runs.some(graded)) {
@@ -1133,7 +1137,7 @@ function runsTable(runs, all) {
     if (id && (state.vmRuns || []).filter((o) => workflowRunId(o) === id && !NO_VM_MODES.has(o.mode)).length > 1) shared.set(id, dayText(r));
   }
   const said = [...shared.values()].map((day) => `The runs of ${day} shared one VM, so its time is split between them.`);
-  said.push(...new Set(runs.map((r) => (r.config || {}).cost_note).filter(Boolean)));
+  said.push(...new Set(runs.map((r) => r.summary.cost_note).filter(Boolean)));
   if (runs.some(isNotes)) said.push("\"From notes\" means the score was typed in, because the run's own files are gone.");
   return [table("Runs", ["Run", "Passed", "Model", "VM", "Total"], rows, null, "runs"), said.length ? note(said.join(" ")) : null,
     openPanel(runs, all)];

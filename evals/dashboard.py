@@ -39,7 +39,7 @@ days (each task's final screen stays). It only prints and writes the list unless
 file cannot be brought back, so only a list a person approved is ever deleted. ``import
 --blob-cleanup`` runs the same check at the end of an import.
 
-For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web and WebArena the tokens and calls each task saved (``usage``, KAN-521) go into the
+For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and WebGames the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
 (its machine time and the model cost of the reports imported from it).
@@ -686,7 +686,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
 
 
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
-USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena")
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames")
 MAX_INTEGER_COLUMN = 2**31 - 1
 
 

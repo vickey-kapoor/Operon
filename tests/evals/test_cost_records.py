@@ -384,8 +384,11 @@ def test_a_model_cost_that_lacks_something_says_so() -> None:
 def test_the_paid_job_names_the_gaps_read_are_the_workflows_own() -> None:
     from evals import run_costs
 
-    files = ("osworld-bench.yml", "osworld-full-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml", "mind2web.yml",
-             "webarena.yml", "grounding.yml")
+    # every workflow the import follows, read from its own trigger list, so a new benchmark cannot be left out
+    importer = _workflow("dashboard-data.yml")
+    followed = set(importer.get("on", importer.get(True))["workflow_run"]["workflows"])
+    files = [p.name for p in (ROOT / ".github" / "workflows").glob("*.yml") if _workflow(p.name).get("name") in followed]
+    assert len(files) == len(followed)
     jobs = [j for f in files for j in _workflow(f)["jobs"].values()]
     known = set(run_costs.PAID_JOBS) | set(run_costs.GRADER_JOBS)
     assert known <= {j.get("name") for j in jobs}
@@ -463,6 +466,21 @@ def test_a_bucket_whose_every_call_is_unpriced_has_no_cost(tmp_path) -> None:
     _usage_file(run / "step_3" / "computer_use_usage.json", input_tokens=10, estimated_cost_usd=0.5)
     partly = br.run_usage("abc12345", tmp_path)
     assert partly["cost_usd"] == 0.5 and partly["unpriced_calls"] == 1
+
+
+def test_a_webgames_import_fills_the_token_columns_and_the_run_sums(tmp_path) -> None:
+    _run_folder(tmp_path)
+    usage = br.run_usage("abc12345", tmp_path)
+    row = {"task_id": "one", "title": "One", "skill": "click", "run_id": "abc12345", "passed": True, "status": "passed",
+           "cost_usd": 0.0023, "seconds": 5, "steps": 2, "usage": usage}
+    report = prepare({"benchmark": "webgames-base", "started_at": "20261220T010203Z", "complete": True,
+                      "budget_stop": False, "summary": {"tasks": 1, "cost_usd": 0.0023}, "results": [row],
+                      "prices": br.run_prices([row], "20261220T010203Z")}, {})
+    _, [task] = to_rows(report)
+    assert task["usage"] == usage and task["input_tokens"] == usage["input_tokens"] and "usage" not in task["result"]
+    summary = report["summary"]
+    assert summary["calls"] == usage["calls"] and summary["by_model"] and summary["by_kind"]
+    assert summary["prices"] and summary["tasks_without_usage"] == 0
 
 
 def test_grounding_saves_unknown_tokens_as_unknown_and_the_prices(tmp_path) -> None:
@@ -560,9 +578,9 @@ def test_a_task_cut_off_by_ctrl_c_still_leaves_a_row_with_its_spend(tmp_path, be
     assert stopped["unreadable_usage_files"] == 1
 
 
-@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena"])
+@pytest.mark.parametrize("benchmark", ["osworld", "mind2web", "webarena", "webgames"])
 def test_a_cut_off_row_counts_the_step_folders_its_runs_made(tmp_path, benchmark) -> None:
-    from evals import mind2web
+    from evals import mind2web, webgames
     from evals import webarena as w
 
     def row(run_id: str) -> dict:
@@ -571,6 +589,8 @@ def test_a_cut_off_row_counts_the_step_folders_its_runs_made(tmp_path, benchmark
         if benchmark == "mind2web":
             return mind2web.stopped_result(
                 {"task_id": "t1", "level": "easy", "website": "https://example.com", "confirmed_task": "x"}, run_id)
+        if benchmark == "webgames":
+            return webgames.stopped_result({"task_id": "one", "title": "One", "skill": "click"}, run_id)
         return w.stopped_result({"task_id": 1, "task_type": "retrieve", "intent": "x",
                                  "start_urls": ["__SHOPPING_ADMIN__"]}, run_id)
 

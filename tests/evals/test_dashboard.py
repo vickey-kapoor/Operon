@@ -1822,7 +1822,7 @@ def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_pat
     assert summary["cost_usd"] == 0.8 and summary["incomplete"] is True and len(tasks) == 4
 
 
-@pytest.mark.parametrize("build", [_osworld_report, _mind2web_report, _webarena_report])
+@pytest.mark.parametrize("build", [_osworld_report, _mind2web_report, _webarena_report, _webgames_report])
 @pytest.mark.parametrize("finished", [0, 2])
 def test_a_report_that_counted_a_cut_off_task_is_imported_without_it(build, finished) -> None:
     report = build()
@@ -1848,7 +1848,7 @@ def _full_list_report() -> dict:
 
 
 @pytest.mark.parametrize("build", [_osworld_report, _full_list_report, _osworld_v2_report, _mind2web_report,
-                                   _webarena_report])
+                                   _webarena_report, _webgames_report])
 @pytest.mark.parametrize("written", [50.0, None])
 def test_a_row_with_null_seconds_still_imports(build, written) -> None:
     report = build()

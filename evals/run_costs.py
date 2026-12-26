@@ -21,7 +21,7 @@ _HOSTED_LABELS = ("ubuntu-", "windows-", "macos-")  # GitHub's own machines, fre
 MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
 PAID_JOBS = ("Run the OSWorld tasks", "Run one part of the OSWorld full list", "Run the OSWorld 2.0 tasks",
-             "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the click-accuracy test")
+             "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the puzzles", "Run the click-accuracy test")
 GRADER_JOBS = ("Check the grader works", "Grade with the official grader")
 
 

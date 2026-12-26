@@ -434,7 +434,9 @@ function fullListPasses(runs, tasks) {
   for (const parts of setups.values()) {
     let current = null;
     for (const run of parts) {
-      const rows = tasks.filter((t) => t.run_key === run.key);
+      // No row of a part whose every task broke down is a result, however it is stored.
+      const unscored = String((run.config || {}).flagged || "").startsWith("no score:");
+      const rows = unscored ? [] : tasks.filter((t) => t.run_key === run.key);
       if (!current || rows.some((t) => current.scored.has(t.task))) {
         current = { parts: [], rows: [], scored: new Set() };
         passes.push(current);
@@ -448,6 +450,18 @@ function fullListPasses(runs, tasks) {
 }
 // A part's flag that only says how much of the list it covers. Any other flag makes the whole pass no score.
 const COVERAGE_FLAG = /^(part \d+ of \d+: \d+ of \d+ tasks$|partial: \d+ of \d+ tasks$|no score:)/;
+// Why a part is no score apart from its coverage: a run keeps one flag, so a coverage flag hides these reasons, which
+// the importer (evals/dashboard.py, prepare) leaves in the config and the summary only.
+function partFlag(run) {
+  const c = run.config || {}, s = run.summary;
+  if (c.flagged && !COVERAGE_FLAG.test(c.flagged)) return c.flagged;
+  if (s.incomplete) return "a part's report is incomplete";
+  if (c.trust_gate === "on") return "trust gate on in a part, not comparable with gate-off runs";
+  if (c.tools && c.tools !== "off") return `tools on (${c.tools}) in a part, not comparable with tools-off runs`;
+  if (s.unpriced_calls) return `${s.unpriced_calls} model calls of a part had no price: their cost counts as $0`;
+  if (s.steps_without_usage || s.unreadable_usage_files) return "steps of a part have no readable usage file: their cost counts as $0";
+  return null;
+}
 // A pass as one run, so that scoreOf, runRow and tasksToFix read it like any other. A task counts once: its
 // passed row, else its last scored row. A task that only broke down has no score yet.
 function passRun({ parts, rows }) {
@@ -471,7 +485,7 @@ function passRun({ parts, rows }) {
   const count = timed.reduce((n, r) => n + r.summary.tasks, 0);
   if (count) summary.mean_seconds = timed.reduce((n, r) => n + r.summary.mean_seconds * r.summary.tasks, 0) / count;
   const { flagged, part, ...config } = last.config || {};
-  const flag = parts.map((r) => (r.config || {}).flagged).find((f) => f && !COVERAGE_FLAG.test(f));
+  const flag = parts.map(partFlag).find(Boolean);
   if (flag) config.flagged = flag;
   return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed,
     scored: listed === null ? scored : Math.min(listed, scored), parts: [...parts].reverse(), rows: merged };

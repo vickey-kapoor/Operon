@@ -1,13 +1,13 @@
 # Claude Code reference: standing rules and infrastructure
 
-Context for any Claude Code session on this repo (cloud or terminal); `CLAUDE.md` imports this file, so it loads every
-session. This is the master copy of Vickey's standing rules (the merge rules in `CLAUDE.md`, the pipeline skill and
+Context for any Claude Code session on this repo (cloud or terminal); `CLAUDE.md` holds the short
+version that loads every session and points here (this file stopped loading by itself on 2026-12-26, to save tokens). This is the master copy of Vickey's standing rules (the merge rules in `docs/merging.md`, the pipeline skill and
 the gate win if they differ): the claude.ai project "Improve Operon computer-use agent" points here. When a rule
 changes, change this file in the same PR. Open items and current state live in Jira, not here. Read `CLAUDE.md` first
-for commands, architecture, invariants, the dev workflow and the full "Merging" rule; this file adds what lives
+for commands, architecture, invariants and the dev workflow, and `docs/merging.md` for the full merge rule; this file adds what lives
 outside the code.
 
-Last updated: 2026-12-25. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
+Last updated: 2026-12-26. The repo is public: this file holds no secrets, emails or personal details (the Google Cloud
 project id and similar names are already public in the repo). Keys live in GitHub secrets (the model keys and the
 runner token in the `paid-runs` environment, plus `HF_TOKEN`, a read-only Hugging Face token for the gated OSWorld 2.0
 tasks that `osworld-v2-tasks.yml` (costs $0) and the download step of a paid `osworld-v2` run use; both wait for
@@ -24,12 +24,13 @@ Approve), `~/.operon` and a local `.env`.
   or Dependabot thread. All coding runs in Claude Code in the cloud (claude.ai/code), not on her PC (Vickey, 2026-12-18); its to-do list is Jira (To Do, `tech-debt` or `spec-approved`, bugs first); the nightly tidy's `ready.md` is only a copy you can paste. Rule
   changes still go through a docs-only PR.
 - Every code change follows the pipeline skill (`.claude/skills/pipeline/SKILL.md`): Claude plans, Haiku scans, Sonnet
-  codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR also gets a verifier of any model, and Fable. Never open a PR with failing tests.
+  codes (Vickey, 2026-12-08; Codex is the reviewer, not the coder). Codex is the independent review for a low-risk or risky PR. A needs-vickey PR that touches paid runs, costs or the merge check also gets Fable and a verifier of any model (`docs/merging.md`, "When the verifier and Fable run"). Never open a PR with failing tests.
 - A story that fixes a failure found in a paid run adds a free check that fails without the fix (a scripted scenario in `evals/scenarios.py`, or for an executor fix the failing task's `evals/recordings/osw_*.json` with `expected_score`), named on the PR's "Free guard:" line (KAN-252); a PR that fixes no paid-run failure needs no such line ("n/a" is also fine).
 - **Reviews are not verification**: every PR needs a real $0 end-to-end check with a run link before it is merged.
 - **Fix every review note** (Codex, verifier, Fable), optional and cosmetic ones too, and get a clean re-review before
   merging. No follow-up stories for them. Reply on each finding: fixed and how, or not fixed and why.
-- Codex reviews every PR: at most 3 rounds, then park the PR ("Merging" in `CLAUDE.md`). Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06), and so does a verifier of any model. Fable is
+- The verifier and Fable run only on a needs-vickey PR that touches paid runs, costs or the merge check (Vickey, 2026-12-26; `docs/merging.md`, "When the verifier and Fable run"); any other needs-vickey PR gets Codex only.
+- Codex reviews every PR: at most 3 rounds, then park the PR (`docs/merging.md`). Codex's clean review of the head is the independent review for a low-risk or risky PR (Vickey, 2026-12-08). Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that touch paid runs, costs or the merge check, and so does a verifier of any model. Fable is
   the top model available (today Fable 5.2), in a fresh session that is not the coordinator and did not write or verify the change,
   once, at the end, on the final commit, with its `operon-top-review` comment, before the story thread merges a needs-vickey PR. The auto-merge gate does not read that comment. A plain risky PR merges on Codex's clean review of the head. The operon-verifier app's check runs are not required.
   If fixing its notes needs a new commit, re-run the verifier and Codex and do one more review on the new head; if problems remain, park the PR
@@ -53,8 +54,8 @@ Approve), `~/.operon` and a local `.env`.
   types "Approved" for her. Story discussion goes in Jira comments. A `tech-debt` or `spec-approved` label counts as her approval (Vickey, 2026-12-12, so her coding sessions stop asking
   per story); the label is added only under the rules in `tech-debt.md`. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
-  verifier and Fable all stay; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
-  post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `CLAUDE.md` "Merging". Never enable GitHub's own auto-merge (off
+  verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
+  post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off
   repo-wide).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
@@ -68,19 +69,18 @@ Approve), `~/.operon` and a local `.env`.
   the fix grows past about two files, needs a gated file or needs a model call. Once Codex is clean on the head,
   she stops the PR by closing it or writing "pause". The pickup re-checks every rule above before starting one and
   removes the label if any fails. If the PR comes out anything but `low-risk`, hold it (the gate never merges a
-  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06); if it comes out
+  draft): Codex reviews as usual. Fable reviews only needs-vickey PRs (Vickey, 2026-12-06) that touch paid runs, costs or the merge check; if it comes out
   `needs-vickey`, it follows the needs-vickey rule above.
 
 ### Merging and PRs
 - Ordinary PRs (main's `pr_gate.py classify` says low-risk or risky) never come to her for a merge word (2026-12-18):
-  the gate merges them once CI and Codex are clean. See "Merging" in `CLAUDE.md`.
-- Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: "Merging" in
-  `CLAUDE.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
+  the gate merges them once CI and Codex are clean. See `docs/merging.md`.
+- Every PR can merge itself, but no paid run without her explicit OK (2026-11-26). Full rule: `docs/merging.md`; follow it exactly. In short: checks green, Codex answered, a "Real check:" line whose link is a
   successful run or job of the head commit, or a comment that embeds one (it must cost $0), Codex clean on
-  the head (Vickey, 2026-12-08). The operon-verifier app's check runs are not required. A comment does not count as the Codex review. The verifier (any model) and Fable remain the review before the merge of a needs-vickey PR. The gate does the merging; agents never merge by hand except as `CLAUDE.md` allows. `needs-vickey` PRs
+  the head (Vickey, 2026-12-08). The operon-verifier app's check runs are not required. A comment does not count as the Codex review. Fable and the verifier (any model), where they apply, remain the review before the merge of a needs-vickey PR. The gate does the merging; agents never merge by hand except as `docs/merging.md` allows. `needs-vickey` PRs
   (workflow and action files except an edit to the four non-paid workflows, paid-run machinery, evals and scripts
   except the free ones, model clients, cost and model settings, the merge check, the code owners file, `infra/**`, Claude settings) are
-  merged by the story thread after the verifier and Fable pass (2026-12-21). Paid-run approval is per run: her standing OK for merges, a "yes" to another
+  merged by the story thread after the verifier and Fable pass where they apply (2026-12-21). Paid-run approval is per run: her standing OK for merges, a "yes" to another
   question, green checks, a clean Codex review or a reviewer PASS do not count. The rules files (including this one) are only
   `risky`; every `.claude/` file, skill files too, is `needs-vickey` since KAN-343.
 - The benchmark VM runners are one-job (JIT) runners
@@ -178,12 +178,21 @@ Approve), `~/.operon` and a local `.env`.
   never touch or sync her local repo; she updates it herself with `git pull`. Smart App Control can block
   `.venv\Scripts\pip.exe` and `operon.exe` there: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
+## Token use (Vickey, 2026-12-26: "optimise claude code for this project. We are burning tokens like anything")
+- `CLAUDE.md` loads into every session and nearly every subagent: keep it under 20,000 bytes, import nothing into it, and put detail
+  in `docs/`. The long lesson lists are in `docs/lessons/` and are searched, not loaded.
+- Vickey can make her own cloud sessions summarise themselves sooner by typing `/autocompact 250k` once in one of them; it is
+  saved to her account. Project threads on claude.ai set their own, larger limit. No settings file is committed for this.
+- The `lookalike` agent runs on Sonnet; `scanner` and `lookalike` start without `CLAUDE.md` (`omitClaudeMd`).
+- One story per session; a finished session is not woken again, and CI or a review is checked once later rather than
+  followed notice by notice (Vickey, 2026-12-26). A docs-only PR skips the look-alike agent. The other habits are in
+  `CLAUDE.md`, "Spend few tokens".
+
 ## Coding in Claude Code in the cloud (Vickey, 2026-12-18)
 "All coding is happening in Claude Code Cloud not local." All coding runs in Claude Code in the cloud (claude.ai/code),
 not on her PC. The claude.ai planning project keeps planning, specs, Jira and Confluence, health checks and summaries,
 and does not code.
-The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (imported by
-`CLAUDE.md`) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
+The same rules apply: this file, `CLAUDE.md`, the pipeline skill and the gate win. `docs/local-playbook.md` (read when building a story) has the session limits, the steps from story to merged PR, the gate gotchas, Dependabot, Jira rules for code work
 and the broken-main rules; `docs/local-setup.md` is her install checklist for
 when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 `verifier`, `lookalike` (finds other places doing the same thing as a change) and `reviewer` (Fable 5.2) under `.claude/agents/`. Planning-project habits (project memory,
@@ -196,7 +205,7 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 | Jira | Project **KAN**, board 1. One open epic, KAN-380 "Operon open work": every open story sits under it, and the older epics are closed (Vickey, 2026-12-18). Everything not Done is on the board; Done stories and epics go to the Backlog. |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). `HF_TOKEN` there is a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by `osworld-v2-tasks.yml` ($0) and by the download step of a paid `osworld-v2` run; both wait for Approve. Actions: approval required for all external contributors. |
-| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the five-task sanity test, `sanity.yml`, on a free GitHub runner, started by hand (Vickey, 2026-12-24, KAN-526). Syntax in `evals/CLAUDE.md`. |
+| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the five-task sanity test, `sanity.yml`, on a free GitHub runner, started by hand (Vickey, 2026-12-24, KAN-526). Syntax in `docs/benchmarks-reference.md`. |
 | Codex review | `codex-review-trigger.yml` posts `@codex review` on each non-draft pull request whose head is this repo, using the repo secret `CODEX_TRIGGER_TOKEN`. Not a required check. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
 | OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). OSWorld 2.0 (`osworld-v2-bench.yml`) and Windows Agent Arena (`waa-bench.yml`) are started by hand only (never a batch cell), report artifacts `osworld-report-v2` and `waa-report`. One part of the full list (`osworld-full-bench.yml`, KAN-524) is also started by hand only, report artifact `osworld-report-full` (kept 90 days). All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`. |

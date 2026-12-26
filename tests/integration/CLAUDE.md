@@ -4,4 +4,4 @@ Suites here:
   `.venv/bin/python -m uvicorn operon.api.server:app --port 8080` (`.venv\Scripts\python` on Windows) with `GEMINI_API_KEY=fake-test-key`,
   `OPERON_ALLOW_UNAUTHENTICATED=true` and `CORS_ORIGINS=http://localhost:3000,http://example.com`, then run them with
   `OPERON_RUN_LIVE_SERVER_TESTS=true` and `-m live_server -o addopts=""`.
-Both are `live_server` suites that CI runs; see the `live_server` note in the root CLAUDE.md.
+Both are `live_server` suites that CI runs; see the `live_server` note in `docs/commands.md`.

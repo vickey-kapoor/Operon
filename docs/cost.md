@@ -14,7 +14,7 @@ thinking tokens (which Gemini bills as output). A step's zoom turns and retries 
 holds their `request_count`.
 
 What a benchmark saves from these files (each task's `usage`, the report's `prices`) and what a whole
-workflow run cost (`run_costs`) is in "Cost records" in [evals/CLAUDE.md](../evals/CLAUDE.md). Those
+workflow run cost (`run_costs`) is in "Cost records" in [docs/benchmarks-reference.md](benchmarks-reference.md). Those
 records are apart from the live benchmark totals below.
 
 The live benchmark (`evals.live_bench`, desktop and hybrid too) sums those files per task and

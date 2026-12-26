@@ -24,7 +24,7 @@ class Executor(ABC):
         """Dismiss open modals/dropdowns, clear focus traps, scroll to top.
 
         Concrete executors should override this. The default is a no-op so that
-        executors that cannot perform UI resets do not break the recovery ladder.
+        executors that cannot perform UI resets still satisfy the interface.
         """
 
     async def session_reset(self, start_url: str | None = None) -> None:

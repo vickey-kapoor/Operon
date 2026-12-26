@@ -14,7 +14,7 @@ desktop experience. The setup script creates a standard (non-admin) account,
 `benchrunner`, signs it in automatically at boot and starts the runner, unelevated,
 inside that interactive session at 1920x1080, with Windows Update, notifications
 and the lock screen off. The admin account `operon` is only for you, over RDP. Server has no Calculator
-app, so `calculator_multiply` fails there, as it does on the hosted runner.
+app, so `calculator_multiply` fails there.
 
 ## One-time setup
 

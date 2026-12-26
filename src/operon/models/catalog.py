@@ -112,6 +112,12 @@ def build_catalog(path: Path) -> Catalog:
             aliases[model_id.lower()] = entry.alias_of.lower()
         price = priced.pricing
         assert price is not None  # the registry refuses an entry without pricing that is not an alias
+        if entry.provider == "openai":  # priced like the OpenAI profiles, in the same table (KAN-543)
+            other = (price.input_per_mtok, price.output_per_mtok, price.cached_input_per_mtok)
+            key, write = model_id.lower(), price.cache_write_per_mtok
+            if priced.price_change is not None or others.setdefault(key, other) != other or writes.setdefault(key, write) != write:
+                raise ModelRegistryError(f"catalog entry {model_id!r}: an openai entry has one price, the same as any profile's")
+            continue
         (anthropic if entry.provider == "anthropic" else gemini)[model_id.lower()] = (
             price.input_per_mtok, price.output_per_mtok, price.cached_input_per_mtok)
         if priced.price_change is not None:

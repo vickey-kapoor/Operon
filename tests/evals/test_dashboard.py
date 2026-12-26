@@ -1141,6 +1141,14 @@ def test_a_capped_mind2web_report_gets_its_cap_as_the_limit_and_a_null_judge_cos
     assert to_rows(stopped)[1][0]["judge_cost_usd"] is None
 
 
+def test_a_recorded_grader_cost_is_the_mind2web_judge_cost() -> None:
+    run = prepare(_mind2web_report(grader_cost_usd=0.0123), {})
+    assert run["summary"]["judge_cost_usd"] == 0.0123
+    assert prepare(_mind2web_report(graded=False, grader_cost_usd=0.0123), {})["summary"]["judge_cost_usd"] == 0.0123
+    for unknown in (None, -1, "0.1", True, float("nan")):
+        assert prepare(_mind2web_report(grader_cost_usd=unknown), {})["summary"]["judge_cost_usd"] is None
+
+
 def test_a_mind2web_drop_is_flagged_like_an_osworld_one() -> None:
     from evals.leaderboard.changes import DROP_POINTS
 

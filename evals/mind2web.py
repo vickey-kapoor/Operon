@@ -543,7 +543,13 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
 # -- the official grader -------------------------------------------------------------------------
 
 
-GRADER_COST_NOTE = "not measured: the official grader reports no usage (its README lists about $0.002 as GPT-6 Luna's cost, with no unit)"
+# The official grader reports no usage itself, so GRADER_LAUNCHER records each reply's (KAN-543). A cost that is not
+# known whole is None with a note, never $0 and never a lower sum (KAN-177).
+GRADER_COST_NOTE = "not measured: the grader's usage was not recorded"
+GRADER_USAGE_ENV = "OPERON_GRADER_USAGE"  # where GRADER_LAUNCHER appends one JSON line per reply
+GRADER_USAGE_LOST = "grader usage not recorded ("  # what GRADER_LAUNCHER prints when it cannot append that line
+# A longer prompt bills at a higher long-context rate that the price table does not hold (OpenAI's GPT-6 Luna page).
+GRADER_LONG_PROMPT_TOKENS = 272_000
 
 
 class GraderError(Exception):
@@ -630,21 +636,58 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # screenshot), so any such answer raises instead: the task gets no label and
 # ``grade`` asks again. A task still without a label is marked ``ungraded``, and the dashboard then imports the run as
 # cost only, with no score for the run. Any other model is called exactly as upstream does.
+#
+# Every reply's token counts are also appended to the file named by OPERON_GRADER_USAGE (KAN-543), before the check
+# above can raise: a cut-off answer costs money too. Only the model id, the counts and the finish reason are written,
+# nothing of the prompt, the answer or the key. A failure to record is printed, never raised, so it cannot change a
+# grade. A call that timed out may still be billed: it is recorded with no counts, which leaves the cost unknown.
 GRADER_LAUNCHER = """\
-import os, runpy, sys
+import json, os, runpy, sys
 argv = sys.argv[1:]
 argv[argv.index('--api_key') + 1] = os.environ['OPENAI_API_KEY']
 sys.argv = argv
 sys.path[:] = [os.path.dirname(os.path.abspath(argv[0]))] + [p for p in sys.path if p not in ('', os.getcwd())]
 from openai.resources.chat.completions import Completions
 official_create = Completions.create
+def count(value):
+    return value if type(value) is int and value >= 0 else None
+def record(model, reply):
+    try:
+        usage = getattr(reply, 'usage', None)
+        details = getattr(usage, 'prompt_tokens_details', None)
+        written = getattr(details, 'cache_write_tokens', None)
+        if written is None:  # the pinned client keeps a field it does not know in model_extra
+            written = (getattr(details, 'model_extra', None) or {}).get('cache_write_tokens')
+        choices = getattr(reply, 'choices', None)
+        reason = choices[0].finish_reason if choices else None
+        line = json.dumps({'model': str(model), 'prompt_tokens': count(getattr(usage, 'prompt_tokens', None)),
+                           'completion_tokens': count(getattr(usage, 'completion_tokens', None)),
+                           'cached_tokens': count(getattr(details, 'cached_tokens', None)),
+                           'cache_write_tokens': count(written),
+                           'finish_reason': reason if isinstance(reason, str) else None})
+        with open(os.environ['OPERON_GRADER_USAGE'], 'a', encoding='utf-8') as f:
+            f.write(line + '\\n')
+    except Exception as error:
+        try:
+            print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
+        except Exception:
+            pass
+def send(self, settings):
+    try:
+        reply = official_create(self, **settings)
+    except Exception as error:
+        if type(error).__name__ == 'APITimeoutError':
+            record(settings.get('model'), None)
+        raise
+    record(settings.get('model'), reply)
+    return reply
 def create(self, **settings):
     if not str(settings.get('model')).startswith('gpt-6'):
-        return official_create(self, **settings)
+        return send(self, settings)
     settings.pop('temperature', None)
     if settings.pop('max_tokens', None) is not None:
         settings['max_completion_tokens'] = 25000
-    reply = official_create(self, **settings)
+    reply = send(self, settings)
     for choice in reply.choices:
         if choice.finish_reason != 'stop' or not choice.message.content:
             raise RuntimeError(f'no complete answer from the grader model (finish_reason {choice.finish_reason})')
@@ -737,27 +780,92 @@ def read_labels(output_dir: Path, model: str) -> dict[str, int]:
     return labels
 
 
+def grader_usage_path(output_dir: Path) -> Path:
+    """Next to the output folder, where neither upstream nor ``read_labels`` looks. Every try shares it."""
+    return output_dir.parent / f"{output_dir.name}-usage.jsonl"
+
+
+def grader_spend(path: Path, gaps: list[str]) -> dict[str, Any]:
+    """The report's grader keys from the usage lines of every try: ``grader_usage`` (calls and tokens),
+    ``grader_cost_usd`` and, when that is None, ``grader_cost_note``. ``gaps`` names what was seen to go unrecorded."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    except (OSError, ValueError):
+        lines, gaps = [], [*gaps, "the usage file could not be read"]
+    try:
+        prices = json.loads(bench_runner.PRICES_FILE.read_text(encoding="utf-8"))["models"]
+    except (OSError, ValueError, KeyError):
+        prices = {}
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    total = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
+    cost = 0.0
+    why = list(gaps)
+    for line in lines:
+        total["calls"] += 1
+        try:
+            row = json.loads(line)
+            price = prices.get(str(row["model"]).lower())
+            sent, out = row["prompt_tokens"], row["completion_tokens"]
+            cached, written = row.get("cached_tokens") or 0, row.get("cache_write_tokens") or 0
+        except (ValueError, KeyError, TypeError, AttributeError):
+            why.append("a usage line could not be read")
+            continue
+        if sent is None or out is None:
+            why.append("a call has no token count")
+            continue
+        total["input_tokens"] += sent
+        total["output_tokens"] += out  # reasoning tokens included
+        total["cache_read_tokens"] += cached
+        total["cache_write_tokens"] += written
+        if price and (later := price.get("later")) and day >= later["from"]:
+            price = later
+        if not price or price.get("input") is None or price.get("output") is None:
+            why.append("a model has no price")
+        elif sent > GRADER_LONG_PROMPT_TOKENS:
+            why.append("a prompt was long enough for the long-context rate, which has no price here")
+        else:
+            # prompt_tokens includes the cached and the written ones, which have their own rates.
+            hits = min(cached, sent)
+            writes = min(written, sent - hits)
+            read_rate = price["input"] if price.get("cache_read") is None else price["cache_read"]
+            write_rate = price["input"] if price.get("cache_write") is None else price["cache_write"]
+            cost += ((sent - hits - writes) * price["input"] + hits * read_rate + writes * write_rate
+                     + out * price["output"]) / 1_000_000
+    spend: dict[str, Any] = {"grader_usage": total, "grader_cost_usd": None if why else round(cost, 6)}
+    if why:
+        spend["grader_cost_note"] = "not measured: " + "; ".join(dict.fromkeys(why))
+    return spend
+
+
 def run_grader(grader_dir: Path, trajectories: Path, output_dir: Path, *, model: str, python: str | None,
                api_key: str, run: Callable[..., subprocess.CompletedProcess] = run_in_own_group,
                notes: list[str] | None = None, timeout: float = GRADER_TIMEOUT_S,
-               base_url: str = "") -> dict[str, int]:
+               base_url: str = "", gaps: list[str] | None = None) -> dict[str, int]:
     """Run the official grader once over ``trajectories`` and return ``{task_id: predicted_label}``.
 
     The key reaches the grader's ``--api_key`` only inside its own process (``GRADER_LAUNCHER``), never the OS
     command line, and is never printed; the grader's own output is scrubbed of it. The scrubbed tail of that
     output is appended to ``notes`` when given, so a run that gives no label can say why. On a timeout it returns
-    the labels the grader wrote before it was stopped, with a note."""
+    the labels the grader wrote before it was stopped, with a note. Each reply's usage is appended to
+    ``grader_usage_path(output_dir)``; what may have gone unrecorded is added to ``gaps``."""
     output_dir.mkdir(parents=True, exist_ok=True)
     cmd = [python or sys.executable, "-c", GRADER_LAUNCHER, str(grader_dir / "src" / "run.py"), "--mode", GRADER_MODE,
            "--model", model, "--trajectories_dir", str(trajectories), "--api_key", KEY_PLACEHOLDER,
            "--output_path", str(output_dir), "--num_worker", "1", "--score_threshold", str(SCORE_THRESHOLD)]
+    env = {**grader_env(api_key, base_url), GRADER_USAGE_ENV: str(grader_usage_path(output_dir).resolve())}
     try:
-        done = run(cmd, env=grader_env(api_key, base_url), capture_output=True, text=True,
+        done = run(cmd, env=env, capture_output=True, text=True,
                    timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         if notes is not None:
             notes.append(f"the grader was stopped after {timeout:.0f} s; labels written before that are kept")
+        if gaps is not None:
+            gaps.append("a grader try was stopped during its calls")
         return read_labels(output_dir, model)
+    if gaps is not None and GRADER_USAGE_LOST in (done.stderr or ""):
+        gaps.append("a call was not recorded")
     tail = ((done.stderr or "") + (done.stdout or "")).replace(api_key, "***")[-600:]
     if done.returncode != 0:
         raise GraderError(f"the grader exited {done.returncode}: {tail}")
@@ -851,7 +959,7 @@ def drop_grades(report: dict[str, Any]) -> None:
     report["graded"] = False
     report["grader"] = None
     report["grader_base_url"] = None
-    for key in ("grader_cost_usd", "grader_cost_note"):
+    for key in ("grader_cost_usd", "grader_cost_note", "grader_usage"):
         report.pop(key, None)
     results = report.get("results")
     if not isinstance(results, list):
@@ -907,8 +1015,12 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
         else:
             todo.append(r)
     labels: dict[str, int] = {}
+    spend: dict[str, Any] = {"grader_usage": {"calls": 0, "input_tokens": 0, "output_tokens": 0,
+                                              "cache_read_tokens": 0, "cache_write_tokens": 0},
+                             "grader_cost_usd": 0.0}  # nothing to ask the grader: no call
     if todo:
         stage = Path(tempfile.mkdtemp(prefix="mind2web-grade-"))
+        gaps: list[str] = []
         try:
             for r in todo:  # the grader reads every folder in its trajectories dir: give it only the gradable ones
                 stage_trajectory(trajectories / r["task_id"], stage / "trajectories" / r["task_id"], texts[r["task_id"]])
@@ -917,7 +1029,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
             try:
                 labels = run_grader(grader_dir, stage / "trajectories", stage / "out", model=args.grader_model,
                                     python=args.grader_python, api_key=api_key, run=run,
-                                    base_url=args.grader_base_url,
+                                    base_url=args.grader_base_url, gaps=gaps,
                                     timeout=min(GRADER_TIMEOUT_S, deadline - time.monotonic()))
             except GraderError as exc:  # keep what it labelled before it failed, and ask the rest again below
                 first_error = exc
@@ -937,14 +1049,21 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                     try:
                         labels.update(run_grader(grader_dir, alone, stage / "out", model=args.grader_model,
                                                  python=args.grader_python, api_key=api_key, run=run,
-                                                 base_url=args.grader_base_url,
+                                                 base_url=args.grader_base_url, gaps=gaps,
                                                  timeout=min(GRADER_TIMEOUT_S, left)))
                     except GraderError as exc:  # this task stays without a label; the others still get asked
                         print(f"warning: {str(exc).replace(api_key, '***')}", file=sys.stderr)
             if first_error is not None and not labels:  # the grader itself does not work: fail loudly
                 raise first_error
+            spend = grader_spend(grader_usage_path(stage / "out"), gaps)
+            if not spend["grader_usage"]["calls"]:  # the grader was asked, so no line is not no call
+                spend.update(grader_cost_usd=None, grader_cost_note=GRADER_COST_NOTE)
         except (GraderError, OSError, ValueError, subprocess.SubprocessError) as exc:
             print(f"error: {str(exc).replace(api_key, '***')}", file=sys.stderr)
+            spend = grader_spend(grader_usage_path(stage / "out"), gaps)
+            if spend["grader_usage"]["calls"]:  # a failed grading still spent money
+                report.update(spend)
+                report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
             return 3
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -962,9 +1081,7 @@ def cmd_grade(args: argparse.Namespace, parser: argparse.ArgumentParser,
                         "score_threshold": SCORE_THRESHOLD}
     if args.grader_model.startswith("gpt-6"):  # how GRADER_LAUNCHER's calls differ from upstream's
         report["grader"]["call_change"] = GPT_6_CALL_CHANGE
-    # The official grader returns no token usage, so its cost is a gap and never $0 (KAN-177).
-    report["grader_cost_usd"] = None
-    report["grader_cost_note"] = GRADER_COST_NOTE
+    report.update(spend)
     report["summary"] = summarize(results, graded=True)
     report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     s = report["summary"]

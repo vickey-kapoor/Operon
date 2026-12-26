@@ -184,6 +184,10 @@ jobs:
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
           uv run python -m evals.mind2web run "${args[@]}" | tee mind2web.txt
 
+      # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir mind2web-out
       - name: Summary
         if: always()
         run: |

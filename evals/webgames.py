@@ -54,6 +54,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    write_atomically,
     write_task_log,
 )
 from evals.failure_cause import (
@@ -567,16 +568,17 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "gemini_base_url": args.gemini_base_url or None, "complete": complete, "budget_stop": stopped,
                   "summary": summarize(results), "results": results, "prices": run_prices(results, started_at)}
-        target.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        write_atomically(target, json.dumps(report, indent=1))
 
     spent, finished = 0.0, False
     try:
+        save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if cap and spent >= cap:
                 stopped = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
                 break
-            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id)):
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
                 result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),
                                  max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,

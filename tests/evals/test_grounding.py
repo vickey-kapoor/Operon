@@ -271,3 +271,37 @@ async def test_kan_515_no_score_wins_over_the_budget_exit_code(tmp_path, monkeyp
     monkeypatch.setattr(grounding, "run_samples", stopped_at_the_cap)
     args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
     assert await grounding.run(args, make_backend=lambda s: FakeBackend(s, None), dataset=FakeDataset(samples)) == 1
+
+
+async def test_kan_543_a_killed_grounding_run_leaves_its_spend_and_no_score(tmp_path, monkeypatch) -> None:
+    """The report is saved every SAVE_EVERY samples; a kill leaves the last one, which is imported for its cost only."""
+    from evals.dashboard import prepare
+
+    monkeypatch.chdir(tmp_path)
+    usage = type("Usage", (), {"estimated_cost_usd": 0.01, "input_tokens": 100, "output_tokens": 5,
+                               "thoughts_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})()
+    samples = [Sample(f"s{i}", "v2-web", "30,30", "a.png", (10, 10, 50, 50), "text", "web") for i in range(25)]
+    args = grounding.build_parser().parse_args(["--per-set", "25", "--out-dir", str(tmp_path / "out"), "--set", "v2-web",
+                                                "--concurrency", "1"])
+    saved: list[dict] = []
+
+    class Killed(BaseException):
+        pass
+
+    def backend(sample):
+        [path] = (tmp_path / "out").glob("grounding-*.json")
+        saved.append(json.loads(path.read_text(encoding="utf-8")))
+        if len(saved) == 24:
+            raise Killed  # nothing after this writes the report, as with a SIGKILL
+        return FakeBackend(sample, usage)
+
+    with pytest.raises(Killed):
+        await grounding.run(args, make_backend=backend, dataset=FakeDataset(samples))
+
+    assert (saved[0]["complete"], saved[0]["samples_planned"], saved[0]["samples"]) == (False, 25, [])
+    last = saved[-1]
+    assert last["complete"] is False and len(last["samples"]) == 20 and last["summary"]["cost_usd"] == 0.2
+    stored = prepare(last, {})
+    assert stored["config"]["flagged"] == "incomplete: the run ended after 20 of 25 samples"
+    assert stored["summary"]["success_rate"] is None and stored["summary"]["incomplete"] is True
+    assert stored["summary"]["cost_usd"] == 0.2

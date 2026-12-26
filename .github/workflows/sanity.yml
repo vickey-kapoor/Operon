@@ -139,6 +139,11 @@ jobs:
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6.2-sol --osworld-repo OSWorld \
             --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
 
+      # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir "$RUNNER_TEMP/sanity-out"
+
       # always(), so a cancelled job or one at its time limit still says what it spent.
       - name: Results table
         if: ${{ always() && steps.setup.outcome == 'success' }}

@@ -56,6 +56,7 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    write_atomically,
     write_task_log,
 )
 from evals.failure_cause import (
@@ -622,16 +623,17 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                              "evaluator_checksum": EVALUATOR_CHECKSUM, "data_checksum": DATA_CHECKSUM},
                   "note": NOTE, "summary": summarize(results), "results": results,
                   "prices": run_prices(results, started_at)}
-        target.write_text(scrub(json.dumps(report, indent=1)), encoding="utf-8")
+        write_atomically(target, scrub(json.dumps(report, indent=1)))
 
     spent, infra_failures, finished = 0.0, 0, False
     try:
+        save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if cap and spent >= cap:
                 state["budget_stop"] = True
                 print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
                 break
-            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id)):
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
                 result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  checker_python=args.checker_python, python=args.operon_python,
                                  model=args.model, gemini_model=args.gemini_model,

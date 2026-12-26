@@ -363,7 +363,11 @@ def grounding_as_run(report: dict) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
-    if not samples or s.get("error") == samples:  # every sample broke down: its spend counts, its 0% does not
+    if report.get("complete") is False:  # KAN-543: a run that was killed; its spend counts, its accuracy does not
+        planned = report.get("samples_planned")
+        config["flagged"] = f"incomplete: the run ended after {samples}" + (f" of {planned}" if planned else "") + " samples"
+        summary["success_rate"] = None
+    elif not samples or s.get("error") == samples:  # every sample broke down: its spend counts, its 0% does not
         config["flagged"] = no_score_flag("sample")
         summary["success_rate"] = None
     return {
@@ -372,6 +376,7 @@ def grounding_as_run(report: dict) -> dict:
         "started_at": report["started_at"],
         "judge_model": None,
         "budget_stop": report.get("budget_stop"),
+        **({"complete": report["complete"]} if "complete" in report else {}),
         "config": config,
         "summary": summary,
         "results": [],
@@ -844,6 +849,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         add_usage(report, prices)
     if report.get("complete") is False:  # kept in the summary: another flag may be the one shown
         report["summary"] = {**report["summary"], "incomplete": True}
+        if not report["results"]:  # KAN-543: saved before its first task ended: a cost, never a 0% score
+            report["summary"]["success_rate"] = None
     if report.get("partial") and not config.get("flagged"):
         config["flagged"] = "partial run (--only / --category)"
     unpriced = (report.get("summary") or {}).get("unpriced_calls")

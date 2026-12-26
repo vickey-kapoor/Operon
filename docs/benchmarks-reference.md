@@ -344,7 +344,15 @@ failed or blocked Gemini request that raises.
 - **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
   thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `calls_without_count`, `tasks_without_usage`
   and `prices` (grounding too, from its report's `summary.usage`). A task cut off by Ctrl+C leaves a row with what it
-  spent (it is also left out of the pass rate, on every one of these benchmarks, WebGames included, and the OSWorld full list); a killed process leaves none (a cancelled workflow most likely kills it, not checked).
+  spent (it is also left out of the pass rate, on every one of these benchmarks, WebGames included, and the OSWorld full list).
+- **A killed run** (KAN-543: SIGKILL, or a cancel or job time limit that runs no code). Every runner saves its report
+  before the first task and after each one, and notes the running task beside its run folders (`now_running.json`).
+  The workflow step "Keep the cost of a task that was cut off" (`python3 -m evals.stopped_cost --bench-dir DIR`,
+  standard library only) then adds that task's cut-off row before the upload. OSWorld 2.0 needs no such step: its
+  parent saves the running task's spend as it polls. Grounding saves its report every 10 samples, with `complete`
+  false until the end; an incomplete one is imported for its cost, never as a score, and up to 9 finished samples
+  (and those in flight) are missing from it (`summary.incomplete`). If the machine dies and nothing is uploaded, the
+  `run_costs` row has the VM's cost and a null model cost with the gap `no_report`.
 - **Per workflow run**, report or not (except the sanity test, which `dashboard-data.yml` does not follow): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and

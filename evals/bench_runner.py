@@ -561,25 +561,53 @@ def _run_folders(runs_root: str) -> set[str]:
     return {p.name for p in root.iterdir() if p.is_dir() and (any(p.glob("step_*")) or (p / "planner_usage.json").is_file())}
 
 
+# KAN-543: what evals.stopped_cost reads to keep the cost of a task whose process was killed.
+STOPPED_NOTE = "now_running.json"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """``text`` as ``path``, whole or not at all: a kill in the middle leaves the file as it was."""
+    partial = path.with_name(f".{path.name}.tmp")
+    partial.write_text(text, encoding="utf-8")
+    os.replace(partial, path)
+
+
+def stopped_row(runs_root: str, new: list[str], row: dict[str, Any], seconds: int) -> dict[str, Any]:
+    """The row of a task that was cut off: the benchmark's own ``row`` with what the run folders ``new`` spent."""
+    gaps = [run_usage_gaps(run_id, runs_root) for run_id in new]
+    return {**row, "run_id": new[-1], "error": "stopped", "cut_off": True, "seconds": seconds,
+            "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
+            "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
+            "steps": sum(p.is_dir() for run_id in new for p in (Path(runs_root) / run_id).glob("step_*")),
+            **{k: sum(g[k] for g in gaps) for k in gaps[0]}}
+
+
 @contextlib.contextmanager
-def record_stopped_task(runs_root: str, results: list[dict[str, Any]],
-                        row: Callable[[str], dict[str, Any]]) -> Iterator[None]:
+def record_stopped_task(runs_root: str, results: list[dict[str, Any]], row: Callable[[str], dict[str, Any]],
+                        report: Path | None = None) -> Iterator[None]:
     """A task cut off by Ctrl+C or another ``BaseException`` still gets a row, with what its runs spent so far and
     the step folders they made (KAN-521); the exception goes on, so the run stays incomplete. ``row(run_id)`` makes the benchmark's own row. The
-    row is marked ``cut_off``: it was never finished, so a graded score leaves it out. A
-    signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this."""
+    row is marked ``cut_off``: it was never finished, so a graded score leaves it out.
+
+    A signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this. So, given the ``report``
+    the run saves beside ``runs_root``, a note of the task is written first, from which ``evals.stopped_cost`` adds
+    the row afterwards (KAN-543): the workflow runs it in a step of its own, also after a cancel."""
     before, started = _run_folders(runs_root), time.monotonic()
+    if report:
+        try:
+            Path(runs_root).mkdir(parents=True, exist_ok=True)
+            write_atomically(Path(runs_root) / STOPPED_NOTE, json.dumps(
+                {"report": report.name, "rows": len(results), "before": sorted(before), "started": time.time(),
+                 "row": row("")}))
+        except OSError as exc:
+            print(f"warning: the note of the running task could not be written, so a killed process would lose its "
+                  f"cost: {exc}", file=sys.stderr)
     try:
         yield
     except BaseException:
         new = sorted(_run_folders(runs_root) - before)
         if new:
-            gaps = [run_usage_gaps(run_id, runs_root) for run_id in new]
-            results.append({**row(new[-1]), "error": "stopped", "cut_off": True, "seconds": round(time.monotonic() - started),
-                            "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
-                            "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
-                            "steps": sum(p.is_dir() for run_id in new for p in (Path(runs_root) / run_id).glob("step_*")),
-                            **{k: sum(g[k] for g in gaps) for k in gaps[0]}})
+            results.append(stopped_row(runs_root, new, row(new[-1]), round(time.monotonic() - started)))
         raise
 
 
@@ -934,11 +962,12 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
         if amend:
             amend(report)
-        target.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        write_atomically(target, json.dumps(report, indent=1))
         return report
 
     finished = False  # True only when the loop ends by itself or at the cap; a crash or Ctrl+C leaves it False
     try:
+        save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
                 print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
@@ -950,7 +979,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
             started = time.monotonic()
             runs_root = str(out / f"{spec.prog}-runs")
             with record_stopped_task(runs_root, results, lambda run_id: error_result(task, "stopped", "stopped",
-                                                                                     run_id=run_id)):
+                                                                                     run_id=run_id), target):
                 try:
                     result = run_task(env, task, runs_root=runs_root, logs_dir=str(out / f"{spec.prog}-logs"))
                 except Exception as exc:  # keep going with the next task

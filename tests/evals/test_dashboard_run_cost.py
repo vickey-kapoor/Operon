@@ -32,7 +32,7 @@ def test_a_run_costs_its_model_its_vm_and_its_grader() -> None:
 
 def test_an_unknown_part_is_never_zero() -> None:
     found = _run(SETUP + """
-    costs(vmRow(1, null, null, { vm: "Azure VM", detail: "ran on the older Azure VM, whose price is not recorded" }),
+    costs(vmRow(1, null, null, { vm: "Azure VM", detail: "ran on an Azure VM whose size is not recorded" }),
           vmRow(2, 0, 0, { vm: null }));
     const azure = bare("a", "osworld", 1), none = bare("b", "osworld", 2), norow = bare("d", "osworld", 3);
     const nomodel = bare("e", "osworld", 2, { cost_usd: undefined });
@@ -125,7 +125,7 @@ const notes = run("n", "20261115T000000Z", 21, 25, { harness_profile: "thin", fr
   { cost_usd: 3.11, mean_seconds: undefined, error: undefined }, "osworld");
 const later = bare("l", "osworld", 2, {}, { harness_profile: "thin" });
 later.started_at = "20261201T000000Z";
-costs(vmRow(5, null, null, { vm: "Azure VM", detail: "ran on the older Azure VM, whose price is not recorded" }));
+costs(vmRow(5, null, null, { vm: "Azure VM", detail: "ran on an Azure VM whose size is not recorded" }));
 state.runs = [older, notes, later]; state.allRuns = state.runs; state.tasks = [];
 """
 
@@ -144,7 +144,7 @@ def test_a_run_from_notes_is_a_score_but_no_baseline_and_is_left_out_of_comparis
 def test_a_run_from_notes_opens_to_its_cost_and_score_without_fetching_a_report() -> None:
     page = _show("runPanel(notes, state.runs)", NOTES + "global.fetch = () => { throw new Error('no fetch'); };")
     assert "Taken from notes: the run's files on GitHub are gone, so there are no task details." in page
-    assert "$3.11" in page and "Azure VM" in page and "older Azure VM" in page and "21 of 25 passed" in page
+    assert "$3.11" in page and "Azure VM" in page and "size is not recorded" in page and "21 of 25 passed" in page
     assert "Loading" not in page
 
 

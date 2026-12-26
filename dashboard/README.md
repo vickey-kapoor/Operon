@@ -34,7 +34,8 @@ tests, the judge's agreement with hand labels.
 A run (and a full-list pass) opens to **What this run cost** (model, the Google VM, the grader, total, cost per passed
 task), then **Score**, then the rest: its tasks, screenshots and traces. The amount at the end of a row is that total.
 A part that is not known is "unknown", never $0, and the total then reads "at least" ("$0.12+" in a row). The VM's cost
-is its time at list price, without disk, network or credits; runs on the older Azure VM have none recorded. Modes that
+is its time at list price, without disk, network or credits (the older runs' Azure VM too; an Azure machine of unknown
+size stays unknown). Modes that
 never use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena, WebGames) cost $0 there, and one workflow run's VM is
 shared among its runs by the time their tasks ran.
 

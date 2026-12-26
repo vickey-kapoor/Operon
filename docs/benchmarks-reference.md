@@ -333,6 +333,8 @@ failed or blocked Gemini request that raises.
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing).
   The VM's time is found by the job names "Start/Stop the Google Cloud VM" and the steps "Start the VM" / "Stop the VM".
-  A run that started another VM (the older Azure one, or a self-hosted runner with no Google start) has no VM time or
-  cost: its price is not recorded. `python -m evals.dashboard fill-history` (the workflow's `fill_history` box) makes the
+  Older OSWorld runs used the Azure VM `operon-linux` (Standard_D2s_v4, westus3; Linux list price $0.096 an hour,
+  checked 2026-12-26, KAN-543): its time runs from the end of the "Run az vm start" step to the end of "Run az vm
+  deallocate", with the same rules for pairs, re-runs and a missing stop. Any other machine (another Azure VM, such as
+  the Windows desktop one, or a self-hosted runner) has no VM cost: its price is not recorded. `python -m evals.dashboard fill-history` (the workflow's `fill_history` box) makes the
   rows of past runs and stores the OSWorld runs known only from notes (`evals/osworld_from_notes.json`).

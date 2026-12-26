@@ -125,7 +125,8 @@ jobs:
             done < <(find "$dir" -type f -path '*/.var/bench/osworld-*.json' ! -path '*/.var/bench/osworld-*/*' -print0)
             if [ "$found" = 0 ]; then echo "::error::The artifact of run $id holds no report: take it out of resume_run_ids if it scored no task"; exit 1; fi
           done
-          data="$(tar -C "$out" -czf - . | base64 -w0)"
+          # gzip, not tar -z: the tar on macOS, where the tests run this step too, pads its own zipped output to 10 KB.
+          data="$(tar -C "$out" -cf - . | gzip | base64 -w0)"
           # The check and bench jobs get the reports as this output, which they read through an environment variable.
           if [ "${#data}" -gt 100000 ]; then echo "::error::Too many reports to pass on: name fewer runs"; exit 1; fi
           echo "data=$data" >> "$GITHUB_OUTPUT"

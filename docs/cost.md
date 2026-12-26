@@ -39,7 +39,7 @@ most. There is no per-step critic call: the thin harness is the only harness.
 
 ## Levers, cheapest to try first
 
-1. **Run fewer benchmarks.** Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, grounding and Windows Agent Arena only (KAN-184, KAN-497) and happen only on a `/bench` comment, a batch or a run started by hand (OSWorld 2.0, the OSWorld full list and WAA are by hand only).
+1. **Run fewer benchmarks.** Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-483, KAN-497) and happen only on a `/bench` comment, a batch or a run started by hand (OSWorld 2.0, the OSWorld full list and WAA are by hand only). The one exception is the five-task sanity test (`sanity.yml`, by hand; Vickey, 2026-12-24, KAN-526). Its cost is not on the dashboard's Cost tab, so read it from the run's table and add it by hand to the month's spend.
    Use a small `limit=` or `per_set=` for a quick check and the full set only before a decision.
 2. **Fewer steps.** Each extra turn adds a screenshot and output. Steps per task is
    already on the report.

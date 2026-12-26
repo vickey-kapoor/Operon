@@ -96,7 +96,11 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
 # grounding's 5 points (18 tasks): one task is 0.28 points, and 8 points (29 tasks) would hide a large drop. Its
 # run-to-run noise is not measured. Only a report holding all 360 scores is compared (parts are flagged).
 # ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets them all.
-DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "osworldfull": 5.0, "mind2web": 8.0, "webarena": 8.0, "grounding": 5.0}
+# WebGames (KAN-483) has 52, so 8 points is about four tasks.
+DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "osworldfull": 5.0, "mind2web": 8.0, "webarena": 8.0, "webgames": 8.0, "grounding": 5.0}
+# The benchmarks whose name is not just the mode capitalised.
+CATEGORY_NAMES = {"osworld": "OSWorld", "osworld2": "OSWorld 2.0", "osworldfull": "OSWorld full", "mind2web": "Mind2Web",
+                  "webgames": "WebGames", "webarena": "WebArena"}
 
 
 def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:
@@ -175,7 +179,7 @@ def cell_name(report: Mapping) -> str:
     config = report.get("config") or {}
     model = config.get("model_profile") or config.get("model") or config.get("backend") or "unknown model"
     mode = str(report.get("mode") or "browser")
-    category = {"osworld2": "OSWorld 2.0", "osworldfull": "OSWorld full"}.get(mode) or mode.capitalize()
+    category = CATEGORY_NAMES.get(mode, mode.capitalize())
     return f"{model} · {category} · {(config.get('harness_profile') or 'full').capitalize()} ({report.get('suite')})"
 
 

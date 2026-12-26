@@ -678,6 +678,28 @@ def test_the_passed_on_files_are_not_named_by_the_artifact(tmp_path: Path) -> No
     assert sorted(p.name for p in (tmp_path / "vm" / "resume").iterdir()) == ["7-1.json", "7-2.json"]
 
 
+def test_no_workflow_step_zips_to_a_pipe_with_tar_itself() -> None:
+    # The tar on macOS pads what it zips itself to a pipe, so a step's size limit would mean something else there.
+    # Pull requests run no tests/ci on macOS, so this looks for it on every machine.
+    def zips(line: str) -> bool:
+        for command in re.findall(r"\btar\s([^|;&)\n]*)", line):
+            words = command.split()
+            flags = "".join(w.lstrip("-") for n, w in enumerate(words)
+                            if re.fullmatch(r"-[A-Za-z]+", w) or (n == 0 and re.fullmatch(r"[a-zA-Z]+", w)))
+            packs, zipped = "c" in flags or "--create" in words, "z" in flags or {"--gzip", "--gunzip"} & set(words)
+            if packs and zipped and ("-" in words or not ("f" in flags or "--file" in command)):
+                return True
+        return False
+
+    for bad in ('tar -C "$out" -czf - . | base64 -w0', "tar czf - . | cat", "tar --gzip -cf - .", "tar -c -z -f - .", "tar -cz ."):
+        assert zips(bad), bad
+    for good in ('tar -C "$out" -cf - . | gzip', "base64 -d | tar -xzf - -C x", "tar -czf report.tgz ."):
+        assert not zips(good), good
+    found = [path.name for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+             if any(zips(line) for line in path.read_text(encoding="utf-8").splitlines())]
+    assert found == []
+
+
 def test_earlier_reports_pass_from_the_check_to_the_run_step(tmp_path: Path) -> None:
     # Part 1 of 24 is every 24th task of the list, from the first.
     done, data = _fetch(tmp_path, _earlier(tmp_path, [0, 24]))
@@ -802,7 +824,7 @@ def test_the_full_lists_setup_pins_its_own_checkout_and_repairs_it(tmp_path: Pat
     _script(scripts, "setup.sh", f'echo "setup $1" >> "{tmp_path}/calls"')
     _script(home / "osw-venv" / "bin", "uv", f'echo "uv $*" >> "{tmp_path}/calls"')
     loads = home / "osw-venv" / "bin" / "python"
-    _script(loads.parent, loads.name, f'echo "load $PYTHONPATH $(ls -A | wc -l) $*" >> "{tmp_path}/calls"')
+    _script(loads.parent, loads.name, f'echo "load $PYTHONPATH $(( $(ls -A | wc -l) )) $*" >> "{tmp_path}/calls"')
     (home / "OSWorld").mkdir()
     full = home / "OSWorld-full"
     setup = ("bash", str(scripts / "setup-full.sh"), str(repo))

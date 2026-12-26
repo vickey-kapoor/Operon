@@ -1,0 +1,258 @@
+name: Run WebGames browser puzzles (engine)
+run-name: WebGames (manual)
+
+# Runs the 52 fixed WebGames puzzles (evals/webgames.py, KAN-483; upstream convergence-ai/webgames, Apache-2.0), each
+# in a fresh headless Chromium through Operon's real loop. A task passes only when the model's answer holds the password
+# the solved page shows, so no grader model is used. Every run spends model credits (the agent's), so nothing starts it
+# for you: it is a batch cell of benchmark.yml or started by hand. Stops once it has spent max_cost_usd.
+# No videos are made, and no screenshot reaches the dashboard or a release: a solved page shows its password. The run's
+# own artifact (webgames-run, kept 14 days) does show solved pages.
+#
+# check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
+# Then:
+#   build-site    builds the puzzle page from upstream (npm code), in a job with no key and outside paid-runs;
+#   run           waits for Vickey's Approve in the paid-runs environment (KAN-282) and runs the default branch's code
+#                 (never a PR's, so no untrusted code runs in the default branch's cache scope; CodeQL cache poisoning)
+#                 against that built page. It holds only the key its model needs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Tasks to run, the first N of the 52 (empty or 0: all)"
+        default: ""
+      only:
+        description: "Only the task whose id starts with this"
+        default: ""
+      steps:
+        description: "Max steps per task"
+        default: "30"
+      model:
+        description: "Registry model profile: claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra (empty: Gemini)"
+        default: ""
+      gemini_model:
+        description: "Gemini model, used only when model is empty: gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"
+        default: "gemini-3.6-flash"
+      max_cost_usd:
+        description: "Stop starting tasks once the agent has spent this many USD (0: no cap)"
+        default: "2"
+      dry_run:
+        description: "Check the key and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+  # Called by benchmark.yml for a `webgames` batch cell.
+  workflow_call:
+    inputs:
+      limit: {type: string, default: ""}
+      only: {type: string, default: ""}
+      steps: {type: string, default: "30"}
+      model: {type: string, default: ""}
+      gemini_model: {type: string, default: "gemini-3.6-flash"}
+      max_cost_usd: {type: string, default: "2"}
+      # Set by the paid-run workflow (benchmark.yml) so its cells' artifacts do not share a name.
+      artifact_suffix: {type: string, default: ""}
+      # "true": check the key and stop (KAN-282 gate check).
+      dry_run: {type: string, default: "false"}
+    secrets:
+      # The caller passes the keys by name; the values come from the paid-runs environment of the jobs below.
+      GEMINI_API_KEY: {required: false}
+      ANTHROPIC_API_KEY: {required: false}
+      OPENAI_API_KEY: {required: false}
+
+permissions:
+  contents: read
+
+jobs:
+  # The run settings are checked first, outside paid-runs and with no key, so a bad input is refused before any Approve
+  # (the KAN-361 rule: check a run setting before anything that bills).
+  check-inputs:
+    name: Check the run settings
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      LIMIT: ${{ inputs.limit }}
+      ONLY: ${{ inputs.only }}
+      STEPS: ${{ inputs.steps }}
+    steps:
+      - name: Check the run settings
+        run: |
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be empty, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
+          case "$GEMINI_MODEL_ID" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$GEMINI_MODEL_ID" ] && [ "$GEMINI_MODEL_ID" != gemini-3.6-flash ] && [ "$GEMINI_MODEL_ID" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model empty"; exit 1; fi
+          if [ -n "$LIMIT" ] && ! printf '%s' "$LIMIT" | grep -Eq '^([0-9]|[1-4][0-9]|5[0-2])$'; then echo "::error::limit must be a number from 0 to 52"; exit 1; fi
+          if [ -n "$ONLY" ] && ! printf '%s' "$ONLY" | grep -Eq '^[a-z0-9-]{1,40}$'; then echo "::error::only must be a task id prefix (letters, digits and dashes)"; exit 1; fi
+          # The frozen ids of evals/webgames_tasks.json (this job has no checkout; a test keeps them equal).
+          IDS=" date buttons click-cubed patience slider-symphony emoji-remember bullseye i-accept wolf-goat-cabbage towers-of-hanoi color-harmony herding file-upload canvas-catch brick-buster text-mirror frog-crossing button-hold key-combo scroll-vertical scroll-horizontal webgl-text file-credentials webs-assemble menu-navigator popup-chaos chart-read chart-transcribe combination-lock pixel-copy illegal-material prompt-defender shopping-challenge maze context-breaker scroll-diagonal block-stack iframe-nest tab-sync otp-entry print-reveal right-click calendar-comprehension map-panner ladybird shop-admin recipe-calculator calendar2 stock-market verify-challenge resume-challenge click-pixel "
+          case "$IDS" in (*" $ONLY"*) ;; (*) echo "::error::only starts no task id in evals/webgames_tasks.json"; exit 1;; esac
+          if ! printf '%s' "$STEPS" | grep -Eq '^[0-9]{1,3}$'; then echo "::error::steps must be a number"; exit 1; fi
+          if ! printf '%s' "$MAX_RUN_COST_USD" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then echo "::error::max_cost_usd must be a number"; exit 1; fi
+
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
+      - name: Refuse to run again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
+
+  # The puzzle page is built from upstream's npm project. That code never runs in a job that holds a model key.
+  build-site:
+    name: Build the puzzle page
+    needs: check-inputs
+    if: ${{ inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      # Every job checks out the default branch, so its code is main's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Build the puzzle page
+        run: uv run python -m evals.webgames fetch --site webgames-site
+
+      - name: Upload the built page
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: webgames-site${{ inputs.artifact_suffix }}
+          path: webgames-site
+          if-no-files-found: error
+          retention-days: 1
+
+  run:
+    name: Run the puzzles
+    needs: build-site
+    # A re-run would spend a whole new cap, so it is refused (KAN-526's rule); in a batch the attempt is benchmark.yml's.
+    # No status function, so success() of build-site still holds.
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    # 52 tasks of at most 6 minutes each plus setup fits; GitHub expressions cannot do arithmetic, so one ceiling (the
+    # platform maximum) serves every limit. The cost cap stops the run well before it for any real model.
+    timeout-minutes: 360
+    environment: paid-runs
+    permissions:
+      contents: read
+      actions: read  # gh run download
+    env:
+      UV_PYTHON: "3.14"
+      MAX_RUN_COST_USD: ${{ inputs.max_cost_usd }}
+      MODEL: ${{ inputs.model }}
+      GEMINI_MODEL_ID: ${{ inputs.gemini_model }}
+      # Only the key this run's model needs reaches the job (the same gating as osworld-bench.yml).
+      GEMINI_API_KEY: ${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}
+      ANTHROPIC_API_KEY: ${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
+      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
+    steps:
+      # The run settings were checked by check-inputs; this checks only the key.
+      - name: Check the key before anything is installed
+        run: |
+          if [ -z "$MODEL" ] && [ -z "$GEMINI_API_KEY" ]; then echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if [ "${MODEL#claude}" != "$MODEL" ] && [ -z "$ANTHROPIC_API_KEY" ]; then echo "::error::ANTHROPIC_API_KEY is missing from the paid-runs environment."; exit 1; fi
+          if { [ "${MODEL#openai}" != "$MODEL" ] || [ "${MODEL#gpt-}" != "$MODEL" ]; } && [ -z "$OPENAI_API_KEY" ]; then echo "::error::OPENAI_API_KEY is missing from the paid-runs environment."; exit 1; fi
+
+      # Always the default branch: running a PR's code here would let it write the default branch's cache (CodeQL).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Download the built page
+        env:
+          # Only this step holds the token.
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ARTIFACT: webgames-site${{ inputs.artifact_suffix }}
+        run: gh run download "$RUN_ID" --name "$ARTIFACT" --dir webgames-site
+
+      - name: Run the puzzles
+        env:
+          LIMIT: ${{ inputs.limit }}
+          ONLY: ${{ inputs.only }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          set -o pipefail
+          args=(--site webgames-site --steps "$STEPS" --max-cost-usd "$MAX_RUN_COST_USD" --out-dir webgames-out)
+          if [ -n "$LIMIT" ] && [ "$LIMIT" != 0 ]; then args+=(--limit "$LIMIT"); fi
+          if [ -n "$ONLY" ]; then args+=("--only=$ONLY"); fi
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); elif [ -n "$GEMINI_MODEL_ID" ]; then args+=(--gemini-model "$GEMINI_MODEL_ID"); fi
+          uv run python -m evals.webgames run "${args[@]}" | tee webgames.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## WebGames"
+            echo '```'
+            tail -n 30 webgames.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # The "Save run results to dashboard" workflow imports webgames-report* artifacts. Only the report and the
+          # summary go in it: a `*` does not cross a folder, so no file of a run folder matches.
+          name: webgames-report${{ inputs.artifact_suffix }}
+          path: |
+            webgames.txt
+            webgames-out/webgames-*/webgames-*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload the run folders (evidence, never imported)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: webgames-run${{ inputs.artifact_suffix }}
+          path: webgames-out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The gate check: waits for Approve on paid-runs, checks the key arrived, and stops. It checks out nothing, installs
+  # nothing and calls no model; it prints no value.
+  dry-run:
+    name: Dry run, check the key only
+    if: ${{ inputs.dry_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: paid-runs
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Check the key and stop
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY is missing from the paid-runs environment."; exit 1
+          fi
+          echo "Dry run: key present, nothing run" >> "$GITHUB_STEP_SUMMARY"

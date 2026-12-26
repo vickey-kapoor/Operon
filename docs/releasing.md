@@ -5,7 +5,7 @@ Document control: created 2026-12-17 · approver: Vickey · status: draft for he
 The version is in one place: `version` in `pyproject.toml`. `operon --version`, `operon.__version__`, the API's
 `/docs` page and each run's `settings.json` (`operon_version`) read the installed package metadata, which an
 editable install freezes at install time, so after a version bump reinstall (step 2) or they show the old number.
-The `version` field in benchmark reports (OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena, grounding) reads `pyproject.toml` at the checked-out commit, so it is
+The `version` field in benchmark reports (OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena, WebGames, grounding) reads `pyproject.toml` at the checked-out commit, so it is
 always current. Never type the number anywhere else.
 
 ## Who cuts a release

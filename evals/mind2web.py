@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from evals import bench_runner
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_LABELS,
@@ -51,6 +52,7 @@ from evals.bench_runner import (
     find_run_since,
     new_run_folder,
     parse_run_id,
+    read_steps,
     record_stopped_task,
     run_cost,
     run_failure,
@@ -290,40 +292,10 @@ def step_actions(row: dict[str, Any]) -> list[str]:
 
 
 def final_answer(row: dict[str, Any]) -> str | None:
-    """The model's answer on a STOP step: the action's text, else the model's own completion words. The Gemini browser
-    backend turns a text-only completion into a STOP without text and keeps the words as the decision's rationale; a
-    saved stand-in rationale is not the model's words (``shown_rationale``, KAN-346)."""
-    action = (row.get("executed_action") or {}).get("action") or {}
-    stack = [action]
-    while stack:
-        item = stack.pop()
-        if item.get("action_type") == "stop":
-            if item.get("text"):
-                return str(item["text"])
-            from operon.api.legacy_rationale import shown_rationale
+    """``bench_runner.final_answer``, with older runs' stand-in rationales blanked."""
+    from operon.api.legacy_rationale import shown_rationale
 
-            rationale = (row.get("policy_decision") or {}).get("rationale")
-            return (shown_rationale(rationale).strip() or None) if isinstance(rationale, str) else None
-        stack.extend(item.get("actions") or [])
-    return None
-
-
-def read_steps(run_dir: Path) -> list[dict[str, Any]]:
-    """Step rows of a run.jsonl, skipping run_start, run_end and pre_step_failure rows by record_type."""
-    try:
-        # Not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are in an answer.
-        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
-    except OSError:
-        return []
-    rows = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and not row.get("record_type") and row.get("executed_action"):
-            rows.append(row)
-    return rows
+    return bench_runner.final_answer(row, shown_rationale)
 
 
 def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> dict[str, Any]:
@@ -358,15 +330,18 @@ def write_trajectory(task: dict[str, Any], run_dir: Path | None, dest: Path) -> 
     return {"steps": len(steps), "screenshots": len(history)}
 
 
-def _stderr_tail(text: str, limit: int = 300) -> str:
+def stderr_tail(text: str, limit: int = 300, hide: Callable[[str], str] | None = None) -> str:
     """The last lines of a process's output, trimmed, with secrets hidden by ``operon.core.secret_text`` before it is
-    cut. If the masker cannot be loaded, the output is withheld, never shown unmasked."""
+    cut. ``hide`` masks anything else the caller must not keep, also before the cut. If the masker cannot be loaded,
+    the output is withheld, never shown unmasked."""
     try:
         from operon.core.secret_text import build_needles, clean_text
         from operon.core.settings import SECRET_VARIABLES
 
         values = [os.environ[name] for name in sorted(SECRET_VARIABLES) if os.environ.get(name)]
         text = clean_text(text, build_needles(values))
+        if hide:
+            text = hide(text)
     except Exception as exc:  # fail closed: no masker, no output
         return f"output withheld ({type(exc).__name__})"
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
@@ -406,7 +381,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     state_cause, state_detail = run_failure(run_id, runs_root)
     why = broke_off(exit_code, timed_out, run_status)
     if why and not error:
-        error = f"{why}: {_stderr_tail(err_text or out_text)}" if exit_code else why
+        error = f"{why}: {stderr_tail(err_text or out_text)}" if exit_code else why
     cause = bench_cause(passed=False, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
     gaps = run_usage_gaps(run_id, runs_root)

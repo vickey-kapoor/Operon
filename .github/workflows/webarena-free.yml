@@ -7,6 +7,7 @@ on:
     paths:
       - evals/webarena*
       - evals/bench_runner.py
+      - evals/gemini_stub.py
       - evals/mind2web.py
       - src/operon/executor/browser_native.py
       - src/operon/core/settings.py

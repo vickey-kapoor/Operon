@@ -1,0 +1,60 @@
+# KAN-526: the five sanity tasks on OSWorld's docker desktop, real operon run, scripted model: a right answer must pass
+# and a wrong one must fail. $0, no secrets.
+name: Check the sanity tasks with scripted answers (free)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      # Every eval module: the check imports several of them, and a list of names went stale.
+      - evals/*.py
+      - scripts/sanity-setup.sh
+      - scripts/sanity-osworld.lock
+      - scripts/sanity-build.lock
+      - .github/workflows/sanity.yml
+      - .github/workflows/sanity-free.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanity-free-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Run ten scripted cases on a free desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+
+      - name: Set up OSWorld, Operon and the desktop image
+        run: scripts/sanity-setup.sh
+
+      - name: Run the ten cases
+        env:
+          GEMINI_API_KEY: fake-test-key
+        run: |
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity_free --osworld-repo OSWorld \
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out --budget-minutes 55
+
+      - name: The table of the right answers
+        run: |
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-free-out/right --models gemini
+
+      - name: Remove the desktop containers
+        if: always()
+        run: docker ps -aq | xargs -r docker rm -f -v || true

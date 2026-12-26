@@ -216,7 +216,8 @@ def test_osworld_dry_run_signs_in_and_reads_but_never_starts_the_vm() -> None:
     assert "needs.bench.result == 'success'" in jobs["publish-videos"]["if"]
 
 
-@pytest.mark.parametrize("file", ["grounding.yml", "mind2web.yml", "webarena.yml", "osworld-vm-start.yml"])
+@pytest.mark.parametrize("file", ["grounding.yml", "mind2web.yml", "webarena.yml", "webgames.yml", "sanity.yml",
+                                   "osworld-vm-start.yml"])
 def test_the_dry_run_summary_never_prints_a_key(file: str) -> None:
     text = (WORKFLOWS / file).read_text(encoding="utf-8")
     line = next(ln for ln in text.splitlines() if "Dry run: " in ln and "GITHUB_STEP_SUMMARY" in ln)

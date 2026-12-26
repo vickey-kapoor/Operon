@@ -309,6 +309,13 @@ def test_two_profiles_of_one_model_with_different_write_prices_are_refused(tmp_p
         build_catalog(_write(tmp_path, {"a": profile(1.25), "b": profile(2), "catalog": {"g": GEMINI}}))
 
 
+@pytest.mark.parametrize("adapter", ["claude_native", "openai_compat"])
+def test_a_write_price_no_transport_reads_is_refused(tmp_path: Path, adapter: str) -> None:
+    profile = {"adapter": adapter, "model": "x", "pricing": {"input_per_mtok": 1, "cache_write_per_mtok": 2}}
+    with pytest.raises(ModelRegistryError, match="does not read cache_write_per_mtok"):
+        load_registry(_write(tmp_path, {"p": profile}))
+
+
 def test_only_claude_profiles_share_the_catalog_price_table(tmp_path: Path) -> None:
     openai = {"adapter": "openai_native", "model": "gemini-x", "pricing": {"input_per_mtok": 1, "output_per_mtok": 2}}
     entry = {"provider": "gemini", "pricing": GEMINI["pricing"]}

@@ -431,7 +431,8 @@ def test_the_full_lists_defaults_and_timeout() -> None:
         "part": "1/4", "resume_run_ids": "", "limit": "5", "max_cost_usd": "2", "max_minutes": "840",
         "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.6-flash", "done_check": "off",
         "dry_run": "false"}
-    assert "25%" in inputs["max_cost_usd"]["description"]
+    cap = inputs["max_cost_usd"]["description"]
+    assert "between tasks" in cap and "lower number than your real ceiling" in cap and "under-counted" not in cap
     bench = wf["jobs"]["bench"]
     assert bench["timeout-minutes"] == "${{ fromJSON(needs.check.outputs.minutes || '960') }}"
     run = _step(bench["steps"], "Run the tasks")

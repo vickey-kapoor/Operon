@@ -113,6 +113,8 @@ class ModelProfile(_Strict):
             raise ValueError(f"adapter {self.adapter} has its own action format; drop parser={self.parser}")
         if self.adapter == "openai_compat" and self.parser == "native":
             raise ValueError("adapter openai_compat needs parser neutral_tools, ui_tars or opencua")
+        if self.adapter != "openai_native" and self.pricing.cache_write_per_mtok is not None:
+            raise ValueError(f"adapter {self.adapter} does not read cache_write_per_mtok; drop it")
         return self
 
     @property

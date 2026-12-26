@@ -167,12 +167,19 @@ before you change code, `grep -n -i` the list for that folder for the function, 
 | `src/operon/environments/`, `docker/` | `docs/lessons/environments.md` |
 | `scripts/` | `docs/lessons/scripts.md` |
 | `evals/`, `dashboard/` | `docs/lessons/evals.md` |
-| `src/operon/core/` and modules directly in `src/operon/`, `src/operon/store/`, `.github/` and `infra/`, `tests/` | the `CLAUDE.md` in that folder (short, loads by itself) |
+| `src/operon/core/` and modules directly in `src/operon/` | `src/operon/core/CLAUDE.md` |
+| `src/operon/store/` | `src/operon/store/CLAUDE.md` |
+| `.github/` and `infra/` | `.github/CLAUDE.md` |
+| `tests/` | `tests/CLAUDE.md` |
 
 A PR that fixes such a mistake adds its lesson at the end of the file for the code it is about (only a lesson for the whole
 repo or for `docs/` goes below), or, if code can check it, a guard in `tests/test_invariants.py`. Lines marked
 [guarded: ...] name that guard; [drift check: ...] names a test that only catches honest drift. Where another file says
 `CLAUDE.md` "Lessons", it means this section and the files it lists.
+
+The red-test check counts a changed file under `src/`, `scripts/`, `evals/` or `.github/` as code, lesson files there
+too, so a PR that adds a lesson in one and whose changed tests pass on main by design needs the `no-red-test` label,
+with the reason in its body.
 
 For the whole repo:
 

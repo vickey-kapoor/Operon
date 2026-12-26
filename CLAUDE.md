@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Operon is a vision-first computer-use agent: it drives browsers and desktop apps from pixels by default, and is becoming
 a hybrid one (code, screen structure, pixels; the model picks, see the first invariant).
 
-This file loads into every session and every subagent, so keep it short (about 200 lines) and never `@`-import a file
+This file loads into every session and nearly every subagent, so keep it short (under 20,000 bytes, a test checks) and never `@`-import a file
 here. Detail lives in the files below. Open one only when your task needs it, and search it (`grep -n`) before reading
 it whole.
 

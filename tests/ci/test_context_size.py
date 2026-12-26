@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MAX_ROOT_BYTES = 20_000
 MAX_FOLDER_BYTES = 12_000
-_IMPORT = re.compile(r"^\s*(?:[-*] )?@[\w./~-]+\.md\b", re.MULTILINE)
+_IMPORT = re.compile(r"(?<![\w`/.])@[\w./~-]+\.md\b")
 
 
 def _too_big(name: str, size: int) -> bool:
@@ -16,10 +16,8 @@ def _too_big(name: str, size: int) -> bool:
 
 
 def _claude_files() -> dict[str, Path]:
-    folders = [ROOT, *(ROOT / d for d in ("src", "scripts", "evals", "tests", "docs", ".github", "infra", "dashboard"))]
-    found = [ROOT / "CLAUDE.md"]
-    for folder in folders[1:]:
-        found += [p for p in folder.rglob("CLAUDE.md") if "node_modules" not in p.parts]
+    skip = {"node_modules", ".venv", ".git", "worktrees"}
+    found = [p for p in ROOT.rglob("CLAUDE.md") if not skip & set(p.relative_to(ROOT).parts)]
     return {p.relative_to(ROOT).as_posix(): p for p in found}
 
 
@@ -33,7 +31,7 @@ def test_claude_md_files_stay_small_and_import_nothing() -> None:
 
 def test_the_size_check_can_fail() -> None:
     assert _too_big("CLAUDE.md", MAX_ROOT_BYTES + 1) and _too_big("evals/CLAUDE.md", MAX_FOLDER_BYTES + 1)
-    assert _IMPORT.search("text\n\n@docs/local-playbook.md\n")
+    assert _IMPORT.search("text\n\n@docs/local-playbook.md\n") and _IMPORT.search("read @docs/local-playbook.md first")
     assert not _IMPORT.search("see `docs/local-playbook.md` and @codex review")
 
 

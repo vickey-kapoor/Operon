@@ -6,9 +6,9 @@ The full merge rule, moved out of `CLAUDE.md` word for word (2026-12-26). Read i
 every other place that says a needs-vickey PR gets a verifier or Fable. Both run on a needs-vickey PR only when it touches:
 - a paid run: a workflow that uses the `paid-runs` environment or can start one that does, the code such a workflow runs, or `infra/`;
 - a cost: a cap, a price, a model id or default, or how spend is counted;
-- the merge check: the gate, its scripts and tests, `docs/merging.md` and the other rule files' merge or paid-run rules, or the code owners file.
+- the merge check: the gate, its scripts and tests, `docs/merging.md` and the other rule files' merge or paid-run rules, any `.claude/` file (the reviewers and the pipeline skill are defined there), or the code owners file.
 
-When unsure, run both. Every other needs-vickey PR (for example agent wording, or a free workflow) gets Codex only:
+When unsure, run both. Every other needs-vickey PR (for example a free workflow) gets Codex only:
 its clean review of the head stands in for both. There, "the verifier and Fable passed" below means Codex is clean on the
 head, and the comment before the hand merge says "no verifier or Fable: touches no paid run, cost or merge check" in
 place of those two links.

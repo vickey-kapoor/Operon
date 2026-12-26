@@ -179,7 +179,7 @@ Approve), `~/.operon` and a local `.env`.
   `.venv\Scripts\pip.exe` and `operon.exe` there: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## Token use (Vickey, 2026-12-26: "optimise claude code for this project. We are burning tokens like anything")
-- `CLAUDE.md` loads into every session and every subagent: keep it about 200 lines, import nothing into it, and put detail
+- `CLAUDE.md` loads into every session and nearly every subagent: keep it under 20,000 bytes, import nothing into it, and put detail
   in `docs/`. The long lesson lists are in `docs/lessons/` and are searched, not loaded.
 - Vickey can make her own cloud sessions summarise themselves sooner by typing `/autocompact 250k` once in one of them; it is
   saved to her account. Project threads on claude.ai set their own, larger limit. No settings file is committed for this.

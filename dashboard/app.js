@@ -401,15 +401,9 @@ function listCount(run) {
   if (counted) return { scored: Number(counted[1]), listed: Number(counted[2]) };
   return { scored: run.summary.tasks || 0, listed: run.summary.tasks || 0 };
 }
-// A part's task rows, each marked `certain` when it surely has a real score: a task that broke down may be stored
-// as a failure, so a failed row is sure only when the run's unscored tasks are exactly its "error" rows.
-function partRows(run, tasks) {
-  const rows = tasks.filter((t) => t.run_key === run.key);
-  const exact = rows.length - listCount(run).scored === rows.filter((t) => t.outcome === "error").length;
-  return rows.map((t) => ({ ...t, certain: t.outcome === "success" || (t.outcome !== "error" && exact) }));
-}
 // The passes through the list, newest first. Parts join only within the same setup and list; a part that holds a
-// task already scored in the pass starts a new one, because a resume skips scored tasks.
+// task already scored in the pass starts a new one, so a task is never summed twice. Only an "error" row is surely
+// unscored: a task that broke down but is stored as a failure starts a new pass when it is run again.
 function fullListPasses(runs, tasks) {
   const setups = new Map();
   for (const run of [...runs].sort(byNewest).reverse()) {
@@ -425,29 +419,29 @@ function fullListPasses(runs, tasks) {
   for (const parts of setups.values()) {
     let current = null;
     for (const run of parts) {
-      const rows = partRows(run, tasks);
+      const rows = tasks.filter((t) => t.run_key === run.key);
       if (!current || rows.some((t) => current.scored.has(t.task))) {
         current = { parts: [], rows: [], scored: new Set() };
         passes.push(current);
       }
       current.parts.push(run);
       current.rows.push(...rows);
-      for (const t of rows) if (t.certain) current.scored.add(t.task);
+      for (const t of rows) if (t.outcome !== "error") current.scored.add(t.task);
     }
   }
   return passes.map(passRun).sort(byNewest);
 }
+// A part's flag that only says how much of the list it covers. Any other flag makes the whole pass no score.
+const COVERAGE_FLAG = /^(part \d+ of \d+: \d+ of \d+ tasks$|partial: \d+ of \d+ tasks$|no score:)/;
 // A pass as one run, so that scoreOf, runRow and tasksToFix read it like any other. A task counts once: its
-// passed row, else its last row with a real score. A task that only broke down has no score yet.
+// passed row, else its last scored row. A task that only broke down has no score yet.
 function passRun({ parts, rows }) {
   const first = parts[0], last = parts[parts.length - 1];
   const key = `pass:${first.key}`;
   const best = new Map();
-  const rank = (t) => (t.outcome === "success" ? 2 : t.certain ? 1 : 0);
   for (const t of rows) {
-    if (t.outcome === "error") continue;
     const have = best.get(t.task);
-    if (!have || rank(t) >= rank(have)) best.set(t.task, t);
+    if (t.outcome !== "error" && (!have || have.outcome !== "success")) best.set(t.task, t);
   }
   const merged = [...best.values()].map((t) => ({ ...t, run_key: key }));
   const listed = parts.map((r) => listCount(r).listed).find((n) => n !== null) ?? null;
@@ -462,11 +456,13 @@ function passRun({ parts, rows }) {
   const count = timed.reduce((n, r) => n + r.summary.tasks, 0);
   if (count) summary.mean_seconds = timed.reduce((n, r) => n + r.summary.mean_seconds * r.summary.tasks, 0) / count;
   const { flagged, part, ...config } = last.config || {};
+  const flag = parts.map((r) => (r.config || {}).flagged).find((f) => f && !COVERAGE_FLAG.test(f));
+  if (flag) config.flagged = flag;
   return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed,
     scored: listed === null ? scored : Math.min(listed, scored), parts: [...parts].reverse(), rows: merged };
 }
 function passQualifies(pass) {
-  return pass.listed > 0 && pass.scored >= PASS_SCORED_SHARE * pass.listed;
+  return !pass.config.flagged && pass.listed > 0 && pass.scored >= PASS_SCORED_SHARE * pass.listed;
 }
 // "8 of 10, 1 task has no score yet".
 function passText(pass) {
@@ -488,7 +484,8 @@ function withFullList(item, runs, tasks, tasksFailed) {
   const passes = fullListPasses(parts, tasks);
   const pass = passes.find(passQualifies);
   if (pass) return { ...item, parts, passes, pass, run: pass, score: scoreOf(pass), why: null, sample: null };
-  const why = item.runs.length ? item.why : `Full list: ${progressText(passes[0])}`;
+  const flag = passes[0].config.flagged;
+  const why = item.runs.length ? item.why : `Full list: ${flag ? `flagged: ${flag}` : progressText(passes[0])}`;
   return { ...item, parts, passes, why };
 }
 
@@ -728,6 +725,18 @@ function tasksToFix(latest, runs, tasks) {
       missed: misses.length, of: results.length, passed, seen: seen.length });
   }
   return out.sort((a, b) => b.missed / b.of - a.missed / a.of || a.passed / a.seen - b.passed / b.seen || a.task.localeCompare(b.task));
+}
+
+// The full list stands for its configuration's older 25-task run. A newer one supersedes it for the tasks it ran;
+// both stay in the history.
+function fullListToFix(pass, runs, tasks) {
+  const label = configLabel(pass);
+  const newest = latestByConfig(runs).filter((r) => configLabel(r) !== label || r.started_at > pass.started_at);
+  const later = newest.find((r) => configLabel(r) === label);
+  const rerun = new Set(later ? tasks.filter((t) => t.run_key === later.key).map((t) => t.task) : []);
+  const standing = { ...pass, key: `${pass.key}:standing` };
+  const rows = pass.rows.filter((t) => !rerun.has(t.task)).map((t) => ({ ...t, run_key: standing.key }));
+  return tasksToFix([standing, ...newest], [pass, ...runs], [...tasks, ...pass.rows, ...rows]);
 }
 
 function fixList(tasks) {
@@ -1306,7 +1315,8 @@ function fullListSection(item) {
   return [title, ...item.passes.flatMap((pass) => {
     const day = dateFmt.format(parseStamp(pass.started_at));
     const good = passQualifies(pass);
-    const about = good ? passText(pass) : `${pass.summary.success} passed, ${progressText(pass)}`;
+    const flagged = pass.config.flagged ? `, ${scoreOf(pass).why}` : "";
+    const about = good ? passText(pass) : `${pass.summary.success} passed, ${progressText(pass)}${flagged}`;
     const rate = good ? pass.summary.success / pass.listed : null;
     const cost = hasCost(pass) ? fmtUsd(runSpend(pass)) : "";
     return [
@@ -1340,10 +1350,7 @@ function detailView(path) {
   const noted = [latest, ...runs].find((r) => r && r.config && r.config.note);
   let fix = [];
   if (state.tasks) {
-    // The full list stands for its configuration's older 25-task run; a newer one still counts.
-    const newest = latestByConfig(clean).filter((r) => !item.pass || configLabel(r) !== configLabel(item.pass) || r.started_at > item.pass.started_at);
-    fix = item.pass ? tasksToFix([item.pass, ...newest], [item.pass, ...clean], [...state.tasks, ...item.pass.rows])
-      : tasksToFix(newest, clean, state.tasks);
+    fix = item.pass ? fullListToFix(item.pass, clean, state.tasks) : tasksToFix(latestByConfig(clean), clean, state.tasks);
   }
   return [
     back,

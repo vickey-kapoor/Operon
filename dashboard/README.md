@@ -10,9 +10,10 @@ grounding run), OSWorld 2.0, Online-Mind2Web and WebArena-Verified. The headline
 score. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
 
 OSWorld-Verified is scored from the full list of 360 tasks, run in parts. Parts of the same setup, task list and
-OSWorld version make one pass; a part that runs a scored task again starts a new pass. A task counts once, and a task
+OSWorld version make one pass; a part that runs a task again that did not end in error starts a new pass. A task counts once, and a task
 with no score yet counts as not passed. A pass is the score once at least 90% of its tasks have one; until then the
-row shows the runs of 25 tasks. If the task results cannot be loaded, the parts are not added up.
+row shows the runs of 25 tasks. A pass with a part flagged for anything else (tools on, no price, a cost cap) is no
+score either, and its line says why. If the task results cannot be loaded, the parts are not added up.
 
 A run that is flagged, partial, ungraded or all errors is never shown as a score or compared. A small run (a partial
 one, or ScreenSpot-Pro with fewer than 100 samples per set) is shown as "4 of 5 (sample)" where there is no score. A

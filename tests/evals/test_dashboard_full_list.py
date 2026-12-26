@@ -89,13 +89,41 @@ def test_only_an_in_house_page_has_a_judge_check(suite: str, judged: bool) -> No
     assert ("Judge check" in page) is judged
 
 
-def test_a_broken_task_stored_as_a_failure_is_run_again_in_the_same_pass() -> None:
-    # "a" scored only t1: its "failure" row for t2 is a breakdown, so the rerun of t2 joins.
+@pytest.mark.parametrize("flag", ["partial: 1 of 10 tasks", "partial: 2 of 10 tasks"])
+def test_a_repeated_failed_task_starts_a_new_pass_and_is_never_summed_twice(flag: str) -> None:
+    # A "failure" row may be a breakdown, but it cannot be told apart from a real score.
+    found = _run(LIST + f"""
+    const a = part("a", "20261201T000000Z", {{ t1: "p", t2: "f" }}, {{ flagged: "{flag}" }});
+    const b = part("b", "20261202T000000Z", {{ t2: "p" }});
+    out(passes([a, b]));""")
+    assert [(f[0], f[3]) for f in found] == [(1, ["b"]), (1, ["a"])]
+
+
+def test_a_rerun_of_a_broken_down_task_joins_the_pass() -> None:
     found = _run(LIST + """
-    const a = part("a", "20261201T000000Z", { t1: "p", t2: "f" }, { flagged: "partial: 1 of 10 tasks" });
+    const a = part("a", "20261201T000000Z", { t1: "p", t2: "e" });
     const b = part("b", "20261202T000000Z", { t2: "p" });
     out(passes([a, b]));""")
     assert found == [[2, 2, 10, ["b", "a"]]]
+
+
+@pytest.mark.parametrize("flag", [
+    "trust gate on: risky actions paused for approval, not comparable with gate-off runs",
+    "tools on (all): not comparable with tools-off runs",
+    "3 model calls had no price (m1): their cost counts as $0",
+    "stopped at the $5 cost cap after 10 of 10 tasks",
+])
+def test_a_pass_with_a_flagged_part_is_no_score_and_says_why(flag: str) -> None:
+    setup = LIST + f"""
+    const a = part("a", "20261201T000000Z", outcomes(1, 9, "p"), {{ flagged: "partial: 9 of 10 tasks" }});
+    const b = part("b", "20261202T000000Z", {{ t10: "p" }}, {{ flagged: "{flag}" }});
+    const small = run("s", "20261101T000000Z", 22, 25, {{ harness_profile: "thin" }});
+    use(a, b, small);"""
+    assert _run(setup + "out([osworld().score.hit, osworld().score.total]);") == [22, 25]
+    page = _show('detailView("osworld/osworld")', setup)
+    assert "OSWorld-Verified: 22 of 25" in page and f"was flagged: {flag}" in page
+    alone = _show("resultsView()", setup + "state.runs = [a, b];")
+    assert f"Full list: flagged: {flag}" in alone and "passes 10 of 10" not in alone
 
 
 def test_an_unknown_cost_of_a_part_is_not_summed_as_complete() -> None:
@@ -159,6 +187,16 @@ def test_tasks_to_fix_uses_the_pass_and_keeps_the_25_task_history() -> None:
     assert "t5" in fixes and "passed 1 of 2, flaky" in fixes
     # t1 was passed by the pass; t10 only broke down, so it has no score yet.
     assert "t1|" not in fixes and "t10" not in fixes
+
+
+def test_a_newer_25_task_run_supersedes_the_pass_for_the_tasks_it_ran() -> None:
+    setup = ONE_PASS + """
+    const newer = run("n", "20261228T000000Z", 1, 2, { harness_profile: "thin", model: "m1" });
+    tasks.push(task("n", "t1", "failure"), task("n", "t5", "success"));
+    use(a, b, newer);"""
+    fixes = _show('detailView("osworld/osworld")', setup).split("Tasks to fix")[1]
+    assert "t5" not in fixes  # the pass failed it, the newer run passes it
+    assert "t1|Failed|passed 1 of 2, flaky" in fixes
 
 
 def test_a_task_passed_in_an_earlier_part_is_not_a_miss() -> None:

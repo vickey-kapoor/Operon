@@ -208,7 +208,7 @@ def test_the_token_pattern_catches_every_spelling() -> None:
     assert _token_passed_outside_the_repo("x.yml", outside) == ["x.yml:a"]
 
 
-@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml",
+@pytest.mark.parametrize("callee", ["grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
                                     "osworld-vm-start.yml"])
 def test_every_caller_of_a_paid_workflow_passes_the_gemini_key(callee: str) -> None:
     # A dropped key reaches the called job as an empty string, so the run would fail late (or after the VM started).
@@ -406,6 +406,8 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("webarena.yml", "dry-run"),
         ("sanity.yml", "run"),
         ("sanity.yml", "dry-run"),
+        ("webgames.yml", "run"),
+        ("webgames.yml", "dry-run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
@@ -475,6 +477,85 @@ def test_the_grader_packages_are_installed_with_hashes() -> None:
     for pin in pins:
         start = blocks.index(next(b for b in blocks if b.startswith(pin)))
         assert blocks[start + 1].strip().startswith("--hash=sha256:"), pin
+
+
+def test_the_webgames_page_is_built_without_any_key_outside_paid_runs() -> None:
+    # KAN-483: the build runs upstream's npm code, so it must never share a job with a model key.
+    jobs = _workflows()["webgames.yml"]["jobs"]
+    build = jobs["build-site"]
+    assert "environment" not in build and "secrets." not in json.dumps(build)
+    assert any("evals.webgames fetch" in s.get("run", "") for s in build["steps"])
+    for job in ("run", "dry-run"):
+        assert not any("fetch" in s.get("run", "") or "npm" in s.get("run", "") for s in jobs[job]["steps"])
+    assert jobs["build-site"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "build-site"
+
+
+def test_the_webgames_run_holds_only_its_models_key() -> None:
+    jobs = _workflows()["webgames.yml"]["jobs"]
+    env = jobs["run"]["env"]
+    assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
+    assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
+    assert env["OPENAI_API_KEY"] == (
+        "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
+    )
+    assert "secrets." not in json.dumps(jobs["run"]["steps"])
+    holders = [s["name"] for s in jobs["run"]["steps"] if "github.token" in json.dumps(s)]
+    assert holders == ["Download the built page"]
+    assert set(jobs["dry-run"]["env"]) == {"GEMINI_API_KEY"}
+
+
+def test_webgames_runs_the_default_branch_only_and_checks_the_settings_first() -> None:
+    workflow = _workflows()["webgames.yml"]
+    on = workflow.get("on", workflow.get(True))
+    assert "ref" not in on["workflow_call"]["inputs"] and "ref" not in on["workflow_dispatch"]["inputs"]
+    jobs = workflow["jobs"]
+    assert "inputs.ref" not in json.dumps(jobs)
+    checkouts = [s for job in jobs.values() for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkouts) == 2
+    for step in checkouts:
+        assert step["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
+    check = jobs["check-inputs"]
+    assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+        assert name in check["steps"][0]["run"], name
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
+@pytest.mark.parametrize(
+    ("limit", "only", "ok"),
+    [("", "", True), ("0", "right-click", True), ("52", "calendar2", True), ("53", "", False), ("", "A", False),
+     ("", "a b", False), ("", "x" * 41, False), ("", "../x", False),
+     ("", "calen", True), ("", "click-pixel", True), ("", "date", True),
+     ("", "tic-tac-toe", False), ("", "ight-click", False)],
+)
+def test_the_webgames_settings_check_runs_as_bash(limit: str, only: str, ok: bool) -> None:
+    script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    env = {"PATH": os.environ["PATH"], "MODEL": "", "GEMINI_MODEL_ID": "gemini-3.6-flash", "LIMIT": limit, "ONLY": only,
+           "STEPS": "30", "MAX_RUN_COST_USD": "2"}
+    result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+
+
+def test_the_webgames_workflow_only_list_is_the_frozen_tasks() -> None:
+    """check-inputs has no checkout, so it repeats the frozen task ids; they must stay the file's (KAN-483)."""
+    from evals import webgames
+
+    script = _workflows()["webgames.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
+    match = re.search(r'IDS=" ([^"]*) "', script)
+    assert match, "the only check changed shape: update this test with it"
+    frozen = json.loads(webgames.TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+    assert match.group(1).split(" ") == [task["task_id"] for task in frozen]
+
+
+def test_the_webgames_report_artifact_never_holds_a_run_folder_and_no_video_is_made() -> None:
+    steps = _workflows()["webgames.yml"]["jobs"]["run"]["steps"]
+    uploads = {s["with"]["name"].split("$")[0]: s["with"]["path"].split()
+               for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")}
+    assert set(uploads) == {"webgames-report", "webgames-run"}
+    # A `*` does not cross a folder, so these match only the summary and <out>/webgames-<stamp>/webgames-<stamp>.json.
+    assert uploads["webgames-report"] == ["webgames.txt", "webgames-out/webgames-*/webgames-*.json"]
+    assert uploads["webgames-run"] == ["webgames-out"]
+    assert "--videos" not in json.dumps(steps)
 
 
 def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() -> None:
@@ -570,8 +651,9 @@ def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_fifteen_tasks() ->
     assert worst <= run["timeout-minutes"] <= 360
 
 
-def test_a_rerun_of_the_sanity_test_never_pays_again() -> None:
-    jobs = _workflows()["sanity.yml"]["jobs"]
+@pytest.mark.parametrize("file", ["sanity.yml", "webgames.yml"])
+def test_a_rerun_of_the_sanity_test_never_pays_again(file: str) -> None:
+    jobs = _workflows()[file]["jobs"]
     # "Re-run failed jobs" does not run check-inputs again, so the paid job refuses by itself. No status function, so a
     # failed check-inputs still stops it.
     assert jobs["run"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
@@ -581,9 +663,10 @@ def test_a_rerun_of_the_sanity_test_never_pays_again() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("file", ["sanity.yml", "webgames.yml"])
 @pytest.mark.parametrize(("attempt", "ok"), [("1", True), ("2", False)])
-def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(attempt: str, ok: bool) -> None:
-    steps = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"]
+def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(file: str, attempt: str, ok: bool) -> None:
+    steps = _workflows()[file]["jobs"]["check-inputs"]["steps"]
     script = next(s for s in steps if s["name"] == "Refuse to run again")["run"]
     done = _bash(script, {"GITHUB_RUN_ATTEMPT": attempt, "PATH": "/usr/bin:/bin"})
     assert (done.returncode == 0) is ok, done.stdout + done.stderr

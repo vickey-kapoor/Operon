@@ -34,10 +34,10 @@ def _run(expression: str):
 
 
 @needs_node
-def test_the_five_benchmarks_come_in_a_fixed_order() -> None:
+def test_the_six_benchmarks_come_in_a_fixed_order() -> None:
     assert _run("benchmarkStates([]).map((s) => [s.name, s.why])") == [
         ["OSWorld-Verified", "No run yet"], ["ScreenSpot-Pro", "No run yet"], ["OSWorld 2.0", "No run yet"],
-        ["Online-Mind2Web", "No run yet"], ["WebArena-Verified", "No run yet"],
+        ["Online-Mind2Web", "No run yet"], ["WebArena-Verified", "No run yet"], ["WebGames", "No run yet"],
     ]
 
 
@@ -48,9 +48,9 @@ def test_the_headline_comes_from_the_first_benchmark_with_a_score() -> None:
         run('webarena', '20261216T000000Z', 3, 25),
         run('osworld', '20261215T000000Z', 19, 25)]))""")
     assert headline == {"title": "Operon passes 19 of 25 desktop tasks",
-                        "sub": "OSWorld-Verified, December 15. Three of the five benchmarks have a score so far."}
+                        "sub": "OSWorld-Verified, December 15. Three of the six benchmarks have a score so far."}
     nothing = _run("headlineOf(benchmarkStates([]))")
-    assert nothing["title"] == "No benchmark score yet" and nothing["sub"].startswith("None of the five")
+    assert nothing["title"] == "No benchmark score yet" and nothing["sub"].startswith("None of the six")
 
 
 @needs_node

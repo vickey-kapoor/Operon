@@ -1,8 +1,8 @@
 # Benchmarks and eval tools
 
 Benchmarks cost real credits: run only when asked. Paid runs are public benchmarks only (KAN-184): **OSWorld**
-(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
-all four on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
+(`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
+all five on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs are about twice too high; saved scores and costs are left alone, KAN-510); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), and Gemini 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526): five tiny tasks of our
 own (`evals/sanity.py`), run with Gemini, claude-sonnet-5-5 and gpt-6.2-sol on a free GitHub runner and checked by plain
@@ -53,6 +53,11 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # leaves a task ungraded (not failed); two site, crash, API or machine failures in a row stop the run. A run with no
 # verdict at all exits 1.
 
+# WebGames (KAN-483; 52 fixed browser puzzles, a task passes only when the answer names the password the solved page shows):
+.venv\Scripts\python -m evals.webgames run --list                      # free
+.venv\Scripts\python -m evals.webgames fetch --site <dir>             # free, no key: builds the puzzle page (npm)
+.venv\Scripts\python -m evals.webgames run --site <dir> [--limit 5] [--only <task id prefix>] [--steps 30] [--max-cost-usd 2] [--model <profile> | --gemini-model <model>]
+
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
 
@@ -101,7 +106,8 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
 #       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
-#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web and webarena cells only.
+#       webgames [limit=<0..52>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebGames puzzles, default branch only, no grader; default cap 2)
+#   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web, webarena and webgames cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
 #   OSWorld 2.0 and Windows Agent Arena have their own: osworld-v2-bench.yml and waa-bench.yml (KAN-511).
 #   One part of the OSWorld full list: osworld-full-bench.yml (KAN-524).
@@ -160,7 +166,7 @@ python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]  
 ## Run videos (KAN-185)
 
 Every OSWorld (25 tasks, not the full list), Mind2Web and WebArena workflow run makes one short captioned MP4 per task (`--videos` on
-`evals.live_bench`, `evals.osworld`, `evals.mind2web` and `evals.webarena`): the screenshots a run already saved, stitched by
+`evals.live_bench`, `evals.osworld`, `evals.mind2web` and `evals.webarena`; WebGames makes none, because a solved page shows its password): the screenshots a run already saved, stitched by
 `evals/run_video.py` with the task and "Step N/M: action" as captions and the verdict on the held
 last frame (a Mind2Web or WebArena video is named `<task>-ran.mp4` and shows the run's status, not its score). $0: no model calls. Held-out season tasks never get a video. Try one by hand:
 `python -m evals.run_video --run .var/runs/<run_id> --out run.mp4` (or `--all .var/runs --out-dir videos`).
@@ -183,21 +189,21 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 
 ## Run against the last good run (KAN-258)
 
-The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
+The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
-unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web and WebArena, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
+unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
 `OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
 
 **A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
 site, or for a reason that is not the model's (API, machine, crash; `evals/failure_cause.py`). An empty or unusable model
 reply, a wrong result or a give-up is a real result, and so is a time limit reached after the run began. In OSWorld,
-OSWorld full, OSWorld 2.0, WAA, Mind2Web and WebArena, an `operon run` that exits non-zero before its saved state shows an end (no
+OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena and WebGames, an `operon run` that exits non-zero before its saved state shows an end (no
 state, `pending` or `running`), or reaches its time limit before its first step (no state or `pending`), is an error.
 A task stopped at its cost cap is not. A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
 is `needs_user`, a real result, and so is a score above 0 unless the task's status is an error. OSWorld 2.0's public rows
 drop the failure detail, so their `failure_cause` is settled before it is dropped.
 
-When every task broke down, or there are no results, the OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena and grounding
+When every task broke down, or there are no results, the OSWorld, OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and grounding
 runners print an `::error::` line and exit 1 (grounding: every sample is `error`; this wins over the cost cap's exit 3). In grounding every failed call counts as an error, an empty model reply too.
 WebArena also exits 1 when no task got a verdict for another reason (a lost network log, a checker crash), and says so.
 The free replay (`evals.osworld_free`) exits 1 when every recording ended in an error. The report is saved first.
@@ -235,6 +241,24 @@ with no label again on its own, marks a task with no screenshot or no label as f
 `--gemini-base-url` and `--grader-base-url` (empty = the provider's own) are the only way to point the task runs or the grader at another endpoint; the shell's `GEMINI_API_BASE_URL`, `OPENAI_BASE_URL` and friends are ignored. A plain `http://` URL is refused unless its host is loopback, and a non-default endpoint is written to the report (`gemini_base_url`, `grader_base_url`; null = default).
 Free tests: `tests/evals/test_mind2web.py`; end to end with the real grader and fakes for both models:
 `tests/browser_e2e/test_mind2web_e2e.py` (`-m browser_e2e`).
+
+## WebGames (KAN-483)
+
+`evals/webgames.py`: Operon on the 52 fixed puzzles of `evals/webgames_tasks.json`, made by `freeze` from upstream
+convergence-ai/webgames (Apache-2.0, arXiv:2502.18356). Each puzzle is a browser game that shows a password only when
+solved. A task passes only when the password is in the model's final answer, upstream's own rule, so there is no AI
+grader. The robo-check puzzle is left out: it needs Google's reCAPTCHA service, and Operon does not solve CAPTCHAs.
+`fetch` builds the puzzle page from upstream's npm code, in a job with no model key; the paid job only serves the
+built page.
+
+- No videos and no screenshots are published or uploaded to the dashboard: a solved page shows its password.
+- The workflow artifact `webgames-run` (the whole run folders, kept 14 days) is evidence only. It does show solved pages,
+  so it is never imported; upstream's public repository already lists the passwords. `webgames-site` (the built page, kept
+  1 day, for the next job) holds upstream's task file with every password too.
+- The dashboard imports `webgames-report` only (Environment "WebGames"; score is solved or not).
+- A paid run cannot be re-run, nor can a WebGames cell of a batch (it would spend a new cap): start a new one. A dry run can.
+- Cost is not measured yet. The first run should be 5 puzzles with a low cap, asked for by cell:
+  "Gemini · WebGames · 5 tasks · once, about $X". Every run needs Vickey's OK.
 
 ## OSWorld 2.0 tasks (KAN-497)
 
@@ -328,9 +352,13 @@ Mistakes already made in benchmarks, replays, the dashboard and its import (`eva
 - The OSWorld 2.0 fetch printed an asset folder's name in its "could not be read" message, and the name can come from a gated task file, in a public log -> a message about a file named by private content names the task number, never the path (KAN-497) [guarded: `tests/evals/test_osworld_v2.py::test_a_failing_asset_list_names_the_task_never_the_folder`].
 - The first Online-Mind2Web run stopped at the grader check because the official grader sends `max_tokens`, which GPT-6 Luna refuses, and the free end-to-end test passed since its stand-in for OpenAI accepted any setting and was called with a made-up model name (run 51585437490) -> a stand-in for a paid API refuses what the real model refuses, and the free test uses the model the paid run uses (KAN-508) [guarded: `tests/evals/test_mind2web.py::test_the_launcher_sends_gpt_6_only_settings_it_accepts`, `::test_an_empty_or_cut_off_grader_answer_is_never_scored`, `tests/browser_e2e/test_mind2web_e2e.py`].
 - The first OSWorld 2.0 run on our VM ended in an error, most likely (not confirmed on the VM) because OSWorld-V2's lock, installed with no extras, brings `opencv-python`, which needs libGL, and GitHub's runner has libGL while nothing in our VM's package list brings it -> a free check of a machine's setup runs on that machine's OS and package list, and a setup loads the code it installed before anything is paid for (KAN-512) [guarded: `tests/evals/test_osworld_v2.py::test_setup_installs_the_pinned_things_and_is_safe_to_repeat`, `::test_setup_stops_before_the_image_when_the_code_does_not_load`, `tests/evals/test_osworld_free.py::test_the_debian_job_loads_osworld_2_with_only_the_vms_packages`].
+- The WebGames import kept the rule "a WebGames artifact gives only a WebGames report" but not the other way round, so a grounding artifact, which a PR's code may write, could have given a scored WebGames row -> a new benchmark's import rule goes both ways, through the one helper `from_another_benchmarks_artifact`, and its artifact name joins `BENCHMARK_ARTIFACTS` (KAN-483, #651) [guarded: `tests/evals/test_dashboard.py::test_a_webgames_report_is_not_imported_from_another_benchmarks_artifact` and `::test_every_benchmarks_artifact_is_known_to_the_shared_rule`].
+- CodeQL failed #651 with three clear-text password alerts because the helper that removes the puzzle passwords was called `mask_passwords`: it reads a call with that word in its name as a password -> name a masking helper after what it returns, and trace an alert's data path before changing or dismissing anything (KAN-483).
 - OSWorld 2.0's setup had one download address for ffmpeg (johnvansickle.com), which now and then answers HTTP 415, so trying again could not help while it lasted -> a third-party download a setup needs gets a pinned backup with the same checksum, asked first once the original has failed (a fallback in second place is not asked when the original answers 200 with a web page), a free check takes the backup on every run, and a file uv rebuilds from is changed only when the backup is needed (KAN-525) [guarded: `tests/evals/test_osworld_v2.py::test_setup_adds_the_ffmpeg_backup_after_a_failed_sync_and_restores_the_file`, `::test_setup_leaves_builds_json_alone_when_the_first_sync_works`].
 - GitHub answered a grader file download with `503 Backend.max_conn reached` and the one try failed the required browser job twice on 2026-12-25 (runs 51721371603, 51729226925) -> a download from outside tries again on a busy or dropped connection, a few times with short waits, ends a stalled try, stops retrying after an overall time limit, and never downloads again after a hash mismatch; the grader download also never retries a refusal or a bad certificate (curl's `--retry-all-errors`, which the secrets scan needs for a cut-off download, does) [guarded: `tests/evals/test_mind2web.py::test_a_bad_certificate_fails_at_once`, `::test_no_retry_starts_after_the_overall_limit`, `::test_the_limit_covers_all_files_and_still_gives_each_its_first_try`, `tests/evals/test_mind2web.py::test_a_busy_or_dropped_download_is_tried_again`, `::test_a_download_that_stays_busy_raises_its_error_after_four_tries`, `::test_a_refused_download_fails_at_once`, `::test_a_wrong_file_is_refused_and_not_downloaded_again`, `tests/ci/test_ci_speed.py::test_the_gitleaks_download_retries_a_busy_github_and_still_checks_the_hash`].
 - A benchmark run in which every task broke down (a refused key, a dead machine) exited 0 and could read as a real 0% -> each runner and the dashboard import use the one rule in `evals/failure_cause.py` (`no_score`): exit 1, or flag "no score", keeping the report and its spend; a `| tee` step needs `set -o pipefail` (KAN-515) [guarded: `tests/evals/test_failure_cause.py::test_a_task_that_broke_down`, `tests/evals/test_osworld_model.py::test_kan_515_the_workflow_step_fails_when_the_runner_does`].
 - A fix for one reader of a broken run missed its copies (a saved `pending` or `running` state, a public row whose failure detail was dropped, an `import operon` load check, the free replay) -> judge how an `operon run` ended with `broke_off` and a row without its detail with `judged_cause`, keep every load check on `OPERON_IMPORTS`, and judge a saved state with `run_cause`, since a run `operon run` cancelled for want of a terminal needed a person (KAN-515) [guarded: `tests/evals/test_failure_cause.py::test_kan_515_an_operon_run_that_broke_off`, `tests/evals/test_waa.py::test_kan_515_every_load_check_names_the_same_operon_modules`, `tests/evals/test_failure_cause.py::test_kan_515_a_task_that_stopped_for_a_person_is_the_models_result`].
 - A sanity run that never started (operon exited before making a run) was called the model's fault -> judge the model only on a run that reached a final status, everything else is the setup (KAN-526, #669) [guarded: `tests/evals/test_sanity.py::test_an_operon_run_that_makes_no_run_is_the_setup`].
 - The sanity test charged a cut-off task's 0.25 only when the next model started, once per model, and its workflow dropped the spend record on a cancel -> charge an unrecorded cost when and as often as it happens, and run a paid job's report steps with `always()` (KAN-526, #669) [guarded: `tests/evals/test_sanity.py::test_each_cut_off_task_is_charged_at_once_and_stops_the_same_model`, `tests/ci/test_paid_runs_environment.py::test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_fifteen_tasks`].
+- The first retry of the WebGames source download ran `git fetch` again in the same folder, but a git killed halfway leaves `.git/shallow.lock` there, so the second try always failed on the lock, and the test's fake git kept nothing between tries -> each try of a download that can be killed starts in a fresh folder, and the fake leaves behind what the real tool does (KAN-483, #651) [guarded: `tests/evals/test_webgames.py::test_a_busy_or_dropped_source_download_is_tried_again`].
+- Two pytest workers built the WebGames page at the same time, and their two `npx` filled one npm cache, so one failed with `pnpm: not found` (run 51814232469) -> a build that runs `npx` gets an npm cache folder of its own (KAN-483, #651) [guarded: `tests/evals/test_webgames.py::test_fetch_builds_the_folder_and_passes_no_key_to_npm`].

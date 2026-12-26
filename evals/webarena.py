@@ -335,7 +335,7 @@ def check_checker(checker_python: str, run: Runner = subprocess.run) -> str | No
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return f"the checker's Python does not run ({type(exc).__name__})"
     if done.returncode != 0:
-        return "webarena_verified cannot be imported: " + m._stderr_tail(done.stderr or done.stdout or "")
+        return "webarena_verified cannot be imported: " + m.stderr_tail(done.stderr or done.stdout or "")
     found = (done.stdout or "").split()[-3:]
     if found != [CHECKER_VERSION, EVALUATOR_CHECKSUM, DATA_CHECKSUM]:
         return f"it is not webarena-verified {CHECKER_VERSION} with the expected code and data"
@@ -393,7 +393,7 @@ def run_checker(task_id: int, answer: str, har: Path, work: Path, checker_python
         # launch_env: no model key reaches the checker. Its exit code is not the grade; the result file is.
         done = run(command, env=launch_env(), cwd=str(work), capture_output=True, text=True,
                    timeout=CHECKER_TIMEOUT_S, check=False)
-        why += f" (exit {done.returncode}: {m._stderr_tail(done.stderr or done.stdout or '')})"
+        why += f" (exit {done.returncode}: {m.stderr_tail(done.stderr or done.stdout or '')})"
         result = json.loads((folder / "eval_result.json").read_text(encoding="utf-8"))
     except subprocess.TimeoutExpired:
         why = f"the checker was stopped after {CHECKER_TIMEOUT_S:.0f} s"
@@ -502,7 +502,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         state_cause = unusable_reply_cause(state_cause, state_detail)
         why = broke_off(exit_code, timed_out, run_status)
         if why and not error:
-            error = f"{why}: {scrub(m._stderr_tail(err_text or out_text))}" if exit_code else why
+            error = f"{why}: {scrub(m.stderr_tail(err_text or out_text))}" if exit_code else why
         run_dir = Path(runs_root) / run_id if run_id else None
         answer = final_words(run_dir)
         har = find_har(har_dir, run_id)

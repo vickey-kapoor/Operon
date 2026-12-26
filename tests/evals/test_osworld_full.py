@@ -428,7 +428,7 @@ def test_the_dashboard_keeps_a_part_apart_and_out_of_trends(repo, tmp_path) -> N
 
 @pytest.mark.parametrize("folder, kept", [
     ("osworld-report-full", True), ("osworld-report", False), ("osworld-report-v2", False),
-    ("bench-x", False), ("mind2web-report", False), ("webarena-report", False),
+    ("bench-x", False), ("mind2web-report", False), ("webarena-report", False), ("webgames-report", False),
 ])
 def test_a_full_report_is_imported_only_from_its_own_artifact(repo, tmp_path, monkeypatch, folder: str,
                                                               kept: bool) -> None:

@@ -158,13 +158,14 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 | `evals.osworld`, `evals.waa` | $8 | |
 | `evals.osworld_full` | $8 | `0` is refused; each run or resumed run has its own cap |
 | `evals.osworld_v2` | $10 | `0` is refused |
+| `evals.webgames` | $2 | reads `MAX_RUN_COST_USD`; `0` = no cap |
 | `evals.mind2web`, `evals.webarena` | **none** | set one with the flag or `MAX_RUN_COST_USD` |
 
  Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).
 
 ## Running benchmarks from a pull request
 
-Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified and Windows Agent Arena (by hand only). Operon's own
+Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 The one exception is the five-task sanity test (Vickey, 2026-12-24, KAN-526): "Run our five sanity tasks with the real models
 (paid)" (`sanity.yml`), started by hand. It runs five tiny tasks of our own with Gemini, Claude and GPT on OSWorld's desktop
@@ -184,17 +185,17 @@ commit (PRs from forks are refused):
 |---|---|
 | `/bench grounding` | Grounding eval, 300 samples on Gemini |
 | `/bench grounding zoom` | The same with `OPERON_ZOOM=dense` (KAN-82) |
-| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web and WebArena cells in one run |
+| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web, WebArena and WebGames cells in one run |
 
 `thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
 `/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
-`/bench osworld`, `/bench mind2web` and `/bench webarena` are errors too: they run only the default branch, so start them as a batch cell or with their own workflow below.
+`/bench osworld`, `/bench mind2web`, `/bench webarena` and `/bench webgames` are errors too: they run only the default branch, so start them as a batch cell or with their own workflow below.
 OSWorld 2.0 (KAN-497) has its own workflow, **Run OSWorld 2.0 test tasks (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
 The OSWorld full list (KAN-524) has its own workflow too, **Run OSWorld full list, one part (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#one-part-of-osworlds-full-list-on-the-same-vm-kan-524).
 
-The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)**, **Run WebArena-Verified web tasks (engine)** and **Run OSWorld full list, one part (own VM)** workflows can also be started by hand,
+The **Run click-accuracy test (engine)**, **Run OSWorld test tasks (own VM)**, **Run OSWorld 2.0 test tasks (own VM)**, **Run Windows Agent Arena test tasks (own VM)**, **Run Online-Mind2Web web tasks (engine)**, **Run WebArena-Verified web tasks (engine)**, **Run WebGames browser puzzles (engine)** and **Run OSWorld full list, one part (own VM)** workflows can also be started by hand,
 with inputs for cost cap (`max_cost_usd`).
 
 ## Benchmark batch
@@ -218,6 +219,10 @@ Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM
 (the OSWorld workflow starts and stops the Google Cloud VM). `evals/bench_batch.py` reads and checks the cells.
+
+`webgames` cells (KAN-483, 52 fixed browser puzzles, a task passes only when the answer names the password the solved page
+shows) take `limit=<0..52>`, `only=<task id prefix>`, `steps=<1..200>` (default 30), `model=` (as `osworld`) and `cap=<USD>`
+(default $2), and run the default branch only, on hosted runners (`webgames.yml`). What a WebGames run costs is not measured yet.
 
 `mind2web` cells (KAN-263) and `webarena` cells (KAN-496) take `limit=<0..25>`, `only=<task id>` (WebArena: one of the 25 frozen numbers), `steps=<1..200>` (default 30),
 `model=` (as `osworld`) and `cap=<USD>` (default $4 for Mind2Web, $3 for WebArena). Both run only the default branch, on hosted

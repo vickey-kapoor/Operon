@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
-FUNCTIONS = ("monthKey", "monthStart", "entrySpend", "monthTotals", "monthBurn")
+FUNCTIONS = ("chicagoParts", "chicagoMidnight", "monthKey", "monthStart", "entrySpend", "monthTotals", "monthBurn")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
@@ -32,7 +32,8 @@ def _function_source(source: str, name: str) -> str:
 
 def _run(expression: str):
     source = APP_JS.read_text(encoding="utf-8")
-    script = "\n".join(_function_source(source, name) for name in FUNCTIONS)
+    script = re.search(r"^const chicagoFmt = .*$", source, re.M).group(0) + "\n"
+    script += "\n".join(_function_source(source, name) for name in FUNCTIONS)
     script += "\nconst state = { budget: null };\n"
     script += "const e = (at, agent, judge = 0, gpu = 0, run = {}) => ({ at: new Date(at), agent, judge, gpu, run });\n"
     script += f"process.stdout.write(JSON.stringify({expression}));"
@@ -40,10 +41,10 @@ def _run(expression: str):
     return json.loads(done.stdout)
 
 
-def test_month_totals_use_utc_months_and_keep_empty_months() -> None:
+def test_month_totals_use_chicago_months_and_keep_empty_months() -> None:
     months = _run("""monthTotals([
-        e("2026-09-30T23:30:00Z", 1),
-        e("2026-11-01T00:30:00Z", 2, 0.5, 0.25),
+        e("2026-10-01T04:30:00Z", 1),  // still September in Chicago
+        e("2026-11-01T05:30:00Z", 2, 0.5, 0.25),
         e("2026-11-05T12:00:00Z", 0, 0.1, 0, null),
     ], new Date("2026-11-08T12:00:00Z"))""")
     assert [m["key"] for m in months] == ["2026-09", "2026-10", "2026-11"]
@@ -58,12 +59,12 @@ def test_month_totals_are_empty_without_spend() -> None:
     assert _run("monthTotals([], new Date('2026-11-08T00:00:00Z'))") == []
 
 
-def test_month_burn_counts_this_utc_month_against_the_budget() -> None:
+def test_month_burn_counts_this_chicago_month_against_the_budget() -> None:
     burn = _run("""monthBurn([
-        e("2026-10-31T23:59:00Z", 50),
-        e("2026-11-01T00:01:00Z", 3, 1, 1),
+        e("2026-11-01T04:59:00Z", 50),
+        e("2026-11-01T05:01:00Z", 3, 1, 1),
         e("2026-11-03T00:00:00Z", 0, 5, 0, null),
-    ], new Date("2026-11-11T00:00:00Z"), 100)""")
+    ], new Date("2026-11-11T05:00:00Z"), 100)""")
     assert burn["key"] == "2026-11"
     assert burn["spent"] == 10  # October's run is left out; judge check and GPU count
     assert burn["projected"] == pytest.approx(30.0)  # $1 a day, 10 days into November

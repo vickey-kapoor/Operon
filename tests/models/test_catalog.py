@@ -224,13 +224,11 @@ def test_the_catalog_default_gemini_is_the_settings_default() -> None:
 
 
 def test_dashboard_families_named_in_app_js_are_model_labels() -> None:
-    """KAN-377: app.js keys FIXED_SLOTS and RUN_PLAN by display name; renaming a label in models.yaml must fail here."""
+    """KAN-377: app.js keys FIXED_SLOTS by display name; renaming a label in models.yaml must fail here."""
     app = (REPO / "dashboard" / "app.js").read_text(encoding="utf-8")
     slots = re.search(r"^const FIXED_SLOTS = \{(.*?)\};", app, re.M | re.S)
-    plan = re.search(r"^const RUN_PLAN = \[(.*?)\n\];", app, re.M | re.S)
-    assert slots and plan
-    families = set(re.findall(r'^\s*\{ family: "([^"]+)"', plan.group(1), re.M))
-    families |= {key.split(" · ")[0] for key in re.findall(r'"([^"]+)":\s*\d', slots.group(1))}
+    assert slots
+    families = {key.split(" · ")[0] for key in re.findall(r'"([^"]+)":\s*\d', slots.group(1))}
     others = {name for name in families if name != "Gemini"}
     assert others, "expected the non-Gemini families to be found in app.js"
     shown = set(catalog().dashboard_profiles.values())

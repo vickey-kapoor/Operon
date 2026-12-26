@@ -16,7 +16,7 @@ import pytest
 APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
 # PROFILE_NAMES and GEMINI_NAMES are generated from models.yaml into models.js (KAN-377).
 MODELS_JS = APP_JS.with_name("models.js")
-FUNCTIONS = ("isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
+FUNCTIONS = ("profileOf", "isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
              "scoreOf", "counts", "previousRun", "briefHeadline", "burnHeadline")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "GROUNDING_PER_SET", "fmtPct", "fmtSec")
 
@@ -144,3 +144,30 @@ def test_claude_and_gpt_runs_are_shown_as_their_own_configurations() -> None:
     assert _run(f"configLabel(run('a', 1, 1, {{ config: {claude} }}))") == "Claude Sonnet 5.5 · thin, own done"
     assert _run(f"configLabel(run('a', 1, 1, {{ config: {gpt} }}))") == "GPT · thin, own done"
     assert _run("configLabel(run('a', 1, 1, { config: { harness_profile: 'thin-own' } }))") == "Gemini · thin, own done"
+
+
+def test_every_osworld_model_profile_is_a_shown_dashboard_profile() -> None:
+    """KAN-361: a profile the OSWorld runner can import must not be hidden by the dashboard's PROFILE_NAMES."""
+    from operon.models.catalog import catalog
+
+    MODEL_LABELS = catalog().osworld_profiles
+    names = _run("PROFILE_NAMES")
+    assert set(MODEL_LABELS) <= set(names)
+    assert names["claude-sonnet-5-5"] == "Claude Sonnet 5.5" and names["openai-computer-use"] == "GPT"
+    for profile in MODEL_LABELS:
+        assert _run(f"isShownRun({{ config: {{ model_profile: '{profile}' }} }})") is True
+    assert _run("isShownRun({ config: { model_profile: 'some-old-model' } })") is False
+    assert _run("familyName({ config: { model_profile: 'gpt-6.3-astra' } })") == "GPT-6.3 Astra"
+
+
+def test_a_non_default_gemini_model_is_its_own_family_and_the_default_is_unchanged() -> None:
+    from operon.models.catalog import catalog
+
+    default = catalog().default_gemini
+    for model, label in catalog().osworld_gemini.items():
+        if model == default:
+            continue
+        assert _run(f"familyName({{ config: {{ backend: 'computer_use', model: '{model}' }} }})") == label
+    assert _run("familyName({ config: { backend: 'computer_use', model: 'gemini-3.5-flash' } })") == "Gemini"
+    assert _run("familyName({ config: { backend: 'computer_use' } })") == "Gemini"
+    assert _run("familyName({ config: {} })") == "Gemini"

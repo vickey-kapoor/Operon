@@ -13,7 +13,7 @@ import pytest
 
 from tests.evals.test_dashboard_month_spend import APP_JS, _function_source
 
-FUNCTIONS = ("monthKey", "monthStart", "fmtBill", "fmtCap", "billMonthName", "billTotals", "billAmount", "billGroupValue", "billSentence")
+FUNCTIONS = ("chicagoParts", "monthKey", "monthStart", "fmtBill", "fmtCap", "billMonthName", "billTotals", "billAmount", "billGroupValue", "billSentence")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
@@ -22,7 +22,9 @@ def _run(expression: str):
     source = APP_JS.read_text(encoding="utf-8")
     groups = re.search(r"^const BILL_GROUPS = .*$", source, re.M)
     assert groups
-    script = "\n".join([groups.group(0), *(_function_source(source, name) for name in FUNCTIONS)])
+    clock = re.search(r"^const chicagoFmt = .*$", source, re.M)
+    assert clock
+    script = "\n".join([clock.group(0), groups.group(0), *(_function_source(source, name) for name in FUNCTIONS)])
     script += "\nconst c = (group, item, usd, counted = true) => ({ group, item, usd, counted });\n"
     script += f"process.stdout.write(JSON.stringify({expression}));"
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)

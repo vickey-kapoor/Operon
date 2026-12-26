@@ -111,6 +111,18 @@ test("freescore: sends only the two summary blocks of each scorecard", async () 
   assert.match(sql, /'replays', scorecard->'replays'/);
 });
 
+test("runcosts: sends the rows without the jobs, and an empty list before the table exists", async () => {
+  const runs = [{ run_id: "77", vm_cost_usd: null }];
+  database(() => ({ rows: runs }));
+  assert.deepEqual((await call("runcosts")).body, { runs });
+  const sql = calls.at(-1).sql;
+  assert.match(sql, /run_id::text AS run_id/);
+  assert.match(sql, /model_cost_gaps/);
+  assert.ok(!/\bjobs\b/.test(sql), sql);
+  answer = () => ({ rows: [{ ok: false }] });
+  assert.deepEqual((await call("runcosts")).body, { runs: [] });
+});
+
 test("a database error is a 500 with a plain message and no detail", async () => {
   const log = console.error;
   console.error = () => {};
@@ -128,7 +140,7 @@ test("a database error is a 500 with a plain message and no detail", async () =>
 
 test("every route reads through the read-only connection string, ahead of the owner's", async () => {
   database(() => ({ rows: [{ key: "k", at: null }] }));
-  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["report", "/api/report?key=k"]]) {
+  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
   assert.ok(calls.length >= 5);
@@ -137,7 +149,7 @@ test("every route reads through the read-only connection string, ahead of the ow
 
 test("no route sends anything but a SELECT", async () => {
   database(() => ({ rows: [{ key: "k", at: null }] }));
-  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["report", "/api/report?key=k"]]) {
+  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
   for (const c of calls) {

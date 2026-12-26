@@ -29,6 +29,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # the list a person approved (deleted files cannot be brought back). Each import (except a
 # by-hand one with screens unticked) also runs the dry run at its end, and deletes only while the repository variable
 # OPERON_BLOB_AUTO_CLEANUP is "on" (set once the first list was approved).
+# fill_history (KAN-543, by hand, free): stores the OSWorld runs kept only in notes (evals/osworld_from_notes.json) and
+# makes the run_costs row of every stored run that has none, from GitHub's record of the run and its jobs.
 
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
@@ -52,6 +54,10 @@ on:
         description: "Also import dashboard/data/reports from this git ref (empty to skip)"
         required: false
         default: ""
+      fill_history:
+        description: "Fill in the VM cost of past runs and the results kept only in notes (KAN-543; free, starts no test run)"
+        type: boolean
+        default: false
       blob_cleanup:
         description: "Check the blob store for files nothing needs (KAN-386): none, dry-run, or delete (needs the approved list sha)"
         type: choice
@@ -247,6 +253,32 @@ jobs:
               echo "::warning::Could not save the cost record of run $run_id."
             fi
           done
+
+      - name: Fill in past runs
+        # KAN-543: safe to repeat. The noted runs are stored first, so their cost records name them.
+        if: github.event_name == 'workflow_dispatch' && inputs.fill_history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -f
+          python3 -m evals.dashboard fill-history
+          ids=$(python3 -m evals.dashboard fill-history --list-missing)
+          total=0
+          failed=0
+          for run_id in $ids; do
+            if ! printf '%s' "$run_id" | grep -Eqx '[0-9]+'; then continue; fi
+            total=$((total + 1))
+            run_file="$RUNNER_TEMP/run-$run_id.json"
+            jobs_file="$RUNNER_TEMP/jobs-$run_id.json"
+            if ! { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$run_file" \
+              && gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" --jq '.jobs[]' > "$jobs_file" \
+              && python3 -m evals.dashboard import-run-cost "$run_file" "$jobs_file"; }; then
+              failed=$((failed + 1))
+              echo "::warning::Could not save the cost record of run $run_id."
+            fi
+          done
+          echo "Cost records: $((total - failed)) saved, $failed failed."
+          if [ "$total" -gt 0 ] && [ "$failed" -eq "$total" ]; then echo "::error::No cost record could be saved."; exit 1; fi
 
       - name: Alert Slack that the import failed
         if: failure() && env.SLACK_WEBHOOK_URL != ''

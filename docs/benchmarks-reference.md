@@ -161,7 +161,8 @@ python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]  
   Full runs set `OPERON_GIVE_UP_LINE=on`; every other benchmark sets it off.
 - Groups: ordinary 270, proxy 49 (run without OSWorld's proxy, so read their line apart), infeasible 26, thunderbird 15.
 - Only `merge` with a score for all 360 prints a full score. The merged file is not imported by the dashboard (the parts
-  carry the cost); parts import as their own "OSWorld full" environment, flagged as partial.
+  carry the cost); parts import as "OSWorld full", flagged as partial, and add up to the OSWorld-Verified score on the
+  Results tab.
 
 ## Run videos (KAN-185)
 
@@ -313,7 +314,8 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 ## Cost records (KAN-521)
 
 The Cost tab's per-model spend and cache chart read a run's summary (`by_model`, the token sums, `unpriced_calls`);
-the tasks' `usage` and `run_costs` are not shown yet. A number that is not known is null or flagged, never a silent 0.
+a run opened on Results shows what it cost from its summary and `run_costs` (model, VM, grader, total; KAN-543);
+the tasks' `usage` is not shown yet. A number that is not known is null or flagged, never a silent 0.
 Known gap: a done check or start plan whose request failed after it was sent is not counted (KAN-443), nor is a
 failed or blocked Gemini request that raises.
 
@@ -337,3 +339,6 @@ failed or blocked Gemini request that raises.
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing).
   The VM's time is found by the job names "Start/Stop the Google Cloud VM" and the steps "Start the VM" / "Stop the VM".
+  A run that started another VM (the older Azure one, or a self-hosted runner with no Google start) has no VM time or
+  cost: its price is not recorded. `python -m evals.dashboard fill-history` (the workflow's `fill_history` box) makes the
+  rows of past runs and stores the OSWorld runs known only from notes (`evals/osworld_from_notes.json`).

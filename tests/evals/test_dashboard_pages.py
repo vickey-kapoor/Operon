@@ -142,18 +142,20 @@ def test_grounding_uses_the_official_rate_with_errors_left_out() -> None:
 def test_a_small_or_zoomed_grounding_run_is_listed_but_is_not_the_score(config: str, samples: int, mark: str, why: str) -> None:
     setup = f"""
     const normal = grounding("n", "20261201T000000Z", 40, 0, {{ per_set: 100, zoom_mode: "off" }});
-    const odd = grounding("o", "20261224T000000Z", {samples} - 1, 0, {config}, {samples});
+    const odd = grounding("o", "20261224T180000Z", {samples} - 1, 0, {config}, {samples});
     state.tasks = [];"""
     picked = _run(f"{setup}\nprocess.stdout.write(JSON.stringify([pickRun([normal, odd]).run.key, pickRun([odd]).why]));")
     assert picked == ["n", f"Dec 24 run {why}"]
     line = _show("runRow(odd, 0.4)", setup)
-    assert mark in line and f"{(samples - 1) * 100 // samples}%" in line
+    assert mark in line
+    # A small run is a sample, named by its count; a zoomed one keeps its percentage.
+    assert (f"{samples - 1} of {samples} (sample)" if mark == "small run" else f"{(samples - 1) * 100 // samples}%") in line
     assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(latestByConfig([normal, odd]).map((r) => r.key)));") == ["n"]
 
 
 @needs_node
 @pytest.mark.parametrize("unfair", ["{ flagged: 'broken' }", "{}"])
-def test_flagged_and_errors_only_runs_fill_no_grid_cell_comparison_or_total(unfair: str) -> None:
+def test_flagged_and_errors_only_runs_fill_no_comparison_or_total(unfair: str) -> None:
     errors = 0 if "flagged" in unfair else 10
     setup = f"""
     const good = run("g", "20261201T000000Z", 8, 10, {{ season: 1 }}, {{}}, "browser");
@@ -163,9 +165,9 @@ def test_flagged_and_errors_only_runs_fill_no_grid_cell_comparison_or_total(unfa
     state.runs = [good, bad];"""
     found = _run(f"""{setup}
     process.stdout.write(JSON.stringify([
-      planGrid([good, bad])[0].thin.key, leaderboardData().models[0].tasks, latestByConfig([good, bad])[0].key,
+      leaderboardData().models[0].tasks, latestByConfig([good, bad])[0].key,
       previousRun(later, [good, bad, later]).key]));""")
-    assert found == ["g", 10, "g", "g"]
+    assert found == [10, "g", "g"]
 
 
 @needs_node
@@ -195,14 +197,6 @@ def test_cost_opens_with_the_budget_only_when_over_or_on_pace_to_go_over() -> No
     state.bill = { months: [] };"""
     assert _show("costView()", setup).startswith("Test runs: $500.00 spent: the $100.00 budget")
     assert not _show("costView()", setup + "state.budget = 100000;").startswith("Test runs:")
-
-
-@needs_node
-def test_an_earlier_runs_link_must_be_a_github_link() -> None:
-    cell = """({ family: "Gemini", categoryName: "Browser", thin: { success: 1, tasks: 2, change: { label: "No clear change",
-      previous: { started_at: "20261201T000000Z", success: 1, tasks: 2, github_run_url: URL } } } })"""
-    assert "its workflow run" not in _show(f'flipsView({cell.replace("URL", chr(34) + "javascript:alert(1)" + chr(34))}, "thin")')
-    assert "its workflow run" in _show(f'flipsView({cell.replace("URL", chr(34) + "https://github.com/a/b" + chr(34))}, "thin")')
 
 
 @needs_node

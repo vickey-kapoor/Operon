@@ -9,7 +9,8 @@ Every model call is recorded in a `*_usage.json` next to its step in `.var/runs/
 (`~/.operon/runs/<run_id>/` when installed with pip)
 (`computer_use_usage.json`, `model_usage.json`, `done_check_usage.json`, ...). `estimate_usage_cost`
 (`src/operon/models/usage.py`) prices each call from the list prices in `src/operon/agent/backends/model_adapter/models.yaml`, the one catalog of model ids, prices and labels (KAN-377): cached prompt
-tokens at the cached rate, the rest of the prompt at the input rate, and output with the
+tokens at the cached rate, stored (cache-written) tokens at 1.25x the input rate where the provider bills them
+(Claude, and GPT from the profile's `cache_write_per_mtok`), the rest of the prompt at the input rate, and output with the
 thinking tokens (which Gemini bills as output). A step's zoom turns and retries share one file, which
 holds their `request_count`.
 

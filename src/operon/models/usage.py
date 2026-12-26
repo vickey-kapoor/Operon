@@ -73,7 +73,8 @@ def step_missing_usage(step: Path) -> bool:
 # List prices (USD per million tokens: input, output, cache read) live in models.yaml, the one catalog of model ids,
 # prices and labels (KAN-377); operon.models.catalog reads the packaged file, so a custom OPERON_MODEL_REGISTRY cannot
 # move the cost cap. Add or change a price there. Anthropic cache writes (5-minute TTL) bill at 1.25x input, a billing
-# rule that stays here; Gemini bills thinking tokens as output. OpenAI's cost comes from the profile's pricing line.
+# rule that stays here; Gemini bills thinking tokens as output. OpenAI's cost comes from the profile's pricing line, cache writes
+# included.
 _ANTHROPIC_CACHE_WRITE_MULTIPLIER = 1.25
 
 

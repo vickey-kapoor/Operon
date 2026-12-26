@@ -298,6 +298,17 @@ def test_two_claude_profiles_with_one_model_and_different_prices_are_refused(tmp
         build_catalog(_write(tmp_path, {"a": profile(1), "b": other, "catalog": {"g": GEMINI}}))
 
 
+def test_two_profiles_of_one_model_with_different_write_prices_are_refused(tmp_path: Path) -> None:
+    from operon.models.catalog import build_catalog
+
+    def profile(write: float) -> dict:
+        return {"adapter": "openai_native", "model": "gpt-x",
+                "pricing": {"input_per_mtok": 1, "output_per_mtok": 2, "cache_write_per_mtok": write}}
+
+    with pytest.raises(ModelRegistryError, match="priced differently"):
+        build_catalog(_write(tmp_path, {"a": profile(1.25), "b": profile(2), "catalog": {"g": GEMINI}}))
+
+
 def test_only_claude_profiles_share_the_catalog_price_table(tmp_path: Path) -> None:
     openai = {"adapter": "openai_native", "model": "gemini-x", "pricing": {"input_per_mtok": 1, "output_per_mtok": 2}}
     entry = {"provider": "gemini", "pricing": GEMINI["pricing"]}

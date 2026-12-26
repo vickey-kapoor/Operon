@@ -67,6 +67,9 @@ class Pricing(_Strict):
     output_per_mtok: float | None = Field(default=None, ge=0)
     # Cached input tokens (prompt-cache hits); left out, they bill at input_per_mtok.
     cached_input_per_mtok: float | None = Field(default=None, ge=0)
+    # Input tokens stored in the prompt cache (openai_native: cache writes, part of the input count); left out, they
+    # bill at input_per_mtok. Claude's write price is a fixed multiple of its input price (operon.models.usage).
+    cache_write_per_mtok: float | None = Field(default=None, ge=0)
     gpu_hour_usd: float | None = Field(default=None, ge=0)
 
 

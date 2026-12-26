@@ -99,16 +99,25 @@ class OpenAIResponsesClient:
             return value if isinstance(value, int) and value >= 0 else None
 
         input_tokens, output_tokens = count(usage.get("input_tokens")), count(usage.get("output_tokens"))
-        cached = count((usage.get("input_tokens_details") or {}).get("cached_tokens"))
+        details = usage.get("input_tokens_details") or {}
+        cached = count(details.get("cached_tokens"))
+        # Stored in the prompt cache for reuse: part of input_tokens, apart from the cached ones. Never more than the
+        # input the cached ones leave.
+        written = count(details.get("cache_write_tokens"))
+        if written is not None and input_tokens is not None:
+            written = min(written, max(0, input_tokens - (cached or 0)))
         reasoning = count((usage.get("output_tokens_details") or {}).get("reasoning_tokens"))
         pricing = self.profile.pricing
         input_cost = output_cost = total = None
         if pricing.input_per_mtok is not None and input_tokens is not None:
             cached_rate = pricing.cached_input_per_mtok
             hits = min(cached or 0, input_tokens) if cached_rate is not None else 0
-            # OpenAI's input_tokens includes the cached ones, which bill at their own rate.
+            write_rate = pricing.cache_write_per_mtok
+            writes = (written or 0) if write_rate is not None else 0
+            # OpenAI's input_tokens includes the cached and the stored ones, which bill at their own rates.
             input_cost = round(
-                ((input_tokens - hits) * pricing.input_per_mtok + hits * (cached_rate or 0.0)) / 1_000_000, 8
+                ((input_tokens - hits - writes) * pricing.input_per_mtok + hits * (cached_rate or 0.0)
+                 + writes * (write_rate or 0.0)) / 1_000_000, 8
             )
         if pricing.output_per_mtok is not None and output_tokens is not None:
             # Reasoning tokens are part of output_tokens and bill as output.
@@ -127,6 +136,7 @@ class OpenAIResponsesClient:
             input_tokens=input_tokens,
             output_tokens=visible_output,
             total_tokens=count(usage.get("total_tokens")),
+            cache_creation_input_tokens=written,
             cache_read_input_tokens=cached,
             thoughts_tokens=reasoning,
             input_cost_usd=input_cost,

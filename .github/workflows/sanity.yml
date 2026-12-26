@@ -3,7 +3,8 @@ run-name: Sanity test (manual)
 
 # Five tiny tasks of our own (evals/sanity.py, KAN-526; Vickey, 2026-12-24) on the OSWorld docker desktop of a free
 # GitHub runner, run by the real `operon run` with the real models (Gemini, claude-sonnet-5-5, gpt-6.2-sol) and checked
-# by plain code. A stop sign before a paid benchmark, not a score: it is never imported to the dashboard. Every run
+# by plain code. A stop sign before a paid benchmark, not a score: "Save run results to dashboard" records what it cost
+# (KAN-543) and the dashboard never shows it as a result. Every run
 # spends model credits, so nothing starts it for you: it is started by hand. The three models share max_cost_usd.
 #
 # check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
@@ -154,8 +155,8 @@ jobs:
           cd "$RUNNER_TEMP"
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-out --models "$models" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow does not
-      # import these.
+      # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow imports
+      # the reports for their cost (KAN-543).
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

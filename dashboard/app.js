@@ -545,7 +545,7 @@ function olderSuites(runs) {
   const groups = new Map();
   for (const run of runs) {
     const id = suitePath(run);
-    if (run.mode === "grounding" || run.mode === "osworldfull" || BENCHMARKS.some((b) => b.id === id)) continue;
+    if (COST_ONLY_MODES.has(run.mode) || run.mode === "osworldfull" || BENCHMARKS.some((b) => b.id === id)) continue;
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(run);
   }
@@ -592,7 +592,7 @@ function routeFor(hash, stored) {
 // ---------- what a run cost ----------
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
-const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames"]);
+const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "sanity"]);
 const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "webgames", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
@@ -1577,15 +1577,15 @@ function detailView(path) {
 // ---------- cost ----------
 // Test run spend is counted across every environment and suite, flagged runs included: a broken run still cost money.
 
-const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
-const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames" };
+const SUITE_NAMES = { core: "core", full: "full suite", smoke: "smoke", safety: "safety", apps: "apps", hard: "hard", long: "long", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames", sanity: "Sanity test" };
+const MODE_NAMES = { browser: "Browser", desktop: "Desktop", hybrid: "Hybrid", grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", webgames: "WebGames", sanity: "Sanity test" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite is grey; add a slot with a new suite.
 const SUITE_SLOTS = ["browser|full", "browser|smoke", "browser|safety", "browser|apps", "desktop|smoke", "desktop|full",
   "browser|hard", "browser|long", "grounding|grounding", "browser|core", "desktop|core", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull", "webgames|webgames"];
 // Runs that are not task benchmarks (ScreenSpot grounding): Results shows their ScreenSpot-Pro set only, and
-// the model comparison leaves them out.
-const COST_ONLY_MODES = new Set(["grounding"]);
+// the model comparison leaves them out. The sanity test (KAN-543) is only a cost: Results never shows it.
+const COST_ONLY_MODES = new Set(["grounding", "sanity"]);
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
 }

@@ -6,7 +6,8 @@ all five on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526): five tiny tasks of our
 own (`evals/sanity.py`), run with Gemini, claude-sonnet-5-5 and gpt-6.2-sol on a free GitHub runner and checked by plain
-code. It is a stop sign before a paid benchmark, not a score: never on the dashboard or leaderboard, never compared with
+code. It is a stop sign before a paid benchmark, not a score: the dashboard records only what it cost (mode `sanity`,
+flagged, never a result), it is on no leaderboard and never compared with
 OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 
 ```
@@ -336,7 +337,7 @@ failed or blocked Gemini request that raises.
   - Task rows are scaled with a repriced or set cost, unless the run also paid another model. An added amount leaves
     task rows and `by_model` alone, and the four GPT reports have no `by_model`, so the Cost tab shows their whole cost
     as "Unattributed". Judge costs are left as stored.
-- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test (never imported) result has `usage` (`bench_runner.run_usage`:
+- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test result has `usage` (`bench_runner.run_usage`:
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
   (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,
@@ -353,7 +354,8 @@ failed or blocked Gemini request that raises.
   false until the end; an incomplete one is imported for its cost, never as a score, and up to 9 finished samples
   (and those in flight) are missing from it (`summary.incomplete`). If the machine dies and nothing is uploaded, the
   `run_costs` row has the VM's cost and a null model cost with the gap `no_report`.
-- **Per workflow run**, report or not (except the sanity test, which `dashboard-data.yml` does not follow): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
+- **Per workflow run**, report or not (the sanity test too, KAN-543: its job owes one report for each model step that
+  ran, and its VM cost is $0, GitHub's machine): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing). `run_costs.model_cost_usd` does not include the

@@ -169,8 +169,8 @@ Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, O
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 The one exception is the five-task sanity test (Vickey, 2026-12-24, KAN-526): "Run our five sanity tasks with the real models
 (paid)" (`sanity.yml`), started by hand. It runs five tiny tasks of our own with Gemini, Claude and GPT on OSWorld's desktop
-and checks each with plain code. It is a stop sign before a paid benchmark, not a score: it is never on the leaderboard
-or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
+and checks each with plain code. It is a stop sign before a paid benchmark, not a score: the dashboard records only its
+cost, and it is never on the leaderboard or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
 
 Repository owners, members and collaborators can comment on a PR to benchmark its head

@@ -1,7 +1,5 @@
 """What one paid benchmark workflow run cost, from GitHub's own record of the run and its jobs (KAN-521), report or not.
 
-The sanity test (``sanity.yml``) gets no record: ``dashboard-data.yml`` does not follow it.
-
 Pure: ``evals.dashboard`` writes the record to the ``run_costs`` table. A number that is not known is None, never 0.
 """
 
@@ -37,7 +35,11 @@ _HOSTED_LABELS = ("ubuntu-", "windows-", "macos-")  # GitHub's own machines, fre
 MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
 PAID_JOBS = ("Run the OSWorld tasks", "Run one part of the OSWorld full list", "Run the OSWorld 2.0 tasks",
-             "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the puzzles", "Run the click-accuracy test")
+             "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the puzzles", "Run the click-accuracy test",
+             "Run the sanity tasks")
+# The sanity test's one paid job (one of PAID_JOBS) runs a model in each of these steps and owes a report for each that ran (KAN-543).
+SANITY_JOB = "Run the sanity tasks"
+SANITY_MODEL_STEPS = ("Run Gemini", "Run Claude", "Run GPT")
 GRADER_JOBS = ("Check the grader works", "Grade with the official grader")
 
 
@@ -182,6 +184,12 @@ def older_vm(jobs: list[dict]) -> tuple[str, int | None, float | None, str | Non
     return None
 
 
+def _reports_owed(job: dict) -> int:
+    if _leaf(job) == SANITY_JOB:
+        return sum(s.get("name") in SANITY_MODEL_STEPS and s.get("conclusion") != "skipped" for s in job["steps"])
+    return int(_leaf(job) in PAID_JOBS)
+
+
 def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
     """The ``run_costs`` row of a workflow run, from the API's run object and every job of every attempt
     (``filter=all``). None when no job ran at all, such as a comment that was not /bench."""
@@ -232,7 +240,7 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         "vm_cost_usd": None if vm_seconds is None else round(vm_seconds / 3600 * (price or 0.0), 4),
         "runner_seconds": runner_seconds,
         # Each execution owes a report: ``rows`` already counts a job listed again by a later attempt once.
-        "paid_cells": sum(_leaf(j) in PAID_JOBS for j in ran),
+        "paid_cells": sum(_reports_owed(j) for j in ran),
         "grader_ran": any(_leaf(j) in GRADER_JOBS for j in ran),
         "jobs": [{k: j[k] for k in ("name", "conclusion", "started_at", "completed_at", "seconds")} for j in rows[:MAX_JOBS]],
         "detail": detail,

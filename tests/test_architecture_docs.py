@@ -47,3 +47,38 @@ def test_runtime_comments_do_not_describe_the_old_browser_only_retrying_loop() -
     assert "browser-only agent" not in _read("src/operon/api/server.py")
     assert "in-step retries" not in _read("src/operon/agent/loop.py")
     assert "once, no retry" in _read("src/operon/agent/loop.py")
+
+
+_UNUSED_DOC_IMAGES = (
+    "docs/assets/claude-vs-gemini-benchmark.png",
+    "docs/assets/osworld/operon-osworld-result.png",
+    "docs/assets/live-view/1-agent-working.png",
+    "docs/assets/live-view/2-you-in-control.png",
+    "docs/assets/live-view/3-result.png",
+    "docs/assets/desktop-v01/1-home.png",
+    "docs/assets/desktop-v01/2-live-run.png",
+    "docs/assets/desktop-v01/3-run-recording.png",
+)
+
+
+def test_architecture_doc_does_not_say_the_loop_still_handles_legacy_verification_states() -> None:
+    text = _read("docs/architecture.md")
+    assert "The loop still handles them" not in text
+    assert "are handled by the loop but no verifier" not in text
+    assert "no longer handles them" in text
+    assert "PENDING" in text
+    assert "STABLE_WAIT" in text
+    assert "PROGRESSING_STABLE" in text
+
+
+def test_unused_doc_images_are_gone() -> None:
+    for rel in _UNUSED_DOC_IMAGES:
+        assert not (ROOT / rel).exists(), rel
+
+
+def test_eval_expansion_plan_does_not_use_the_old_tests_eval_paths() -> None:
+    text = _read("docs/eval-expansion-plan.md")
+    assert "tests/eval/" not in text
+    assert "evals/scenarios.py" in text
+    assert "evals/live_tasks.py" in text
+    assert "evals/desktop_tasks.py" in text

@@ -1,5 +1,5 @@
 # Operon Architecture Reference
-_Last refreshed: 2026-12-25_
+_Last refreshed: 2026-12-26_
 
 This document describes the code currently present in this repository. It is the
 single canonical engineering reference; contributor
@@ -276,7 +276,7 @@ premature-stop guard). Benchmark-specific behavior must not be hardcoded into co
 | SUCCESS | An executed action, or the model's own "done" (unchecked) | Advance; a "done" ends the run SUCCEEDED |
 | FAILURE | The model gave up (`Model gave up: ...`) | The run stops as not done |
 | UNCERTAIN | A failed action, reported to the model as its tool result | Advance; the model chooses the next step |
-| PENDING, STABLE_WAIT, PROGRESSING_STABLE | Nothing: no longer emitted, the values are kept so old reports and recordings load | The loop still handles them |
+| PENDING, STABLE_WAIT, PROGRESSING_STABLE | Nothing: no longer emitted, the values are kept so old reports and recordings load | The loop no longer handles them; values kept so old reports load |
 
 No second model judges a "done". The benchmark graders (app state, request logs) decide success.
 
@@ -549,8 +549,8 @@ world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container
 
 ## Known Limitations
 
-- `PENDING`, `STABLE_WAIT` and `PROGRESSING_STABLE` are handled by the loop but no verifier in
-  `src/` returns them (kept for old reports).
+- `PENDING`, `STABLE_WAIT` and `PROGRESSING_STABLE` are no longer handled by the loop; no verifier in
+  `src/` returns them. The values are kept so old reports load.
 - Parallel runs apply only to batch browser runs; observable and desktop runs share one
   executor and take turns.
 - Open-weight profiles need an external OpenAI-compatible server; Operon ships no local model

@@ -16,9 +16,9 @@ No benchmarks were run for this report.
 
 | Suite | Size | How it is graded | Gaps |
 | --- | --- | --- | --- |
-| Offline eval (`tests/eval/scenarios.py`) | 20 scripted scenarios | Scripted screens; exact | Not real pixels or models; tests the loop only |
-| Live browser bench (`tests/eval/live_tasks.py`) | 44 tasks, 7 categories, live public sites | Gemini 3.5 Flash judge on the final screenshot | Near ceiling (Claude 42/44, Gemini 40/44); 2 to 4 steps per task; one run each; the judge has never been validated; live sites cause noise (DuckDuckGo error page, PyPI CAPTCHA); no tasks that return an answer |
-| Live desktop bench (`tests/eval/desktop_tasks.py`) | 10 Windows tasks, 3 in smoke | Same screenshot judge | Small; single-app; no check of real system state (file exists, file content) |
+| Offline eval (`evals/scenarios.py`) | 20 scripted scenarios | Scripted screens; exact | Not real pixels or models; tests the loop only |
+| Live browser bench (`evals/live_tasks.py`) | 44 tasks, 7 categories, live public sites | Gemini 3.5 Flash judge on the final screenshot | Near ceiling (Claude 42/44, Gemini 40/44); 2 to 4 steps per task; one run each; the judge has never been validated; live sites cause noise (DuckDuckGo error page, PyPI CAPTCHA); no tasks that return an answer |
+| Live desktop bench (`evals/desktop_tasks.py`) | 10 Windows tasks, 3 in smoke | Same screenshot judge | Small; single-app; no check of real system state (file exists, file content) |
 | Eval dashboard (`dashboard/`) | All saved reports | n/a | No cost data until PR #159; one suite only |
 
 What is missing compared with the field:
@@ -72,7 +72,7 @@ Also add to every report: cost per success (from PR #159), false-success rate (a
 
 **7. WebArena-Verified Hard (258 tasks).** Deterministic scoring with no LLM judge, and many tasks require returning an answer. Needs the six Docker sites and a self-hosted runner with enough disk; Operon must also return a final answer through the API, which it does not do today. Start with one or two sites (shopping and GitLab) rather than all six.
 
-**8. State-checked desktop suite.** Grow the 10 Windows tasks to about 25, including multi-app tasks (copy text from a file into Notepad and save it, rename files in Explorer, change a Settings toggle), and grade with a PowerShell check after each run (file exists, file content, setting value) instead of only the screenshot. Runs on the existing Windows workflow.
+**8. State-checked desktop suite.** Grow the 10 Windows tasks to about 25, including multi-app tasks (copy text from a file into Notepad and save it, rename files in Explorer, change a Settings toggle), and grade with a PowerShell check after each run (file exists, file content, setting value) instead of only the screenshot. That Windows workflow was later removed (KAN-287); desktop benches are local only.
 
 ### Tier 3: defer
 

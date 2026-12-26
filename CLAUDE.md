@@ -212,7 +212,7 @@ version. The full rule, with every condition, is `docs/CLAUDE.merging.md`; it wi
       `src/operon/api/runtime/services.py`, `src/operon/api/run_usage.py`, `src/operon/clients/**`;
     - `infra/**`, a package with the same name as any listed `.py` file, and any PR with 3000 or more changed files.
   - Risky, not Vickey: a Markdown file under `evals/`, `infra/` or `scripts/`, other GitHub settings files, the rules files
-    (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, `docs/CLAUDE.merging.md`), and the free edits named above.
+    (`CLAUDE.md`, `AGENTS.md`, `docs/CLAUDE-CODE-REFERENCE.md`, `docs/CLAUDE.*.md`), and the free edits named above.
   - When unsure, or when a file cannot be read, it is `needs-vickey`. A `low-risk` label never overrides this.
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
   `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml` or `sanity.yml`, no local run with a real model key, and no PR whose own CI

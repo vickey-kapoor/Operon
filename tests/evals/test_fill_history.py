@@ -120,11 +120,13 @@ def test_the_noted_runs_are_stored_like_osworld_runs_with_no_invented_numbers(mo
     for row in rows.values():
         assert (row["mode"], row["suite"], row["backend"], row["harness_profile"]) == ("osworld", "osworld", "computer_use", "thin")
         assert row["config"]["from_notes"] is True and row["config"]["source"]
-        low = {"cost_may_be_low"} if row is gpt else set()  # its $1.42 was counted before cache writes were priced
-        assert set(row["summary"]) == {"tasks", "passed", "success", "success_rate", "cost_usd"} | low
+        # gpt's $1.42 was counted before cache writes were priced; gemini's $1.50 is an estimate at Google's price.
+        extra = {"cost_may_be_low"} if row is gpt else {"cost_may_be_low", "cost_note"} if row is gemini else set()
+        assert set(row["summary"]) == {"tasks", "passed", "success", "success_rate", "cost_usd"} | extra
         assert row["summary"]["tasks"] == 25
     assert (gemini["model"], gemini["model_profile"], gemini["summary"]["success"], gemini["summary"]["cost_usd"]) == (
-        "gemini-3.5-flash", None, 21, 3.11)
+        "gemini-3.5-flash", None, 21, 1.5)
+    assert "$3.11" in gemini["summary"]["cost_note"] and "estimate" in gemini["summary"]["cost_note"]
     assert (claude["model"], claude["model_profile"], claude["summary"]["success"]) == ("claude-sonnet-5-5", "claude-sonnet-5-5", 20)
     assert (gpt["model"], gpt["model_profile"], gpt["summary"]["cost_usd"]) == ("gpt-6.1-sol", "openai-computer-use", 1.42)
     assert gemini["git_sha"] == "2b4831981c4caafd3f0428f48159685b8b6ffffd"

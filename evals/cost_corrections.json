@@ -18,5 +18,31 @@
     "added_usd": 4.0513,
     "why": "The report priced stored (cache-written) input tokens at the plain input rate; OpenAI bills them at 1.25x (KAN-543).",
     "checked": "2026-12-26: recomputed from the cache_write_tokens in the run's saved model replies and OpenAI's prompt caching docs."
+  },
+  "48912769611@20261216T024225Z": {
+    "set_usd": 1.2822,
+    "why": "The report priced Gemini 3.5 Flash at the old price; Google charges the Gemini 3.6 Flash price (KAN-543).",
+    "checked": "2026-12-26: recomputed from the tokens in the run's saved usage files at the catalog price.",
+    "tokens": {
+      "input": 4765387,
+      "cache_read": 3736143,
+      "output": 61345
+    }
+  },
+  "48912769611@20261216T041749Z": {
+    "set_usd": 1.3381,
+    "why": "The report priced Gemini 3.5 Flash at the old price; Google charges the Gemini 3.6 Flash price (KAN-543).",
+    "checked": "2026-12-26: recomputed from the tokens in the run's saved usage files at the catalog price.",
+    "tokens": {
+      "input": 5689796,
+      "cache_read": 4616893,
+      "output": 49913
+    }
+  },
+  "grounding@20261027T045950Z": {
+    "set_usd": 0.66,
+    "estimate": true,
+    "why": "The report priced Gemini 3.5 Flash at the old price; Google charges the Gemini 3.6 Flash price (KAN-543).",
+    "checked": "2026-12-26: estimate; no tokens were saved, and the real price is 0.42 to 0.5 of the old one."
   }
 }

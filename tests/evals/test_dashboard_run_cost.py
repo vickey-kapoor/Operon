@@ -81,6 +81,15 @@ def test_a_model_cost_with_gaps_says_it_may_be_too_low() -> None:
     assert found == [False, True, True]
 
 
+def test_a_run_with_a_cost_note_shows_it_instead_of_the_general_warning() -> None:
+    found = _run(SETUP + """
+    costs(vmRow(1, 60, 0.1));
+    const r = bare("a", "osworld", 1, { cost_may_be_low: true, cost_note: "an estimate at the price charged" });
+    state.allRuns = [r];
+    out(runCost(r).notes.model);""")
+    assert "an estimate at the price charged" in found and "not recorded" not in found
+
+
 def test_the_panel_shows_what_it_cost_then_the_score_then_the_rest() -> None:
     page = _show("runPanel(r, [r])", SETUP + """
     costs(vmRow(1, 3960, 0.2136));

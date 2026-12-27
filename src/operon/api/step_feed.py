@@ -503,6 +503,8 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         thought = with_plan_answer(thought, getattr(entry, "plan_answer", None)) or thought
     channel = step_channel(entry)
     image = step_image(entry, ctx.run_dir, ctx.secret_steps)
+    # A stop or a wait for the person changes nothing on screen, so its before-image is the screen after it too.
+    changes_screen = executed.action.action_type not in (ActionType.STOP, ActionType.WAIT_FOR_USER)
     return {
         "label": _mask(ctx, label, LABEL_LIMIT),
         "channel": channel,
@@ -510,6 +512,8 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         "answer": answer,
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
+        # The picture is the screen from before the step: it has no after-image to show.
+        "screen_before": image is not None and image.name != "after.png" and changes_screen,
         "environment_block": _block(ctx, channel),
     }
 
@@ -524,6 +528,7 @@ def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
         "answer": "",
         "tools": [],
         "screenshot_url": None,
+        "screen_before": False,
         "environment_block": _block(ctx, channel),
     }
 
@@ -539,6 +544,11 @@ def _mask_lines(ctx: FeedContext, text: str, limit: int) -> str:
         return ""
     text = clean_text(text, ctx.needles).strip()
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _comparable(ctx: FeedContext, text: Any) -> str:
+    """An error's text, whole and masked, in the form two copies of it compare equal."""
+    return _mask(ctx, str(text or ""), 100_000).rstrip("\u2026. ").casefold()
 
 
 def batch_typed_values(executed: Any) -> list[str]:
@@ -611,13 +621,17 @@ def finished_summary(
     if rows:
         checked.append(f"{ran_fine} of {len(rows)} steps ran without an error.")
     problems: list[str] = []
+    why = _mask(ctx, failure_detail or "", 400)
+    run_error = _comparable(ctx, why)  # the text as it is shown: a reason past its cut is not repeated there
     for step in rows:
         if step.get("ok") or step.get("action_type") in _NOT_AN_ACTION:
             continue
         reason = _mask(ctx, str(step.get("detail") or ""), VALUE_LIMIT)
+        step_error = _comparable(ctx, step.get("detail"))
+        if run_error and step_error and (step_error in run_error or run_error in step_error):
+            reason = ""  # the run's own error is shown once, on its own (KAN-580)
         problems.append(f"Step {step.get('step')}: {step.get('label') or 'an action'}" + (f" ({reason})" if reason else " failed"))
     answer = _mask_lines(ctx, final_message or "", ANSWER_LIMIT)
-    why = _mask(ctx, failure_detail or "", 400)
     return {
         "done": done[:SUMMARY_ITEMS],
         "done_more": max(0, len(done) - SUMMARY_ITEMS),

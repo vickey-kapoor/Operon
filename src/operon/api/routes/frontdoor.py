@@ -138,10 +138,10 @@ async def step_screenshot(run_id: str, step: int = Path(ge=1)) -> FileResponse:
     return FileResponse(image)
 
 
-async def _call(fn, run_id: str, *args) -> dict[str, Any]:
+async def _call(fn, run_id: str, *args, **kwargs) -> dict[str, Any]:
     run_id = checked_run_id(run_id)
     try:
-        return await fn(run_id, *args)
+        return await fn(run_id, *args, **kwargs)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
 
@@ -195,9 +195,13 @@ async def message(run_id: str, body: MessageRequest) -> dict[str, Any]:
     return await _call(frontdoor.send_message, run_id, body.note)
 
 
+class StopRequest(StrictModel):
+    by_person: bool = False  # KAN-580: the person pressed Stop on the page
+
+
 @router.post("/runs/{run_id}/stop")
-async def stop(run_id: str) -> dict[str, Any]:
-    return await _call(frontdoor.stop, run_id)
+async def stop(run_id: str, body: StopRequest | None = None) -> dict[str, Any]:
+    return await _call(frontdoor.stop, run_id, by_person=bool(body and body.by_person))
 
 
 @router.post("/runs/{run_id}/input")

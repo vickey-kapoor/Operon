@@ -70,7 +70,7 @@ async def test_a_runs_report_reads_off_the_event_loop_and_builds_its_feed_once(m
     feeds: list[int] = []
     real_feed = frontdoor.step_feed.feed_context
     monkeypatch.setattr(frontdoor.step_feed, "feed_context", lambda *a, **k: (feeds.append(threading.get_ident()), real_feed(*a, **k))[1])
-    monkeypatch.setattr(frontdoor, "_usage_cost", _slow(frontdoor._usage_cost, held))
+    monkeypatch.setattr(frontdoor, "_cost_and_step_table", _slow(frontdoor._cost_and_step_table, held))
     result = await _off_the_loop(calls, entered, release, lambda: get_report(run_id))
     assert result["summary_card"]["final_answer"] == "Saved."
     assert len(feeds) == 1  # the secret-step and approval files are read once per report

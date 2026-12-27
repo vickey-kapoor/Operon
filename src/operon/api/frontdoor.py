@@ -982,15 +982,57 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
 
 def _usage_cost(run_id: str) -> float | None:
     try:
-        from operon.api.run_usage import summarize_run_usage
+        from operon.api.run_usage import known_cost, summarize_run_usage
 
-        usage = summarize_run_usage(run_id)
-        if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls:
-            return None  # a step's cost is missing: the total would read as less than it was (KAN-177)
-        return round(usage.estimated_cost_usd, 4)
+        return known_cost(summarize_run_usage(run_id), 4)
     except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None
+
+
+def _cost_and_step_table(run_id: str, final_rows: list[dict[str, Any]], duration: float | None) -> tuple[float | None, dict[str, Any] | None]:
+    """The report's total cost and its per-step table (KAN-576), from one reading of the usage files
+    and one of run.jsonl."""
+    try:
+        from operon.api import run_usage
+
+        entries = run_usage.load_entries(run_id)
+        parts = run_usage.usage_by_step(run_id, entries)
+        cost = run_usage.known_cost(run_usage.total_usage(parts), 4)
+    except Exception:  # a report without cost beats no report
+        logger.debug("usage summary failed for %s", run_id, exc_info=True)
+        return None, None
+    try:
+        return cost, _step_table(run_usage.step_timing(run_id, parts, entries), final_rows, duration, cost)
+    except Exception:
+        logger.debug("step table failed for %s", run_id, exc_info=True)
+        return cost, None
+
+
+def _step_table(timing: dict[int | None, dict[str, Any]], final_rows: list[dict[str, Any]], duration: float | None, cost: float | None) -> dict[str, Any]:
+    """One row per step, ``other`` for what no step holds, and the total. ``other``'s seconds are the
+    run's time outside any step: planning, waiting for the person, the gaps between steps."""
+    labels = {row["step"]: row.get("label") or "" for row in final_rows}
+    empty: dict[str, Any] = {"seconds": None, "cost_usd": 0.0, "models": [], "calls": 0}
+    numbers = sorted(set(labels) | {step for step in timing if step is not None})
+    unread = {**empty, "cost_usd": None}  # a row nothing was read for: its cost is unknown, not $0
+    rows = [{"step": step, "label": labels.get(step, ""), **timing.get(step, unread)} for step in numbers]
+    spent = [row["seconds"] for row in rows]
+    outside = None
+    if duration is not None and None not in spent:
+        left = round(duration - sum(spent), 3)
+        outside = left if left > 0 else None
+    other = timing.get(None)
+    if other is not None or outside is not None:
+        other = {**(other or empty), "seconds": outside}
+    parts = rows + ([other] if other is not None else [])
+    total = {
+        "seconds": duration,
+        "cost_usd": cost,
+        "models": sorted({model for part in parts for model in part["models"]}),
+        "calls": sum(part["calls"] for part in parts),
+    }
+    return {"rows": rows, "other": other, "total": total}
 
 
 # How long a report waits for a finished run's task and background writes (seconds).
@@ -1028,7 +1070,6 @@ async def build_report(run_id: str) -> dict[str, Any]:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
-    cost = await asyncio.to_thread(_usage_cost, run_id)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1044,6 +1085,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     # Rows for actions retried within a step are extras: a step counts once, by its final action.
     final_rows = [step for step in steps if step["checked_by"] != "retried"]
     retries = len(steps) - len(final_rows)
+    cost, step_table = await asyncio.to_thread(_cost_and_step_table, run_id, final_rows, duration)  # KAN-192
     failed_steps = sum(1 for step in final_rows if not step["ok"])
     outcome = outcome_label(record)
     approvals = getattr(record, "approval_count", 0)
@@ -1089,6 +1131,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "max_steps": record.max_steps,
         "duration_s": duration,
         "cost_usd": cost,
+        "step_table": step_table,
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),

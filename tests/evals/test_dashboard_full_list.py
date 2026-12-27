@@ -246,8 +246,8 @@ const now = run("n", "20261202T000000Z", 1, 1, { backend: "model", model: "claud
 
 def test_an_older_claude_run_without_a_profile_is_shown_with_the_profiled_runs_label() -> None:
     found = _run(CLAUDE + """
-    const haiku = run("h", "20261203T000000Z", 1, 1, { backend: "claude_computer_use", model: "claude-haiku-5-5" });
-    process.stdout.write(JSON.stringify([isShownRun(old), isShownRun(haiku), configLabel(old), configLabel(now),
+    const unlisted = run("h", "20261203T000000Z", 1, 1, { backend: "claude_computer_use", model: "claude-opus-5" });
+    process.stdout.write(JSON.stringify([isShownRun(old), isShownRun(unlisted), configLabel(old), configLabel(now),
       setupText(old), setupText({ ...old, mode: "grounding", config: { ...old.config, harness_profile: "grounding" } }),
       perModel([old, now]).map((m) => m.name)]));""")
     assert found[:2] == [True, False]

@@ -60,8 +60,8 @@ SPEC = BenchSpec(prog="sanity", benchmark="operon-sanity", title="Sanity test", 
 # The three models, in the order they run; "" is Gemini (the catalog's default, DEFAULT_GEMINI_MODEL).
 MODELS: dict[str, str] = {
     "gemini": "",
-    "claude": "claude-sonnet-5-5",
-    "gpt": "gpt-6.2-sol",
+    "claude": "claude-haiku-5-5",
+    "gpt": "gpt-6-luna",
 }
 MAX_STEPS = 15
 TASK_TIMEOUT_S = 420.0

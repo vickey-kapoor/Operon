@@ -10,15 +10,14 @@ Triage of every miss is in [reports/season-1-grid.md](reports/season-1-grid.md).
 
 Google has served `gemini-3.5-flash` as `gemini-3.6-flash` since 2026-10-08, so runs since then saved as Gemini 3.5 Flash
 were most likely Gemini 3.6 Flash and their saved costs are about twice too high. Saved scores and files are left as they are
-(KAN-510); the dashboard corrects the costs it stores (KAN-543). The default is now `gemini-3.6-flash` ($0.75/$3.75 per million tokens in/out until 2026-12-31, then
-$1.50/$7.50).
+(KAN-510); the dashboard corrects the costs it stores (KAN-543). The default is now `gemini-3.5-flash-lite` ($0.30/$2.50 per million tokens in/out); it was `gemini-3.6-flash` before KAN-546.
 
 | Model | Browser Thin | Browser Full | Desktop Thin | Desktop Full | Hybrid Thin | Hybrid Full |
 |---|---|---|---|---|---|---|
 | Gemini 3.5 Flash | 10/10 | 10/10 | 9/10 | 10/10 | 9/10 | 7/10 |
 
 Gemini is the default model. Claude Sonnet 5.5 and GPT run on the same cells next to it (queue a
-cell with `model=claude-sonnet-5-5` or `model=openai-computer-use`, KAN-168; newer ones: `claude-opus-5-5`, `claude-fable-5-2`, `gpt-6.2-sol`, `gpt-6.3-astra`; other Gemini models: `model=gemini-3.8-flash`, `model=gemini-4-carbon`, KAN-361), thin with their own
+cell with `model=claude-sonnet-5-5` or `model=openai-computer-use`, KAN-168; newer ones: `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`, `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6-luna`; other Gemini models: `model=gemini-3.6-flash`, `model=gemini-3.8-flash`, `model=gemini-4-carbon`, KAN-361), thin with their own
 done; the dashboard shows them as their own rows. Earlier runs of other models stay in the
 dashboard's database and in [reports/](reports/).
 
@@ -215,7 +214,7 @@ osworld only=2c1ebcd7 cap=1
 
 `grounding` cells take `zoom|zoom=always`, `per_set=<1..500>` (default 100), `pr=<n>` (that PR's head, forks refused) or
 `ref=<branch|tag|commit>` (default: the default branch). `osworld` cells take `limit=<0..25>` (0 or none: all 25), `only=<task id prefix>`
-(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck`, `hybrid` and `running_plan`, `planner=<claude id>` (KAN-516: a planner model, one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`; spends Anthropic credits, needs Vickey's cost OK; not with `running_plan`), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.6-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
+(overrides limit) and `steps=<1..200>` (default 50), the switches `donecheck`, `hybrid` and `running_plan`, `planner=<claude id>` (KAN-516: a planner model, one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`; spends Anthropic credits, needs Vickey's cost OK; not with `running_plan`), plus `model=` one of `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `openai-computer-use`, `gpt-6.2-sol`, `gpt-6.3-astra` (Claude or GPT through the model adapter, KAN-168) or a Gemini model `gemini-3.6-flash` (the default), `gemini-3.8-flash`, `gemini-4-carbon` (KAN-361; `hybrid` stays allowed with a Gemini model); grounding cells refuse `model=`. Newest tiers cost more per token (prices checked 2026-12-16): raise `cap=`. Other-model runs need Vickey's cost OK first (about $3-6 per 25-task pass for the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x the per-token price of gemini-3.6-flash until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured). OSWorld runs the default branch on its own VM, so `pr=` and `ref=` are refused.
 Both take `cap=<USD>` (the whole cell's cost cap, default $3). A line for an own suite is refused. The batch is refused before anything starts when
 its caps add up to more than `max_total_usd` (default $10), so the most it can spend is known up
 front. Grounding cells run side by side on hosted runners; OSWorld cells run one after another on the OSWorld VM

@@ -92,7 +92,7 @@ def test_main_passes_the_model_and_records_it(tmp_path, monkeypatch) -> None:
 
 def test_main_refuses_an_unknown_model(tmp_path, capsys) -> None:
     with pytest.raises(SystemExit):
-        osworld.main(["--osworld-repo", str(tmp_path), "--model", "claude-haiku-5-5"], env_factory=lambda r: None)
+        osworld.main(["--osworld-repo", str(tmp_path), "--model", "claude-sonnet-5"], env_factory=lambda r: None)
     assert "--model must be one of" in capsys.readouterr().err
 
 
@@ -105,7 +105,7 @@ def test_the_done_check_is_off_unless_asked_even_if_the_runner_has_it_on(monkeyp
 def test_main_passes_the_done_check_and_records_it(tmp_path, monkeypatch) -> None:
     env, report = _run_with_option(tmp_path, monkeypatch, "--done-check", "on")
     assert env["OPERON_DONE_CHECK"] == "on"
-    assert report["done_check"] is True and report["label"] == "Gemini · OSWorld · done check"
+    assert report["done_check"] is True and report["label"] == "Gemini 3.5 Flash-Lite · OSWorld · done check"
     assert report["results"][0]["done_checks"] == {}
 
 
@@ -192,7 +192,7 @@ def test_main_passes_hybrid_and_records_it(tmp_path, monkeypatch) -> None:
                               "import operon.environments.osworld_tools, operon.environments.osworld_structure"]]
     assert (seen["envs"][0]["OPERON_TOOLS"], seen["envs"][0]["OPERON_STRUCTURE"]) == ("all", "on")
     report = _read_report(tmp_path)
-    assert report["hybrid"] is True and report["label"] == "Gemini · OSWorld · hybrid · done check"
+    assert report["hybrid"] is True and report["label"] == "Gemini 3.5 Flash-Lite · OSWorld · hybrid · done check"
 
 
 def test_main_without_hybrid_records_it_off_and_skips_the_check(tmp_path, monkeypatch) -> None:
@@ -200,7 +200,7 @@ def test_main_without_hybrid_records_it_off_and_skips_the_check(tmp_path, monkey
     assert code == 0 and seen["guard"] == []
     assert (seen["envs"][0]["OPERON_TOOLS"], seen["envs"][0]["OPERON_STRUCTURE"]) == ("off", "off")
     report = _read_report(tmp_path)
-    assert report["hybrid"] is False and report["label"] == "Gemini · OSWorld"
+    assert report["hybrid"] is False and report["label"] == "Gemini 3.5 Flash-Lite · OSWorld"
 
 
 @pytest.mark.parametrize("failure", ["exit", "raises"])
@@ -329,7 +329,7 @@ def test_a_failed_model_id_question_still_writes_the_report(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(("gemini_model", "profile", "expected"), [
-    ("", "", "gemini-3.6-flash"), ("gemini-3.8-flash", "", "gemini-3.8-flash"), ("", "claude-sonnet-5-5", None)])
+    ("", "", "gemini-3.5-flash-lite"), ("gemini-3.8-flash", "", "gemini-3.8-flash"), ("", "claude-sonnet-5-5", None)])
 def test_an_unreadable_model_id_is_the_model_the_run_sets(capsys, gemini_model, profile, expected) -> None:
     args = argparse.Namespace(model=profile, gemini_model=gemini_model, operon_python="py")
     assert bench_runner.read_model_id(args, {}, lambda cmd, **kw: _Done(returncode=1), "model id") == expected
@@ -467,7 +467,7 @@ def test_every_model_label_is_a_registry_profile_and_the_new_ones_are_listed() -
     assert set(bench_runner.MODEL_LABELS) <= set(load_registry())
     assert {"claude-opus-5-5", "claude-fable-5-2", "gpt-6.2-sol", "gpt-6.3-astra"} <= set(bench_runner.MODEL_LABELS)
     assert bench_runner.MODEL_LABELS["openai-computer-use"] == "GPT computer use"  # the old cell keeps its name
-    assert set(bench_runner.GEMINI_MODELS) == {"gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-carbon"}
+    assert set(bench_runner.GEMINI_MODELS) == {"gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-carbon"}
 
 
 def test_gemini_model_sets_the_desktop_model_and_nothing_else_does(monkeypatch) -> None:
@@ -533,8 +533,9 @@ def test_main_refuses_a_wrong_gemini_model_before_anything_runs(tmp_path, capsys
 
 @pytest.mark.parametrize(("extra", "saved"), [
     ([], True),
-    (["--gemini-model", "gemini-3.5-flash"], True),  # the old name of the default (KAN-510)
-    (["--gemini-model", "gemini-3.6-flash"], True),
+    (["--gemini-model", "gemini-3.5-flash-lite"], True),
+    (["--gemini-model", "gemini-3.5-flash"], False),  # the old name of 3.6 Flash (KAN-510), no longer the default
+    (["--gemini-model", "gemini-3.6-flash"], False),
     (["--gemini-model", "gemini-4-carbon"], False),
     (["--gemini-model", "gemini-3.8-flash"], False),
 ])
@@ -559,7 +560,7 @@ def test_kan_373_every_model_setting_is_set_not_inherited(monkeypatch) -> None:
         monkeypatch.setenv(name, "inherited-from-the-runner")
     env = osworld.operon_env("http://vm:5000", "/runs")
     assert env["OPERON_DESKTOP_MODEL"] == env["GEMINI_MODEL"] == bench_runner.DEFAULT_GEMINI_MODEL
-    assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.6-flash" == bench_runner.DONE_CHECK_MODEL
+    assert env["OPERON_DONE_CHECK_MODEL"] == "gemini-3.5-flash-lite" == bench_runner.DONE_CHECK_MODEL
     assert env["OPERON_PLANNER_MODEL"] == "gemini-3.5-flash-lite" == bench_runner.PLANNER_MODEL
     assert env["OPERON_INTENT_CHECK"] == "off" and env["OPERON_INTENT_CHECK_MODEL"] == bench_runner.INTENT_CHECK_MODEL
     clean = Settings.from_env({})
@@ -599,7 +600,7 @@ def test_kan_510_the_old_model_name_runs_and_is_labelled_as_3_6_flash(tmp_path, 
                          "--gemini-model", "gemini-3.5-flash"], env_factory=lambda repo: _FakeEnv(), run=fake_run)
     assert code == 0 and ran_with and set(ran_with) == {("gemini-3.6-flash", "gemini-3.6-flash")}
     report = _read_report(tmp_path)
-    assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini · OSWorld"
+    assert report["model_id"] == "gemini-3.6-flash" and report["label"] == "Gemini 3.6 Flash · OSWorld"
 
 
 def test_kan_515_an_osworld_run_of_only_errors_exits_1_with_its_report_saved(tmp_path, monkeypatch, capsys) -> None:
@@ -697,13 +698,13 @@ def test_operon_accepts_every_planner_model_the_runner_offers(planner) -> None:
 
 
 @pytest.mark.parametrize(("argv", "expected", "fields", "label"), [
-    ([], ("off", "off", "off"), (False, ""), "Gemini · OSWorld"),
+    ([], ("off", "off", "off"), (False, ""), "Gemini 3.5 Flash-Lite · OSWorld"),
     (["--running-plan", "on", "--done-check", "on"], ("on", "off", "off"), (True, ""),
-     "Gemini · OSWorld · running plan · done check"),
+     "Gemini 3.5 Flash-Lite · OSWorld · running plan · done check"),
     (["--planner", "claude-fable-5-2"], ("off", "on", "off"), (False, "claude-fable-5-2"),
-     "Gemini · OSWorld · planner Claude Fable 5.2"),
+     "Gemini 3.5 Flash-Lite · OSWorld · planner Claude Fable 5.2"),
     (["--planner", "claude-opus-5-5", "--hybrid", "on", "--done-check", "on"], ("off", "on", "off"),
-     (False, "claude-opus-5-5"), "Gemini · OSWorld · hybrid · planner Claude Opus 5.5 · done check"),
+     (False, "claude-opus-5-5"), "Gemini 3.5 Flash-Lite · OSWorld · hybrid · planner Claude Opus 5.5 · done check"),
 ])
 def test_main_gives_the_task_the_switches_labels_them_and_records_only_plain_runs(tmp_path, monkeypatch, argv, expected,
                                                                                   fields, label) -> None:
@@ -731,7 +732,7 @@ def test_main_gives_the_task_the_switches_labels_them_and_records_only_plain_run
 
 @pytest.mark.parametrize(("argv", "key", "message"), [
     (["--planner", "gpt-6.2-sol"], "fake-anthropic", "--planner must be one of"),
-    (["--planner", "claude-haiku-5-5"], "fake-anthropic", "--planner must be one of"),
+    (["--planner", "claude-sonnet-5"], "fake-anthropic", "--planner must be one of"),
     (["--planner", "claude-opus-5-5", "--running-plan", "on"], "fake-anthropic", "cannot run together"),
     (["--planner", "claude-opus-5-5"], "", "--planner needs ANTHROPIC_API_KEY"),
 ])

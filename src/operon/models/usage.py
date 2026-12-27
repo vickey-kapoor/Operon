@@ -121,6 +121,8 @@ def estimate_usage_cost(
 ) -> tuple[float | None, float | None, float | None]:
     """Estimate (input, output, total) cost in USD from the list prices of the day ``on`` (default: today).
 
+    The token counts are one request's: a model with a long-context tier prices the whole request by its size.
+
     Token fields are as each provider reports them. Anthropic's ``input_tokens``
     excludes cache reads and writes, which bill at their own rates. Gemini's
     prompt count includes cached tokens, and its candidate count excludes the
@@ -130,8 +132,12 @@ def estimate_usage_cost(
     # only needed once a price is looked up.
     from operon.models.catalog import catalog
 
+    # One request's whole prompt picks a long-context tier: Anthropic reports the cached and stored tokens apart.
+    prompt_tokens = input_tokens or 0
+    if provider == "anthropic":
+        prompt_tokens += (cache_read_input_tokens or 0) + (cache_creation_input_tokens or 0)
     prices = catalog().price("anthropic" if provider == "anthropic" else "gemini", model.strip().lower(),
-                             on or price_date())
+                             on or price_date(), prompt_tokens)
     if prices is None:
         return None, None, None
     input_rate, output_rate, cache_read_rate = prices

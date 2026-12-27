@@ -12,8 +12,9 @@ const BACKEND_NAMES = { computer_use: "Gemini", json: "Gemini" };
 // the database; they are left out of the page.
 const OTHER_MODEL = "Other model (earlier runs)";
 // PROFILE_NAMES: the registry profiles an OSWorld run may use. GEMINI_NAMES: the Gemini models OSWorld can pick
-// besides the default (KAN-361): a run of one is recorded with its model id and no profile, and gets its own family
-// so it is not merged into the default Gemini row, cell or colour.
+// besides Gemini 3.6 Flash (KAN-361): a run of one is recorded with its model id and no profile, and gets its own
+// family so it is not merged into the plain "Gemini" row, cell or colour. That plain name stays with the runs of the
+// default before KAN-546 (3.6 Flash, and the 3.5 Flash id it answered for); the default of today has its own name.
 const NOT_LOGGED = "Not logged";
 const OUTCOME_LABELS = {
   success: "pass", false_success: "false pass", missed: "missed",
@@ -638,6 +639,7 @@ function prettyModel(id) {
   // The older OpenAI profile runs GPT-6.1 Sol, so both read as one model.
   if (id === "openai-computer-use") return "GPT-6.1 Sol";
   if (typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, id)) return PROFILE_NAMES[id];
+  if (typeof GEMINI_NAMES === "object" && Object.hasOwn(GEMINI_NAMES, id)) return GEMINI_NAMES[id];
   const title = (words) => words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
   const gpt = /^gpt-([\d.]+)-?(.*)$/.exec(id);
   return gpt ? `GPT-${gpt[1]}${gpt[2] ? ` ${title(gpt[2].split("-"))}` : ""}` : title(id.split("-"));

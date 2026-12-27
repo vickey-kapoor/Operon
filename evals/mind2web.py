@@ -477,7 +477,7 @@ def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dic
 
 
 def model_label(model: str, gemini_model: str) -> str:
-    return MODEL_LABELS.get(model) or GEMINI_LABELS.get(gemini_model, "Gemini")
+    return MODEL_LABELS.get(model) or GEMINI_LABELS.get(gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
 
 
 def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,

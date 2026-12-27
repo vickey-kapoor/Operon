@@ -320,7 +320,7 @@ def test_the_shared_start_asks_for_the_hugging_face_token_only_when_told(needs: 
 
 
 WAA_GOOD = {"TASK": "run", "LIMIT": "5", "ONLY": "", "MAX_COST": "2", "MAX_STEPS": "50", "MODEL": "",
-            "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
+            "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off"}
 
 
 def _waa_check(**env: str) -> subprocess.CompletedProcess[str]:
@@ -330,7 +330,7 @@ def _waa_check(**env: str) -> subprocess.CompletedProcess[str]:
 @pytest.mark.parametrize("odd", [
     {"TASK": "waa"}, {"TASK": ""}, {"LIMIT": "5x"}, {"LIMIT": "$(id)"}, {"MAX_STEPS": "1.5"}, {"MAX_COST": ""},
     {"MAX_COST": "1.2.3"}, {"MAX_COST": "."}, {"MAX_COST": "nan"}, {"MAX_COST": "-1"}, {"MAX_COST": "2; echo x"},
-    {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"MODEL": "claude-haiku-5-5"},
+    {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"MODEL": "claude-sonnet-5"},
     {"OSWORLD_GEMINI_MODEL": "gemini-9"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])
@@ -410,7 +410,7 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
 
 # The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.
 FULL_GOOD = {"PART": "1/24", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
-             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
+             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off"}
 FULL_LIST = json.loads((ROOT / "evals" / "osworld_full.json").read_text(encoding="utf-8"))
 
 
@@ -429,7 +429,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     inputs = wf[True]["workflow_dispatch"]["inputs"]
     assert {k: v["default"] for k, v in inputs.items()} == {
         "part": "1/4", "resume_run_ids": "", "limit": "5", "max_cost_usd": "2", "max_minutes": "840",
-        "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.6-flash", "done_check": "off",
+        "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.5-flash-lite", "done_check": "off",
         "dry_run": "false"}
     cap = inputs["max_cost_usd"]["description"]
     assert "between tasks" in cap and "lower number than your real ceiling" in cap and "under-counted" not in cap
@@ -450,7 +450,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
     {"MAX_COST": "0"}, {"MAX_COST": "-1"}, {"MAX_COST": "nan"}, {"MAX_COST": "1.2.3"}, {"MAX_MINUTES": "44"},
     {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"},
-    {"MODEL": "claude-haiku-5-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
+    {"MODEL": "claude-sonnet-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])
 def test_full_odd_inputs_are_refused_by_the_free_check(odd: dict[str, str]) -> None:
@@ -482,7 +482,7 @@ def _earlier(tmp_path: Path, rows: list[int], **changes: object) -> Path:
     """An earlier run's artifact as downloaded: a report with a score for FULL_LIST's tasks ``rows``."""
     tasks = FULL_LIST["tasks"]
     canonical = json.dumps(tasks, sort_keys=True).encode("utf-8")
-    report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.6-flash", "done_check": False,
+    report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.5-flash-lite", "done_check": False,
               "max_steps": 50, "task_timeout": 1500.0, "task_list_sha256": hashlib.sha256(canonical).hexdigest(),
               "osworld_commit": FULL_LIST["osworld_commit"], "git_sha": "a" * 40, "summary": {},
               "results": [{"id": tasks[i]["id"], "status": "passed", "passed": True, "failure_cause": None,
@@ -615,13 +615,14 @@ def test_the_minutes_the_run_step_allows_are_the_vms_own_limit() -> None:
     assert not re.search(r"^\s*UPTIME_FILE:", (WORKFLOWS / FULL).read_text(encoding="utf-8"), re.M)
 
 
-@pytest.mark.parametrize("model, gemini, refused", [
-    ("", "gemini-3.6-flash", False), ("", "gemini-3.8-flash", True), ("", "gemini-3.5-flash", False),
-    ("claude-sonnet-5-5", "gemini-3.6-flash", False),  # not a Gemini run: its report has no model id
+@pytest.mark.parametrize("model, ran, gemini, refused", [
+    ("", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", False), ("", "gemini-3.5-flash-lite", "gemini-3.8-flash", True),
+    ("", "gemini-3.6-flash", "gemini-3.5-flash", False), ("", "gemini-3.6-flash", "gemini-3.5-flash-lite", True),  # a pass begun on the old default
+    ("claude-sonnet-5-5", "", "gemini-3.5-flash-lite", False),  # not a Gemini run: its report has no model id
 ])
-def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, model: str, gemini: str,
+def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, model: str, ran: str, gemini: str,
                                                             refused: bool) -> None:
-    earlier = _earlier(tmp_path, [0], **({"model": model, "model_id": None} if model else {}))
+    earlier = _earlier(tmp_path, [0], **({"model": model, "model_id": None} if model else {"model_id": ran}))
     done, data = _fetch(tmp_path, earlier)
     assert done.returncode == 0, done.stdout + done.stderr
     assert _unpack(data, tmp_path / "check").returncode == 0
@@ -629,7 +630,7 @@ def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, mode
                  **{**FULL_GOOD, "MODEL": model, "OSWORLD_GEMINI_MODEL": gemini}, RUNNER_TEMP=str(tmp_path / "check"))
     assert (left.returncode != 0) is refused, left.stdout + left.stderr
     if refused:
-        assert "model_id is 'gemini-3.6-flash', not 'gemini-3.8-flash'" in left.stderr
+        assert f"model_id is '{ran}', not '{gemini}'" in left.stderr
 
 
 def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:

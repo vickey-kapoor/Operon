@@ -206,12 +206,13 @@ def test_kan_401_grounding_pins_the_gemini_endpoint(monkeypatch) -> None:
     assert factory._client.api_base_url == GEMINI_API_BASE_URL
 
 
-@pytest.mark.parametrize(("argv", "setting"), [
-    (["--model", "gemini-3.5-flash"], None),
-    ([], "gemini-3.5-flash"),
-    ([], None),
+@pytest.mark.parametrize(("argv", "setting", "model"), [
+    (["--model", "gemini-3.5-flash"], None, "gemini-3.6-flash"),
+    ([], "gemini-3.5-flash", "gemini-3.6-flash"),
+    ([], None, "gemini-3.5-flash-lite"),
 ])
-async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_path, monkeypatch, argv, setting) -> None:
+async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_path, monkeypatch, argv, setting,
+                                                                          model) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPERON_BROWSER_MODEL", raising=False)
     if setting:
@@ -232,7 +233,7 @@ async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_
     assert await grounding.run(args, dataset=FakeDataset(samples)) == 0
 
     (saved,) = (tmp_path / "out").glob("grounding-*.json")
-    assert asked == ["gemini-3.6-flash"] and json.loads(saved.read_text())["model"] == "gemini-3.6-flash"
+    assert asked == [model] and json.loads(saved.read_text())["model"] == model
 
 
 @pytest.mark.parametrize("flags", [[], ["--json"]])

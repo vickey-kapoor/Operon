@@ -24,7 +24,7 @@ failure and its fix. It is not a consumer product.
 
 - **Pixels by default.** Every GUI action targets screen coordinates, so the same agent drives web
   pages, native Windows apps and a Linux desktop.
-- **Gemini computer use.** Runs use Gemini 3.6 Flash by default, which has computer use built in.
+- **Gemini computer use.** Runs use Gemini 3.5 Flash-Lite by default, which has computer use built in.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
 - **One thin harness.** The model makes every decision and its own "done" ends the run; no rules,
   guards or retries replace its action (the earlier Full harness was removed, KAN-183).

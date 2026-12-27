@@ -26,6 +26,10 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from operon.agent.backends.model_adapter.registry import Pricing
 
 # (input, output, cache read) in USD per million tokens, as ``estimate_usage_cost`` reads them.
 Prices = tuple[float, float, float]
@@ -34,6 +38,9 @@ PACKAGED_REGISTRY = Path(__file__).resolve().parents[1] / "agent" / "backends" /
 REPO_ROOT = Path(__file__).resolve().parents[3]
 OSWORLD_JSON = REPO_ROOT / "evals" / "osworld_models.json"
 DASHBOARD_JS = REPO_ROOT / "dashboard" / "models.js"
+# The dashboard calls a run of this model, and an old run with no model named, plain "Gemini": it was the default until
+# KAN-546. It must not follow the default, or runs saved before would change their name and new ones join them.
+PLAIN_GEMINI = "gemini-3.6-flash"
 FIX_IT = "run python -m operon.models.catalog --write"
 
 
@@ -52,10 +59,17 @@ class Catalog:
     # OpenAI and open-weight model ids priced per token by their profile: (input, output, cache read or None).
     profile_prices: Mapping[str, tuple[float, float, float | None]]
     profile_write_prices: Mapping[str, float]  # cache-write prices of the profiles that set one
+    anthropic_long_context: Mapping[str, Pricing]  # the Claude ids whose profile has a long_context tier
 
-    def price(self, provider: str, model: str, on: date) -> Prices | None:
+    def price(self, provider: str, model: str, on: date, prompt_tokens: int = 0) -> Prices | None:
         """The list price of ``model`` (lower case) on the day ``on``; None for an unknown model. Chosen per call,
-        not when the catalog is built, so a process that runs over a price change is right."""
+        not when the catalog is built, so a process that runs over a price change is right. ``prompt_tokens`` is one
+        request's whole prompt, which picks its long-context tier."""
+        if provider == "anthropic" and (tiered := self.anthropic_long_context.get(model)) is not None:
+            rates = tiered.for_request(prompt_tokens)
+            assert rates.input_per_mtok is not None and rates.output_per_mtok is not None
+            assert rates.cached_input_per_mtok is not None  # build_catalog requires all three of claude_native
+            return rates.input_per_mtok, rates.output_per_mtok, rates.cached_input_per_mtok
         later = self.later_prices.get((provider, model))
         if later is not None and on >= later[0]:
             return later[1]
@@ -87,6 +101,7 @@ def build_catalog(path: Path) -> Catalog:
     gemini: dict[str, Prices] = {}
     others: dict[str, tuple[float, float, float | None]] = {}
     writes: dict[str, float | None] = {}
+    long_context: dict[str, Pricing] = {}
     for name, profile in profiles.items():
         p = profile.pricing
         if profile.adapter != "claude_native":
@@ -103,6 +118,8 @@ def build_catalog(path: Path) -> Catalog:
         if anthropic.get(key, prices) != prices:
             raise ModelRegistryError(f"profile {name}: model {profile.model!r} is also priced differently by another profile")
         anthropic[key] = prices
+        if p.long_context is not None:
+            long_context[key] = p
     later: dict[tuple[str, str], tuple[date, Prices]] = {}
     aliases: dict[str, str] = {}
     by_id = {model_id.lower(): entry for model_id, entry in entries.items()}
@@ -144,6 +161,7 @@ def build_catalog(path: Path) -> Catalog:
         default_gemini=default,
         profile_prices=MappingProxyType(others),
         profile_write_prices=MappingProxyType({model: price for model, price in writes.items() if price is not None}),
+        anthropic_long_context=MappingProxyType(long_context),
     )
 
 
@@ -196,13 +214,13 @@ def _js_object(name: str, mapping: Mapping[str, str]) -> str:
 
 def dashboard_js_text(cat: Catalog | None = None) -> str:
     cat = cat or catalog()
-    non_default = {k: v for k, v in cat.osworld_gemini.items() if k != cat.default_gemini}
+    named = {k: v for k, v in cat.osworld_gemini.items() if k != PLAIN_GEMINI}
     return (
         "// Generated from src/operon/agent/backends/model_adapter/models.yaml by\n"
         "// python -m operon.models.catalog --write; do not edit.\n"
         '"use strict";\n\n'
         + _js_object("PROFILE_NAMES", cat.dashboard_profiles)
-        + _js_object("GEMINI_NAMES", non_default)
+        + _js_object("GEMINI_NAMES", named)
     )
 
 

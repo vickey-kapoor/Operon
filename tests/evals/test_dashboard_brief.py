@@ -141,12 +141,11 @@ def test_every_osworld_model_profile_is_a_shown_dashboard_profile() -> None:
     assert _run("familyName({ config: { model_profile: 'gpt-6.3-astra' } })") == "GPT-6.3 Astra"
 
 
-def test_a_non_default_gemini_model_is_its_own_family_and_the_default_is_unchanged() -> None:
-    from operon.models.catalog import catalog
+def test_every_gemini_model_is_its_own_family_and_the_old_default_is_unchanged() -> None:
+    from operon.models.catalog import PLAIN_GEMINI, catalog
 
-    default = catalog().default_gemini
     for model, label in catalog().osworld_gemini.items():
-        if model == default:
+        if model == PLAIN_GEMINI:
             continue
         assert _run(f"familyName({{ config: {{ backend: 'computer_use', model: '{model}' }} }})") == label
     assert _run("familyName({ config: { backend: 'computer_use', model: 'gemini-3.5-flash' } })") == "Gemini"

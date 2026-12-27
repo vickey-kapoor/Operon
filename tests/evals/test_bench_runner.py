@@ -81,13 +81,14 @@ def test_no_other_benchmark_takes_the_shells_give_up_line(monkeypatch: pytest.Mo
 
 def test_every_benchmark_turns_the_task_limits_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """KAN-550: benchmarks keep their own limits, whatever the shell holds."""
-    from evals import osworld_full, sanity
+    from evals import bench_runner, osworld_full, osworld_v2, sanity
 
     limits = ("OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS")
     for name in limits:
         monkeypatch.setenv(name, "7")
     envs = {**_runner_envs(), "sanity": sanity.operon_env("http://vm:5000", "/runs", ""),
-            "osworld_full": osworld_full.operon_env("http://vm:5000")}
+            "osworld_full": osworld_full.operon_env("http://vm:5000"),
+            "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs")}
     for runner, env in envs.items():
         assert [env[name] for name in limits] == ["0", "0", "0"], runner
 

@@ -2148,9 +2148,12 @@ class AgentLoop:
             async with deadline:
                 ctx.deadline = deadline
                 return await self._run_stages(ctx)
-        except Exception:
+        except Exception as exc:
             if not deadline.expired():
                 raise  # someone else's TimeoutError or error, not this limit
+            if not (isinstance(exc, TimeoutError) and isinstance(exc.__cause__, asyncio.CancelledError)):
+                # Not the deadline's own: something else failed while the step unwound. Strict mode raises a bug.
+                self._recovered(ctx.run_id, "step_deadline", exc)
         if task_is_shorter and record.max_minutes is not None:
             used = record.active_seconds + _task_clock() - ctx.active_started
             hit = _task_time_hit(used, record.max_minutes)

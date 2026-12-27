@@ -301,7 +301,9 @@ async def test_typing_that_outlasts_a_limit_finishes_before_the_run_is_failed(tm
     events: list[str] = []
 
     def type_slowly() -> None:
-        time.sleep(2.0)  # twice the limit; the scripted model answers well inside it
+        # Twice the 1 s limit. The limit must not fire before typing starts: the action started at most 0.22 s into
+        # the step (8 processes at once on 4 CPUs, 160 runs), so the margin is about 4.5 times.
+        time.sleep(2.0)
         events.append("typed")
 
     async def type_it(action):
@@ -328,6 +330,8 @@ async def test_the_first_steps_navigation_is_not_cancelled_by_the_step_limit(tmp
 
     client = PricedChat([WAIT])
     loop, run_store, _ = _loop(tmp_path, client, on_execute=navigate_slowly)
+    # The limit must not fire before the navigation starts: it started at most 0.012 s into the step (8 processes
+    # at once on 4 CPUs, 160 runs), so 0.3 s is about 25 times that.
     run_id = await _start(loop, max_step_seconds=0.3)
     monkeypatch.setattr(loop, "_test_safe_mode_enabled", lambda: False)
 
@@ -371,6 +375,50 @@ async def test_another_timeout_error_is_not_taken_for_the_limit(tmp_path, monkey
     with pytest.raises(TimeoutError, match="screen grab"):
         await _step(loop, run_id)
     assert (await run_store.get_run(run_id)).failure_cause is None
+
+
+@pytest.mark.parametrize("error", [OSError("device closed"), AttributeError("a bug while unwinding")])
+async def test_an_error_raised_while_the_deadline_unwinds_is_not_hidden(tmp_path, monkeypatch, error) -> None:
+    loop, run_store, _ = _loop(tmp_path, PricedChat([WAIT]))
+    run_id = await _start(loop, max_step_seconds=0.3)
+
+    async def broken(record):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise error from None
+
+    monkeypatch.setattr(loop.capture_service, "capture", broken)
+
+    if isinstance(error, AttributeError):  # a bug: strict errors (on in tests) raise it
+        with pytest.raises(AttributeError, match="while unwinding"):
+            await _step(loop, run_id)
+        return
+    assert (await _step(loop, run_id)).status is RunStatus.FAILED
+    state = await run_store.get_run(run_id)
+    assert state.failure_cause is RunFailureCause.TIME_LIMIT
+    assert state.recovered_errors.get("step_deadline") == 1
+
+
+async def test_the_deadlines_own_timeout_is_not_counted_as_an_error(tmp_path) -> None:
+    loop, run_store, _ = _loop(tmp_path, PricedChat([WAIT], delay=30))
+    run_id = await _start(loop, max_step_seconds=0.3)
+
+    await asyncio.wait_for(_step(loop, run_id), timeout=20)
+
+    assert "step_deadline" not in (await run_store.get_run(run_id)).recovered_errors
+
+
+def test_a_usage_file_that_cannot_be_read_is_logged_and_a_missing_one_is_not(tmp_path, caplog) -> None:
+    assert run_spend_usd(tmp_path) == 0.0  # no planner_usage.json: nothing to say
+    assert caplog.records == []
+    bad = tmp_path / "step_1" / "model_usage.json"
+    bad.parent.mkdir()
+    bad.write_text("{not json", encoding="utf-8")
+
+    assert run_spend_usd(tmp_path) == 0.0
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "model_usage.json" in caplog.text
 
 
 # --- settings, request and saved state -------------------------------------------------

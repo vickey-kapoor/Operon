@@ -485,7 +485,9 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         world = _World(scenario, root / "frames")
         loop, executor, model_client = _build_loop(scenario, world, root)
 
-        run = await loop.start_run(RunTaskRequest(intent=scenario.intent, max_steps=scenario.max_steps))
+        # KAN-550: a scripted scenario has its own step limit and no dollar or time limit.
+        run = await loop.start_run(RunTaskRequest(intent=scenario.intent, max_steps=scenario.max_steps,
+                                                  max_cost_usd=0, max_minutes=0, max_step_seconds=0))
         run_id = run.run_id
         status = run.status
         pauses = resumes = 0

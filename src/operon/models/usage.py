@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -9,6 +10,8 @@ from typing import Literal
 from pydantic import Field
 
 from operon.models.common import StrictModel
+
+logger = logging.getLogger(__name__)
 
 ModelProvider = Literal["gemini", "anthropic", "openai", "openai_compat"]
 
@@ -75,12 +78,16 @@ def merge_usage(first: ModelUsage | None, second: ModelUsage | None) -> ModelUsa
 
 def run_spend_usd(run_dir: Path) -> float:
     """What the run's saved usage files add up to, for its spending cap (KAN-550): each call's estimated cost,
-    plus the most a lost call can have cost. A file that cannot be read and an unpriced model count as nothing."""
+    plus the most a lost call can have cost. An unpriced model counts as nothing, and so does a file that cannot be
+    read, which is logged."""
     total = 0.0
     for path in (run_dir / "planner_usage.json", *run_dir.glob("step_*/*_usage.json")):
         try:
             usage = ModelUsage.model_validate_json(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            continue  # most runs have no planner call
+        except (OSError, ValueError) as exc:
+            logger.warning("usage file not counted in the run's spend: %s (%s)", path, type(exc).__name__)
             continue
         total += (usage.estimated_cost_usd or 0.0) + (usage.lost_call_max_usd or 0.0)
     return total

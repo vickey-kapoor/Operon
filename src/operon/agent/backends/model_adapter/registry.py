@@ -60,6 +60,16 @@ class ImageRule(_Strict):
     format: Literal["jpeg", "png"] = "jpeg"
 
 
+class LongContextPricing(_Strict):
+    """The rates of a request whose whole prompt (cached and stored tokens too) is above ``above_input_tokens``."""
+
+    above_input_tokens: int = Field(ge=1)
+    input_per_mtok: float = Field(ge=0)
+    output_per_mtok: float = Field(ge=0)
+    cached_input_per_mtok: float = Field(ge=0)
+    cache_write_per_mtok: float | None = Field(default=None, ge=0)  # openai_native only
+
+
 class Pricing(_Strict):
     """List prices for cost reports: per million tokens, or per GPU hour when self-hosted."""
 
@@ -71,6 +81,15 @@ class Pricing(_Strict):
     # bill at input_per_mtok. Claude's write price is a fixed multiple of its input price (operon.models.usage).
     cache_write_per_mtok: float | None = Field(default=None, ge=0)
     gpu_hour_usd: float | None = Field(default=None, ge=0)
+    long_context: LongContextPricing | None = None
+
+    def for_request(self, prompt_tokens: int | None) -> Pricing:
+        """The rates of one request with this many prompt tokens. A tier prices the whole request, so never pass a
+        sum over several requests."""
+        tier = self.long_context
+        if tier is None or prompt_tokens is None or prompt_tokens <= tier.above_input_tokens:
+            return self
+        return self.model_copy(update=tier.model_dump(exclude={"above_input_tokens"}))
 
 
 class ModelProfile(_Strict):
@@ -115,6 +134,12 @@ class ModelProfile(_Strict):
             raise ValueError("adapter openai_compat needs parser neutral_tools, ui_tars or opencua")
         if self.adapter != "openai_native" and self.pricing.cache_write_per_mtok is not None:
             raise ValueError(f"adapter {self.adapter} does not read cache_write_per_mtok; drop it")
+        tier = self.pricing.long_context
+        if tier is not None:
+            if self.adapter not in {"claude_native", "openai_native"}:
+                raise ValueError(f"adapter {self.adapter} does not read long_context; drop it")
+            if (tier.cache_write_per_mtok is None) != (self.pricing.cache_write_per_mtok is None):
+                raise ValueError("long_context needs cache_write_per_mtok exactly when the base pricing has it")
         return self
 
     @property

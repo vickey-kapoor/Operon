@@ -109,7 +109,7 @@ def test_list_prints_every_task_and_runs_nothing(capsys, tmp_path) -> None:
 
 
 @pytest.mark.parametrize("argv,text", [
-    (["--model", "claude-haiku-5-5"], "--model must be one of"),
+    (["--model", "claude-sonnet-5"], "--model must be one of"),
     (["--gemini-model", "gemini-9"], "--gemini-model must be one of"),
     (["--model", "claude-sonnet-5-5", "--gemini-model", "gemini-4-carbon"], "Drop one"),
 ])
@@ -236,7 +236,7 @@ def test_the_report_has_the_fields_and_label(repo, tmp_path) -> None:
 
 def test_the_default_label_and_a_model_label(repo, tmp_path) -> None:
     go(["--limit", "1"], repo, tmp_path)
-    assert report(tmp_path)["label"] == "Gemini · Windows Agent Arena"
+    assert report(tmp_path)["label"] == "Gemini 3.5 Flash-Lite · Windows Agent Arena"
 
 
 def test_the_waa_runner_files_parse_as_python_39() -> None:
@@ -287,7 +287,7 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(repo, tmp_path, monkeypatc
     code, _, _ = go(["--limit", "1", "--gemini-model", "gemini-3.5-flash"], repo, tmp_path, run=run)
     assert code == 0 and ran_with == ["gemini-3.6-flash"]
     rep = report(tmp_path)
-    assert rep["model_id"] == "gemini-3.6-flash" and rep["label"] == "Gemini · Windows Agent Arena"
+    assert rep["model_id"] == "gemini-3.6-flash" and rep["label"] == "Gemini 3.6 Flash · Windows Agent Arena"
 
 
 def operon_with_state(state: dict):

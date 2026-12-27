@@ -99,7 +99,7 @@ def test_a_model_that_ran_and_has_no_score_is_not_said_to_be_not_run() -> None:
     page = _show(COMPARE, SETUP + """
     use(ran("a", "osworld"), ran("b", "osworld", { model: "gpt-6.3-astra", flagged: "stopped at the cost cap" }, {}, 15, 25));""")
     assert "No score yet: GPT-6.3 Astra." in page
-    assert "Not run yet: GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5." in page
+    assert "Not run yet: GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5, Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna." in page
 
 
 @needs_node

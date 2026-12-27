@@ -92,12 +92,14 @@ def test_the_catalog_prices_keep_the_old_tables() -> None:
 
 @pytest.mark.parametrize(("provider", "table"), [("anthropic", OLD_ANTHROPIC_PRICES), ("gemini", OLD_GEMINI_PRICES)])
 def test_estimate_usage_cost_uses_every_old_price(provider: ModelProvider, table: dict[str, tuple[float, float, float]]) -> None:
-    for model, (rate_in, rate_out, rate_cache) in table.items():
-        plain = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=1_000_000,
+    # 50k input plus 50k cached stays within Claude Haiku 5.5's lower price tier (KAN-546).
+    for model, rates in table.items():
+        rate_in, rate_out, rate_cache = (rate / 20 for rate in rates)
+        plain = estimate_usage_cost(provider=provider, model=model, input_tokens=50_000, output_tokens=50_000,
                                     on=date(2026, 12, 31))
         assert plain[2] == pytest.approx(rate_in + rate_out)
-        cached = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=0,
-                                     cache_read_input_tokens=1_000_000, on=date(2026, 12, 31))
+        cached = estimate_usage_cost(provider=provider, model=model, input_tokens=50_000, output_tokens=0,
+                                     cache_read_input_tokens=50_000, on=date(2026, 12, 31))
         if provider == "anthropic":  # input_tokens excludes the cache reads
             assert cached[0] == pytest.approx(rate_in + rate_cache)
         else:  # the prompt count includes them
@@ -108,13 +110,13 @@ def test_osworld_labels_names_and_default_keep_main() -> None:
     cat = catalog()
     _keeps(OLD_MODEL_LABELS, cat.osworld_profiles)
     _keeps(OLD_GEMINI_MODELS, cat.osworld_gemini)
-    assert cat.default_gemini == "gemini-3.6-flash"
+    assert cat.default_gemini == "gemini-3.5-flash-lite"
     _keeps(OLD_PROFILE_NAMES, cat.dashboard_profiles)
     from evals import bench_runner
 
     _keeps(OLD_MODEL_LABELS, bench_runner.MODEL_LABELS)
     _keeps(OLD_GEMINI_MODELS, bench_runner.GEMINI_MODELS)
-    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.6-flash"
+    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
     _keeps(OLD_GEMINI_NAMES, bench_runner.GEMINI_LABELS)
 
 
@@ -273,7 +275,7 @@ def test_a_catalog_with_no_osworld_default_is_a_clear_error(tmp_path: Path) -> N
     path = _write(tmp_path, {"catalog": {"a": {"provider": "gemini", "pricing": GEMINI["pricing"]}}})
     with pytest.raises(ModelRegistryError, match="osworld_default"):
         build_catalog(path)
-    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.6-flash"
+    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.5-flash-lite"
 
 
 def test_a_repeated_key_in_models_yaml_is_refused(tmp_path: Path) -> None:
@@ -434,7 +436,7 @@ def test_the_old_flash_id_is_an_alias_with_its_targets_price_on_every_date() -> 
     assert cat.price("gemini", "gemini-3.5-flash-lite", date(2027, 1, 1)) == (0.30, 2.50, 0.03)
     # The runner and the dashboard: the alias is not a model to pick, and old saved reports stay "Gemini".
     assert OLD_FLASH not in cat.osworld_gemini
-    assert NEW_FLASH not in dashboard_js_text() and OLD_FLASH not in dashboard_js_text()
+    assert f'"{NEW_FLASH}"' not in dashboard_js_text() and f'"{OLD_FLASH}"' not in dashboard_js_text()
     assert json.loads(osworld_json_text())["gemini_aliases"] == {OLD_FLASH: NEW_FLASH}
 
 

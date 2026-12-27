@@ -524,7 +524,7 @@ def format_report(summary: dict) -> str:
 
 
 def _default_model() -> str:
-    return os.getenv("OPERON_BROWSER_MODEL") or "gemini-3.6-flash"
+    return os.getenv("OPERON_BROWSER_MODEL") or "gemini-3.5-flash-lite"
 
 
 def _max_cost_default() -> float:
@@ -539,7 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--set", action="append", choices=SETS, help="sets to run (default: all)")
     parser.add_argument("--per-set", type=int, default=DEFAULT_PER_SET, help="samples per set")
-    parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.6-flash)")
+    parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.5-flash-lite)")
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(

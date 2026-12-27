@@ -246,8 +246,8 @@ const now = run("n", "20261202T000000Z", 1, 1, { backend: "model", model: "claud
 
 def test_an_older_claude_run_without_a_profile_is_shown_with_the_profiled_runs_label() -> None:
     found = _run(CLAUDE + """
-    const haiku = run("h", "20261203T000000Z", 1, 1, { backend: "claude_computer_use", model: "claude-haiku-5-5" });
-    process.stdout.write(JSON.stringify([isShownRun(old), isShownRun(haiku), configLabel(old), configLabel(now),
+    const unlisted = run("h", "20261203T000000Z", 1, 1, { backend: "claude_computer_use", model: "claude-opus-5" });
+    process.stdout.write(JSON.stringify([isShownRun(old), isShownRun(unlisted), configLabel(old), configLabel(now),
       setupText(old), setupText({ ...old, mode: "grounding", config: { ...old.config, harness_profile: "grounding" } }),
       perModel([old, now]).map((m) => m.name)]));""")
     assert found[:2] == [True, False]
@@ -277,5 +277,6 @@ def test_the_compare_section_has_one_table_per_benchmark_and_one_row_per_model()
       run("h", "20261201T010000Z", 24, 25, { harness_profile: "thin-hybrid", model: "gemini-3.5-flash" })];""")
     assert "OSWorld-Verified, smaller test of 25 tasks|Model|Passed|Run cost|Per pass|Gemini 3.5 Flash|Nov 30|20 of 25|" in page
     assert page.count("Gemini 3.5 Flash|") == 1 and "24 of 25" not in page.split("Not run yet")[0]
-    assert "Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5." in page
+    assert ("Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5, "
+            "Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna.") in page
     assert "Run plan" not in page and "Full harness" not in page

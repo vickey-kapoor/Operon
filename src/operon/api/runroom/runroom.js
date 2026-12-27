@@ -660,9 +660,9 @@
     return [parseInt(m[1], 10), m[2] ? parseInt(m[2], 10) : 1000];
   }
 
-  function renderPlan(plan) {
+  function renderPlan(plan, over) {
     var card = stepLog.plan;
-    var sig = JSON.stringify(plan || null);
+    var sig = JSON.stringify([plan || null, !!over]);
     if (sig === stepLog.planSig) return;
     stepLog.planSig = sig;
     card.textContent = "";
@@ -671,7 +671,8 @@
     card.appendChild(el("h3", "section-label", "PLAN"));
     var ul = el("ul", "plan-list");
     plan.steps.forEach(function (item) {
-      var status = item.status === "done" || item.status === "now" ? item.status : "todo";
+      // Nothing works on a step of a run that is over, so none is the current one.
+      var status = item.status === "done" || (item.status === "now" && !over) ? item.status : "todo";
       var mark = status === "done" ? "\u2713" : status === "now" ? "\u2192" : "\u00b7";
       var li = el("li", "plan-item " + status);
       li.appendChild(el("span", "plan-mark", mark));
@@ -1059,16 +1060,18 @@
     // Words typed while the run was going were meant for it: the first Send after it ends only asks.
     if (off && composerRunning && $("message-input").value.trim()) draftHeld = true;
     composerRunning = !off;
+    if (!off) draftHeld = false; // a run thought to be over is working after all
     // KAN-554: after a run ends, the same box takes a follow-up task.
     $("message-input").disabled = dead;
     $("message-send").disabled = dead || followUpSending;
     $("composer-stop").disabled = off;
     // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
     var hand = !off && !!run.in_takeover;
-    $("message-send").textContent = off ? "Start follow-up" : hand ? "Hand back with note" : "Send";
-    $("message-input").placeholder = off ? "Now also do this..."
+    $("message-send").textContent = off && !dead ? "Start follow-up" : hand ? "Hand back with note" : "Send";
+    $("message-input").placeholder = dead ? "This task has ended. Start a new one from the home page."
+      : off ? "Now also do this..."
       : hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
-    if (draftHeld) showHeldNote();
+    if (draftHeld && !dead) showHeldNote();
     else if (off) $("message-note").hidden = true;
   }
 
@@ -1325,7 +1328,7 @@
     var box = $("steps");
     var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     var steps = run.recent_steps || [];
-    renderPlan(run.plan);
+    renderPlan(run.plan, run.over);
     mergeSteps(steps);
     renderTail(run, steps);
     loadReportOnce(run);

@@ -162,6 +162,51 @@ def test_every_failure_cause_has_a_note_that_never_quotes_the_error() -> None:
     assert unknown["title"] == "Operon couldn't finish this task"
 
 
+@pytest.mark.parametrize(("cause", "title", "words", "below"), [
+    (RunFailureCause.COST_LIMIT, "This task reached its dollar limit", "OPERON_MAX_TASK_USD", None),
+    (RunFailureCause.TIME_LIMIT, "This task reached a time limit", "OPERON_MAX_STEP_SECONDS",
+     "The exact limit is in the summary below."),
+    (RunFailureCause.MODEL_GAVE_UP, "Operon gave up on this task", "more detail",
+     "What it said is in the summary below."),
+    (RunFailureCause.RUN_CRASHED, "Operon hit an error of its own", "Try again.",
+     "The exact error is in the summary below."),
+    (RunFailureCause.OTHER, "Operon couldn't finish this task", "word the task differently",
+     "Details are in the summary below."),
+])
+def test_a_note_points_below_only_when_the_run_saved_something(cause, title, words, below) -> None:
+    def note(**kw) -> dict:
+        record = _record(RunStatus.FAILED, failure_cause=cause, **kw)
+        return run_state.state_fields(record, run_state.Evidence())["state_note"]
+
+    bare, saved = note(), note(failure_detail="what happened")
+    assert bare["title"] == saved["title"] == title
+    assert words in bare["text"] and "summary below" not in bare["text"]
+    assert saved["text"] == (f"{bare['text']} {below}" if below else bare["text"])
+    # A bare stop reason gives the summary a line of details, but not the run's own words.
+    stopped = note(stop_reason=StopReason.COMPLETION_UNVERIFIED)["text"]
+    assert stopped == (saved["text"] if cause is RunFailureCause.OTHER else bare["text"])
+
+
+async def test_a_follow_up_works_and_leaves_the_ended_run_as_it_was(server) -> None:
+    async with _client() as client:
+        first = (await client.post("/app/api/runs", json={"intent": "Save the form"})).json()["run_id"]
+        await client.post(f"/app/api/runs/{first}/stop", json={"by_person": True})
+        await bg_writer.flush()
+        before = await _views(client, first)
+        started = await client.post("/app/api/runs", json={"intent": "Now close it", "follow_up_of": first})
+        assert started.status_code == 202, started.text
+        second = started.json()["run_id"]
+        await bg_writer.flush()
+        status, _report, row = await _views(client, second)
+        after = await _views(client, first)
+    assert second != first
+    for view in (status, row):
+        assert (view["state"], view["state_label"], view["over"]) == ("working", "Working", False)
+    for old, new in zip(before, after, strict=True):
+        assert [new[key] for key in ("state", "state_label", "over")] == ["stopped", "Stopped", True]
+        assert old.get("state_note") == new.get("state_note")
+
+
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))

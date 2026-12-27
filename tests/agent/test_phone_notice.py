@@ -95,7 +95,7 @@ async def test_a_failed_run_sends_one_notice(ntfy, monkeypatch, tmp_path, path: 
         await mark_run_failed(loop, run_id, RuntimeError("boom"))
     await mark_run_failed(loop, run_id, RuntimeError("boom again"))
 
-    assert await _sent(ntfy) == [(TOPIC, "Operon failed", "Save the form")]
+    assert await _sent(ntfy) == [(TOPIC, "Operon couldn't finish", "Save the form")]
 
 
 async def test_a_pause_sends_one_needs_you_notice(ntfy, monkeypatch, tmp_path) -> None:
@@ -175,12 +175,12 @@ async def test_the_webhook_address_is_not_logged(ntfy, monkeypatch, caplog) -> N
 
 async def test_shutdown_waits_for_a_notice_started_while_closing(ntfy) -> None:
     async def aclose() -> None:
-        hitl.send_phone_notice("Operon failed", "Save the form")
+        hitl.send_phone_notice("Operon couldn't finish", "Save the form")
 
     current_runtime().browser_loop = SimpleNamespace(executor=SimpleNamespace(aclose=aclose))
     await close_built_runtime()
 
-    assert [title for _, title, _ in ntfy.received] == ["Operon failed"]
+    assert [title for _, title, _ in ntfy.received] == ["Operon couldn't finish"]
 
 
 async def test_a_replayed_run_sends_no_notice(ntfy) -> None:

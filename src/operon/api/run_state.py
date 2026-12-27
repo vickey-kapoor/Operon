@@ -45,8 +45,8 @@ OVER = frozenset({RunState.FINISHED, RunState.COULDNT_FINISH, RunState.STOPPED, 
 _IN_FLIGHT = frozenset({RunStatus.PENDING, RunStatus.RUNNING})
 
 _CLOSED_EARLY = ("Operon closed before this task was done", "Start it again to finish it.")
-_OTHER = ("Operon couldn't finish this task",
-          "Try again, or word the task differently. Details are in the summary below.")
+_OTHER = ("Operon couldn't finish this task", "Try again, or word the task differently.")
+_OTHER_DETAILS = "Details are in the summary below."
 # What went wrong and what to try, by failure cause. A cause not listed claims nothing: ``_OTHER``.
 _FAILURES: dict[str, tuple[str, str]] = {
     RunFailureCause.MAX_STEPS.value: (
@@ -54,8 +54,7 @@ _FAILURES: dict[str, tuple[str, str]] = {
         "It used all {n} steps before the task was done. Try again with a higher limit in Settings, "
         "or split the task into smaller ones."),
     RunFailureCause.MODEL_GAVE_UP.value: (
-        "Operon gave up on this task",
-        "What it said is in the summary below. Try again with more detail, or name another site."),
+        "Operon gave up on this task", "Try again with more detail, or name another site."),
     RunFailureCause.MODEL_ONLY_TALKED.value: (
         "Operon answered in words and took no action", "Try again and say what to open or do first."),
     RunFailureCause.API_ERROR.value: (
@@ -69,8 +68,23 @@ _FAILURES: dict[str, tuple[str, str]] = {
         "Operon couldn't read the screen",
         "Try again. If it happens again, check that the page or app is open."),
     RunFailureCause.RUN_CRASHED.value: (
-        "Operon hit an error of its own", "Try again. The exact error is in the summary below."),
+        "Operon hit an error of its own", "Try again."),
+    RunFailureCause.COST_LIMIT.value: (
+        "This task reached its dollar limit",
+        "It stopped before the task was done. Raise the limit (setting OPERON_MAX_TASK_USD) "
+        "or split the task into smaller ones."),
+    # One cause for two limits (the whole task, one step), so the words fit both.
+    RunFailureCause.TIME_LIMIT.value: (
+        "This task reached a time limit",
+        "It stopped before the task was done because the task, or one step of it, took too long. Raise that "
+        "limit (setting OPERON_MAX_TASK_MINUTES or OPERON_MAX_STEP_SECONDS) or split the task into smaller ones."),
     RunFailureCause.INTERRUPTED.value: _CLOSED_EARLY,
+}
+# What the summary below also holds, said only when the run saved its own words (``failure_detail``).
+_SEE_BELOW: dict[str, str] = {
+    RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the summary below.",
+    RunFailureCause.RUN_CRASHED.value: "The exact error is in the summary below.",
+    RunFailureCause.TIME_LIMIT.value: "The exact limit is in the summary below.",
 }
 
 
@@ -176,6 +190,13 @@ def _note(
         else:
             cause = cause_from_state(record.status, record.stop_reason, getattr(record, "failure_cause", None))
             title, text = _FAILURES.get(cause or "", _OTHER)
+            detail = getattr(record, "failure_detail", None)
+            if cause in _FAILURES:
+                below = _SEE_BELOW.get(cause) if detail else None
+            else:  # the summary also words a bare stop reason
+                below = _OTHER_DETAILS if detail or record.stop_reason else None
+            if below:
+                text = f"{text} {below}"
         return {"title": title, "text": text.replace("{n}", str(record.max_steps))}
     return None
 

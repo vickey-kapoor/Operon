@@ -9,6 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from operon.api import run_state
+from operon.models.common import RunStatus, StopReason
+from operon.models.state import AgentState
+
 ROOM = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom"
 
 DRIVER = r"""
@@ -23,8 +27,10 @@ function between(a, b) {
 const code = between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")
   + between("  function pillFor(", "  // ---- step log")
+  + between("  function renderPlan(", "  function toolCard(")
   + between("  function renderTail(", "  function refreshNow()")
   + between("  function setComposer(", "  function stopRun()")
+  + between("  // A new run that is told what the ended one did", "  // The open run may not be the one followed")
   + between("  // ---- finished run", "  function loadReportOnce(")
   + between("  // ---- live view ----", "  // ---- take control and hand back")
   + between("  function updateControl", "  // Hand back may carry");
@@ -143,6 +149,47 @@ function finish(state, card) {
   ctx.renderRun(run("working"));
   out.back = snapshot();
 
+  // Each over state, then a poll that says it is working after all.
+  const header = () => [$("status-pill").textContent, $("step-counter").textContent, $("stop-run").hidden,
+    !!$("finish").hidden, $("finish").textContent, $("message-input").placeholder];
+  out.revived = {};
+  for (const state of ["couldnt_finish", "never_started"]) {
+    $("message-input").value = "typed while it ran";
+    ctx.renderRun(run("working"));
+    ctx.renderRun(run(state, { done: false }));
+    const ended = [header(), $("message-send").textContent, !!$("message-note").hidden];
+    ctx.renderRun(run("working"));
+    out.revived[state] = [ended, header(), !!$("message-note").hidden];
+  }
+  $("message-input").value = "";
+  ctx.renderRun(run("needs_you", { stop_reason: "interrupted" }));
+  out.interrupted = [$("status-pill").textContent, $("stop-run").hidden, $("finish").textContent,
+    $("message-input").disabled];
+
+  // The limits, worded by the server, and the step table of a finished and an unfinished run.
+  const table = { rows: [{ step: 1, label: "Clicked", seconds: 2, cost_usd: 0.5, models: ["m"] }], other: null,
+    total: { seconds: 2, cost_usd: 0.5, models: ["m"] } };
+  out.limits = {};
+  for (const [name, limit] of Object.entries(JSON.parse(process.argv[3]))) {
+    $("finish").textContent = "";
+    ctx.renderFinish(Object.assign(report("couldnt_finish", { why: limit.why }), { state_note: limit.note }));
+    out.limits[name] = $("finish").textContent;
+  }
+  out.tables = ["finished", "couldnt_finish"].map((state) => {
+    $("finish").textContent = "";
+    ctx.renderFinish(Object.assign(report(state, {}), { step_table: table }));
+    return all($("finish")).filter((n) => n.className === "step-times").length;
+  });
+
+  // The plan's current-step mark goes once the run is over, and comes back if it is working after all.
+  ctx.stepLog.plan = el("section");
+  const plan = { steps: [{ text: "a", status: "done" }, { text: "b", status: "now" }] };
+  out.plan = [false, true, false].map((over) => {
+    ctx.renderPlan(plan, over);
+    return all(ctx.stepLog.plan).filter((n) => n.tag === "li")
+      .map((n) => [n.className, n.children[0].textContent]);
+  });
+
   // The caption names the picture that is on screen.
   const caption = () => $("live-caption").textContent;
   ctx.clearImage();
@@ -176,8 +223,16 @@ function finish(state, card) {
 def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     driver = tmp_path / "states.js"
     driver.write_text(DRIVER, encoding="utf-8")
+    limits = {}
+    for name, stop_reason, why in (
+        ("cost", StopReason.COST_LIMIT_REACHED, "Cost limit reached: the limit is $1.00."),
+        ("time", StopReason.TIME_LIMIT_REACHED, "Step time limit reached: step 2 ran too long."),
+    ):
+        record = AgentState(run_id="r1", intent="x", status=RunStatus.FAILED, stop_reason=stop_reason,
+                            failure_detail=why)
+        limits[name] = {"why": why, "note": run_state.state_fields(record, run_state.Evidence())["state_note"]}
     proc = subprocess.run(
-        ["node", str(driver), str(ROOM / "runroom.js")],
+        ["node", str(driver), str(ROOM / "runroom.js"), json.dumps(limits)],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -219,6 +274,21 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
         "finish": "Title never_started\nText never_started", "tail": "",
     }
     assert out["back"] == {"stop": False, "control": False, "composer": False, "send": False, "finish": "", "tail": ""}
+    for state, label in (("couldnt_finish", "Couldn't finish"), ("never_started", "Never started")):
+        (ended, button, note_hidden), back, back_note_hidden = out["revived"][state]
+        assert ended[0] == label and ended[1] == "3 steps" and ended[2] is True and ended[3] is False
+        assert ended[5] == "This task has ended. Start a new one from the home page."
+        assert button == "Send" and note_hidden  # no "Press Start follow-up again" on a box that cannot
+        assert back[:4] == ["Working", "Step 3 of 25", False, True] and back[4] == ""
+        assert back[5] == "Type a message, or press Stop" and back_note_hidden
+    assert out["interrupted"] == ["Needs you", False, "", False]
+    assert "This task reached its dollar limit" in out["limits"]["cost"]
+    assert "OPERON_MAX_TASK_USD" in out["limits"]["cost"] and "the limit is $1.00" in out["limits"]["cost"]
+    assert "This task reached a time limit" in out["limits"]["time"]
+    assert "step 2 ran too long" in out["limits"]["time"]
+    assert out["tables"] == [1, 1]
+    working = [["plan-item done", "\u2713"], ["plan-item now", "\u2192"]]
+    assert out["plan"] == [working, [working[0], ["plan-item todo", "\u00b7"]], working]
     assert out["captions"] == ["", "On screen now", "The screen after step 3", "The screen after step 3"]
     assert out["off"] == ["Show picture", "false", "The picture is hidden.", ""]
     assert out["on"] == "Hide picture"

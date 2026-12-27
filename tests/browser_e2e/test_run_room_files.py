@@ -207,7 +207,7 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
             expect(panel.locator("#folder-path")).to_have_value(str(home / "project"))
             panel.get_by_role("button", name="Use this folder").click()
             page.locator("#file-input").set_input_files(str(extra))
-            expect(page.locator("#home-error")).to_have_text("A folder is picked. Remove it to upload files.")
+            expect(page.locator("#home-error")).to_have_text("A folder is picked. Remove it to add files.")
             expect(page.locator("#file-chips .file-chip-name")).to_have_text([str(home / "project")])
 
             # a refused key inside the picker closes it, so the Connect panel is reachable

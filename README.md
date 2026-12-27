@@ -115,7 +115,7 @@ machines a desktop run can use ([environments](docs/environments.md)). More in t
 **Later or every week (KAN-556):** `operon schedule add "Read me the news" --at "2027-01-04 08:00" --weekly` (or tick
 **Run it later** under **Options** in the Run room). It runs only while `operon serve` or `operon app` is running.
 
-**The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task, pick
+**The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task,
 press Start, and watch the run with a live view. **Options** picks a hidden browser or the desktop, when Operon asks you
 first, the plan first, files or a folder, and a later time. Each run has its own address (`/app/runs/<id>`) that reopens
 after a reload, and your tasks are listed down the left (behind **Tasks** in a narrow window). `operon open --run RUN_ID`

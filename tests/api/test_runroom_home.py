@@ -24,7 +24,7 @@ function between(a, b) {
 const code = between("  var SAMPLES", "  function $(id)")
   + between("  function ApiError", "  function detailText")
   + between("  // ---- task list ----", "  // ---- runs a restart interrupted")
-  + between("  // ---- scheduled tasks", "  // ---- files or a folder")
+  + between("  // ---- runs a restart interrupted", "  // ---- files or a folder")
   + between("  function renderGiven()", "  function addFiles()")
   + between("  // ---- what the server does when a task says nothing", "  // ---- run page")
   + between("  // A new run that is told what the ended one did", "  // ---- finished run")
@@ -193,6 +193,52 @@ const followUp = () => ctx.startFollowUp("again");
   ctx.renderSidebarCurrent();
   out.current = $("recent").children.map((a) => a.getAttribute("aria-current") || "");
 
+  // The lists under the panel: a redraw keeps the keyboard on the same control of the same item.
+  const controls = (id) => all($(id)).filter((n) => n.tag === "a" || n.tag === "button");
+  const where = () => doc.activeElement === $("task-input") ? "task box" : doc.activeElement.dataset.focusKey;
+  const run = (id) => ({ run_id: id, intent: id, step_count: 1, environment: "browser" });
+  const task = (id) => ({ id, intent: id, next_at: "2999-01-04T08:00", last_status: "started", last_run_id: "x" });
+  const lists = [["interrupted-list", ctx.renderInterrupted, "cutOff.runs", run, "resume"],
+    ["scheduled-list", ctx.renderSchedules, "planned.list", task, "remove"]];
+  out.lists = lists.map(([id, render, name, item, kind]) => {
+    const set = (ids) => { ctx.items = ids.map(item); vm.runInContext(name + " = items", ctx); render(); };
+    const seen = [];
+    set(["a", "b", "c"]);
+    const button = () => controls(id).find((n) => n.dataset.focusKey === "b|" + kind);
+    button().focus();
+    set(["z", "a", "b", "c"]);
+    seen.push(where(), doc.activeElement === button());
+    set(["z", "a", "c"]);  // the item is gone: the control now in its place
+    seen.push(where());
+    set([]);
+    seen.push(where());
+    // A pressed button is turned off, which drops the focus to nothing before the list changes.
+    set(["a", "b"]);
+    button().focus();
+    ctx.rememberPress($(id), button());
+    doc.activeElement = null;
+    set(["a"]);
+    seen.push(where());
+    return seen;
+  });
+  // A turned-off Resume hands over to its own task's link.
+  ctx.items = [run("a"), run("b")];
+  vm.runInContext("cutOff.runs = items", ctx);
+  ctx.renderInterrupted();
+  controls("interrupted-list").find((n) => n.dataset.focusKey === "b|resume").focus();
+  vm.runInContext("cutOff.resuming = { b: true }", ctx);
+  ctx.renderInterrupted();
+  out.resuming = where();
+
+  // The Options button is rebuilt only when what it says changes, so a press is not lost.
+  ctx.setOptions(false);
+  const span = $("options-btn").children[0];
+  ctx.renderMode();
+  out.button_kept = [$("options-btn").children[0] === span];
+  $("review-plan").checked = true;
+  ctx.renderMode();
+  out.button_kept.push($("options-btn").children[0] === span, button().includes("Plan first"));
+
   // A sample only fills the box.
   went.length = 0;
   posts.length = 0;
@@ -249,4 +295,11 @@ def test_home_says_what_a_task_will_do_and_the_list_says_who_waits(tmp_path: Pat
     assert out["two_waiting"] == [False, "2 tasks need you", False, "2 need you"]
     assert out["same_node"] is True and out["focus"] == [True, "b"]
     assert out["current"] == ["", "page", ""]
+    for kind, seen in zip(("resume", "remove"), out["lists"], strict=True):
+        same, moved_with_item, next_one, emptied, pressed = seen[0], seen[1], seen[2], seen[3], seen[4]
+        assert same == "b|" + kind and moved_with_item is True
+        assert next_one.startswith("c|") and emptied == "task box"
+        assert pressed.startswith("a|")
+    assert out["resuming"] == "b|open"
+    assert out["button_kept"] == [True, False, True]
     assert out["samples"] == [3, "Search Wikipedia for the Eiffel Tower and tell me its height", 0, 0]

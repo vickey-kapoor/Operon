@@ -224,28 +224,25 @@
 
   function drawRows(rows) {
     var box = $("recent");
-    var focused = document.activeElement;
-    var keep = focused && box.contains(focused) ? focused.dataset.runId : null;
     var top = box.scrollTop;
-    var again = null;
-    box.textContent = "";
-    if (!rows.length && listRead) box.appendChild(el("p", "empty", "Your tasks will show up here."));
-    rows.forEach(function (row) {
-      var a = el("a");
-      a.href = "/app/runs/" + encodeURIComponent(row.id);
-      a.dataset.runId = row.id;
-      a.appendChild(el("span", "r-intent", row.intent));
-      a.appendChild(el("span", "r-status " + row.cls, row.text));
-      a.addEventListener("click", function (ev) {
-        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
-        ev.preventDefault();
-        navigate(a.getAttribute("href"));
+    redrawList(box, function (control) {
+      if (!rows.length && listRead) box.appendChild(el("p", "empty", "Your tasks will show up here."));
+      rows.forEach(function (row) {
+        var a = el("a");
+        a.href = "/app/runs/" + encodeURIComponent(row.id);
+        a.dataset.runId = row.id;
+        a.appendChild(el("span", "r-intent", row.intent));
+        a.appendChild(el("span", "r-status " + row.cls, row.text));
+        a.addEventListener("click", function (ev) {
+          if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
+          ev.preventDefault();
+          navigate(a.getAttribute("href"));
+        });
+        box.appendChild(a);
+        control(a, row.id + "|row");
       });
-      box.appendChild(a);
-      if (row.id === keep) again = a;
+      box.scrollTop = top;
     });
-    box.scrollTop = top;
-    if (again) again.focus({ preventScroll: true });
   }
 
   function renderSidebarCurrent() {
@@ -293,6 +290,33 @@
   // ---- runs a restart interrupted (KAN-558): listed on the home page; one resumes only on a click ----
   var cutOff = { runs: [], resuming: {}, error: "", shown: "", token: 0 };
 
+  // A list rebuilt from scratch keeps the keyboard where it was. `draw` names each control "<item>|<kind>".
+  // A control that is gone or turned off hands over to its item's other one, then the next, then the task box.
+  function redrawList(box, draw) {
+    var focused = document.activeElement;
+    var held = null;
+    if (focused && box.contains(focused)) held = focused.dataset.focusKey;
+    else if (!focused || focused === document.body) held = box.pressedKey; // a button turned off drops the focus
+    var at = Math.max((box.focusKeys || []).indexOf(held), 0);
+    var made = [];
+    box.textContent = "";
+    draw(function (node, key) { node.dataset.focusKey = key; made.push(node); });
+    box.focusKeys = made.map(function (node) { return node.dataset.focusKey; });
+    box.pressedKey = null;
+    if (!held) return;
+    var item = held.split("|")[0] + "|";
+    var next = made.filter(function (node) { return node.dataset.focusKey === held; })
+      .concat(made.filter(function (node) { return node.dataset.focusKey.indexOf(item) === 0; }),
+        made.slice(at), made.slice(0, at).reverse())
+      .filter(function (node) { return !node.disabled; })[0];
+    (next || $("task-input")).focus({ preventScroll: true });
+  }
+
+  // Called before a pressed button is turned off, so the redraw that follows still knows where the person was.
+  function rememberPress(box, button) {
+    if (document.activeElement === button) box.pressedKey = button.dataset.focusKey;
+  }
+
   // One POST per click, never repeated here: a lost answer may still have resumed the run.
   function postResume(runId) {
     return api("/app/api/runs/" + encodeURIComponent(runId) + "/resume-interrupted", { method: "POST" });
@@ -323,8 +347,7 @@
     $("interrupted-error").textContent = cutOff.error;
     $("interrupted-error").hidden = !cutOff.error;
     var list = $("interrupted-list");
-    list.textContent = "";
-    cutOff.runs.forEach(function (run) {
+    redrawList(list, function (control) { cutOff.runs.forEach(function (run) {
       var li = el("li", "cut-off-item");
       var a = el("a", "cut-off-intent", run.intent);
       a.href = "/app/runs/" + encodeURIComponent(run.run_id);
@@ -342,12 +365,15 @@
       li.appendChild(el("span", "cut-off-meta", n + (n === 1 ? " step" : " steps") + " done \u00b7 " + run.environment));
       li.appendChild(button);
       list.appendChild(li);
-    });
+      control(a, run.run_id + "|open");
+      control(button, run.run_id + "|resume");
+    }); });
   }
 
   function resumeFromList(runId, button) {
     if (cutOff.resuming[runId]) return;
     cutOff.resuming[runId] = true;
+    rememberPress($("interrupted-list"), button);
     button.disabled = true;
     cutOff.error = "";
     renderInterrupted();
@@ -398,8 +424,7 @@
     $("scheduled-error").textContent = planned.error;
     $("scheduled-error").hidden = !planned.error;
     var list = $("scheduled-list");
-    list.textContent = "";
-    planned.list.forEach(function (item) {
+    redrawList(list, function (control) { planned.list.forEach(function (item) {
       var li = el("li", "cut-off-item");
       li.appendChild(el("span", "cut-off-intent", item.intent));
       li.appendChild(el("span", "cut-off-meta", scheduleText(item)));
@@ -412,6 +437,7 @@
           navigate(a.getAttribute("href"));
         });
         li.appendChild(a);
+        control(a, item.id + "|last");
       }
       var button = el("button", "btn-text", "Remove");
       button.type = "button";
@@ -419,10 +445,12 @@
       button.addEventListener("click", function () { removeSchedule(item.id, button); });
       li.appendChild(button);
       list.appendChild(li);
-    });
+      control(button, item.id + "|remove");
+    }); });
   }
 
   function removeSchedule(id, button) {
+    rememberPress($("scheduled-list"), button);
     button.disabled = true;
     planned.error = "";
     api("/app/api/schedules/" + encodeURIComponent(id), { method: "DELETE" }).then(function () {
@@ -554,7 +582,7 @@
     $("file-input").value = "";
     if (!picked.length) return;
     if (given.folder) {
-      $("home-error").textContent = "A folder is picked. Remove it to upload files.";
+      $("home-error").textContent = "A folder is picked. Remove it to add files.";
       $("home-error").hidden = false;
       return;
     }
@@ -721,6 +749,7 @@
   }
 
   // ---- options of a new task ----
+  var optionsShown = ""; // what the Options button says now
   var MODE_WORDS = { risky: "before risky steps", ask: "before every step", auto: "never" };
 
   function desktopLabel() {
@@ -757,11 +786,16 @@
       : "This task will run on " + whenText(at) + ($("schedule-weekly").checked ? " and every week after that" : "")
         + ". Operon must be running then.";
     $("desktop-label").textContent = desktopLabel();
+    // Rebuilt only when the words change: this runs with every refresh, and a press in progress must not be lost.
+    var parts = $("options").hidden ? changedOptions() : null;
+    var sig = JSON.stringify(parts);
+    if (sig === optionsShown) return;
+    optionsShown = sig;
     var button = $("options-btn");
-    if (!$("options").hidden) { button.textContent = "Hide options"; return; }
+    if (!parts) { button.textContent = "Hide options"; return; }
     button.textContent = "";
     button.appendChild(el("span", "", "Options"));
-    changedOptions().forEach(function (part) {
+    parts.forEach(function (part) {
       button.appendChild(el("span", "", " \u00b7 "));
       button.appendChild(el("span", part.cls, part.text));
     });

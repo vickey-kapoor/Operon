@@ -120,11 +120,6 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
 - Cancelled work: comment, move to Done, add label `cancelled`. No "deferred" stories.
 - The Atlassian connector cannot move new stories onto the board. Say so; the cloud project does that.
 
-## Hybrid agent work (KAN-268, spec Confluence 10485809)
-Build order: KAN-269 rules, 270 core tools, then 271 browser, 272 Linux, 273 OSWorld VM, 274 channel counts, 275 Windows.
-271 to 275 depend on 270's tool interface. KAN-276 is a paid OSWorld check: only with her own OK. Structure stays behind
-the env flag that defaults to off (first invariant in `CLAUDE.md`). Wrap-up mode (2026-12-09) is lifted for hybrid work only.
-
 ## Writing
 Plain, short, everyday words. Say what happened, what it means, what she must do. Upside first, caveats last. Name things
 fully ("the Operon CLI"). Commands she must run: one per message, each part explained, with cost and expected output.

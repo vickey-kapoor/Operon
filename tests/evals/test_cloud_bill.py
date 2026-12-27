@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -53,11 +54,12 @@ class Http:
 
     def __call__(self, method, url, headers, body=None):
         self.calls.append((method, url, headers, body))
-        if "actions.example" in url:
+        host = urlsplit(url).hostname
+        if host == "actions.example.invalid":
             return 200, {}, json.dumps({"value": "oidc-made-up"}).encode()
-        if "login.microsoftonline.com" in url:
+        if host == "login.microsoftonline.com":
             return 200, {}, json.dumps({"access_token": "azure-token-made-up"}).encode()
-        answers = self.google if "bigquery.googleapis.com" in url else self.azure
+        answers = self.google if host == "bigquery.googleapis.com" else self.azure
         answer = answers.pop(0)
         status, headers_out, payload = answer if isinstance(answer, tuple) else (200, {}, answer)
         return status, headers_out, json.dumps(payload).encode()
@@ -225,7 +227,7 @@ def test_azure_signs_in_with_the_github_token_and_reads_every_page(capsys) -> No
 def test_a_next_link_off_azure_never_gets_the_token() -> None:
     http = Http(azure_answers=[azure([], "https://elsewhere.example.invalid/x")])
     code, _ = run(AZURE_ENV, http)
-    assert code == 1 and all("elsewhere" not in c[1] for c in http.calls)
+    assert code == 1 and all(urlsplit(c[1]).hostname != "elsewhere.example.invalid" for c in http.calls)
 
 
 @pytest.mark.parametrize(("env", "http"), [

@@ -2,7 +2,7 @@
 
 Implements the KAN-270 ``StructureBackend`` for the foreground Windows window, so the
 ``read_controls`` / ``act_on_controls`` tools (``OPERON_STRUCTURE=on``) can list labelled
-controls and act on them by id. All real Windows calls sit behind the small ``UiaDriver``
+controls and act on them by id (``OPERON_STRUCTURE_READ=on``: list only). All real Windows calls sit behind the small ``UiaDriver``
 protocol; tests use a fake driver. The default driver, ``UiaPywinDriver``, imports the
 third-party ``uiautomation`` package only inside its methods. It is optional and is NOT in
 ``pyproject.toml`` or ``uv.lock``: ``pip install uiautomation`` on Windows to use it.

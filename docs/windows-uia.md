@@ -1,6 +1,6 @@
 # Windows UI Automation structure backend (KAN-275)
 
-With `OPERON_STRUCTURE=on` on Windows, the desktop executor gives the structure tools
+With `OPERON_STRUCTURE=on` (or `OPERON_STRUCTURE_READ=on`, reading only) on Windows, the desktop executor gives the structure tools
 (`read_controls`, `act_on_controls`) a backend built on Windows UI Automation. It is off by
 default, and the model still sees pixels; the control list is extra data it asks for.
 

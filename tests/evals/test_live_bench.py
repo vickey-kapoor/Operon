@@ -654,3 +654,32 @@ def test_kan_510_the_report_records_the_old_model_name_as_3_6_flash(mode, monkey
     report = live_bench.build_report(args=args, results=[], profile=None, started_at="20261224T000000Z", repeat=1,
                                      planned=0, stopped=None, complete=True)
     assert report[f"{mode}_model"] == "gemini-3.6-flash"
+
+
+@pytest.mark.parametrize(
+    ("reply", "allowed"),
+    [
+        (httpx.Response(404, json={"detail": "Not Found"}), True),  # a server from before the setting
+        (httpx.Response(200, json={"trust_gate": "off"}), True),
+        (httpx.Response(200, json={"browser_profile": "off"}), True),
+        (httpx.Response(200, json={"browser_profile": "on"}), False),
+        (httpx.Response(200, json={"browser_profile": None}), False),
+        (httpx.Response(200, json=["browser_profile"]), False),
+        (httpx.Response(200, text="not json"), False),
+        (httpx.Response(500, json={"browser_profile": "off"}), False),
+        (httpx.Response(401, json={"detail": "no key"}), False),
+        (httpx.ConnectError("down"), False),
+    ],
+)
+async def test_browser_tasks_start_only_when_the_server_is_known_not_to_keep_sign_ins(reply, allowed) -> None:
+    def server(request: httpx.Request) -> httpx.Response:
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server), base_url="http://test") as client:
+        if allowed:
+            await live_bench.require_no_browser_profile(client)
+        else:
+            with pytest.raises(SystemExit, match="OPERON_BROWSER_PROFILE=off"):
+                await live_bench.require_no_browser_profile(client)

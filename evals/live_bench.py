@@ -441,14 +441,20 @@ async def server_trust_gate(client: httpx.AsyncClient) -> str:
 
 async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
     """Browser tasks must not start with the sign-ins and storage an earlier one left (KAN-573). The running
-    server holds that setting, so ask it; a server too old to say has the profile off."""
+    server holds that setting, so ask it; a server too old to say (no endpoint, or no such field) has the
+    profile off. Anything else stops the run: an unknown answer is not "off"."""
+    hint = "Restart it with OPERON_BROWSER_PROFILE=off for benchmarks."
     try:
         response = await client.get("/observer/api/settings")
-        value = response.json().get("browser_profile") if response.status_code == 200 else None
-    except (httpx.HTTPError, ValueError, AttributeError):
-        value = None
-    if value == "on":
-        sys.exit("The server keeps sign-ins between tasks. Restart it with OPERON_BROWSER_PROFILE=off for benchmarks.")
+        if response.status_code == 404:
+            return
+        settings = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        settings = None
+    if not isinstance(settings, dict):
+        sys.exit(f"Could not ask the server whether it keeps sign-ins between tasks. {hint}")
+    if settings.get("browser_profile", "off") != "off":
+        sys.exit(f"The server keeps sign-ins between tasks. {hint}")
 
 
 def server_mode(mode: str) -> str:

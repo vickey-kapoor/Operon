@@ -1026,7 +1026,9 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
         environment=environment,
     )
     terminal = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
-    run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=max_steps, permission_mode=permission_mode))
+    # KAN-550: a replay follows the recording to its end, so no dollar or time limit.
+    run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=max_steps, permission_mode=permission_mode,
+                                              max_cost_usd=0, max_minutes=0, max_step_seconds=0))
     status, steps, resumes = run.status, 0, 0
     while steps < max_steps and status not in terminal:
         response = await loop.step_run(StepRequest(run_id=run.run_id))

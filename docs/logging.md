@@ -8,8 +8,9 @@ behavior and recommends additional events to capture.
 
 | Layer | What it records | Where it goes |
 |---|---|---|
-| Python application logs | Startup/configuration warnings, model retries, executor and cleanup errors, task lifecycle events | Standard output/error through the server's Uvicorn logging setup. `operon run` configures console logging at `ERROR` when no handler exists. |
+| Python application logs | Startup/configuration warnings, model retries, executor and cleanup errors, task lifecycle events | Standard output/error through the server's Uvicorn logging setup. `operon run` configures console logging at `ERROR` when no handler exists; `operon` warnings still reach the per-run log file. |
 | Per-run log file | Every Python log line made while a run is served (and the loop trace when on), with the run id and step number | `<run folder>/operon.log`, only that run's lines. It holds what the `operon` logger lets through: `operon serve` and `operon app` run at `info` by default. Any stored secret value is masked before a line is written. |
+| Model call log | One line for every attempt of every model request: start time, step, provider, model, attempt number, seconds, outcome, HTTP status and the wait before the next attempt. Numbers, times, fixed words and the model id only. | `<run folder>/model_calls.jsonl` |
 | Loop trace | Capture, perception, policy, gate, execution, verification, recovery, and finish stages | With `OPERON_TRACE=1`, through the `operon.trace` logger: the console as before, and the run's `operon.log`. |
 | Structured run log | A start row, step perception, chosen and executed actions, verification/recovery results, failure records, timing, and one end row | `runs/<run_id>/run.jsonl`; written asynchronously for normal steps and synchronously for critical pre-step failures. |
 | Run state and metrics | Current state, bounded recent history, status, recovered-error counts, and end-of-run efficiency | `state.json`, `efficiency.json`, and related files in the run folder. |

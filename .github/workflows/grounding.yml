@@ -28,7 +28,7 @@ on:
         type: choice
         options: ["false", "true"]
         default: "false"
-  # Called by benchmark.yml for /bench grounding.
+  # Called by benchmark.yml for its grounding cells.
   workflow_call:
     inputs:
       model: {type: string, default: ""}

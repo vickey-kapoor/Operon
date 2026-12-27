@@ -3,13 +3,13 @@
 Document control: created 2026-12-11 · approver: Vickey · status: draft for her merge · version 2 (2026-12-18: coding runs in the cloud, not on
 the PC).
 
-All coding happens in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). The claude.ai
-planning project keeps only planning, specs, Jira and Confluence upkeep, health checks and summaries. It is not loaded by itself (that cost tokens in every
+All coding happens in Claude Code in the cloud (claude.ai/code), not on Vickey's PC (Vickey, 2026-12-18). Stories are
+built in the claude.ai project's threads; her own sessions take only what she hands them (2026-12-27). This playbook is not loaded by itself (that cost tokens in every
 session and subagent): read it when you build a story. It adds what used to live only in the cloud project's memory and instructions. Rules in `CLAUDE.md`,
 `docs/CLAUDE-CODE-REFERENCE.md` and the pipeline skill win if they differ. `docs/local-setup.md` is only for when she works in her own checkout on the PC.
 
 ## What does not apply in a coding session
-- Planning-project things: `/mnt/project-files/`, project memory, the run-time log, the story pickup and its scheduled
+- In her own sessions: `/mnt/project-files/`, project memory, the run-time log, the story pickup and its scheduled
   tasks. Do not recreate them in a coding session. PR attribution lines and assignees follow what the session itself
   is told.
 - Never touch her checkout on the PC (she updates it herself with `git pull`), and do not start paid runs, ever,
@@ -30,7 +30,7 @@ session and subagent): read it when you build a story. It adds what used to live
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-1. **Story.** Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval: do not ask Vickey to approve a story that has one. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
@@ -111,17 +111,14 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
   Any other comment from her on a story stops it. Skip `decision`, `paid-run` and blocked stories. Bugs come before new work.
 - Every comment starts with "(from Claude)". The Atlassian connector posts as her account, so a comment that does not start
   that way would read as her approval. Waiting on her is In Review, started is In Progress.
-- Story text: a few short plain paragraphs, no headings: "We ..." with what happens today, how the fix works, why not the
-  obvious alternative, and "Small and free to build" or the cost. Plain title, no `Fix:` prefix, every story under the one open epic, KAN-380 "Operon open work".
+- Story text, like KAN-555, in short plain words: What, Why, Today, Files likely touched, Check for $0, Paid step. No $0
+  check, not ready to build. Plain title, no `Fix:` prefix. A spec's stories sit under its own epic, which links the spec;
+  her approval of the spec covers them (with no spec, her approval written on the epic); bugs under KAN-585 "Bug fixes", other work under KAN-380
+  "Operon open work".
 - A new bug found while coding becomes a `tech-debt` story without asking (only if small, free, no model call and not a
   gated file; else label `inbox`). A feature idea is not a story: tell Vickey in the summary.
 - Cancelled work: comment, move to Done, add label `cancelled`. No "deferred" stories.
 - The Atlassian connector cannot move new stories onto the board. Say so; the cloud project does that.
-
-## Hybrid agent work (KAN-268, spec Confluence 10485809)
-Build order: KAN-269 rules, 270 core tools, then 271 browser, 272 Linux, 273 OSWorld VM, 274 channel counts, 275 Windows.
-271 to 275 depend on 270's tool interface. KAN-276 is a paid OSWorld check: only with her own OK. Structure stays behind
-the env flag that defaults to off (first invariant in `CLAUDE.md`). Wrap-up mode (2026-12-09) is lifted for hybrid work only.
 
 ## Writing
 Plain, short, everyday words. Say what happened, what it means, what she must do. Upside first, caveats last. Name things

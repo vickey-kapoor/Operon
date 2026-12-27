@@ -1157,3 +1157,12 @@ def test_a_dialog_stopped_success_replays_as_far_as_it_got(tmp_path, executed):
     _collect_executed(result.model_dump(mode="json"), found)
     assert found == wanted
     assert "type" not in [done.action_type for done in found]
+
+
+def test_a_replay_has_no_task_limits(tmp_path):
+    """KAN-550: a replay relied on having no dollar or time limit, so it asks for none."""
+    with rp.loop_environment({"OPERON_DESKTOP_PLATFORM": "windows"}):
+        run = asyncio.run(rp.run_turns(TURNS, mode="desktop", intent="Type hello in Notepad and save",
+                                       width=1280, height=800, root=tmp_path, max_steps=10))
+    state = json.loads((run.run_dir / "state.json").read_text(encoding="utf-8"))
+    assert [state[k] for k in ("max_cost_usd", "max_minutes", "max_step_seconds")] == [None, None, None]

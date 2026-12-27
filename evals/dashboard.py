@@ -72,6 +72,7 @@ from evals.bench_runner import (
     _amount,
     clean_lost,
     clean_prices,
+    clean_timing,
     clean_usage,
     lost_stop,
     lost_words,
@@ -81,9 +82,7 @@ from evals.bench_runner import (
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
     DROP_POINTS,
-    cell_name,
     change_line,
-    change_markdown,
     drop_points,
     grounding_change,
     run_change,
@@ -362,6 +361,8 @@ def grounding_as_run(report: dict) -> dict:
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
     }
+    if timing := clean_timing(report.get("timing")):  # KAN-544: the whole run's model calls and times
+        summary["timing"] = timing
     if usage := clean_usage(s.get("usage")):  # KAN-521: the same sums as the task benchmarks
         summary.update(_usage_summary(usage, report.get("prices")))
     config = {
@@ -814,6 +815,12 @@ def usage_columns(usage: dict | None) -> dict:
     return {k: v if v is None or v <= MAX_INTEGER_COLUMN else None for k, v in values.items()}
 
 
+def _cleaned_timing(result: dict) -> dict:
+    """A row's ``timing`` as the runners write it (KAN-544); nothing when it has none, as the report is data."""
+    timing = clean_timing(result.get("timing"))
+    return {"timing": timing} if timing else {}
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
@@ -922,8 +929,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
     report["config"] = config
     report["results"] = [
-        {k: v for k, v in {**{f: x for f, x in result.items() if f not in LOST_ROW_FIELDS},
-                           **clean_lost(result)}.items() if k not in DROPPED_RESULT_FIELDS}
+        {k: v for k, v in {**{f: x for f, x in result.items() if f not in (*LOST_ROW_FIELDS, "timing")},
+                           **clean_lost(result), **_cleaned_timing(result)}.items() if k not in DROPPED_RESULT_FIELDS}
         for result in report["results"]
     ]
     if "lost_calls" in (report.get("summary") or {}):  # KAN-543: a count or nothing, as the report is data
@@ -1647,7 +1654,7 @@ def add_change(conn, report: dict, drop_threshold: float | None = None) -> None:
     A flagged run gets the range only: it is no fair comparison. A grounding run is compared by accuracy with
     the last unflagged run over the same samples. An OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run
     that fell by ``drop_threshold`` points or more (default ``DROP_POINTS``) also gets ``summary["drop"]``, which the Slack
-    alert and the comment read (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
+    alert reads (KAN-258). For OSWorld 2.0 the threshold is at least two tasks' worth of points."""
     summary = report["summary"] = dict(report["summary"])
     mode = report.get("mode")
     if mode == "grounding":
@@ -1910,12 +1917,6 @@ def apply_cost_corrections(conn) -> int:
     return corrected
 
 
-def comment_row(report: dict) -> dict:
-    config = report["config"]
-    return {"cell": cell_name(report), "summary": report["summary"], "run_url": config.get("github_run_url"),
-            "flagged": config.get("flagged")}
-
-
 def import_reports(
     paths: list[Path],
     conn,
@@ -1924,7 +1925,6 @@ def import_reports(
     *,
     uploader: Uploader | None = None,
     notify: Callable[[str], None] | None = None,
-    comment_rows: list[dict] | None = None,
     drop_threshold: float | None = None,
 ) -> list[str]:
     conn.execute(SCHEMA)
@@ -1978,8 +1978,6 @@ def import_reports(
             # transaction commits the report rather than nesting as a savepoint.
             conn.rollback()
             keys.append(write_report(conn, report))
-            if comment_rows is not None:
-                comment_rows.append(comment_row(report))
             if notify:
                 try:
                     check_alerts(conn, report, notify)
@@ -2302,7 +2300,6 @@ def build_parser() -> argparse.ArgumentParser:
                      help="flag an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell this many points or more against its last good run "
                           "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
-    add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")
     clean.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     clean.add_argument("--list-file", type=Path, help="write the full list of files to delete here (tab-separated)")
@@ -2399,15 +2396,12 @@ def main(argv: list[str]) -> int:
         except ValueError:
             print("::warning::OPERON_BENCH_DROP_POINTS is not a number; using the defaults.", file=sys.stderr)
     with connect(args.database_url) as conn:
-        rows: list[dict] = []
         keys = import_reports(
-            args.paths, conn, overrides, not args.skip_partial, uploader=uploader, notify=notify, comment_rows=rows,
+            args.paths, conn, overrides, not args.skip_partial, uploader=uploader, notify=notify,
             drop_threshold=drop_threshold,
         )
         if uploader and args.blob_cleanup != "off":
             clean_up_after_import(conn, blob_store(os.environ["BLOB_READ_WRITE_TOKEN"]), args.blob_cleanup, keys)
-    if args.comment_file and rows:
-        args.comment_file.write_text(change_markdown(rows, DASHBOARD_URL), encoding="utf-8")
     for key in keys:
         print(f"imported {key}")
     if not keys:

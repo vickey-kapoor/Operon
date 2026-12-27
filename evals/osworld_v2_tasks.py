@@ -1863,17 +1863,15 @@ def main(argv: list[str] | None = None, opener: Any = None, sleep: Callable[[flo
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--osworld-repo", required=True, type=Path, help="OSWorld-V2 checkout at " + CODE_COMMIT)
     args = parser.parse_args(argv)
-    lines: list[str] = []
 
     def say(line: str) -> None:
         print(line, flush=True)
-        lines.append(line)
 
     token = os.environ.get("HF_TOKEN", "").strip()
     at = ["start"]
     try:
         if not token:
-            say("HF_TOKEN is missing from the paid-runs environment, so the gated task files cannot be read.")
+            say("HF_TOKEN is not set, so the gated task files cannot be read.")
             return 1
         hub = Hub(token, opener or urllib.request.build_opener(Redirects()), sleep)
         # A parser warning is about task content (it repeats characters of it), so none is shown.
@@ -1887,11 +1885,6 @@ def main(argv: list[str] | None = None, opener: Any = None, sleep: Callable[[flo
         where = f"stage {at[0]}" + (f", task {at[1]}" if len(at) > 1 else "")
         say(f"stopped: {_error_name(exc)} ({where})")
         return 1
-    finally:
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary and lines:
-            with open(summary, "a", encoding="utf-8") as out:
-                out.write("\n".join(f"{line}  " for line in lines) + "\n")
 
 
 if __name__ == "__main__":

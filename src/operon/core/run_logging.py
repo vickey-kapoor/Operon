@@ -45,6 +45,14 @@ def current_run_id() -> str | None:
     return _run_id.get()
 
 
+def current_run_dir() -> Path | None:
+    return _run_dir.get()
+
+
+def current_step() -> int | None:
+    return _step.get()
+
+
 @contextmanager
 def run_log_scope(run_id: str, run_dir: str | Path | None = None) -> Iterator[None]:
     """Tag every log line made inside this block (in this task) with ``run_id``.
@@ -278,7 +286,9 @@ __all__ = [
     "CONSOLE_FORMAT",
     "MaskedLogStream",
     "RunLogFileHandler",
+    "current_run_dir",
     "current_run_id",
+    "current_step",
     "ensure_console_tag",
     "ensure_installed",
     "run_dir_in",

@@ -12,6 +12,7 @@ type stays non-optional for the stages after it.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -56,6 +57,9 @@ class StepContext:
     # When the step began: wall-clock UTC for the log, and a monotonic clock for its duration.
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     started_perf: float = field(default_factory=time.perf_counter)
+    # KAN-550: the step's start on the clock the run's time limit counts with, and the step's deadline.
+    active_started: float = 0.0
+    deadline: asyncio.Timeout | None = None
 
     # Capture and the user's correction (consumed before perceive).
     frame: CaptureFrame = field(init=False)

@@ -52,6 +52,11 @@ function problem(value, month) {
   const at = value.updated_at;
   if (typeof at !== "string" || !DATE_TIME.test(at) || Number.isNaN(Date.parse(at))) return "updated_at is not an ISO date-time";
   if (!Number.isFinite(value.cap_usd) || value.cap_usd <= 0) return "cap_usd must be a number above 0";
+  if (value.note !== undefined && typeof value.note !== "string") return "note must be text";
+  const notes = value.group_notes;
+  if (notes !== undefined && !(isObject(notes) && Object.entries(notes).every(([g, t]) => GROUPS.includes(g) && typeof t === "string"))) {
+    return `group_notes must give a text to ${GROUPS.join(", ")}`;
+  }
   if (!Array.isArray(value.items) || !value.items.length) return "items must be a list with at least one cost";
   const seen = new Set();
   for (const [i, it] of value.items.entries()) {
@@ -64,6 +69,10 @@ function problem(value, month) {
     if (it.basis === "unknown" && it.usd !== null) return `${where}: basis unknown needs usd null`;
     if (typeof it.counted !== "boolean") return `${where}: counted must be true or false`;
     if (it.note !== undefined && typeof it.note !== "string") return `${where}: note must be text`;
+    if (it.title !== undefined && !isText(it.title)) return `${where}: title must be a name`;
+    const broken = (it.lines !== undefined && lineProblem(it.lines, "lines", it.usd, (n) => 0.005 * (n + 1))) ||
+      (it.detail !== undefined && detailProblem(it.detail, it.usd));
+    if (broken) return `${where}: ${broken}`;
     const id = JSON.stringify([it.group, it.item]);
     if (seen.has(id)) return `${where} is listed twice`;
     seen.add(id);
@@ -71,9 +80,45 @@ function problem(value, month) {
   return null;
 }
 
-function known({ month, updated_at, cap_usd, items }) {
+// An item's breakdown. When the item and every line have an amount, they must add up within `allowed` for rounding.
+function lineProblem(lines, what, total, allowed) {
+  if (!Array.isArray(lines) || !lines.length) return `${what} must be a list with at least one line`;
+  const seen = new Set();
+  for (const [i, line] of lines.entries()) {
+    const where = `${what} ${i + 1}${isObject(line) && isText(line.name) ? ` (${line.name})` : ""}`;
+    if (!isObject(line) || !isText(line.name)) return `${where} needs a name`;
+    if (line.note !== undefined && typeof line.note !== "string") return `${where}: note must be text`;
+    if (line.usd !== null && !Number.isFinite(line.usd)) return `${where}: usd must be a number or null`;
+    if (line.explained !== undefined && typeof line.explained !== "boolean") return `${where}: explained must be true or false`;
+    if (seen.has(line.name)) return `${where} is listed twice`;
+    seen.add(line.name);
+  }
+  if (total === null || lines.some((line) => line.usd === null)) return null;
+  const sum = lines.reduce((n, line) => n + line.usd, 0);
+  // The small extra keeps a difference of exactly the allowance from failing on floating point.
+  return Math.abs(sum - total) > allowed(lines.length) + 1e-9 ? `${what} do not add up to the item's amount` : null;
+}
+
+function detailProblem(detail, total) {
+  if (!isObject(detail) || !isText(detail.title)) return "detail needs a title and lines";
+  return lineProblem(detail.lines, "detail lines", total, () => 0.01);
+}
+
+// Only the fields named here reach the page; an optional one that is absent stays absent.
+const optional = (fields) => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+const knownLine = ({ name, note, usd }) => ({ name, usd, ...optional({ note }) });
+
+function known({ month, updated_at, cap_usd, note, group_notes, items }) {
   return {
     month, updated_at, cap_usd,
-    items: items.map(({ group, item, usd, basis, counted, note = "" }) => ({ group, item, usd, basis, counted, note })),
+    ...optional({ note, group_notes }),
+    items: items.map(({ group, item, usd, basis, counted, note = "", title, lines, detail }) => ({
+      group, item, usd, basis, counted, note,
+      ...optional({
+        title,
+        lines: lines?.map(knownLine),
+        detail: detail && { title: detail.title, lines: detail.lines.map((l) => ({ ...knownLine(l), ...optional({ explained: l.explained }) })) },
+      }),
+    })),
   };
 }

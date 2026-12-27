@@ -18,7 +18,7 @@ const opened = (path) => { const v = detailView(path); for (const f of pending.s
 const ran = (key, mode, config = {}, extra = {}, success = 20, tasks = 25, at = "20261201T120000Z") =>
   run(key, at, success, tasks, { model: "gemini-3.5-flash", harness_profile: "thin", github_run_url: gh(5), ...config },
     { cost_usd: 1, ...extra }, mode);
-const use = (...runs) => { state.runs = runs; state.allRuns = runs; state.vmRuns = runs; };
+const use = (...runs) => { state.runs = runs; state.vmRuns = runs; };
 """
 
 
@@ -177,10 +177,6 @@ def test_a_cut_off_task_is_neither_passed_nor_failed_on_the_page() -> None:
     const changes = runChanges(state.tasks.filter((t) => t.run_key === "p"), state.tasks.filter((t) => t.run_key === "c"));
     process.stdout.write(JSON.stringify([changes.broke.length, changes.still.length]));""")
     assert found == [0, 0]
-    waste = _show("host", CUT + """
-    r.config.flagged = undefined;
-    const host = new Node("div"); document.getElementById = () => host; renderWaste([r]);""")
-    assert "cut off|1 task|$0.200" in waste and "fail|" not in waste
 
 
 @needs_node

@@ -1209,3 +1209,41 @@ async def test_the_remote_decline_names_the_question_only_with_words(note, quest
     finally:
         await client.close()
     assert json.loads(sent[0]) == body
+
+
+class _CutOffClient:
+    """Records what the terminal sends for a run a restart interrupted (KAN-558)."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def status(self, run_id: str) -> dict:
+        self.sent.append("status")
+        return {"run_id": run_id, "waiting": _CUT_OFF}
+
+    async def resume_interrupted(self, run_id: str) -> dict:
+        self.sent.append("resume")
+        return {"run_id": run_id, "waiting": None}
+
+    async def stop(self, run_id: str) -> dict:
+        self.sent.append("stop")
+        return {"run_id": run_id, "waiting": None}
+
+
+_CUT_OFF = {"kind": "interrupted", "gate": None, "reason": "Interrupted: Operon restarted."}
+
+
+@pytest.mark.parametrize(
+    ("reply", "sent"),
+    [("r", "resume"), ("resume", "resume"), ("s", "stop"), ("", "status"), ("y", "status"), ("n", "status"), ("go on", "status")],
+)
+async def test_an_interrupted_run_is_only_resumed_when_asked_for(reply: str, sent: str) -> None:
+    client = _CutOffClient()  # it has no approve or decline to call
+    ask, asked = _answers(reply)
+    said: list[str] = []
+
+    await cli._answer(client, "run-1", _CUT_OFF, ask, said.append)
+
+    assert client.sent == [sent]
+    assert said == [_CUT_OFF["reason"]]
+    assert "[r] resume" in asked[0] and "approve" not in asked[0]

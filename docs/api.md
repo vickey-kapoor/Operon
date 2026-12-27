@@ -133,7 +133,7 @@ GET  /observer/api/run/{run_id}
 GET  /observer/api/artifact
 GET  /observer/api/usage
 GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off"}, read by the benchmarks
-GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one
+GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one (both leave out owner.json)
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
@@ -223,5 +223,6 @@ stays paused until you approve it again. With the flag off these routes answer 4
 `GET /app/api/interrupted` lists these runs, newest first (`run_id`, `intent`, `environment`,
 `step_count`, `interrupted_from`; empty with the flag off), and
 `POST /app/api/runs/{run_id}/resume-interrupted` resumes one. `GET /app/api/runs/{run_id}`
-reports such a run with `waiting.kind` `interrupted`. The Run room shows the list on its home
+reports such a run with `waiting.kind` `interrupted`; `/app/api/runs/{run_id}/approve` and
+`/decline` answer 409 until it is resumed. The Run room shows the list on its home
 page and a Resume button on the run's page.

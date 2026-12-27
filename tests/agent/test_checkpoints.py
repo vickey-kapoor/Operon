@@ -610,3 +610,31 @@ async def test_only_with_checkpoints_on_is_an_interrupted_run_shown_as_one(
     waiting = _waiting(loop, await loop.run_store.get_run(run_id))
 
     assert waiting is not None and waiting["kind"] == kind
+
+
+# -- a yes or a no does not answer an interrupted run (KAN-558) ----------------
+
+
+@pytest.mark.parametrize("environment", ["browser", "desktop"])
+@pytest.mark.parametrize(("verb", "body"), [("approve", None), ("decline", {"note": "do something else"})])
+async def test_an_interrupted_run_refuses_approve_and_decline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scheduled: list[str], environment: str, verb: str, body
+) -> None:
+    monkeypatch.delenv("OPERON_CHECKPOINTS", raising=False)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    run_id = _crash(tmp_path, RunStatus.WAITING_FOR_USER, environment=environment)
+    mark_interrupted_runs(tmp_path)
+    loop, executor = build_loop(monkeypatch, tmp_path, [STOP])
+    _use(monkeypatch, loop)
+    machine = AsyncMock()
+    monkeypatch.setattr(loops, "ensure_desktop_provider", machine)
+    before = (tmp_path / run_id / "state.json").read_text(encoding="utf-8")
+
+    async with _client() as client:
+        response = await client.post(f"/app/api/runs/{run_id}/{verb}", json=body)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "This run was cut off by a restart; resume it first"
+    assert (tmp_path / run_id / "state.json").read_text(encoding="utf-8") == before
+    assert scheduled == [] and executor.executed == []
+    machine.assert_not_awaited()

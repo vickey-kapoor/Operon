@@ -393,7 +393,8 @@ def _on(spans: list, hour: datetime) -> float:
 def run_shares(spans: dict[int, list], rows: list[dict], first: datetime, last: datetime,
                unknown: list | tuple = ()) -> dict[int, tuple[float, str]]:
     """{run id: (USD, how far the export reaches)} for runs' ``vm_spans``. Each billed VM hour is split among the runs on
-    in that hour, by their time in it. Disk rows and hours with no run belong to no run.
+    in that hour, by their time in it. Disk rows and hours with no run belong to no run. The whole of an hour's VM bill
+    goes to its runs, so VM time in it outside any recorded run is charged to them: the story's design (KAN-545).
 
     A figure is given only when all of it is known: the run started after the export did and ended a day before its end,
     every hour it was on has the machine's core and RAM rows from one project, and no hour of it may have been shared with

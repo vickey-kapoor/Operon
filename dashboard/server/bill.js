@@ -131,7 +131,8 @@ const PROVIDERS = {
 };
 // Gemini is already listed under Model APIs.
 const GEMINI = new Set(["Gemini API", "Generative Language API"]);
-const CLOUD_ONLY_CAP_USD = 100; // a month nobody typed yet
+// A month nobody typed yet gets Vickey's monthly cap for paid use (docs/CLAUDE-CODE-REFERENCE.md, "$100/month cap").
+const CLOUD_ONLY_CAP_USD = 100;
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const cents = (usd) => Math.round(usd * 100) / 100;

@@ -1,10 +1,10 @@
 name: Record the billed Google and Azure cost (free)
 
 # Once a day, read what Google Cloud and Azure billed and save it in the eval site's database, where the Cost tab
-# reads it (KAN-545, evals/cloud_bill.py). It calls no model, starts no machine and costs nothing. A cloud that is not
-# set up is skipped with a notice (setup: docs/benchmarks-reference.md, "Cost records").
-# Its one BigQuery query a day may bill at most 1 GiB (a bigger one fails and costs nothing): at most about 31 GiB a
-# month against the 1 TiB free.
+# reads it (KAN-545, evals/cloud_bill.py). It calls no model and starts no machine. A cloud that is not set up is
+# skipped with a notice (setup: docs/benchmarks-reference.md, "Cost records").
+# It costs nothing while the project's BigQuery use stays within the free 1 TiB a month. Each query is capped at 1 GiB
+# (a bigger one fails and costs nothing).
 # This repository and its logs are public: what names a private thing comes from secrets (a variable is printed
 # unmasked), and the script prints no account, table, token, other project's name or amount.
 

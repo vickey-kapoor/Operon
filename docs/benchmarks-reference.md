@@ -331,7 +331,8 @@ in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is le
 when a month's records start after day 1, its typed items stay and their note gives the start date.
 `cloud_run_costs` holds each run's billed share of the Google VM, only while all of it is known: the export reaches a day
 past the run and has the core and RAM rows of every hour it was on, `run_costs` knows its VM time, and no other run of
-unknown VM time may have shared an hour. Otherwise the figure is removed and the site shows the estimate.
+unknown VM time may have shared an hour. Otherwise the figure is removed and the site shows the estimate. An hour's whole VM bill is split among its recorded runs,
+so VM time in that hour outside any run is charged to them (by design).
 
 The one BigQuery query of a run may bill at most 1 GiB (a bigger one fails and costs nothing), so the daily runs bill at
 most about 31 GiB a month against the 1 TiB free; each run started by hand can add 1 GiB.

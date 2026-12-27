@@ -328,6 +328,12 @@ def test_an_hour_is_split_between_runs_by_the_minutes_they_overlap_it() -> None:
     assert cb.run_shares(_spans(runs), hours, FIRST, LAST) == {1: (3.0, "2026-12-27T00:00:00Z"), 2: (2.0, "2026-12-27T00:00:00Z")}
 
 
+def test_an_hours_whole_bill_goes_to_the_recorded_runs_however_short() -> None:
+    """The story's design: VM time in an hour outside every recorded run is charged to the runs in that hour."""
+    runs = [(1, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:05:00+00:00"))]
+    assert cb.run_shares(_spans(runs), [_hour("2026-12-20T10:00:00Z", 4.0)], FIRST, LAST)[1][0] == 4.0
+
+
 def test_a_run_waits_until_the_export_is_a_day_past_its_end() -> None:
     runs = [(1, _jobs("2026-12-26T00:10:00+00:00", "2026-12-26T01:00:00+00:00"))]
     hours = [_hour("2026-12-26T00:00:00Z", 1.0)]
@@ -485,30 +491,43 @@ def test_the_longest_a_vm_can_stay_on_is_terraforms_limit() -> None:
 @pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
 def test_storing_twice_stores_nothing_twice_in_a_real_database() -> None:
     psycopg = pytest.importorskip("psycopg")
-    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
-        conn.execute("DROP TABLE IF EXISTS cloud_costs, cloud_other_projects, cloud_run_costs, run_costs")
+    base = os.environ["OPERON_TEST_DATABASE_URL"]
+    # A schema of its own: other test files use a run_costs table in this database, and CI runs files side by side.
+    url = f"{base}{'&' if '?' in base else '?'}options=-csearch_path%3Dcloud_bill_test"
+    with psycopg.connect(base) as conn:
+        conn.execute("DROP SCHEMA IF EXISTS cloud_bill_test CASCADE")
+        conn.execute("CREATE SCHEMA cloud_bill_test")
+    try:
+        _store_twice(psycopg, url)
+    finally:
+        with psycopg.connect(base) as conn:
+            conn.execute("DROP SCHEMA cloud_bill_test CASCADE")
+
+
+def _store_twice(psycopg, url: str) -> None:
+    with psycopg.connect(url) as conn:
         conn.execute("CREATE TABLE run_costs (run_id bigint PRIMARY KEY, vm text, jobs jsonb, vm_seconds integer, created_at timestamptz)")
         jobs = json.dumps(_jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"))
         conn.execute("INSERT INTO run_costs VALUES (77, 'operon-osworld (n2-standard-4)', %s::jsonb, 1800, now())", (jobs,))
         conn.commit()
     rows = [g("2026-12-01T00:00:00Z"), g("2026-12-20T10:00:00Z", "hour", resource="operon-osworld", cost=0.5),
             g("2026-12-25T00:00:00Z", project="other", cost=2)]
-    env = {**GOOGLE_ENV, "DATABASE_URL": os.environ["OPERON_TEST_DATABASE_URL"]}
+    env = {**GOOGLE_ENV, "DATABASE_URL": url}
     for _ in range(2):
         assert cb.main([], env=env, http=Http(google=[bq(rows)]), now=NOW) == 0
-    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+    with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*), sum(usd) FROM cloud_costs").fetchone() == (2, 1.5)
         assert conn.execute("SELECT usage_month, projects, usd FROM cloud_other_projects").fetchall() == [("2026-12", 1, 2.0)]
         assert conn.execute("SELECT run_id, vm_usd FROM cloud_run_costs").fetchall() == [(77, 0.5)]
         conn.execute("UPDATE run_costs SET vm_seconds = NULL")
         conn.commit()
     assert cb.main([], env=env, http=Http(google=[bq(rows)]), now=NOW) == 0
-    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+    with psycopg.connect(url) as conn:
         assert conn.execute("SELECT count(*) FROM cloud_run_costs").fetchone() == (0,)
         conn.execute("UPDATE run_costs SET vm_seconds = 1800")
         conn.commit()
     assert cb.main([], env=env, http=Http(google=[bq(rows)]), now=NOW) == 0
     # A later answer without the run's day keeps the day, and the run's share with it.
     assert cb.main([], env=env, http=Http(google=[bq([rows[0], rows[2]])]), now=NOW) == 0
-    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+    with psycopg.connect(url) as conn:
         assert conn.execute("SELECT run_id, vm_usd FROM cloud_run_costs").fetchall() == [(77, 0.5)]

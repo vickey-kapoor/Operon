@@ -18,6 +18,15 @@ Always on (a security boundary, not an experiment). A path is allowed when it:
 
 Anything else pauses the run for a human instead of executing.
 
+With ``OPERON_WORK_FOLDER`` set (KAN-563; not on a benchmark task VM) the list above is replaced. A file
+action may use only the run's own folder and the run's work folder. The setting is a ceiling: the work folder
+is the one saved for the run, else (none saved) the setting's. A saved folder that is no longer the setting's
+folder or inside it (say a link was retargeted) opens nothing, leaving only the run folder. Naming a path
+and ``OPERON_ALLOWED_FILE_ROOTS`` open nothing outside them. ``upload_file*`` from the work folder must also
+be named in the task, and may not be a folder (it could carry links that lead outside). A setting that cannot
+be used leaves only the run folder.
+It does not limit clicking on screen, ``run_shell`` or ``http_get``.
+
 One thing nothing above allows (KAN-481): ``write_file`` and ``read_text`` may not write over Operon's own
 record of the run. Inside the run folder that is anything directly in it, under a folder with a "." in its
 name, or under a ``step_*`` folder.
@@ -32,6 +41,7 @@ them to a page without their path being named: attaching a file is naming it. Ot
 Config:
     OPERON_ALLOWED_FILE_ROOTS   comma-separated directories file actions may
                                 use without the path being named in the intent
+    OPERON_WORK_FOLDER          the one folder file actions are kept to
 """
 
 from __future__ import annotations
@@ -39,7 +49,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from operon.agent.task_files import same_path
+from operon.agent.task_files import TaskFilesError, inside, limit_folder, same_path
 from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
 from operon.core.paths import browser_profile_dir
 from operon.core.settings import get_settings
@@ -145,6 +155,74 @@ def reaches_browser_profile(action: object) -> str | None:
     return path if reached else None
 
 
+def _limit_root(work_folder: Path | None) -> Path | None:
+    """The work folder of a limited run: the one saved for it, else the setting's. None when the setting cannot
+    be used, or no longer holds the saved folder (falling back would open a folder the run never had)."""
+    try:
+        limit = limit_folder()
+    except TaskFilesError:
+        return None
+    if limit is None or work_folder is None:
+        return limit
+    return work_folder if inside(work_folder, limit) else None  # saved resolved, and not resolved again (as below)
+
+
+def _readings(action_type: ActionType, path: str) -> list[Path]:
+    """Every place a limited run's action could reach with ``path``."""
+    if action_type is ActionType.TOOL:
+        return [tool_path(path)]
+    # The executor uses the path as written, without expanding "~": judge both readings.
+    return [Path(path).expanduser().resolve(), Path(path).resolve()]
+
+
+def _inside_limit(
+    action_type: ActionType, path: str, *, intent: str, run_dir: Path, work_folder: Path | None
+) -> bool:
+    """Whether a run limited to its work folder may use ``path``."""
+    upload = action_type in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE)
+    # A file picker is typed into: it reads a relative path from its own folder, and quotes can name two files.
+    if action_type is ActionType.UPLOAD_FILE_NATIVE and (not Path(path).is_absolute() or '"' in path):
+        return False
+    targets = _readings(action_type, path)
+    if upload and any(os.path.isdir(target) for target in targets):
+        return False
+    run_root = run_dir.resolve()
+    if all(_under(target, run_root) for target in targets):
+        return True
+    folder = _limit_root(work_folder)
+    if folder is None or not all(_under(target, run_root) or _under(target, folder) for target in targets):
+        return False
+    return not upload or _named_in_intent(path, intent)
+
+
+def limit_message(action: object, path: str, *, shown: str, work_folder: Path | None) -> str | None:
+    """Why a run limited to its work folder pauses on ``path``, naming it as ``shown``; None with no limit."""
+    if not get_settings().file_limit_folder:
+        return None
+    action_type: ActionType = getattr(action, "action_type")
+    name = getattr(action, "tool", None) or action_type.value
+    lead = f"Blocked {name}: the path {shown!r} is"
+    upload = action_type in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE)
+    if upload and any(os.path.isdir(t) for t in _readings(action_type, path)):
+        return f"{lead} a folder, and only single files can be uploaded. Name one file in the task, or stop the run."
+    folder = _limit_root(work_folder)
+    if upload and folder is not None and all(_under(t, folder) for t in _readings(action_type, path)):
+        return (
+            f"{lead} inside the work folder but not named in the task, or not written as a full path. "
+            "Restart with the file's full path in the task, or stop the run."
+        )
+    if folder is None and work_folder is not None:
+        return (
+            f"{lead} outside the run's own folder, and the run's saved work folder is no longer inside "
+            "OPERON_WORK_FOLDER or that setting cannot be used, so no work folder is open. "
+            "Stop the run and start a new one."
+        )
+    return (
+        f"{lead} outside the work folder and the run's own folder. "
+        "Put the file in the work folder and correct the run to use it there, or stop the run."
+    )
+
+
 def blocked_file_path(
     action: object, *, intent: str, run_dir: Path, work_folder: Path | None = None
 ) -> str | None:
@@ -167,6 +245,9 @@ def blocked_file_path(
         if not path:
             return None  # the executor rejects a missing path itself
         resolved = Path(path).expanduser().resolve()
+    if get_settings().file_limit_folder:
+        inside = _inside_limit(action_type, path, intent=intent, run_dir=run_dir, work_folder=work_folder)
+        return None if inside else path
     if _named_in_intent(path, intent):
         return None
     roots = [run_dir.resolve(), *allowed_file_roots()]

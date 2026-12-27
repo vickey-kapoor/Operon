@@ -249,7 +249,7 @@ _PLAIN_CONFIG = {
     "desktop_thinking", "browser_backend", "browser_model", "browser_thinking", "settle_max_s",
     "planner_model", "done_check_model", "intent_check_model", "subtask_planner_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
     "permission_mode", "keyring",
-    "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
+    "allowed_file_roots", "work_folder", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
     "container_ca_bundle", "dockur_image", "dockur_port", "dockur_ram", "dockur_cpus",
     "dockur_disk", "dockur_version", "dockur_storage", "dockur_python_url", "dockur_boot_timeout", "osworld_url", "osworld_post_action_wait_s", "waa_url", "waa_post_action_wait_s", "browser_width", "browser_height",

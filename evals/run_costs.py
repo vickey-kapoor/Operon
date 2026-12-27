@@ -177,7 +177,9 @@ def older_vm(jobs: list[dict]) -> tuple[str, int | None, float | None, str | Non
     if azure or other:
         name = f"{other} VM" if other else AZURE_VM_NAME
         return name, None, None, "ran on more than one machine, or one whose price is not recorded"
-    if not google and any("self-hosted" in j["labels"] for j in ran):
+    # A label of our own or a just-in-time one is as unknown as "self-hosted"; a job with no label never got a runner.
+    if not google and any(j["labels"] and ("self-hosted" in j["labels"]
+                          or not any(x.startswith(_HOSTED_LABELS) for x in j["labels"])) for j in ran):
         return "self-hosted runner", None, None, "ran on a self-hosted runner, whose price is not recorded"
     return None
 

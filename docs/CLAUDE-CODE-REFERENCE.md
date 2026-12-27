@@ -112,7 +112,8 @@ Approve), `~/.operon` and a local `.env`.
   into epic and eventually into stories").** She approves the spec in Confluence; that covers its epic and the stories in
   it, with no second approval in Jira. An epic with no spec (none exists or it cannot have one) she approves by writing
   her approval on the epic itself, which covers its stories the same way; she never has to approve story by story. A story added after her approval needs a new yes. Small bugs have no spec: they
-  sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`). Other work with no spec stays under
+  sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
+  a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). Other work with no spec stays under
   KAN-380 "Operon open work".
 - **One home per thing (Vickey, 2026-12-27).** Rules live only in this repo, Jira holds the work and its state,
   Confluence holds specs and a short home page. A task file outside the repo says how to run its task and links here.
@@ -208,7 +209,8 @@ Approve), `~/.operon` and a local `.env`.
   saved to her account. Project threads on claude.ai set their own, larger limit. No settings file is committed for this.
 - The `lookalike` agent runs on Sonnet; `scanner` and `lookalike` start without `CLAUDE.md` (`omitClaudeMd`).
 - One story per session; a finished session is not woken again, and CI or a review is checked once later rather than
-  followed notice by notice (Vickey, 2026-12-26). A docs-only PR skips the look-alike agent. The other habits are in
+  followed notice by notice (Vickey, 2026-12-26). Once a thread's PR is merged, the thread stops; a paid run or a follow-up
+  gets a fresh thread with the facts it needs (Vickey, 2026-12-27). A docs-only PR skips the look-alike agent. The other habits are in
   `CLAUDE.md`, "Spend few tokens".
 
 ## Coding in Claude Code in the cloud (Vickey, 2026-12-18)

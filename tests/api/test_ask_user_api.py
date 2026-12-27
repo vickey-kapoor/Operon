@@ -68,3 +68,20 @@ async def test_answer_is_refused_in_a_takeover_and_without_a_question(monkeypatc
 
     assert taken.status_code == 409 and not_asked.status_code == 409
     assert control.peek_person_note(run_id) is None and control.peek_person_note(second) is None
+
+
+@pytest.mark.parametrize("note", ["the work one", None], ids=["note", "bare"])
+async def test_declining_a_question_answers_it_or_continues(monkeypatch, tmp_path, note) -> None:
+    hints: list[str] = []
+    async with _client() as client:
+        loop, executor, run_id = await _asked(monkeypatch, tmp_path, client)
+        loop.perception_service.add_advisory_hints = lambda new, **_: hints.extend(new)
+        waiting = (await client.get(f"/app/api/runs/{run_id}")).json()["waiting"]
+        body = {"note": note, "question": waiting["question"]} if note else {}
+        response = await client.post(f"/app/api/runs/{run_id}/decline", json=body)
+        assert response.status_code == 200, response.text
+        assert control.peek_person_note(run_id) == note
+        assert control.peek_override_hint(run_id) is None and control.take_decisions(run_id) == []
+
+    said = "answered your question" if note else "without answering"
+    assert len(hints) == 1 and said in hints[0] and executor.executed == []

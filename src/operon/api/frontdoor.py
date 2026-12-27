@@ -733,7 +733,10 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
     """Refuse the paused action; the model gets the person's correction instead.
 
     Words are kept as the person's newest instruction, so they count only for the ``question`` they were
-    written for (KAN-473). A bare no is always accepted."""
+    written for (KAN-473). A bare no is always accepted.
+
+    At the model's own question (KAN-575) there is no action to refuse: a note is the answer, and no note
+    continues without one."""
     note = (hint or "").strip()
     loop, record = await _require_run(
         run_id,  # words for another question start no machine
@@ -744,6 +747,12 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    if record.model_question:
+        if note:
+            return await answer(run_id, note, question)
+        await _resume(loop, record, approve=False)
+        _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
+        return await run_status(run_id)
     if note:
         try:
             check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind

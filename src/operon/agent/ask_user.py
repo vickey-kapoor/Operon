@@ -12,8 +12,6 @@ from typing import Any
 from operon.core.settings import get_settings
 
 ASK_USER = "ask_user"
-# The fixed notice of the pause: the question itself is the run's ``pause_reason``.
-PAUSE_MESSAGE = "Operon has a question for you."
 STOCK_QUESTION = "The model asked for your help but did not say why."
 _DESCRIPTION = (
     "Ask the person a question and wait for the answer: for a CAPTCHA or a sign-in only they can do, or a choice "

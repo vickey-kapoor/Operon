@@ -166,11 +166,12 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
-        tools = getattr(client, "custom_tools", None)
-        if ask_user_on() and isinstance(tools, tuple):
-            if not any(tool.get("name") == ASK_USER for tool in tools):
-                client.custom_tools = (*tools, CLAUDE_TOOL)
+        if ask_user_on():
+            # The name is read from the replies whatever the client is (a replay's client declares nothing).
             self.custom_tool_names = self.custom_tool_names | {ASK_USER}
+            tools = getattr(client, "custom_tools", None)
+            if isinstance(tools, tuple) and not any(tool.get("name") == ASK_USER for tool in tools):
+                client.custom_tools = (*tools, CLAUDE_TOOL)
 
     def _instructions(self) -> str:
         return self.system_prompt + batch_instruction() + give_up_instruction() + ask_user_instruction()

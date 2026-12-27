@@ -88,7 +88,7 @@ async def test_the_run_waits_on_the_question_with_no_action_and_no_extra_model_c
 
     assert record.status is RunStatus.WAITING_FOR_USER
     assert record.pause_reason == QUESTION and record.model_question == QUESTION
-    assert record.hitl_message == "Operon has a question for you."
+    assert record.hitl_message == QUESTION
     assert _ran(executor) == [] and client.turns == 1 and record.pending_approval is None
     assert loop.gemini_client.mock_calls == []
     assert "ask_user" in [d["name"] for d in client.function_declarations]

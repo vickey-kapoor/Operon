@@ -22,7 +22,6 @@ from operon.agent import control as run_control
 from operon.agent import follow_up, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.ask_user import ASK_USER, answered_hint, unanswered_hint
-from operon.agent.ask_user import PAUSE_MESSAGE as ASK_PAUSE_MESSAGE
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
@@ -824,6 +823,11 @@ def _intent_check_line(
     if local.x_end is not None and local.y_end is not None:
         line += f" to ({local.x_end}, {local.y_end})"
     return line
+
+
+def _question_shown(action: AgentAction) -> str:
+    """The model's question as the person reads it: masked, with nothing hidden but its line breaks (KAN-575)."""
+    return _show_hidden(_masked_or_withheld(action.text or ""), keep="\n\t")
 
 
 def _plan_pause_reason(state: AgentState) -> str:
@@ -1817,7 +1821,8 @@ class AgentLoop:
                 run_control.queue_decision(
                     run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
                 )
-        if asked and (answer is not None or approve_gated_action):
+        # With no answer and no words of the person's waiting (a live-view correction), the model hears it got none.
+        if asked and (answer is not None or approve_gated_action or hint is None):
             add_hints = getattr(self.perception_service, "add_advisory_hints", None)
             if answer is not None:
                 # The person's own words go where their messages go, so they are kept and masked like one.
@@ -2967,8 +2972,8 @@ class AgentLoop:
             step_index=ctx.step_index,
             before_artifact_path=ctx.before_artifact_path,
             step_ctx=ctx,
-            # KAN-575: the question says it all, so no model call words the pause.
-            message=ASK_PAUSE_MESSAGE if pause_decision.action.tool == ASK_USER else None,
+            # KAN-575: the question is the pause's message (every client shows it), so no model call words it.
+            message=_question_shown(pause_decision.action) if pause_decision.action.tool == ASK_USER else None,
         )
 
     def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:

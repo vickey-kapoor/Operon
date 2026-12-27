@@ -229,3 +229,47 @@ def test_a_tool_list_that_cannot_be_built_is_not_recorded_and_never_a_change(tmp
     recording["model_view"]["tools"] = None  # an old null against a real list is not a change either
     monkeypatch.undo()
     assert asyncio.run(rp.replay(recording)).model_view_changes == []
+
+
+ASK_TURNS = {
+    "claude": _claude({"type": "tool_use", "id": "q1", "name": "ask_user", "input": {"question": "Which?"}}),
+    "openai_responses": {"id": "r0", "output": [
+        {"type": "function_call", "call_id": "q1", "name": "ask_user", "arguments": '{"question": "Which?"}'}]},
+    "openai_chat": _chat([_fn("ask_user", "q1", question="Which?")]),
+    "gemini": {"function_call": {"name": "ask_user", "args": {"question": "Which?"}},
+               "function_calls": [{"name": "ask_user", "args": {"question": "Which?"}}],
+               "perception": {"summary": "s", "page_hint": "unknown", "visible_elements": [], "confidence": 0.5},
+               "rationale": "", "confidence": 0.7, "active_subgoal": "ask", "model_content": {"parts": []}},
+}
+GEMINI_DONE = {
+    "perception": {"summary": "Done.", "page_hint": "unknown", "visible_elements": [], "confidence": 0.5},
+    "function_call": {"name": "give_up", "args": {"reason": "no"}},
+    "function_calls": [{"name": "give_up", "args": {"reason": "no"}}],
+    "rationale": "", "confidence": 0.7, "active_subgoal": "stop", "model_content": {"parts": []},
+}
+
+
+@pytest.mark.parametrize("fmt", sorted(ASK_TURNS))
+def test_a_run_that_asked_a_question_records_and_replays_with_the_same_view(tmp_path, fmt):
+    profile, turns = CASES.get(fmt, (None, [GEMINI_DONE]))
+    settings = {**SETTINGS, "OPERON_ASK_USER": "on", "OPERON_MODEL_PROFILE": profile}
+    if fmt == "gemini":
+        settings = {**settings, "OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        run = asyncio.run(rp.run_turns([ASK_TURNS[fmt], *turns], mode="desktop", intent="Type hello", width=1280,
+                                       height=800, root=tmp_path, max_steps=10, fmt=fmt, profile=profile))
+    recording = rp.record_run(run.run_dir, task=f"{fmt}-ask", mode="desktop", outcome="success")
+
+    assert recording["steps"][0]["action"]["tool"] == "ask_user"
+    assert "ask_user" in recording["model_view"]["tools"]["names"]
+    assert "ask_user_sha256" in recording["model_view"]["prompt"]
+    result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
+    assert result.ok, result.message
+    assert result.model_view_changes == []
+    fresh = json.loads(json.dumps(recording["model_view"]))
+    fresh["prompt"]["ask_user_sha256"] = "0" * 64
+    assert "ask_user line" in rp.model_view_changes(recording["model_view"], fresh)[0]
+
+
+def test_with_ask_user_off_the_view_has_no_new_key(tmp_path):
+    assert "ask_user_sha256" not in real_run(tmp_path, "claude")["model_view"]["prompt"]

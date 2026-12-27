@@ -481,6 +481,10 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return None
     if getattr(record, "in_takeover", False):
         return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+    if get_settings().checkpoints and record.stop_reason is StopReason.INTERRUPTED:
+        # KAN-558: only a resume answers this. A yes here would skip the re-ask resume_interrupted does.
+        reason = getattr(record, "pause_reason", None) or "Interrupted by a restart."
+        return {"kind": "interrupted", "gate": None, "reason": mask_for_api(reason)}
     not_ready = getattr(loop, "question_not_ready", None)
     asking = not_ready(record) if callable(not_ready) else None
     if isinstance(asking, str):  # KAN-473: nothing to answer yet

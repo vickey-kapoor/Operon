@@ -366,7 +366,7 @@ by code, structure or pixels (`agent/channels.py`).
   merged into `state.json` after each step. `OPERON_STRICT_ERRORS` (on in tests, off otherwise)
   re-raises the bug exceptions instead.
 - **Resumability.** Steps are separate calls, so a paused run (WAITING_FOR_USER) resumes with
-  `resume_run`. With `OPERON_CHECKPOINTS=on`, API startup calls `mark_interrupted_runs`
+  `resume_run`. With `OPERON_CHECKPOINTS` on (the default), API startup calls `mark_interrupted_runs`
   (`store/checkpoints.py`), which flags in-flight runs whose owner process is dead (pid plus
   creation time, `store/owner.py`) as WAITING_FOR_USER with `stop_reason=interrupted`. Nothing
   resumes on its own; `resume_interrupted` continues one from the current screen
@@ -475,7 +475,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
-| `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |
+| `OPERON_CHECKPOINTS` | on | Mark interrupted runs at startup; resume on request |
 | `OPERON_PROGRESS_REVISIT` | off | A repeated action counts as progress only if its after-screen is new; the thin harness only records the loop in `progress_trace.json` |
 | `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all seven | Named risk categories (payment, send, delete, account, install, login, irreversible_submit) need approval |
 | `OPERON_SECRETS` | off | Secrets vault placeholders |

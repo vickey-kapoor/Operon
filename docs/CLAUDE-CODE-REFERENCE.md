@@ -64,13 +64,9 @@ Approve), `~/.operon` and a local `.env`.
   verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off
   repo-wide).
-- **The project chat's role, for now (Vickey, 2026-12-27, spoken).** Its rules live on one Confluence page, the
+- **The project chat's role (Vickey, 2026-12-27)** is on one Confluence page, the
   [Project chat role card](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20480245), the one exception to
-  "rules live only in this repo"; only her yes changes it. In short: it approves small reviews and suggestions for her
-  once checks pass. Specs, epics and anything paid stay hers, and it never adds `spec-approved` or approves a "merge".
-  Small means no money, no change to security, secrets or the merge gate, and no data deleted; unsure means ask her.
-  At most three builds run at once. Each call it makes on its own gets a line in the
-  [decision log](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20250855).
+  "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her.
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.

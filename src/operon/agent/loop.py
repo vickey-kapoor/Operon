@@ -1,6 +1,7 @@
 """Agent loop orchestrator for the vision-driven automation workflow."""
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -10,7 +11,7 @@ import re
 import time
 import unicodedata
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -299,7 +300,7 @@ def _cost_limit_hit(spent: float, limit: float) -> _LimitHit:
         RunFailureCause.COST_LIMIT,
         FailureCategory.COST_LIMIT_REACHED,
         f"Cost limit reached: the run's model calls cost about ${spent:.2f} and the limit is ${limit:.2f}. "
-        "Change it with OPERON_MAX_TASK_USD (or max_cost_usd on one run); 0 turns it off.",
+        "Change it with OPERON_MAX_TASK_USD; 0 turns it off.",
     )
 
 
@@ -312,16 +313,31 @@ def _time_limit_hit(message: str) -> _LimitHit:
 def _task_time_hit(used_seconds: float, max_minutes: float) -> _LimitHit:
     return _time_limit_hit(
         f"Time limit reached: the run worked {used_seconds / 60:.1f} minutes and the limit is {max_minutes:g} minutes "
-        "(time waiting for you does not count). Change it with OPERON_MAX_TASK_MINUTES (or max_minutes on one run); "
-        "0 turns it off."
+        "(time waiting for you does not count). Change it with OPERON_MAX_TASK_MINUTES; 0 turns it off."
     )
 
 
 def _step_time_hit(step_index: int, max_seconds: float) -> _LimitHit:
     return _time_limit_hit(
         f"Step time limit reached: step {step_index} ran for more than {max_seconds:g} seconds. "
-        "Change it with OPERON_MAX_STEP_SECONDS (or max_step_seconds on one run); 0 turns it off."
+        "Change it with OPERON_MAX_STEP_SECONDS; 0 turns it off."
     )
+
+
+@contextlib.contextmanager
+def _deadline_held(deadline: asyncio.Timeout | None) -> Iterator[None]:
+    """Run input without the step's deadline, then set it again: a cancel would not stop an input thread (KAN-550).
+
+    The time still counts: a deadline that passed meanwhile ends the step at its next wait."""
+    if deadline is None or deadline.expired():
+        yield
+        return
+    when = deadline.when()
+    deadline.reschedule(None)
+    try:
+        yield
+    finally:
+        deadline.reschedule(when)
 
 
 def _trace(stage: str, detail: str = "") -> None:
@@ -2241,16 +2257,23 @@ class AgentLoop:
             return early
         if acts and get_settings().intent_check and (early := await self._stop_at_cost_limit(ctx)) is not None:
             return early
+        # KAN-550: no deadline from here on. A cancel cannot stop an input thread, so the run would be failed and
+        # cleaned up while it still typed. The model calls left have their own deadlines, and the limits are
+        # checked again once the step is done.
+        if ctx.deadline is not None and not ctx.deadline.expired():
+            ctx.deadline.reschedule(None)
         await self._execute_and_verify_stage(ctx)
         await self._recover_stage(ctx)
-        if ctx.deadline is not None and not ctx.deadline.expired():
-            ctx.deadline.reschedule(None)  # the action ran and is judged: the step's record is written whole
         self._record_step_stage(ctx)
         response = await self._finish_step_stage(ctx)
         response = await self._pause_for_cancelled_dialog(ctx, response)
         if response.status is RunStatus.RUNNING:
-            used = ctx.record.active_seconds + _task_clock() - ctx.active_started
-            if (hit := await self._limit_hit(ctx.record, used_seconds=used)) is not None:
+            took = _task_clock() - ctx.active_started
+            hit = await self._limit_hit(ctx.record, used_seconds=ctx.record.active_seconds + took)
+            step_limit = ctx.record.max_step_seconds
+            if hit is None and step_limit is not None and took >= step_limit:
+                hit = _step_time_hit(ctx.step_index, step_limit)
+            if hit is not None:
                 return await self._end_for_limit(ctx.record, hit)
         return response
 
@@ -2324,7 +2347,8 @@ class AgentLoop:
             # honor the trust gate (e.g. OPERON_TRUST_ALLOW_DOMAINS) instead of bypassing it.
             if self._trust_gate.evaluate(warmup).verdict is TrustVerdict.ALLOW:
                 logger.info("Bootstrap warmup: no start URL — navigating to google.com")
-                await self.executor.execute(warmup)
+                with _deadline_held(ctx.deadline):
+                    await self.executor.execute(warmup)
             else:
                 logger.info("Bootstrap warmup: trust gate blocks google.com — skipping warmup navigation")
         await self._warmup_wait()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -290,15 +291,64 @@ async def test_a_hung_model_call_hits_the_step_limit(tmp_path) -> None:
     assert state.active_seconds > 0.2
 
 
-async def test_a_hung_action_hits_the_step_limit(tmp_path) -> None:
-    async def hang(action):
-        await asyncio.sleep(30)
+@pytest.mark.parametrize(
+    ("limits", "names"),
+    [({"max_step_seconds": 1.0}, "OPERON_MAX_STEP_SECONDS"),
+     ({"max_minutes": 1 / 60, "max_step_seconds": 0}, "OPERON_MAX_TASK_MINUTES")],
+)
+async def test_typing_that_outlasts_a_limit_finishes_before_the_run_is_failed(tmp_path, limits, names) -> None:
+    """An input thread cannot be cancelled: ending the run under it would leave it typing into a cleaned-up run."""
+    events: list[str] = []
 
-    loop, run_store, _ = _loop(tmp_path, PricedChat([chat_reply(tool_calls=[tool_call("click", x=5, y=5)])]), on_execute=hang)
+    def type_slowly() -> None:
+        time.sleep(2.0)  # twice the limit; the scripted model answers well inside it
+        events.append("typed")
+
+    async def type_it(action):
+        await asyncio.to_thread(type_slowly)
+
+    click = chat_reply(tool_calls=[tool_call("click", x=5, y=5)])
+    loop, run_store, executor = _loop(tmp_path, PricedChat([click]), on_execute=type_it)
+    executor.aclose_run = AsyncMock(side_effect=lambda run_id: events.append("cleanup"))
+    run_id = await _start(loop, **limits)
+
+    response = await asyncio.wait_for(_step(loop, run_id), timeout=20)
+
+    assert response.status is RunStatus.FAILED
+    assert events == ["typed", "cleanup"]
+    await _assert_stopped(run_store, run_id, StopReason.TIME_LIMIT_REACHED, RunFailureCause.TIME_LIMIT, names)
+
+
+async def test_the_first_steps_navigation_is_not_cancelled_by_the_step_limit(tmp_path, monkeypatch) -> None:
+    events: list[str] = []
+
+    async def navigate_slowly(action):
+        await asyncio.sleep(1.0)
+        events.append(action.action_type.value)
+
+    client = PricedChat([WAIT])
+    loop, run_store, _ = _loop(tmp_path, client, on_execute=navigate_slowly)
     run_id = await _start(loop, max_step_seconds=0.3)
+    monkeypatch.setattr(loop, "_test_safe_mode_enabled", lambda: False)
 
-    assert (await asyncio.wait_for(_step(loop, run_id), timeout=10)).status is RunStatus.FAILED
+    assert (await asyncio.wait_for(_step(loop, run_id), timeout=20)).status is RunStatus.FAILED
+    assert events == ["navigate"]
+    assert client.requests == []  # the step was already over its limit: no model call after it
     assert (await run_store.get_run(run_id)).failure_cause is RunFailureCause.TIME_LIMIT
+
+
+@pytest.mark.parametrize("limits", [{"max_cost_usd": 1.0}, {"max_minutes": 1}, {"max_step_seconds": 5}])
+async def test_a_limit_message_names_only_the_setting(tmp_path, clock, limits) -> None:
+    async def slow(action):
+        clock.now += 100
+
+    loop, run_store, _ = _loop(tmp_path, PricedChat([WAIT], cost=0.6), on_execute=slow)
+    run_id = await _start(loop, **{"max_cost_usd": 0, "max_minutes": 0, "max_step_seconds": 0, **limits})
+    for _ in range(3):
+        await _step(loop, run_id)
+
+    detail = (await run_store.get_run(run_id)).failure_detail
+    assert "OPERON_MAX_" in detail and "on one run" not in detail and "max_" not in detail
 
 
 async def test_the_time_left_for_the_task_cuts_a_step_short(tmp_path) -> None:

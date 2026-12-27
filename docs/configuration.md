@@ -11,7 +11,9 @@ API, and `operon run`) checks the settings once. A value Operon cannot use at al
 problem listed. A value that falls back to its default, such as `OPERON_ZOOM=maybe`, is logged
 as a warning. `python -m operon.api.runtime_config` prints the same checks. Each run saves the
 settings it started with in `settings.json` in its run folder, with keys shown only as
-`"<set>"`. A new setting is a field on `Settings` plus a line in `.env.example`;
+`"<set>"`. It also holds `operon_version`, `code_commit` (the git commit of the running code, or null
+when it cannot be told) and `code_modified` (true when `src/` had uncommitted or untracked changes,
+null when unknown). A new setting is a field on `Settings` plus a line in `.env.example`;
 `tests/test_settings.py` checks both.
 
 ## Model keys

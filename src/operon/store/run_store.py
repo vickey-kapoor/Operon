@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict
 from uuid import uuid4
 
+from operon.core.code_version import code_version
 from operon.core.paths import runs_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus
@@ -72,6 +73,7 @@ class FileBackedRunStore(RunStore):
         self.environment = environment
         self.root_dir.mkdir(parents=True, exist_ok=True)
         self._runs: Dict[str, AgentState] = {}
+        code_version()  # KAN-566: read at startup, before the checkout can be updated under this process
 
     def create_run(
         self,
@@ -243,7 +245,9 @@ class FileBackedRunStore(RunStore):
         # KAN-259: the Operon version, as the commit is recorded elsewhere; read from package metadata.
         from operon import __version__
 
-        data = {**get_settings().effective(), "operon_version": __version__}
+        commit, modified = code_version()  # KAN-566
+        data = {**get_settings().effective(), "operon_version": __version__,
+                "code_commit": commit, "code_modified": modified}
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         # The machine's path rules, so a replay elsewhere judges file paths as this
         # run did (evals/replay.py, KAN-167).

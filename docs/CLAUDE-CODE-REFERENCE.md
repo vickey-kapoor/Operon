@@ -57,8 +57,8 @@ Approve), `~/.operon` and a local `.env`.
   per story); Claude adds `tech-debt`
   only to work that fixes or hardens what exists (a bug, a review finding, a missing test, a docs fix), is small or
   medium and free, has no `decision` or `paid-run` label, and that she has neither commented on with anything but
-  "Approved" nor removed the label from. It adds `spec-approved` only after her approval of the spec.
-  When it adds either label it comments where her yes is (the spec page, or this `tech-debt` rule), and a story with a
+  "Approved" nor removed the label from. It adds `spec-approved` only after her approval of the spec, or of an epic that has none.
+  When it adds either label it comments where her yes is (the spec page, the epic, or this `tech-debt` rule), and a story with a
   label but no such comment is not started. A PR that touches a needs-vickey file follows the next rule.
 - A `needs-vickey` PR merges without her (Vickey, 2026-12-21: "needs-vickey can be merged too without me"). The checks, Codex, the
   verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
@@ -107,7 +107,8 @@ Approve), `~/.operon` and a local `.env`.
   short "Spec:" page per weekly initiative; bugs get none.
 - **Every epic links one spec, and her approval of the spec flows down (Vickey, 2026-12-27: "that approval should flow
   into epic and eventually into stories").** She approves the spec in Confluence; that covers its epic and the stories in
-  it, with no second approval in Jira. A story added after her approval needs a new yes. Small bugs have no spec: they
+  it, with no second approval in Jira. An epic with no spec (none exists or it cannot have one) she approves by writing
+  her approval on the epic itself, which covers its stories the same way; she never has to approve story by story. A story added after her approval needs a new yes. Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`). Other work with no spec stays under
   KAN-380 "Operon open work".
 - **One home per thing (Vickey, 2026-12-27).** Rules live only in this repo, Jira holds the work and its state,

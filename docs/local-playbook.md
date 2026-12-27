@@ -30,7 +30,7 @@ session and subagent): read it when you build a story. It adds what used to live
 - On her PC only (8 GB RAM, so no heavy jobs there): Smart App Control can block `pip.exe` and `operon.exe`: use `.venv\Scripts\python.exe -m pip` and `-m operon.cli`.
 
 ## From story to merged PR (what each step needs)
-1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
+1. **Story.** Claim it first: move it to In Progress and comment who is building it, with a link; never take one already In Progress. Take the next story with this exact Jira search, and never one outside it (an unlabelled story is NOT approved, even if it is first on the board; do not ask Vickey about it, just skip it): `project = KAN AND status = "To Do" AND labels in (tech-debt, spec-approved) AND labels not in (decision, paid-run) ORDER BY Rank ASC`. Take the first result; a bug (wrong behaviour) before tests or cleanup. A label is the approval only with a "(from Claude)" comment saying where her yes is (the spec page, the epic, or the `tech-debt` rule): skip a story without one, and do not ask Vickey to approve a story that has both. The cloud project's nightly list `planning/ready.md` lives in its own files, not in this repo, so Vickey can paste it in; Jira is the source of truth. Work only on an approved Jira story (see "Jira" below). Check main is green first: the newest `ci.yml`
    and `security.yml` runs on main's head (`gh run list --workflow ci.yml --branch main --limit 3`). If main is red, fix
    main first (see "Broken main"). Check the bug is still real on main; if it is already fixed, comment on the story, mark it
    Done with label `cancelled`, and stop.
@@ -113,7 +113,7 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
   that way would read as her approval. Waiting on her is In Review, started is In Progress.
 - Story text, like KAN-555, in short plain words: What, Why, Today, Files likely touched, Check for $0, Paid step. No $0
   check, not ready to build. Plain title, no `Fix:` prefix. A spec's stories sit under its own epic, which links the spec;
-  her approval of the spec covers them; bugs under KAN-585 "Bug fixes", other work under KAN-380
+  her approval of the spec covers them (with no spec, her approval written on the epic); bugs under KAN-585 "Bug fixes", other work under KAN-380
   "Operon open work".
 - A new bug found while coding becomes a `tech-debt` story without asking (only if small, free, no model call and not a
   gated file; else label `inbox`). A feature idea is not a story: tell Vickey in the summary.

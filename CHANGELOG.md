@@ -29,6 +29,9 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   and Claude and GPT can be told how to give up (`OPERON_GIVE_UP_LINE`, off by default) (KAN-524).
 
 ### Changed
+- Operon moves to each lab's newest cheap model: Gemini 3.5 Flash-Lite is the default for runs, the done check and
+  the intent check; the planner model defaults to Claude Haiku 5.5; benchmarks and the sanity test offer Claude Haiku
+  5.5 and GPT-6 Luna. Their long-prompt prices are counted per request. Graders are unchanged (KAN-546).
 - The default Gemini model is named `gemini-3.6-flash`, with its own price (KAN-510).
 
 ### Security

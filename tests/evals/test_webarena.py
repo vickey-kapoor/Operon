@@ -637,7 +637,7 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path, private_tm
     code, report, _ = run_main(tmp_path, fake, None, "--gemini-model", "gemini-3.5-flash")
     assert code == 0 and fake.operon_env["OPERON_BROWSER_MODEL"] == "gemini-3.6-flash"
     assert report["model_id"] == "gemini-3.6-flash"
-    assert report["label"] == "Gemini · WebArena-Verified (shop admin)"
+    assert report["label"] == "Gemini 3.6 Flash · WebArena-Verified (shop admin)"
 
 
 @pytest.mark.parametrize(("fake", "words"), [

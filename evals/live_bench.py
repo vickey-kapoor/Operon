@@ -304,8 +304,10 @@ def _backends_used(run_id: str) -> tuple[int, int]:
     return cu, len(steps) - cu
 
 
-# Operon's model (operon.api.runtime_config), which also judges the browser suites.
-DEFAULT_MODEL = "gemini-3.6-flash"
+# Operon's model (operon.api.runtime_config).
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# The judge of the browser suites. A grader does not move with the agent (KAN-546), so scores stay comparable.
+DEFAULT_JUDGE_MODEL = "gemini-3.6-flash"
 
 LOST_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd")
@@ -1366,7 +1368,7 @@ def build_parser(default_suite: str = "core", default_mode: str = "browser") -> 
                         help=f"pauses to approve per task (default {DEFAULT_PAUSES}; {LONG_PAUSES} for the long suite)")
     # KAN-510: argparse applies the type to the default too, so an old id in the environment is renamed as well.
     parser.add_argument("--judge-model", type=current_gemini_model,
-                        default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_MODEL))
+                        default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_JUDGE_MODEL))
     parser.add_argument("--out-dir", default=str(BENCH_DIR))
     parser.add_argument("--keep-screens", action="store_true", help="copy each graded screenshot next to the report")
     parser.add_argument("--videos", action="store_true", help="write one MP4 per shown task under <report>/videos")

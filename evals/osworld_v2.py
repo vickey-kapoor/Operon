@@ -895,7 +895,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
     if model_id not in GEMINI_MODELS:
         # No raw report yet, or an unknown value: a Gemini run still names the model it sets (KAN-510).
         model_id = None if args.demo or args.model else args.gemini_model or DEFAULT_GEMINI_MODEL
-    name = "Demo" if args.demo else MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
+    name = "Demo" if args.demo else MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
     done_check = args.done_check == "on"
     summary = bench_runner.summarize(rows)
     finished = [r for r in rows if not r.get("cut_off")]  # as summarize: a cut-off task is in no mean

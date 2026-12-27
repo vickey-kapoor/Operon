@@ -1,7 +1,8 @@
 # Run and benchmark cost
 
-How much an Operon run costs, where it goes, and the levers to cut it. Gemini is
-the default model, and every figure here is Gemini's.
+How much an Operon run costs, where it goes, and the levers to cut it. The cost
+figures here were measured on Gemini 3.5 Flash, not on the current default model
+(Gemini 3.5 Flash-Lite), so they are not the default's cost.
 
 ## Measuring
 
@@ -41,8 +42,8 @@ usage file, so a run's total can be slightly low.
 
 ## Where the money goes
 
-On the Season 1 core sets, Gemini 3.5 Flash costs about $0.03 to $0.14 per task: one
-10-task cell ran $0.30 to $1.40, depending on the category and the harness
+On the Season 1 core sets, Gemini 3.5 Flash (not the current default) cost about
+$0.03 to $0.14 per task: one 10-task cell ran $0.30 to $1.40, depending on the category and the harness
 ([Season 1 grid](reports/season-1-grid.md)). Costs written down as Gemini 3.5 Flash since 2026-10-08 are most
 likely about twice too high (see [evaluation.md](evaluation.md); the dashboard corrects its stored ones). Hybrid tasks are the longest and cost the
 most. There is no per-step critic call: the thin harness is the only harness.

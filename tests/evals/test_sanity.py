@@ -356,8 +356,8 @@ def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypat
     monkeypatch.setenv("OPENAI_API_KEY", "sk-not-to-be-shown")
     write_report(tmp_path / "gemini", "", [row("typing"), failed("button", cause="max_steps"),
                                            row("cell", steps_without_usage=2)])
-    write_report(tmp_path / "claude", "claude-sonnet-5-5", [], budget_stop={"limit_usd": 1})
-    write_report(tmp_path / "gpt", "gpt-6.2-sol",
+    write_report(tmp_path / "claude", "claude-haiku-5-5", [], budget_stop={"limit_usd": 1})
+    write_report(tmp_path / "gpt", "gpt-6-luna",
                  [failed("typing", cause="api_error", error="401 sk-not-to-be-shown | denied\nmore")])
     assert s.main(["table", str(tmp_path), "--models", "gemini,claude,gpt"]) == 1
     out = capsys.readouterr().out
@@ -410,7 +410,7 @@ def operon(costs: float = 0.02):
 
     def run(cmd, env=None, **kwargs):
         if "-c" in cmd:
-            return SimpleNamespace(returncode=0, stdout="gemini-3.6-flash\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="gemini-3.5-flash-lite\n", stderr="")
         calls.append(cmd)
         envs.append(env)
         run_id = f"abcdef12-0000-0000-0000-{len(calls):012d}"
@@ -455,7 +455,7 @@ def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypat
     run, calls, _ = operon(costs=0.4)
     monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
     monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 1.0)
-    write_report(tmp_path / "out" / "claude", "claude-sonnet-5-5", [row("typing", cost_usd=0.5)])
+    write_report(tmp_path / "out" / "claude", "claude-haiku-5-5", [row("typing", cost_usd=0.5)])
     s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=run)
     # 0.5 of 1 is spent: a task of 0.4 starts, then the 0.25 reserve no longer fits.
     assert len(calls) == 1
@@ -471,7 +471,7 @@ def test_an_earlier_run_with_uncounted_calls_is_charged_the_reserve(tmp_path: Pa
         assert s.spent_before(tmp_path) == pytest.approx(0.25)
         return
     extra = {gap["gap"]: 1} if "gap" in gap else {}
-    write_report(folder, "claude-sonnet-5-5", [row("typing", cost_usd=0.5, **extra)],
+    write_report(folder, "claude-haiku-5-5", [row("typing", cost_usd=0.5, **extra)],
                  complete=gap.get("complete", True))
     assert s.spent_before(tmp_path) == pytest.approx(0.75)
 
@@ -573,7 +573,7 @@ def test_a_used_up_cap_starts_nothing_and_says_so(tmp_path: Path, spent: float, 
     def nothing(repo: Path):
         raise AssertionError("no desktop may start")
 
-    assert s.main(run_args(tmp_path, model="gpt-6.2-sol"), env_factory=nothing) == 0
+    assert s.main(run_args(tmp_path, model="gpt-6-luna"), env_factory=nothing) == 0
     reports = list((tmp_path / "out" / "gpt").glob("sanity-*.json"))
     assert json.loads(reports[0].read_text(encoding="utf-8"))["budget_stop"]["tasks_run"] == 0
     assert s.main(["table", str(tmp_path / "out"), "--models", "gpt"]) == 1
@@ -619,8 +619,8 @@ def test_every_report_names_a_stand_in_endpoint(tmp_path: Path, quick: None, url
     s.main(run_args(tmp_path, *extra), env_factory=lambda repo: FakeDesktop(), run=operon()[0])
     assert report("gemini")["gemini_base_url"] == (url or None)
     # The report of a model the shared cap left nothing for names it too.
-    write_report(tmp_path / "out" / "claude", "claude-sonnet-5-5", [row("typing", cost_usd=1.0)])
-    assert s.main(run_args(tmp_path, *extra, model="gpt-6.2-sol"),
+    write_report(tmp_path / "out" / "claude", "claude-haiku-5-5", [row("typing", cost_usd=1.0)])
+    assert s.main(run_args(tmp_path, *extra, model="gpt-6-luna"),
                   env_factory=lambda repo: pytest.fail("started")) == 0
     assert report("gpt")["gemini_base_url"] == (url or None)
 

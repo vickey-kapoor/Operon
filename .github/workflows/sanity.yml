@@ -2,7 +2,7 @@ name: Run our five sanity tasks with the real models (paid)
 run-name: Sanity test (manual)
 
 # Five tiny tasks of our own (evals/sanity.py, KAN-526; Vickey, 2026-12-24) on the OSWorld docker desktop of a free
-# GitHub runner, run by the real `operon run` with the real models (Gemini, claude-sonnet-5-5, gpt-6.2-sol) and checked
+# GitHub runner, run by the real `operon run` with the real models (Gemini, claude-haiku-5-5, gpt-6-luna) and checked
 # by plain code. A stop sign before a paid benchmark, not a score: "Save run results to dashboard" records what it cost
 # (KAN-543) and the dashboard never shows it as a result. Every run
 # spends model credits, so nothing starts it for you: it is started by hand. The three models share max_cost_usd.
@@ -128,7 +128,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model claude-sonnet-5-5 --osworld-repo OSWorld \
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model claude-haiku-5-5 --osworld-repo OSWorld \
             --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
 
       - name: Run GPT
@@ -137,7 +137,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6.2-sol --osworld-repo OSWorld \
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6-luna --osworld-repo OSWorld \
             --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
 
       # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.

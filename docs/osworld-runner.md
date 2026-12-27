@@ -4,9 +4,9 @@
 OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers. OSWorld 2.0 and Windows Agent
 Arena run on the same VM from their own workflows, `osworld-v2-bench.yml` and `waa-bench.yml`, and so does one part of
 OSWorld's full list, `osworld-full-bench.yml` (sections below).
-It is manual only: it spends Gemini credits (about $0.06 a task until 2026-12-31 and twice that from 2027, estimated as half of the last full 25-task run's saved $3.11, which used the old 3.5 Flash price; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
+It is manual only: it spends Gemini credits (on gemini-3.6-flash about $0.06 a task until 2026-12-31 and twice that from 2027, estimated as half of the last full 25-task run's saved $3.11, which used the old 3.5 Flash price; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
-pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol and gpt-6.1-sol $2.50 per million, per OpenAI's model pages), and the cost cap counts them at that price. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.6-flash by default, whatever `gemini_model` the run uses.
+pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol and gpt-6.1-sol $2.50 per million, per OpenAI's model pages), and the cost cap counts them at that price. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.5-flash-lite by default, whatever `gemini_model` the run uses.
 
 It runs on the Google Cloud VM `operon-osworld` (KAN-224; project `propane-cubist-479515-c5`, zone
 `us-central1-a`), made with Terraform in `infra/gcp` (see `infra/gcp/README.md`; a change there is
@@ -42,7 +42,7 @@ and `scripts/bench-runners/vm-linux.sh` (runs on the VM; it hands the config to 
 
 Inputs: `limit` (first N tasks; 5 = the pilot, 25 or 0 = all), `only` (one task id prefix),
 `max_cost_usd` (stop starting tasks past this; use 8 for all 25), `max_steps`, `model` (a model profile besides Gemini,
-see `docs/configuration.md`; empty = Gemini) and `gemini_model` (`gemini-3.6-flash` default, `gemini-3.8-flash` or
+see `docs/configuration.md`; empty = Gemini) and `gemini_model` (`gemini-3.5-flash-lite` default, `gemini-3.6-flash`, `gemini-3.8-flash` or
 `gemini-4-carbon`; only when `model` is empty). The report
 (`osworld-*.json`, per-task pass/fail, cost, seconds), the log and each task's Operon run folder
 (screenshots of the task VM, model I/O, traces) are uploaded as the `osworld-report` artifact, so a failed task can be diagnosed from it.
@@ -86,7 +86,7 @@ and with hybrid and the done check.
   screen model keeps its own plan. Cell and label: `· running plan`.
 - `--planner <Claude model>` (workflow input `planner`, batch word `planner=<id>`) sets `OPERON_SUBTASK_PLANNER=on`
   and `OPERON_SUBTASK_PLANNER_MODEL`: a planner model gives the screen model one subtask at a time. The ids are
-  `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2`. Cell and label: `· planner Claude Opus 5.5`.
+  `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` and `claude-haiku-5-5`. Cell and label: `· planner Claude Opus 5.5`.
 
 The two together are refused, because with a planner the screen model keeps no plan of its own. A planner needs
 `ANTHROPIC_API_KEY`, even with a Gemini screen model: without it the run stops before the VM starts. It spends Anthropic

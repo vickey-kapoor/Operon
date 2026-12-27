@@ -40,10 +40,10 @@ MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
-DONE_CHECK_MODEL = "gemini-3.6-flash"
+DONE_CHECK_MODEL = "gemini-3.5-flash-lite"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
-INTENT_CHECK_MODEL = "gemini-3.6-flash"  # KAN-407: Operon's own default, never the runner's
-SUBTASK_PLANNER_MODEL = "claude-opus-5-5"  # KAN-396: Operon's own default, never the runner's
+INTENT_CHECK_MODEL = "gemini-3.5-flash-lite"  # KAN-407: Operon's own default, never the runner's
+SUBTASK_PLANNER_MODEL = "claude-haiku-5-5"  # KAN-396: Operon's own default, never the runner's
 # KAN-516: the planner models OSWorld's --planner may name (Operon takes a priced Claude model only).
 PLANNER_MODELS: dict[str, str] = {k: v for k, v in MODEL_LABELS.items() if k.startswith("claude")}
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -51,8 +51,8 @@ ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
 # Old Gemini ids Google now serves as another model (KAN-510).
 GEMINI_ALIASES: dict[str, str] = dict(_MODELS["gemini_aliases"])
-# A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
-GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
+# A Gemini run is named after its model, the default too (KAN-546): a plain "Gemini" meant another model before.
+GEMINI_LABELS = dict(GEMINI_MODELS)
 # What "operon run" imports only when it runs: each benchmark's machine loads it once before anything is paid for.
 # The setup scripts under scripts/ name the same modules (tests/evals/test_waa.py keeps them in step).
 OPERON_IMPORTS = ("import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, "
@@ -1062,7 +1062,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         hybrid = spec.hybrid and args.hybrid == "on"
         running_plan = spec.planning and args.running_plan == "on"
         planner = args.planner if spec.planning else ""
-        name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
+        name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,

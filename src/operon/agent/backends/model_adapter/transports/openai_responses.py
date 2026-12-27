@@ -243,8 +243,10 @@ class OpenAIResponsesClient:
             # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate. A reply
             # to this same request says its input exactly; without one it is the estimate of what the request sends.
             input_tokens = own if own is not None else self._sent_input_estimate
-            rate = max(pricing.input_per_mtok, pricing.cache_write_per_mtok or 0.0)
-            each = MAX_OUTPUT_TOKENS * pricing.output_per_mtok + input_tokens * rate
+            rates = pricing.for_request(input_tokens)
+            assert rates.input_per_mtok is not None and rates.output_per_mtok is not None
+            rate = max(rates.input_per_mtok, rates.cache_write_per_mtok or 0.0)
+            each = MAX_OUTPUT_TOKENS * rates.output_per_mtok + input_tokens * rate
             most = round(lost * each / 1_000_000, 8)
         return total.model_copy(update={"lost_calls": lost, "lost_call_max_usd": most})
 
@@ -264,7 +266,7 @@ class OpenAIResponsesClient:
         if written is not None and input_tokens is not None:
             written = min(written, max(0, input_tokens - (cached or 0)))
         reasoning = count(record(usage.get("output_tokens_details")).get("reasoning_tokens"))
-        pricing = self.profile.pricing
+        pricing = self.profile.pricing.for_request(input_tokens)
         input_cost = output_cost = total = None
         if pricing.input_per_mtok is not None and input_tokens is not None:
             cached_rate = pricing.cached_input_per_mtok

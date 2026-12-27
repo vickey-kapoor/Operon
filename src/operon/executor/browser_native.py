@@ -840,8 +840,7 @@ class NativeBrowserExecutor(Executor):
                     )
 
                 run_id = self._current_run_id or ""
-                run_headless = self._run_headless.get(run_id, self._headless)
-                if run_headless:
+                if self._browser_is_hidden(run_id):
                     return self._fail(
                         action,
                         "upload_file_native requires headed browser mode (OS file picker unavailable in headless)",
@@ -1675,9 +1674,7 @@ class NativeBrowserExecutor(Executor):
         profile_lock: ProfileLock | None = None
         try:
             chromium_executable = getattr(playwright.chromium, "executable_path", None)
-            launch_headless = self._run_headless.get(run_id)
-            if launch_headless is None:
-                launch_headless = self._headless
+            launch_headless = self._browser_is_hidden(run_id)
             if get_settings().test_safe_mode:
                 launch_headless = True
             # browser_pid is only consumed by _bring_browser_to_foreground (gated
@@ -1908,12 +1905,20 @@ class NativeBrowserExecutor(Executor):
 
         page.on("dialog", _on_dialog)
 
+    def _browser_is_hidden(self, run_id: str) -> bool:
+        """Whether the run's browser has no window on screen.
+
+        Observable runs always use ``--headless=new``, whatever the request or BROWSER_HEADLESS says.
+        ``configure_run`` stores None for a request that did not choose, which means the default, not
+        "visible" (KAN-547)."""
+        if self._run_mode.get(run_id) == "observable":
+            return True
+        chosen = self._run_headless.get(run_id)
+        return self._headless if chosen is None else chosen
+
     async def focus_window(self) -> None:
-        """Bring the active browser window to the foreground. No-op in headless mode."""
-        if self._current_run_id is None:
-            return
-        run_headless = self._run_headless.get(self._current_run_id, self._headless)
-        if run_headless:
+        """Bring the run's browser window to the foreground. No-op when the browser is hidden."""
+        if self._current_run_id is None or self._browser_is_hidden(self._current_run_id):
             return
         session = self._sessions.get(self._current_run_id)
         if session is None:
@@ -1925,9 +1930,8 @@ class NativeBrowserExecutor(Executor):
             return
         if self._fresh_session_run_id != self._current_run_id:
             return
-        run_headless = self._run_headless.get(self._current_run_id, self._headless)
         session = self._sessions.get(self._current_run_id)
-        if session is None or run_headless:
+        if session is None or self._browser_is_hidden(self._current_run_id):
             return
         await self._bring_browser_to_foreground(session.browser_pid)
         await asyncio.sleep(0.5)
@@ -1936,7 +1940,12 @@ class NativeBrowserExecutor(Executor):
         frame = np.full((self._viewport_height, self._viewport_width, 3), 255, dtype=np.uint8)
         cv2.imwrite(str(path), frame)
 
-    async def _bring_browser_to_foreground(self, browser_pid: int | None = None) -> None:
+    async def _bring_browser_to_foreground(self, browser_pid: int | None) -> None:
+        if browser_pid is None:
+            # Chrome, VS Code, ChatGPT and other Chromium-based apps share our window class, so
+            # without a pid any window we picked could be one of the person's own apps (KAN-547).
+            logger.debug("Browser window not brought to the front: its process id is unknown")
+            return
         for _ in range(8):
             if self._focus_browser_window(browser_pid):
                 return
@@ -1953,7 +1962,7 @@ class NativeBrowserExecutor(Executor):
         except Exception:
             return
 
-    def _focus_browser_window(self, browser_pid: int | None = None) -> bool:
+    def _focus_browser_window(self, browser_pid: int) -> bool:
         if os.name != "nt":
             return False
         handles = self._find_browser_window_handles(browser_pid)
@@ -1963,7 +1972,7 @@ class NativeBrowserExecutor(Executor):
         return False
 
     @staticmethod
-    def _find_browser_window_handles(browser_pid: int | None = None) -> list[int]:
+    def _find_browser_window_handles(browser_pid: int) -> list[int]:
         if sys.platform != "win32":
             return []
         user32 = ctypes.windll.user32
@@ -1976,7 +1985,7 @@ class NativeBrowserExecutor(Executor):
                 return True
             process_id = ctypes.c_ulong()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
-            if browser_pid is not None and int(process_id.value) != browser_pid:
+            if int(process_id.value) != browser_pid:
                 return True
             class_buffer = ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, class_buffer, 256)
@@ -2033,13 +2042,12 @@ class NativeBrowserExecutor(Executor):
         return result
 
     @staticmethod
-    def _app_activate_browser_window(browser_pid: int | None = None) -> bool:
+    def _app_activate_browser_window(browser_pid: int) -> bool:
         if os.name != "nt":
             return False
-        activation_target = str(browser_pid) if browser_pid is not None else "Google Chrome for Testing"
         command = (
             "$wshell = New-Object -ComObject WScript.Shell; "
-            f"if ($wshell.AppActivate('{activation_target}')) {{ exit 0 }} "
+            f"if ($wshell.AppActivate('{browser_pid}')) {{ exit 0 }} "
             "else { exit 1 }"
         )
         try:

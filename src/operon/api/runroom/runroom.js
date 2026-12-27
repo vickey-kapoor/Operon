@@ -40,6 +40,7 @@
   function showConnect(message) {
     closePicker(); // a modal dialog would leave the panel behind it, out of reach
     closeReplay();
+    closeLightbox(); // it lies over the panel
     $("connect").hidden = false;
     var err = $("connect-error");
     err.hidden = !message;
@@ -820,14 +821,31 @@
     return JSON.stringify([s.label, s.channel, s.thought, s.answer, s.tools, s.environment_block, s.ok]);
   }
 
+  // The server withholds a picture it served before: the thumbnail, the larger view of it and any
+  // answer still on its way all go.
+  function dropThumb(row) {
+    row.token = (row.token || 0) + 1;
+    row.inflight = false;
+    row.shotUrl = null;
+    row.tries = 0;
+    row.shot.textContent = "";
+    if (!row.blobUrl) return;
+    if (lightboxSrc === row.blobUrl) closeLightbox();
+    URL.revokeObjectURL(row.blobUrl);
+    row.blobUrl = null;
+  }
+
   function loadThumb(row, url) {
-    if (!url || row.inflight || row.shotUrl === url || row.tries >= 3) return;
+    if (!url) { dropThumb(row); return; }
+    if (row.inflight || row.shotUrl === url || row.tries >= 3) return;
     var log = stepLog;
+    var token = row.token;
     row.inflight = true;
     row.tries += 1;
     fetch(url, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {
+        if (row.token !== token) return;
         row.inflight = false;
         if (stepLog !== log) return;
         var old = row.blobUrl;
@@ -843,12 +861,14 @@
         row.shot.appendChild(img);
         if (old) URL.revokeObjectURL(old);
       })
-      .catch(function () { row.inflight = false; });
+      .catch(function () { if (row.token === token) row.inflight = false; });
   }
 
   var lightbox = null;
+  var lightboxSrc = null;
   function openLightbox(src) {
     closeLightbox();
+    lightboxSrc = src;
     var overlay = el("div", "overlay lightbox");
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-label", "Screenshot");
@@ -861,7 +881,7 @@
     lightbox = overlay;
   }
   function closeLightbox() {
-    if (lightbox) { lightbox.remove(); lightbox = null; }
+    if (lightbox) { lightbox.remove(); lightbox = null; lightboxSrc = null; }
   }
 
   function mergeSteps(steps) {
@@ -1779,10 +1799,11 @@
       closeLive();
       if (lastShotUrl(run)) {
         loadShot(run);
-      } else if (over && run.recent_steps && run.recent_steps.length) {
+      } else if (run.recent_steps && run.recent_steps.length) {
         clearImage();
         showLiveNote("No picture for this step.");
       } else if (!over) {
+        clearImage();
         showLiveNote("Live view is not available for this run");
       } else {
         clearImage();

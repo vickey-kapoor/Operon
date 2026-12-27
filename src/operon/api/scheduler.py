@@ -136,11 +136,16 @@ class Scheduler:
                 key = (entry.id, entry.next_at)
                 if now - when > GRACE:
                     reason = STILL_OPEN if key in self._waited else None
-                    await asyncio.to_thread(
-                        self.store.claim, entry.id, entry.next_at, now, status="missed", error=reason
+                    skipped = await asyncio.to_thread(
+                        self.store.claim, entry.id, entry.next_at, now, status="missed", error=reason,
+                        keep_since=now - GRACE,
                     )
                     self._waited.discard(key)
-                elif _busy(entry.environment):
+                    # A weekly task may have a later occurrence that is still in time: handle it now.
+                    if skipped is None or skipped.next_at is None or instant(skipped.next_at, self.store.tz) > now:
+                        continue
+                    entry, key = skipped, (skipped.id, skipped.next_at)
+                if _busy(entry.environment):
                     self._waited.add(key)
                 elif not started:
                     started = True
@@ -170,6 +175,12 @@ class Scheduler:
                     permission_mode=entry.permission_mode, mode="batch",
                     max_cost_usd=get_settings().max_task_usd if entry.max_cost_usd is None else entry.max_cost_usd,
                 )
+                # A run may have begun during the awaits above. No await from this check to ``begin_run``,
+                # which counts a desktop start before its own first await.
+                if _busy(entry.environment):
+                    self._waited.add((entry.id, entry.next_at))
+                    await asyncio.to_thread(self.store.release, entry, claimed)
+                    return
                 run_id = (await frontdoor.begin_run(request, entry.environment)).run_id
         except frontdoor.FrontDoorError as exc:
             if exc.status == 429:  # every run slot is taken: try again on the next tick

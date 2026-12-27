@@ -91,6 +91,48 @@ async def test_a_task_more_than_an_hour_late_is_missed_not_run(world, started) -
     assert started == [] and (entry.last_status, entry.next_at) == ("missed", None)
 
 
+async def test_after_a_week_off_the_occurrence_still_in_time_runs_at_once(world, started) -> None:
+    _add(world.store, repeat="weekly")
+    world.clock[0] = DUE + timedelta(days=7, minutes=5)
+    await world.runner.tick()
+    entry = world.store.list()[0]
+    assert len(started) == 1 and (entry.last_status, entry.next_at) == ("started", "2027-01-18T08:00")
+
+
+@pytest.mark.parametrize("environment", ["desktop", "browser"])
+@pytest.mark.parametrize("removed", [False, True])
+async def test_a_run_that_begins_while_a_start_is_prepared_holds_it_back(
+    world, monkeypatch, environment, removed
+) -> None:
+    begun: list[str] = []
+    runtime = current_runtime()
+
+    async def begin(_request, where):
+        begun.append(where)
+        return SimpleNamespace(run_id="r1")
+
+    def someone_else_starts(_text) -> bool:  # runs during the scheduler's awaits
+        if environment == "desktop":
+            runtime.desktop_starts = 1
+        else:
+            runtime.browser_loop = SimpleNamespace(mid_step=True)
+        if removed:
+            world.store.remove(before.id)
+        return False
+
+    before = _add(world.store, environment=environment)
+    monkeypatch.setattr(frontdoor, "begin_run", begin)
+    monkeypatch.setattr(scheduler, "holds_stored_value", someone_else_starts)
+    world.clock[0] = DUE
+    await world.runner.tick()
+    assert begun == [] and world.store.list() == ([] if removed else [before])
+
+    runtime.desktop_starts, runtime.browser_loop = 0, None
+    monkeypatch.setattr(scheduler, "holds_stored_value", lambda _text: False)
+    await world.runner.tick()
+    assert begun == ([] if removed else [environment])
+
+
 async def test_no_free_run_slot_keeps_the_task_due(world, monkeypatch, started) -> None:
     async def full(*_args, **_kwargs):
         raise frontdoor.FrontDoorError("all slots are busy", 429)

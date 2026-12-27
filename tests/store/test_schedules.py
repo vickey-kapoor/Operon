@@ -127,3 +127,11 @@ def test_finished_one_off_tasks_make_room_oldest_first(tmp_path, monkeypatch) ->
     assert [entry.intent for entry in store.list()] == ["waiting", "fourth", "fifth"]
     with pytest.raises(ScheduleError, match="at most 3"):
         store.add(intent="sixth", at="2027-01-04 08:00", now=NOW)
+
+
+def test_skipping_stale_weeks_keeps_one_that_is_still_in_time(tmp_path) -> None:
+    store = _store(tmp_path)
+    entry = store.add(intent="x", at="2027-01-04 08:00", now=NOW, repeat="weekly")
+    now = datetime(2027, 1, 18, 8, 5, tzinfo=UTC)
+    claimed = store.claim(entry.id, entry.next_at, now, status="missed", keep_since=now - timedelta(hours=1))
+    assert claimed is not None and claimed.next_at == "2027-01-18T08:00"

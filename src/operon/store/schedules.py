@@ -216,10 +216,12 @@ class ScheduleStore:
         return True
 
     def claim(
-        self, schedule_id: str, due: str, now: datetime, *, status: str | None = None, error: str | None = None
+        self, schedule_id: str, due: str, now: datetime, *, status: str | None = None, error: str | None = None,
+        keep_since: datetime | None = None,
     ) -> Schedule | None:
         """Take the occurrence ``due``: move on to the next one (or mark a once-only task done) and save,
-        before anything starts, so it can never run twice. None when someone else already took it."""
+        before anything starts, so it can never run twice. None when someone else already took it.
+        ``keep_since`` is for skipping a stale occurrence: a later weekly one from that moment on stays due."""
         with self._locked():
             entries = self._load()
             for entry in entries:
@@ -227,7 +229,11 @@ class ScheduleStore:
                     continue
                 if entry.repeat == "weekly":
                     following = _next_week(due)
-                    while instant(following, self.tz) <= now:  # one "missed", never a backlog
+                    # One "missed", never a backlog.
+                    while (
+                        instant(following, self.tz) <= now if keep_since is None
+                        else instant(following, self.tz) < keep_since
+                    ):
                         following = _next_week(following)
                     entry.next_at = following
                 else:

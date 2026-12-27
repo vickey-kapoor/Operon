@@ -20,6 +20,8 @@ def provider(tmp_path, monkeypatch):
     monkeypatch.delenv("OPERON_SANDBOX_MEMORY_MB", raising=False)
     monkeypatch.delenv("OPERON_SANDBOX_START_TIMEOUT", raising=False)
     monkeypatch.setattr(ws, "sandbox_running", lambda: False)
+    # A 16 GB PC, whatever the machine running the tests has.
+    monkeypatch.setattr(ws, "host_memory_mb", lambda: 16_200, raising=False)
     return WindowsSandboxProvider(work_dir=tmp_path / "sb")
 
 
@@ -34,6 +36,37 @@ def test_settings_from_env(tmp_path, monkeypatch):
     p = WindowsSandboxProvider(work_dir=tmp_path)
     assert p.memory_mb == 8192
     assert p.start_timeout_s == 240  # a bad value keeps the default
+
+
+def _memory_on(tmp_path, monkeypatch, host_mb: int | None, setting: str | None = None) -> str:
+    """The MemoryInMB the .wsb gets on a PC with ``host_mb`` of memory."""
+    if setting is None:
+        monkeypatch.delenv("OPERON_SANDBOX_MEMORY_MB", raising=False)
+    else:
+        monkeypatch.setenv("OPERON_SANDBOX_MEMORY_MB", setting)
+    monkeypatch.setattr(ws, "host_memory_mb", lambda: host_mb, raising=False)
+    return ET.fromstring(WindowsSandboxProvider(work_dir=tmp_path).wsb_config()).findtext("MemoryInMB")
+
+
+@pytest.mark.parametrize(
+    ("host_mb", "expected"),
+    [(8000, "2048"), (12 * 1024 - 1, "2048"), (12 * 1024, "4096"), (16_200, "4096"), (None, "4096")],
+)
+def test_unset_memory_fits_this_pc(tmp_path, monkeypatch, host_mb, expected):
+    assert _memory_on(tmp_path, monkeypatch, host_mb) == expected
+
+
+@pytest.mark.parametrize(("setting", "expected"), [("4096", "4096"), ("3000", "3000"), ("-1", "2048"), ("oops", "2048")])
+def test_only_a_positive_setting_overrides_the_pick(tmp_path, monkeypatch, setting, expected):
+    assert _memory_on(tmp_path, monkeypatch, 8000, setting) == expected
+
+
+def test_host_memory_is_read_on_windows_only():
+    total = ws.host_memory_mb()
+    if sys.platform == "win32":
+        assert isinstance(total, int) and total > 0
+    else:
+        assert total is None
 
 
 # ── check ───────────────────────────────────────────────────────
@@ -212,6 +245,15 @@ def test_timeout_says_whether_the_logon_command_ran(provider, monkeypatch):
     monkeypatch.setattr(provider, "_open", lambda wsb: (provider.exchange / ws.LOGON_MARKER).write_text("now"))
     with pytest.raises(RuntimeError, match="ran its logon command"):
         provider.start()
+
+
+@pytest.mark.parametrize("memory_mb, lower", [(2048, False), (4096, True)])
+def test_timeout_suggests_less_memory_only_when_there_is_less_to_ask_for(provider, memory_mb, lower):
+    provider.memory_mb = memory_mb
+    provider.exchange.mkdir(parents=True)
+    message = provider.timeout_message()
+    assert "close other programs" in message
+    assert ("lower OPERON_SANDBOX_MEMORY_MB" in message) is lower
 
 
 def test_start_refuses_while_another_sandbox_runs(provider, monkeypatch):

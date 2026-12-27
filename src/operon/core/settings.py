@@ -236,7 +236,8 @@ class Settings(BaseModel):
     # Marks a benchmark run (KAN-235): click_text and trust_categories default to off. The OSWorld environment counts too.
     benchmark: bool = _env_field("OPERON_BENCHMARK", False)
     desktop_platform: str = _env_field("OPERON_DESKTOP_PLATFORM", "windows")
-    sandbox_memory_mb: int = _env_field("OPERON_SANDBOX_MEMORY_MB", 4096)
+    # 0: pick from this PC's memory (KAN-565).
+    sandbox_memory_mb: int = _env_field("OPERON_SANDBOX_MEMORY_MB", 0)
     sandbox_start_timeout: int = _env_field("OPERON_SANDBOX_START_TIMEOUT", 240)
     # "" : the image built from this checkout.
     container_image: str = _env_field("OPERON_CONTAINER_IMAGE", "")
@@ -610,7 +611,7 @@ class _Parser:
             zoom_factor=min(6.0, max(1.5, self.number("OPERON_ZOOM_FACTOR", str(zoom_mod.DEFAULT_FACTOR), float, fatal=False))),
             environment=environment,
             desktop_platform=platform,
-            sandbox_memory_mb=sandbox_int("OPERON_SANDBOX_MEMORY_MB", 4096),
+            sandbox_memory_mb=sandbox_int("OPERON_SANDBOX_MEMORY_MB", 0),
             sandbox_start_timeout=sandbox_int("OPERON_SANDBOX_START_TIMEOUT", 240),
             container_image=self.text("OPERON_CONTAINER_IMAGE").strip(),
             container_start_timeout=sandbox_int("OPERON_CONTAINER_START_TIMEOUT", 120),

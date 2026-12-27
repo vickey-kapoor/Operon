@@ -673,7 +673,8 @@ function modelName(run) {
   return id ? prettyModel(id) : familyName(run);
 }
 // The models the compare tables list as "Not run yet" when they have no row.
-const COMPARE_MODELS = ["GPT-6.3 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash"];
+const COMPARE_MODELS = ["GPT-6.3 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash",
+  "Gemini 3.5 Flash-Lite", "Claude Haiku 5.5", "GPT-6 Luna"];
 
 // How a run was set up, in a few words: its model, and what differs from a default run.
 function setupText(run) {

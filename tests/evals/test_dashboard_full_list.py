@@ -277,5 +277,6 @@ def test_the_compare_section_has_one_table_per_benchmark_and_one_row_per_model()
       run("h", "20261201T010000Z", 24, 25, { harness_profile: "thin-hybrid", model: "gemini-3.5-flash" })];""")
     assert "OSWorld-Verified, smaller test of 25 tasks|Model|Passed|Run cost|Per pass|Gemini 3.5 Flash|Nov 30|20 of 25|" in page
     assert page.count("Gemini 3.5 Flash|") == 1 and "24 of 25" not in page.split("Not run yet")[0]
-    assert "Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5." in page
+    assert ("Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5, "
+            "Gemini 3.5 Flash-Lite, Claude Haiku 5.5, GPT-6 Luna.") in page
     assert "Run plan" not in page and "Full harness" not in page

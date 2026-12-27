@@ -251,12 +251,13 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
 
 
 def _was_given_files(run_dir: Path) -> bool:
-    """True when the run's saved state names attached files or a work folder (KAN-397)."""
+    """True when the run's saved state names attached files or a work folder (KAN-397), or an earlier run it
+    follows up on had them: its record of that run may quote them (KAN-554)."""
     try:
         state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(state, dict) and bool(state.get("task_files") or state.get("work_folder"))
+    return isinstance(state, dict) and any(state.get(k) for k in ("task_files", "work_folder", "earlier_given_files"))
 
 
 def manifest_bytes(dropped: list[dict[str, str]], run_dir: Path) -> bytes:

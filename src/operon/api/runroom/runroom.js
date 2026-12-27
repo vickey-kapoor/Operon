@@ -532,6 +532,8 @@
     $("expand").setAttribute("aria-pressed", "false");
     freeStepLog();
     answered = null;
+    composerRunning = false;
+    draftHeld = false;
     $("message-note").hidden = true;
     $("message-input").value = "";
     $("steps").textContent = "";
@@ -1032,6 +1034,9 @@
 
   function setComposer(run) {
     var off = !!run.done;
+    // Words typed while the run was going were meant for it: the first Send after it ends only asks.
+    if (off && composerRunning && $("message-input").value.trim()) draftHeld = true;
+    composerRunning = !off;
     // KAN-554: after a run ends, the same box takes a follow-up task.
     $("message-input").disabled = false;
     $("message-send").disabled = followUpSending;
@@ -1041,7 +1046,8 @@
     $("message-send").textContent = off ? "Start follow-up" : hand ? "Hand back with note" : "Send";
     $("message-input").placeholder = off ? "Now also do this..."
       : hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
-    if (off) $("message-note").hidden = true;
+    if (draftHeld) showHeldNote();
+    else if (off) $("message-note").hidden = true;
   }
 
   function stopRun() {
@@ -1062,13 +1068,18 @@
     var input = $("message-input");
     var text = input.value.trim();
     if (!text || !currentRunId || input.disabled) return;
-    if (lastRun && lastRun.done) { startFollowUp(text); return; }
+    if (lastRun && lastRun.done) {
+      // Enter must not turn a message for the ended run into a new task by itself.
+      if (draftHeld) { draftHeld = false; showHeldNote(); return; }
+      startFollowUp(text);
+      return;
+    }
     if (inControl()) { toggleControl(text); return; }
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
       // Keep a draft typed while this request was in flight (KAN-391).
-      if (input.value.trim() === text) input.value = "";
+      if (input.value.trim() === text) { input.value = ""; draftHeld = false; }
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
     }).catch(function (e) {
@@ -1082,6 +1093,14 @@
 
   // A new run that is told what the ended one did (KAN-554).
   var followUpSending = false;
+  var composerRunning = false;
+  var draftHeld = false;
+
+  function showHeldNote() {
+    var note = $("message-note");
+    note.textContent = "The run ended while you were typing. Press Start follow-up again to send this as a new task.";
+    note.hidden = false;
+  }
 
   function startFollowUp(text) {
     if (followUpSending) return;

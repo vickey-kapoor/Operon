@@ -255,3 +255,21 @@ async def test_every_backend_sends_the_record_and_nothing_for_a_normal_run(tmp_p
     assert gemini._render_prompt(follow) == gemini._render_prompt(plain) + note
     assert await claude_prompt(follow) == await claude_prompt(plain) + note
     assert await openai_prompt(follow) == await openai_prompt(plain) + note
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_of_a_run_with_files_keeps_the_download_warning(monkeypatch, tmp_path) -> None:
+    from operon.api.run_export import manifest_bytes
+
+    loop, _executor, _client = _loop(monkeypatch, tmp_path, [])
+    first = loop.run_store.create_run(intent=FIRST)
+    first.work_folder, first.status = str(tmp_path), RunStatus.SUCCEEDED
+    await loop.run_store.save_state(first)
+    run_id = first.run_id
+    for _ in range(2):  # the follow-up, and the follow-up of that one
+        run_id = (await loop.start_run(RunTaskRequest(intent=NEXT, follow_up_of=run_id))).run_id
+        note = json.loads(manifest_bytes([], tmp_path / run_id))["note"]
+        assert "files or a folder" in note
+        record = await loop.run_store.get_run(run_id)
+        record.status = RunStatus.CANCELLED
+        await loop.run_store.save_state(record)

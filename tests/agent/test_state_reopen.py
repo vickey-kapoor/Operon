@@ -162,7 +162,7 @@ NOT_ENDING = {
     # The run's dollar and time limits and the time it has used (KAN-550): a resume keeps counting.
     "max_cost_usd", "max_minutes", "max_step_seconds", "active_seconds",
     # The earlier task a follow-up run was given (KAN-554): a resumed run keeps it.
-    "follow_up_of", "earlier_task", "earlier_requests",
+    "follow_up_of", "earlier_task", "earlier_requests", "earlier_given_files",
 }
 
 

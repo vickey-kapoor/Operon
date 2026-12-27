@@ -44,7 +44,21 @@ vm.runInContext(code, ctx);
   els["message-input"].value = "now also do this";
   vm.runInContext("sendMessage", ctx)({ preventDefault() {} });
   await new Promise((r) => setImmediate(r));
-  console.log(JSON.stringify({ shown, calls, went }));
+  const first = calls.slice();
+  // A message still being typed when the run ends: the first Send only says so.
+  calls.length = 0;
+  ctx.lastRun = { done: false };
+  vm.runInContext("setComposer", ctx)(ctx.lastRun);
+  els["message-input"].value = "click the other button";
+  ctx.lastRun = { done: true, environment: "desktop" };
+  vm.runInContext("setComposer", ctx)(ctx.lastRun);
+  vm.runInContext("sendMessage", ctx)({ preventDefault() {} });
+  const held = { calls: calls.length, note: els["message-note"].textContent, shown: !els["message-note"].hidden,
+    draft: els["message-input"].value };
+  vm.runInContext("sendMessage", ctx)({ preventDefault() {} });
+  held.callsAfterSecond = calls.length;
+  calls.splice(0, calls.length, ...first);
+  console.log(JSON.stringify({ shown, calls, went: went.slice(0, 1), held }));
 })();
 """
 
@@ -60,3 +74,5 @@ def test_an_ended_run_takes_a_follow_up_task(tmp_path: Path) -> None:
     assert out["calls"] == [["/app/api/runs", {
         "intent": "now also do this", "environment": "desktop", "max_steps": 10, "follow_up_of": "r1"}]]
     assert out["went"] == ["/app/runs/r2"]
+    assert out["held"]["calls"] == 0 and out["held"]["shown"] and "run ended" in out["held"]["note"]
+    assert out["held"]["draft"] == "click the other button" and out["held"]["callsAfterSecond"] == 1

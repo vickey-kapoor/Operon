@@ -50,6 +50,7 @@ class FollowUp:
     start_url: str | None
     account: str
     requests: list[str]
+    given_files: bool
 
 
 def load_ended(run_id: str, environment: str, root: Path) -> AgentState:
@@ -87,6 +88,7 @@ def read_follow_up(run_id: str, environment: str, root: Path) -> FollowUp:
         start_url=_reusable_url(earlier.start_url),
         account=build_account(earlier, _logged_steps(run_id, root)),
         requests=[*earlier.earlier_requests, _clean(earlier.intent, _MAX_REQUEST_CHARS)][-_MAX_REQUESTS:],
+        given_files=bool(earlier.task_files or earlier.work_folder or earlier.earlier_given_files),
     )
 
 

@@ -1210,6 +1210,7 @@ class AgentLoop:
             record.follow_up_of = earlier.run_id
             record.earlier_task = earlier.account
             record.earlier_requests = earlier.requests
+            record.earlier_given_files = earlier.given_files
             await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"

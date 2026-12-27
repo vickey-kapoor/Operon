@@ -124,6 +124,8 @@ class AgentState(StrictModel):
     follow_up_of: str | None = None
     earlier_task: str | None = None
     earlier_requests: list[str] = Field(default_factory=list)
+    # An earlier run of the chain was given files or a folder, so the account may quote them (the export says so).
+    earlier_given_files: bool = False
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

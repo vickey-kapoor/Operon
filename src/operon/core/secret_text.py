@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import base64
 import bisect
+import contextlib
 import contextvars
 import html
 import json
+import logging
+import os
 import re
 import threading
 import urllib.parse
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 # This module imports only the standard library at load time, so the eval dashboard import (which has no Operon install
@@ -789,8 +792,39 @@ def default_masker() -> Masker:
     return _MASKER
 
 
+# KAN-552: an empty file a step leaves in its folder when its screen shows something private. On disk at once,
+# so a crash cannot lose it.
+PRIVATE_MARKER = "private_screen"
+_STEP_FOLDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("operon_step_folder", default=None)
+
+
+@contextlib.contextmanager
+def step_folder_scope(folder: str) -> Iterator[None]:
+    """``folder`` is the step being run: ``mark_private_step`` marks it, also from tasks and threads started here."""
+    token = _STEP_FOLDER.set(folder)
+    try:
+        yield
+    finally:
+        _STEP_FOLDER.reset(token)
+
+
+def mark_private_step() -> None:
+    """Remember that the running step's screen is private. Never raises: it must not fail the type."""
+    folder = _STEP_FOLDER.get()
+    if folder is None:
+        return
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, PRIVATE_MARKER), "w", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        logging.getLogger(__name__).warning("could not mark a private step: %s", type(exc).__name__)
+
+
 def register_typed_secret(value: str) -> None:
-    """``value`` was typed into a password or card field: every record masks it from now on (KAN-553)."""
+    """``value`` was typed into a password or card field: every record masks it from now on (KAN-553), and the
+    step is marked as private (KAN-552)."""
+    mark_private_step()
     default_masker().register_typed(value)
 
 

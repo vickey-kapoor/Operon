@@ -86,6 +86,7 @@ class Settings(BaseModel):
     allowed_hosts: tuple[str, ...] = _env_field("OPERON_ALLOWED_HOSTS", ())
     api_url: str | None = _env_field("OPERON_API_URL")
     runs_retain_days: int = _env_field("OPERON_RUNS_RETAIN_DAYS", 14)
+    screenshots_retain_days: int = _env_field("OPERON_SCREENSHOTS_RETAIN_DAYS", 7)
     stream_token_ttl_s: int = _env_field("OPERON_STREAM_TOKEN_TTL_S", 600)
     hitl_webhook_url: str = _env_field("HITL_WEBHOOK_URL", "")
 
@@ -508,6 +509,7 @@ class _Parser:
             allowed_hosts=_split(self.text("OPERON_ALLOWED_HOSTS"), lower=True),
             api_url=self.raw("OPERON_API_URL"),
             runs_retain_days=self.number("OPERON_RUNS_RETAIN_DAYS", "14", int, fatal=True),
+            screenshots_retain_days=self.number("OPERON_SCREENSHOTS_RETAIN_DAYS", "7", int, fatal=True),
             stream_token_ttl_s=max(10, min(self.number("OPERON_STREAM_TOKEN_TTL_S", "600", int, fatal=False), 86400)),
             hitl_webhook_url=self.text("HITL_WEBHOOK_URL").strip(),
             config_dir=self.path("OPERON_CONFIG_DIR"),

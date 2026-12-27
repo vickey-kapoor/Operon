@@ -15,6 +15,8 @@ from pathlib import Path
 # Values of operon.models.common.RunFailureCause / StopReason / RunStatus, as plain strings.
 _CAUSE_BY_STOP_REASON = {
     "max_step_limit_reached": "max_steps",
+    "cost_limit_reached": "cost_limit",
+    "time_limit_reached": "time_limit",
     "completion_unverified": "model_gave_up",
     "model_blocked": "model_blocked",
     "pre_step_perception_failed": "perception_failed",

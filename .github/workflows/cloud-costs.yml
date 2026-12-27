@@ -1,0 +1,75 @@
+name: Record the billed Google and Azure cost (free)
+
+# Once a day, read what Google Cloud and Azure billed and save it in the eval site's database, where the Cost tab
+# reads it (KAN-545, evals/cloud_bill.py). It calls no model and starts no machine. A cloud that is not set up is
+# skipped with a notice (setup: docs/benchmarks-reference.md, "Cost records").
+# It costs nothing while the project's BigQuery use stays within the free 1 TiB a month. Each query is capped at 1 GiB
+# (a bigger one fails and costs nothing).
+# This repository and its logs are public: what names a private thing comes from secrets (a variable is printed
+# unmasked), and the script prints no account, table, token, other project's name or amount.
+
+on:
+  schedule:
+    # An odd minute: GitHub delays or drops many runs asked for on the hour.
+    - cron: "47 11 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Read and count only; write nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write  # Google's and Azure's sign-in: no key is stored for either
+
+concurrency:
+  group: cloud-costs
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: Save the billed cost
+    # Both clouds trust only main's copy of this file.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Postgres driver
+        run: python3 -m pip install --quiet "psycopg[binary]==3.3.9"
+
+      - name: Sign in to Google Cloud
+        id: google
+        if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_COST_SERVICE_ACCOUNT != ''
+        continue-on-error: true  # Azure's cost is still recorded; the last step fails the run
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_COST_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Read the billed costs and save them
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GCP_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          GCP_BILLING_TABLE: ${{ secrets.GCP_BILLING_TABLE }}  # a secret: its name holds the billing account id
+          GCP_BILLING_PROJECTS: ${{ secrets.GCP_BILLING_PROJECTS }}
+          AZURE_COST_CLIENT_ID: ${{ secrets.AZURE_COST_CLIENT_ID }}
+          AZURE_COST_TENANT_ID: ${{ secrets.AZURE_COST_TENANT_ID }}
+          AZURE_COST_SUBSCRIPTION_ID: ${{ secrets.AZURE_COST_SUBSCRIPTION_ID }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args=(--dry-run); fi
+          python3 -m evals.cloud_bill "${args[@]}"
+
+      - name: Fail when the Google sign-in failed
+        if: always() && steps.google.outcome == 'failure'
+        run: |
+          echo "::error::The Google sign-in failed, so Google's cost was not recorded."
+          exit 1

@@ -106,9 +106,13 @@ def test_osworld_bench_holds_only_osworld() -> None:
         assert gone not in text, gone
 
 
-def test_only_the_shared_start_and_stop_sign_in_to_google() -> None:
+# KAN-545: the one other sign-in, as an identity of its own that only reads the billing export (infra/gcp/costs.tf).
+COSTS = "cloud-costs.yml"
+
+
+def test_only_the_shared_start_and_stop_and_the_cost_record_sign_in_to_google() -> None:
     signing_in = {p.name for p in WORKFLOWS.glob("*.y*ml") if "google-github-actions/auth@" in p.read_text(encoding="utf-8")}
-    assert signing_in == {START, STOP}
+    assert signing_in == {START, STOP, COSTS}
 
 
 @pytest.mark.parametrize("file", BENCHES)
@@ -404,8 +408,15 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
     block = re.search(r'variable "github_workflow_refs" \{(.*?)^\}', variables, re.M | re.S)
     assert block and "type        = set(string)" in block.group(1)
     trusted = re.findall(r'"vickey-kapoor/Operon/\.github/workflows/([\w.-]+)@refs/heads/main"', block.group(1))
-    assert sorted(trusted) == sorted(signing_in) == [START, STOP]
+    assert sorted(trusted) == sorted(signing_in - {COSTS}) == [START, STOP]
     assert block.group(1).count("vickey-kapoor/") == len(trusted)  # nothing trusted on another ref
+    # KAN-545: the cost record is not trusted by the VM's identity, and acts only as the billing reader, never the VM's.
+    accounts = {name: [step["with"]["service_account"] for job in _wf(name)["jobs"].values() for step in job.get("steps", [])
+                       if "google-github-actions/auth@" in str(step.get("uses", ""))] for name in signing_in}
+    assert accounts.pop(COSTS) == ["${{ vars.GCP_COST_SERVICE_ACCOUNT }}"]
+    assert all(found == ["${{ vars.GCP_SERVICE_ACCOUNT }}"] for found in accounts.values())
+    costs = (ROOT / "infra" / "gcp" / "costs.tf").read_text(encoding="utf-8")
+    assert re.findall(r"vickey-kapoor/Operon/\.github/workflows/([\w.-]+)@([\w/]+)", costs) == [(COSTS, "refs/heads/main")]
 
 
 # The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.

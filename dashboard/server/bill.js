@@ -122,3 +122,71 @@ function known({ month, updated_at, cap_usd, note, group_notes, items }) {
     })),
   };
 }
+
+// ---------- the billed cloud cost (KAN-545, evals/cloud_bill.py) ----------
+
+const PROVIDERS = {
+  google: { name: "Google Cloud", records: "Google's billing records" },
+  azure: { name: "Azure", records: "Azure's cost records" },
+};
+// Gemini is already listed under Model APIs.
+const GEMINI = new Set(["Gemini API", "Generative Language API"]);
+// A month nobody typed yet gets Vickey's monthly cap for paid use (docs/CLAUDE-CODE-REFERENCE.md, "$100/month cap").
+const CLOUD_ONLY_CAP_USD = 100;
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const cents = (usd) => Math.round(usd * 100) / 100;
+const dayName = (day) => `${MONTH_NAMES[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
+
+function billedItem(provider, rows, left) {
+  const { name, records } = PROVIDERS[provider];
+  const counted = rows.filter((r) => !(provider === "google" && GEMINI.has(r.service)));
+  const lines = counted.filter((r) => cents(r.usd) !== 0).map((r) => ({ name: r.service || "Other", usd: cents(r.usd) }));
+  const first = rows.map((r) => r.first_day).sort()[0];
+  const last = rows.map((r) => r.last_day).sort().at(-1);
+  const note = [
+    `From ${records}, ${dayName(first)} to ${dayName(last)}.`,
+    "Use paid by credit is counted in full.",
+    left ? `${left} other project${left === 1 ? "" : "s"} not counted.` : "",
+  ].filter(Boolean).join(" ");
+  return {
+    group: "Cloud", item: name, usd: cents(counted.reduce((n, r) => n + r.usd, 0)), basis: "billed", counted: true, note,
+    ...(lines.length ? { lines } : {}),
+  };
+}
+
+// The typed bill with each provider's typed Cloud items replaced, in the months its billed records start on day 1, by
+// one item. A month with nothing typed for that provider shows the billed item whenever its records start.
+// `rows` are {month, provider, service, usd, first_day, last_day, fetched_at}; `others` {month, provider, projects}.
+export function withCloud(bill, rows, others = []) {
+  if (!rows.length) return bill;
+  const months = new Map(bill.months.map((m) => [m.month, m]));
+  for (const key of new Set(rows.map((r) => r.month))) {
+    const mine = rows.filter((r) => r.month === key);
+    const fetched = mine.map((r) => r.fetched_at).sort().at(-1);
+    const month = months.get(key) ?? { month: key, updated_at: fetched, cap_usd: CLOUD_ONLY_CAP_USD, items: [] };
+    let items = month.items;
+    for (const provider of Object.keys(PROVIDERS)) {
+      const records = mine.filter((r) => r.provider === provider);
+      // Nothing but Gemini (listed under Model APIs) is no record of the cloud cost: what was typed stays.
+      if (!records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) continue;
+      const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
+      const at = items.findIndex(typed);
+      // Records that start part-way through the month are only a part of it: a typed amount stays.
+      const start = records.map((r) => r.first_day).sort()[0];
+      if (at >= 0 && start > `${key}-01`) {
+        const said = `${PROVIDERS[provider].records} start ${dayName(start)}, so the typed amount stays.`;
+        items = items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
+        continue;
+      }
+      const left = others.find((o) => o.month === key && o.provider === provider)?.projects;
+      const kept = items.filter((i) => !typed(i));
+      kept.splice(at < 0 ? kept.length : at, 0, billedItem(provider, records, left));
+      items = kept;
+    }
+    if (items === month.items) continue;
+    const newer = Date.parse(fetched) > Date.parse(month.updated_at) ? fetched : month.updated_at;
+    months.set(key, { ...month, updated_at: newer, items });
+  }
+  return { ...bill, months: [...months.values()].sort((a, b) => b.month.localeCompare(a.month)) };
+}

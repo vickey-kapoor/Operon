@@ -120,7 +120,9 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
 # `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL, VERCEL_DEPLOY_HOOK_URL (daily site publish, KAN-382),
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
-# optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287). Keep Vercel Authentication (All Deployments) on for the dashboard.
+# optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287).
+# cloud-costs.yml (KAN-545) also reads DATABASE_URL, the secret GCP_BILLING_TABLE, variables GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_COST_SERVICE_ACCOUNT,
+# and the secrets GCP_BILLING_PROJECTS, AZURE_COST_CLIENT_ID, AZURE_COST_TENANT_ID, AZURE_COST_SUBSCRIPTION_ID. Keep Vercel Authentication (All Deployments) on for the dashboard.
 
 # Eval dashboard (dashboard/, Vercel + Neon Postgres): write reports to the DB, then serve locally
 # (the import needs `pip install -e ".[dashboard]"` or `pip install "psycopg[binary]"`; the "Save run results to dashboard" workflow does it after each benchmark)
@@ -320,6 +322,36 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 
 ## Cost records (KAN-521)
 
+**Billed cloud cost (KAN-545).** `cloud-costs.yml` ("Record the billed Google and Azure cost (free)", daily, or by hand
+with `dry_run`) runs `python -m evals.cloud_bill`: it reads this and the two earlier usage months from Google's billing
+export and Azure's Cost Management, and saves them in `cloud_costs` (cost before credits; Google's credit beside it).
+A day it gets is replaced; a stored day it does not get is kept. Only projects in the secret `GCP_BILLING_PROJECTS`
+(default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
+in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
+when a month's records start after day 1, its typed items stay and their note gives the start date.
+`cloud_run_costs` holds each run's billed share of the Google VM, only while all of it is known: the export reaches a day
+past the run and has the core and RAM rows of every hour it was on, `run_costs` knows its VM time, and no other run of
+unknown VM time may have shared an hour. Otherwise the figure is removed and the site shows the estimate. An hour's whole VM bill is split among its recorded runs,
+so VM time in that hour outside any run is charged to them (by design).
+
+The one BigQuery query of a run may bill at most 1 GiB (a bigger one fails and costs nothing), so the daily runs bill at
+most about 31 GiB a month against the 1 TiB free; each run started by hand can add 1 GiB.
+
+One-time setup (a cloud that is not set up is skipped):
+
+- **Google**: make the dataset and apply Terraform (`infra/gcp/README.md`, "The billed-cost reader"). In Billing > Billing
+  export, turn on **Detailed usage cost** into project `propane-cubist-479515-c5`, dataset `billing_export` (US
+  multi-region). The table appears within a day or so. Repo secret `GCP_BILLING_TABLE` =
+  `project.billing_export.gcp_billing_export_resource_v1_...` (a secret: the name holds the billing account id). Repo
+  variable `GCP_COST_SERVICE_ACCOUNT` = the Terraform output `cost_reader_email`; `GCP_WORKLOAD_IDENTITY_PROVIDER` is
+  already set. Repo secret `GCP_BILLING_PROJECTS` only to count other projects (space or comma separated).
+- **Azure**: first check the subscription's offer: Cost Management does not support Azure Sponsorship or Azure for
+  Students offers. Register an app in Entra ID, add a federated credential for GitHub (repository
+  `vickey-kapoor/Operon`, entity **Branch** `main`), and give the app the role **Cost Management Reader** on the
+  subscription. Repo secrets (never variables: those show in the public log) `AZURE_COST_CLIENT_ID`,
+  `AZURE_COST_TENANT_ID` and `AZURE_COST_SUBSCRIPTION_ID`.
+
+
 The dashboard shows only paid runs of the five focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, ScreenSpot-Pro; KAN-543); it has no nightly check tab, and the rest stays in the database.
 A run's summary holds its per-model spend and token sums (`by_model`, `unpriced_calls`), which no page charts (the Cost
 tab shows the monthly bill, not runs);
@@ -331,6 +363,11 @@ GPT computer use (KAN-543): each answer is capped at 25,000 output tokens, and e
 (`step_N/model_retries.json`, `model_retries` per task). A call that may have been billed with no usage counts in
 `lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
 process killed while a call is in flight still leaves no record of that call's attempts.
+Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model
+calls, retries, timeouts, rate limits and waits from each run's `model_calls.jsonl`, and for a bench error, a timeout or
+a failure the run saved that is not the model's (`evals/failure_cause.py`) when the runner saw it and at which step), and every report `finished_at`. Null means that phase did not happen, the
+runner has none, or the run has no call file (never 0). A task whose process was killed is stamped by the step that
+adds its row, so its finish and error times are that step's, not the kill's.
 
 - **Corrections to past runs** (KAN-543): every `evals.dashboard import` ends by correcting stored costs, once per run
   (`apply_cost_corrections`; the old and new figure are kept in `summary.cost_corrected`, and

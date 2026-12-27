@@ -10,6 +10,7 @@ import httpx
 
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.clients.retry import RetrySchedule, pause
+from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.secret_text import mask_then_cut
 from operon.models.usage import ModelUsage
 
@@ -69,23 +70,38 @@ class OpenAICompatClient:
         url = f"{self.profile.resolved_base_url()}/chat/completions"
         client = await self._get_client()
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
+        attempt = 0
         while True:
+            attempt += 1
+            call = ModelCallAttempt("openai_compat", self.profile.model, attempt)
             try:
                 response = await client.post(url, json=payload, headers=headers)
             except httpx.HTTPError as exc:
                 delay = schedule.next_delay()
+                kind: Outcome = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
+                call.record(kind, wait_s=delay)
                 if delay is not None:
+                    words = "timeout" if kind == "timeout" else "connection error"
+                    logger.warning("Retrying OpenAI-compatible request after %s in %.1fs.", words, delay)
                     await pause(delay)
                     continue
                 raise ModelTransportError(f"{self.profile.name}: request failed: {exc}") from exc
-            if response.status_code in _RETRY_STATUSES:
-                delay = schedule.next_delay(
-                    status=response.status_code, retry_after=response.headers.get("retry-after")
-                )
+            except BaseException as exc:  # a cancel, or an error that is not httpx's
+                call.failed(exc)
+                raise
+            if response.status_code >= 400:
+                delay = None
+                if response.status_code in _RETRY_STATUSES:
+                    delay = schedule.next_delay(
+                        status=response.status_code, retry_after=response.headers.get("retry-after")
+                    )
+                call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
                 if delay is not None:
+                    logger.warning(
+                        "Retrying OpenAI-compatible request after http %s in %.1fs.", response.status_code, delay
+                    )
                     await pause(delay)
                     continue
-            if response.status_code >= 400:
                 raise ModelTransportError(
                     f"{self.profile.name}: HTTP {response.status_code}: {mask_then_cut(response.text, 300)}"
                 )
@@ -94,9 +110,12 @@ class OpenAICompatClient:
             body = response.json()
             message = body["choices"][0]["message"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
+            call.record("unusable", status=response.status_code)
             raise ModelTransportError(f"{self.profile.name}: reply has no message: {mask_then_cut(response.text, 300)}") from exc
         if not isinstance(message, dict):
+            call.record("unusable", status=response.status_code)
             raise ModelTransportError(f"{self.profile.name}: reply message is not an object")
+        call.record("ok", status=response.status_code)
         self._last_usage = self._usage(body.get("usage") or {})
         return body
 

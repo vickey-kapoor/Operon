@@ -59,10 +59,12 @@ from evals.bench_runner import (
     lost_words,
     merge_usage,
     run_prices,
+    task_timing,
     write_atomically,
 )
 from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
+from operon.core.run_logging import ensure_console_tag, run_log_scope
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
 from operon.models.policy import AgentAction
@@ -606,9 +608,16 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
 
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"grounding-{started_at}.json"
+    # KAN-544: the model clients write model_calls.jsonl into the log scope's folder; without one they record nothing.
+    # That folder is work_dir itself: a folder under it could be a sample's, whose id comes from the dataset.
+    work_dir.mkdir(parents=True, exist_ok=True)
+    wall = time.time()
 
-    def save(results: list[SampleResult], stopped: dict | None, *, complete: bool) -> dict:
+    def save(results: list[SampleResult], stopped: dict | None, *, complete: bool, crashed: bool = False) -> dict:
         summary = summarize(results)
+        timing = task_timing(work_dir.parent, [work_dir.name], started=wall, error_at=time.time() if crashed else None)
+        if not (complete or crashed):
+            timing["finished_at"] = None
         # "samples", not "results": the dashboard importer takes any JSON with both
         # "summary" and "results" for a live benchmark report.
         report = {
@@ -625,6 +634,8 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
             "budget_stop": stopped,
             # KAN-543: saved as it goes, so a killed run keeps what it spent. Only a complete report has a score.
             "complete": complete,
+            "finished_at": timing["finished_at"],
+            "timing": timing,
             "samples_planned": len(samples),
             "summary": summary,
             "prices": run_prices([{"usage": summary["usage"]}], started_at),
@@ -647,10 +658,16 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         if not args.json:
             print(f"[{done}/{total}] {result.id}: {result.outcome}", flush=True)
 
-    results, stopped = await run_samples(
-        samples, dataset, make_backend, work_dir,
-        concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,
-    )
+    ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
+    try:
+        with run_log_scope("grounding", work_dir):
+            results, stopped = await run_samples(
+                samples, dataset, make_backend, work_dir,
+                concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,
+            )
+    except BaseException:  # a crash or a cancel: the report still says when the run ended
+        save(done_so_far, None, complete=False, crashed=True)
+        raise
     report = save(results, stopped, complete=True)
     summary = report["summary"]
     if not args.keep:

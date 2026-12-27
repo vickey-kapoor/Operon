@@ -508,6 +508,7 @@ const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "s
 const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
+const VM_BILLED = "Google's billed cost, without the disk; use paid by credit is counted in full";
 
 // The id of the workflow run a benchmark run came from, or null.
 function workflowRunId(run) {
@@ -571,7 +572,10 @@ function vmPart(run) {
   if (!row) return unknown("no record of this run's VM time");
   if (row.vm === null && row.vm_seconds === 0) return none;
   const name = !row.vm || row.vm.startsWith("operon-osworld") ? "Google VM" : row.vm;
-  if (row.vm_cost_usd === null || row.vm_cost_usd === undefined) return unknown(row.detail || "its VM time is not known", name);
+  const billed = row.billed_vm_usd ?? null; // Google's own figure replaces the estimate (KAN-545)
+  if (billed === null && (row.vm_cost_usd === null || row.vm_cost_usd === undefined)) {
+    return unknown(row.detail || "its VM time is not known", name);
+  }
   const sharers = (state.vmRuns || []).filter((r) => workflowRunId(r) === id && !NO_VM_MODES.has(r.mode));
   let share = 1;
   let shared = "";
@@ -584,7 +588,8 @@ function vmPart(run) {
   }
   const seconds = row.vm_seconds != null ? row.vm_seconds * share : null;
   const hours = seconds === null ? "" : durationText(seconds);
-  return { value: row.vm_cost_usd * share, note: [hours, shared, VM_ESTIMATE].filter(Boolean).join(", "), name, seconds };
+  return { value: (billed ?? row.vm_cost_usd) * share,
+    note: [hours, shared, billed === null ? VM_ESTIMATE : VM_BILLED].filter(Boolean).join(", "), name, seconds, billed: billed !== null };
 }
 function graderPart(run) {
   const judge = run.summary.judge_cost_usd;
@@ -602,7 +607,9 @@ function runCost(run) {
   const found = (run.parts || [run]).map(lostEntry).filter((e) => e && e.usd > 0);
   const lost = found.length ? { value: found.reduce((sum, e) => sum + e.usd, 0), count: found.reduce((sum, e) => sum + e.count, 0),
     note: [...new Set(found.map((e) => e.note).filter(Boolean))].join(" ") } : null;
-  const out = { lost, notes: {}, missing: [], vmName: pieces[0][1].name, vmSeconds: seconds };
+  const onVm = pieces.map((p) => p[1]).filter((p) => p.value > 0);
+  const billed = onVm.length > 0 && onVm.every((p) => p.billed);
+  const out = { lost, notes: {}, missing: [], vmName: pieces[0][1].name, vmSeconds: seconds, vmBilled: billed };
   ["model", "vm", "other"].forEach((field, i) => {
     const known = pieces.map((p) => p[i].value).filter((v) => v !== null);
     out[field] = known.length ? known.reduce((a, b) => a + b, 0) : null;
@@ -612,7 +619,7 @@ function runCost(run) {
   });
   if (pieces.length > 1) { // one line for the parts' VM time, not one note per part
     out.notes.vm = [seconds ? `${durationText(seconds)} over ${pieces.length} parts` : "", out.missing.includes("VM") ? "not known for every part" : "",
-      out.vm !== null ? VM_ESTIMATE : ""].filter(Boolean).join(", ");
+      out.vm !== null ? (billed ? VM_BILLED : VM_ESTIMATE) : ""].filter(Boolean).join(", ");
   }
   const sums = [out.model, lost && lost.value, out.vm, out.other].filter((v) => v !== null);
   out.total = sums.length ? sums.reduce((a, b) => a + b, 0) : null;
@@ -847,7 +854,11 @@ function benchRow(item) {
 }
 function costNote() {
   const corrected = Object.keys(state.lostCalls).length ? ", corrected with OpenAI's usage report" : "";
-  return `Cost is the model, the grader and the VM, by Operon's own count${corrected}. ` + "A plus sign means the real figure is higher: " +
+  const billed = [...(state.runCosts?.values() ?? [])].some((row) => row.billed_vm_usd != null);
+  const counted = billed
+    ? `Cost is the model and the grader, by Operon's own count${corrected}, and the VM: Google's billed cost where recorded, else an estimate`
+    : `Cost is the model, the grader and the VM, by Operon's own count${corrected}`;
+  return `${counted}. ` + "A plus sign means the real figure is higher: " +
     "part of the cost was not logged, or OpenAI's page showed more than Operon counted. Google's disk and stored images cost about " +
     `$${VM_DISK_USD_MONTH} a month on top, even when nothing runs.`;
 }
@@ -1010,7 +1021,8 @@ function costLines(run) {
   if (used) {
     const s = cost.vmSeconds;
     vm = cost.vm === null || !s ? `${cost.notes.vm.charAt(0).toUpperCase()}${cost.notes.vm.slice(1)}.`
-      : `${s >= 3600 ? `${(s / 3600).toFixed(1)} hours` : `About ${Math.round(s / 60)} minutes`} at list price` +
+      : `${s >= 3600 ? `${(s / 3600).toFixed(1)} hours` : `About ${Math.round(s / 60)} minutes`}` +
+        `${cost.vmBilled ? ", Google's billed cost" : " at list price"}` +
         `${cost.missing.includes("VM") ? ", not known for every part" : ""}${/its share/.test(cost.notes.vm) ? ", its share of a shared VM" : ""}.`;
   }
   lines.push([used ? cost.vmName : "Google VM", vm, used ? dollars(cost.vm) : "$0.00"]);
@@ -1532,7 +1544,8 @@ function estimatedTasks(run) {
 }
 
 // ---------- cost ----------
-// The Cost tab shows the month's bill as typed into the bill storage (server/bill.js). Nothing here counts test runs.
+// The Cost tab shows the month's bill: typed into the bill storage, with Google Cloud and Azure replaced by what they
+// billed once recorded (server/bill.js). Nothing here counts test runs.
 
 function monthStart(key) {
   const [y, m] = key.split("-").map(Number);
@@ -1606,8 +1619,12 @@ function monthPicker(month) {
   return el("select", { id: "bill-month", "aria-label": "Month", onchange: (e) => { state.billMonth = e.target.value; render(); } },
     months.map((m) => el("option", { value: m.month, selected: m.month === month.month }, billMonthName(m.month))));
 }
-const skippedMonths = () => ((state.bill && state.bill.skipped) || []).map((s) =>
-  el("p", { class: "warn" }, `${billMonthName(s.month)} is left out: ${s.reason}.`));
+const skippedMonths = () => [
+  ...((state.bill && state.bill.typed_error) ? [el("p", { class: "warn" }, "The typed amounts could not be loaded, so only billed cloud costs show.")] : []),
+  ...((state.bill && state.bill.cloud_error) ? [el("p", { class: "warn" }, "The billed cloud costs could not be loaded, so typed amounts show.")] : []),
+  ...((state.bill && state.bill.skipped) || []).map((s) =>
+    el("p", { class: "warn" }, `${billMonthName(s.month)} is left out: ${s.reason}.`)),
+];
 const notLogged = (names) => (names.length ? el("p", { class: "warn" }, `Not logged, so not in the total: ${names.join(", ")}.`) : null);
 const backToCost = () => el("a", { class: "back", href: "#cost" }, "‹ All costs");
 

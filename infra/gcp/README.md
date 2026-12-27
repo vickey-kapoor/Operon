@@ -15,7 +15,7 @@ creates nothing; only a `terraform apply` does.
 
 What `infra/gcp` makes:
 
-- **APIs**: compute, iam, iamcredentials, sts, cloudresourcemanager (never turned off on destroy).
+- **APIs**: compute, iam, iamcredentials, sts, cloudresourcemanager, bigquery (never turned off on destroy).
 - **Network** `operon-bench` with subnet `operon-bench-us-central1` (10.20.0.0/24) and one firewall rule that
   denies all incoming traffic. The VM has an ephemeral public address (Standard tier) for outgoing traffic only.
 - **VM** `operon-osworld`: n2-standard-4 (4 vCPU, 16 GB), Debian 12, 150 GB pd-balanced disk, nested KVM on,
@@ -106,6 +106,29 @@ do not apply it.
 
 If KAN-511's second change is ever reverted after this apply, apply once more from that main before the next run: the old
 `osworld-bench.yml` signs in by itself, so Google would refuse it before the VM starts.
+
+## The billed-cost reader (KAN-545)
+
+`costs.tf` makes the service account `operon-cost-reader`, usable only by jobs written in `cloud-costs.yml` on `main`,
+with `roles/bigquery.dataViewer` on the dataset `billing_export` and `roles/bigquery.jobUser` on the project. It is free.
+Turn on the billing export first (docs/benchmarks-reference.md, "Cost records"): the dataset must exist before the apply.
+
+In Cloud Shell (https://shell.cloud.google.com), signed in as an owner of the project:
+
+```bash
+git clone https://github.com/vickey-kapoor/Operon.git && cd Operon
+gcloud config set project propane-cubist-479515-c5
+bq --location=US mk --dataset propane-cubist-479515-c5:billing_export   # once; skip if it exists
+terraform -chdir=infra/gcp init
+terraform -chdir=infra/gcp plan -out osworld.tfplan
+terraform -chdir=infra/gcp apply osworld.tfplan
+terraform -chdir=infra/gcp output -raw cost_reader_email
+```
+
+Cloud Shell's Terraform must be 1.10 or newer (`terraform version`). The plan should add the bigquery API, the service
+account and its three grants. It may also show the one destroy of the pending KAN-511 cleanup described above
+(`osworld_ci_wif["...osworld-bench.yml@refs/heads/main"]`); follow that section's warning before applying it. If the
+plan shows anything else, do not apply it.
 
 ## Looking at the VM
 

@@ -262,7 +262,7 @@ def recordable_settings(settings: dict) -> dict[str, str]:
         if (
             value is None
             or value == "<set>"
-            or name in ("harness_profile_resolved", "operon_version")
+            or name in ("harness_profile_resolved", "operon_version", "code_commit", "code_modified")
             or _SETTINGS_SKIPPED.search(name)
         ):
             continue

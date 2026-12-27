@@ -381,7 +381,7 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
 .var/runs/<run_id>/
   state.json             AgentState snapshot (histories trimmed; the full history is in run.jsonl)
   run.jsonl              one StepLog per step, plus pre-step failure rows
-  settings.json          effective settings at start, secrets left out
+  settings.json          effective settings at start, secrets left out; operon_version, code_commit, code_modified
   host.json              os, home, cwd (the replay contract)
   displays.json          Windows only: DPI awareness and per-monitor scale
   owner.json             pid, process creation time, host of the owning process

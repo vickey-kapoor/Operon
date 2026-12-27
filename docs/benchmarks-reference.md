@@ -331,6 +331,9 @@ in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is le
 `cloud_run_costs` holds each run's billed share of the Google VM, saved once the export reaches a day past the run; until
 then the site shows the estimate.
 
+The one BigQuery query of a run may bill at most 1 GiB (a bigger one fails and costs nothing), so the daily runs bill at
+most about 31 GiB a month against the 1 TiB free; each run started by hand can add 1 GiB.
+
 One-time setup (a cloud that is not set up is skipped):
 
 - **Google**: make the dataset and apply Terraform (`infra/gcp/README.md`, "The billed-cost reader"). In Billing > Billing

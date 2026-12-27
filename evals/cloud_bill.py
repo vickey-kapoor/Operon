@@ -37,6 +37,9 @@ TABLE_NAME = re.compile(r"[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+")
 ID = re.compile(r"[A-Za-z0-9.-]+")
 AZURE_API = "https://management.azure.com/"
 MAX_PAGES = 200
+# BigQuery charges for bytes read past 1 TiB a month. A query over 1 GiB fails and costs nothing.
+MAX_BYTES_BILLED = 2**30
+TOO_BIG = "bytesBilledLimitExceeded"
 SETTLED = timedelta(hours=24)  # a run's cost is saved once the export reaches this far past its end
 
 SCHEMA = """
@@ -109,6 +112,9 @@ def _code(payload: Any) -> str:
     """The API's own error code, and nothing of its message."""
     error = payload.get("error") if isinstance(payload, dict) else None
     if isinstance(error, dict):
+        reasons = error.get("errors")
+        if isinstance(reasons, list) and any(isinstance(r, dict) and r.get("reason") == TOO_BIG for r in reasons):
+            return f"{TOO_BIG}: the query is over the 1 GiB limit, so it was not run and cost nothing"
         error = error.get("status") or error.get("code")
     return error if isinstance(error, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,60}", error) else "no error code"
 
@@ -169,7 +175,8 @@ def _google_rows(env: Mapping[str, str], months: list[str], http: Http) -> list[
         raise CloudError("GCP_BILLING_TABLE is not a project.dataset.table name")
     base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{table.split('.')[0]}/queries"
     headers = {"Authorization": f"Bearer {env['GCP_ACCESS_TOKEN']}", "Content-Type": "application/json"}
-    body = {"query": google_query(table, months), "useLegacySql": False, "timeoutMs": 60000, "maxResults": 5000}
+    body = {"query": google_query(table, months), "useLegacySql": False, "timeoutMs": 60000, "maxResults": 5000,
+            "maximumBytesBilled": str(MAX_BYTES_BILLED)}
     status, _, raw = http("POST", base, headers, json.dumps(body).encode())
     page = _answer(status, raw, "BigQuery")
     rows: list[dict] = []
@@ -382,10 +389,21 @@ def run_shares(runs: list[tuple], rows: list[dict], first: datetime, last: datet
 
 
 def save_run_costs(conn: Any, found: Fetched) -> int:
+    """Each run's share, from the stored rows, not the answer alone: a day the answer lacks is kept, and a run on that
+    day must not lose its hours."""
     if found.first is None or found.last is None or not conn.execute("SELECT to_regclass('run_costs') IS NOT NULL").fetchone()[0]:
         return 0
     runs = conn.execute("SELECT run_id, jobs FROM run_costs WHERE vm LIKE %s", (f"{VM_RESOURCE}%",)).fetchall()
-    shares = run_shares(runs, found.rows, found.first, found.last)
+    oldest, newest = conn.execute(
+        "SELECT min(usage_start), max(usage_start) FROM cloud_costs WHERE provider = 'google'").fetchone()
+    # A stored row's time is cut to its hour or day, so the answer's own time is kept for a day both have.
+    first = oldest if oldest and oldest.astimezone(timezone.utc).date() < found.first.date() else found.first
+    last = max(found.last, newest or found.last)
+    stored = conn.execute(
+        "SELECT to_char(usage_start AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), sku, usd "
+        "FROM cloud_costs WHERE provider = 'google' AND grain = 'hour'").fetchall()
+    hours = [{"usage_start": start, "grain": "hour", "sku": sku, "usd": usd} for start, sku, usd in stored]
+    shares = run_shares(runs, hours, first, last)
     with conn.transaction():
         for run_id, (usd, through) in sorted(shares.items()):
             conn.execute(

@@ -68,8 +68,13 @@ class Http:
 class Conn:
     """Enough of psycopg's connection to see what is written."""
 
-    def __init__(self, stored_days=(), runs=()):
+    def __init__(self, stored_days=(), runs=(), kept=()):
         self.calls, self.stored_days, self.runs, self.open = [], list(stored_days), list(runs), False
+        self.kept = list(kept)  # (usage_start, sku, usd) VM hours stored by an earlier run
+
+    def _hours(self):
+        new = [(r["usage_start"], r["sku"], r["usd"]) for r in self.inserted("cloud_costs") if r["grain"] == "hour"]
+        return self.kept + new
 
     def execute(self, sql, params=None):
         self.calls.append((sql, params, self.open))
@@ -80,6 +85,12 @@ class Conn:
             rows = [(True,)]
         elif "FROM run_costs" in sql:
             rows = self.runs
+        elif "min(usage_start)" in sql:
+            starts = [start for start, *_ in self.kept] + [r["usage_start"] for r in self.inserted("cloud_costs")]
+            times = [datetime.fromisoformat(s) for s in starts]
+            rows = [(min(times, default=None), max(times, default=None))]
+        elif "grain = 'hour'" in sql:
+            rows = self._hours()
         return type("Cursor", (), {"fetchall": lambda _: rows, "fetchone": lambda _: rows[0] if rows else None})()
 
     def cursor(self):
@@ -334,6 +345,26 @@ def test_the_run_shares_are_saved_from_the_google_answer() -> None:
     assert conn.inserted("cloud_run_costs") == [(77, 0.5, "2026-12-25T00:00:00Z")]
 
 
+def test_a_run_keeps_the_hours_of_a_stored_day_the_answer_lacks() -> None:
+    jobs = _jobs("2026-12-20T23:30:00+00:00", "2026-12-21T00:30:00+00:00")
+    conn = Conn(stored_days=["2026-12-20"], runs=[(77, jobs)], kept=[("2026-12-20T23:00:00Z", "N2 Instance Core", 2.0)])
+    rows = [g("2026-12-21T00:00:00Z", "hour", resource="operon-osworld", cost=0.5), g("2026-12-25T00:00:00Z")]
+    code, _ = run(GOOGLE_ENV, Http(google=[bq(rows)]), conn)
+    assert code == 0
+    assert conn.inserted("cloud_run_costs") == [(77, 2.5, "2026-12-25T00:00:00Z")]
+
+
+def test_the_query_may_bill_at_most_one_gib_and_says_when_it_is_over(capsys) -> None:
+    error = {"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": f"limit on {TABLE}",
+                       "errors": [{"reason": "bytesBilledLimitExceeded", "message": TABLE}]}}
+    http = Http(google=[(400, {}, error)])
+    code, _ = run(GOOGLE_ENV, http)
+    out = capsys.readouterr()
+    assert json.loads(http.calls[0][3])["maximumBytesBilled"] == "1073741824"
+    assert code == 1 and "bytesBilledLimitExceeded" in out.out and "cost nothing" in out.out
+    assert not any(secret in out.out + out.err for secret in SECRETS)
+
+
 @pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
 def test_storing_twice_stores_nothing_twice_in_a_real_database() -> None:
     psycopg = pytest.importorskip("psycopg")
@@ -351,4 +382,8 @@ def test_storing_twice_stores_nothing_twice_in_a_real_database() -> None:
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         assert conn.execute("SELECT count(*), sum(usd) FROM cloud_costs").fetchone() == (2, 1.5)
         assert conn.execute("SELECT usage_month, projects, usd FROM cloud_other_projects").fetchall() == [("2026-12", 1, 2.0)]
+        assert conn.execute("SELECT run_id, vm_usd FROM cloud_run_costs").fetchall() == [(77, 0.5)]
+    # A later answer without the run's day keeps the day, and the run's share with it.
+    assert cb.main([], env=env, http=Http(google=[bq([rows[0], rows[2]])]), now=NOW) == 0
+    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         assert conn.execute("SELECT run_id, vm_usd FROM cloud_run_costs").fetchall() == [(77, 0.5)]

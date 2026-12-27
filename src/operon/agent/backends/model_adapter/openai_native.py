@@ -15,6 +15,8 @@ Experimental: used only through a registry profile with ``adapter: openai_native
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -79,7 +81,7 @@ from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
 from operon.models.policy import ActionType, PolicyDecision
 from operon.models.state import AgentState
-from operon.models.usage import ModelUsage
+from operon.models.usage import ModelUsage, merge_usage
 from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
@@ -118,6 +120,17 @@ def _custom_tools(environment: str) -> list[dict[str, Any]]:
             "additionalProperties": False,
         },
     }]
+
+
+def _saved_call(usage_path: Path, retries_path: Path) -> tuple[ModelUsage | None, list[dict[str, Any]]]:
+    """The usage and attempts an earlier call saved in this step's folder; nothing for a file that is not there
+    or cannot be read."""
+    usage, retries = None, []
+    with contextlib.suppress(OSError, ValueError):
+        usage = ModelUsage.model_validate_json(usage_path.read_text(encoding="utf-8"))
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        retries = list(json.loads(retries_path.read_text(encoding="utf-8"))["retries"])
+    return usage, retries
 
 
 def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
@@ -291,6 +304,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         step_dir.mkdir(parents=True, exist_ok=True)
         prompt_path, raw_path = step_dir / "model_prompt.json", step_dir / "model_raw.json"
         parsed_path, usage_path = step_dir / "model_parsed.json", step_dir / "model_usage.json"
+        retries_path = step_dir / "model_retries.json"
 
         conv = self._runs.setdefault(state.run_id, _Conversation())
         if conv.held_payload is not None and state.run_id in self._corrected:
@@ -354,8 +368,45 @@ class OpenAIComputerUseBackend(AgentBackend):
         # Instructions do not carry over through previous_response_id, so send them every turn.
         instructions = f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
         bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
+        # A step cancelled while perceiving did not count, so the next one uses this folder again: keep what that
+        # call spent and add to it (KAN-543).
+        await bg_writer.flush()
+        earlier_usage, earlier_retries = _saved_call(usage_path, retries_path)
+
+        def record_call() -> ModelDebugArtifacts:
+            """Save what the call spent and every attempt that gave no answer, also when it failed (KAN-543)."""
+            usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+            usage = usage if isinstance(usage, ModelUsage) else None
+            new_retries = self.client.latest_attempts() if hasattr(self.client, "latest_attempts") else []
+            retries = [*earlier_retries, *new_retries]
+            if usage is not None:
+                usage = merge_usage(earlier_usage, usage) or usage
+                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+            else:
+                usage = earlier_usage
+            if new_retries:
+                number = step_dir.name.removeprefix("step_")
+                bg_writer.enqueue(retries_path, json.dumps(
+                    {"run_id": state.run_id, "step": int(number) if number.isdigit() else None, "retries": retries},
+                    indent=2))
+            return ModelDebugArtifacts(
+                prompt_artifact_path=str(prompt_path),
+                raw_response_artifact_path=str(raw_path),
+                parsed_artifact_path=str(parsed_path),
+                usage_artifact_path=str(usage_path),
+                usage=usage,
+                model_retries=retries,
+            )
+
+        async def save_so_far() -> None:
+            # Before a call is asked again: a process killed at its deadline keeps what it lost until then.
+            record_call()
+            await bg_writer.flush()
+
+        tracked = {"before_retry": save_so_far} if hasattr(self.client, "latest_attempts") else {}
         try:
             response = await self.client.create(
+                **tracked,
                 input_items=input_items,
                 tools=tools,
                 previous_response_id=None if restart else conv.previous_response_id,
@@ -364,7 +415,14 @@ class OpenAIComputerUseBackend(AgentBackend):
         except ModelTransportError as exc:
             # The conversation is left as it was, so a later step answers the same calls.
             restore_hints(self._hints, saved_hints)
+            failed = record_call()
+            if failed.usage is not None or failed.model_retries:
+                self._last_debug = failed
             raise BackendCompatibilityError(str(exc)) from exc
+        except asyncio.CancelledError:
+            record_call()
+            raise
+        called = record_call()
         conv.held_checks, conv.not_executed_reason = [], None
         conv.not_executed_ran, conv.not_executed_part_ran = 0, False
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
@@ -473,16 +531,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             "screen": [screenshot.width, screenshot.height],
             "decision": decision.model_dump(mode="json"),
         }))
-        usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
-        if isinstance(usage, ModelUsage):
-            bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        self._last_debug = ModelDebugArtifacts(
-            prompt_artifact_path=str(prompt_path),
-            raw_response_artifact_path=str(raw_path),
-            parsed_artifact_path=str(parsed_path),
-            usage_artifact_path=str(usage_path),
-            usage=usage if isinstance(usage, ModelUsage) else None,
-        )
+        self._last_debug = called
         return perception
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:

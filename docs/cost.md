@@ -14,6 +14,10 @@ tokens at the cached rate, stored (cache-written) tokens at 1.25x the input rate
 thinking tokens (which Gemini bills as output). A step's zoom turns and retries share one file, which
 holds their `request_count`.
 
+GPT computer use also records `lost_calls`: calls that may have been billed and returned no usage (a timeout, a
+broken connection). Their cost is not in any total; spending caps count the most it can have been, and a cap's stop
+says so beside the known spend. Every attempt that gave no answer is in the step's `model_retries.json`.
+
 What a benchmark saves from these files (each task's `usage`, the report's `prices`) and what a whole
 workflow run cost (`run_costs`) is in "Cost records" in [docs/benchmarks-reference.md](benchmarks-reference.md). Those
 records are apart from the live benchmark totals below.

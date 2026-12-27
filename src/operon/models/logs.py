@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -36,6 +36,8 @@ class ModelDebugArtifacts(StrictModel):
     diagnostics_artifact_path: str | None = None
     usage_artifact_path: str | None = None
     usage: ModelUsage | None = None
+    # KAN-543: the attempts of this call that gave no answer (lost, refused or cut off).
+    model_retries: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class FailureRecord(StrictModel):

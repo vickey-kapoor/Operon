@@ -36,6 +36,8 @@ def add_to_summary(summary: dict[str, Any], results: list[dict[str, Any]], row: 
     summary["cost_usd"] = round((summary.get("cost_usd") or 0.0) + row["cost_usd"], 4)
     for gap in ("steps_without_usage", "unreadable_usage_files"):
         summary[gap] = (summary.get(gap) or 0) + row[gap]
+    if "lost_calls" in row:
+        summary["lost_calls"] = (summary.get("lost_calls") or 0) + row["lost_calls"]
     if all(r.get("cut_off") for r in results):
         for rate in ("success_rate", "mean_seconds", "mean_score", "mean_steps"):
             if rate in summary:

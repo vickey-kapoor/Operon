@@ -426,7 +426,7 @@ def may_cost_more(report: dict[str, Any]) -> bool:
 
 def counted_spend(results: list[dict[str, Any]]) -> float:
     """What these tasks count against the cap: the recorded cost, and ``RESERVE_USD`` for each one cut off."""
-    return sum(row["cost_usd"] for row in results) + RESERVE_USD * sum(cut_off(row) for row in results)
+    return sum(bench_runner.capped_cost(row) for row in results) + RESERVE_USD * sum(cut_off(row) for row in results)
 
 
 def killed_runs(folder: Path) -> set[Path]:
@@ -435,11 +435,24 @@ def killed_runs(folder: Path) -> set[Path]:
             if (folder / name).is_dir() and not any((folder / name).glob("sanity-*.json"))}
 
 
+def reserved(count: int) -> dict[str, Any]:
+    """What a ``budget_stop`` adds for ``count`` cut-off tasks or runs that count ``RESERVE_USD`` each against the cap;
+    ``spent_usd`` beside it stays the known spend."""
+    return {"reserve_usd": round(RESERVE_USD * count, 6), "reserved_count": count} if count else {}
+
+
 def spent_before(folder: Path) -> float:
     """What the reports already in ``folder`` count against the cap. An unreadable one raises ValueError: it is not zero.
 
     ``RESERVE_USD`` is added for each task that was cut off, and once for each model folder that was killed
     (``killed_runs``) or has a report with ``uncounted_calls``."""
+    total, count = before(folder)
+    return total + RESERVE_USD * count
+
+
+def before(folder: Path) -> tuple[float, int]:
+    """``spent_before`` in its two parts: the cost in the reports with their lost calls' maximum, and the number of
+    reserves."""
     total = 0.0
     cut = 0
     unsure = killed_runs(folder)
@@ -452,21 +465,28 @@ def spent_before(folder: Path) -> float:
             raise ValueError(f"cannot read the cost in {path.name}: {type(exc).__name__}") from exc
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
             raise ValueError(f"the cost in {path.name} is not a number")
-        total += cost
-        cut += sum(cut_off(row) for row in report.get("results") or [])
+        rows = report.get("results") or []
+        total += cost + sum(bench_runner.clean_lost(row).get("lost_call_max_usd") or 0.0 for row in rows)
+        cut += sum(cut_off(row) for row in rows)
         if uncounted_calls(report):
             unsure.add(path.parent)
-    return total + RESERVE_USD * (cut + len(unsure))
+    return total, cut + len(unsure)
+
+
+def lost_before(folder: Path) -> dict[str, Any]:
+    """``bench_runner.lost_stop`` of the rows of the reports already in ``folder`` (read by ``spent_before``)."""
+    return bench_runner.lost_stop([row for path in folder.rglob("sanity-*.json")
+                                   for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []])
 
 
 def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
-                         spent: float) -> None:
+                         spent: float, lost: dict[str, Any] | None = None) -> None:
     """The report of a model that could not start: nothing was left of the shared cap."""
     out.mkdir(parents=True, exist_ok=True)
     report = {"benchmark": SPEC.benchmark, "model": args.model, "summary": bench_runner.summarize([]), "results": [],
               "tasks_planned": len(tasks), "suite_size": len(TASKS), "complete": True,
               "budget_stop": {"limit_usd": limit, "spent_usd": round(spent, 6), "tasks_run": 0,
-                              "tasks_planned": len(tasks)},
+                              "tasks_planned": len(tasks), **(lost or {})},
               "gemini_base_url": args.gemini_base_url or None,
               # KAN-543: the dashboard records every sanity report's cost ($0 here), so it needs the run's stamp.
               "started_at": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "git_sha": bench_runner.checkout_commit(),
@@ -513,8 +533,13 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     args.out = str(folder / name)
     remaining = round(total - spent, 6)
     if remaining < RESERVE_USD:
-        print(f"::warning::{name}: ${spent:.3f} of the ${total} cap is spent; nothing started")
-        write_stopped_report(folder / name, args, tasks, total, spent)
+        total_before, count = before(folder)
+        lost = lost_before(folder)
+        known = total_before - lost.get("lost_call_max_usd", 0.0)
+        lost.update(reserved(count))
+        print(f"::warning::{name}: ${known:.3f}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
+              "nothing started")
+        write_stopped_report(folder / name, args, tasks, total, known, lost)
         return 0
     args.max_cost_usd = remaining  # never 0 or less: run_suite reads 0 as no cap
     model_id = read_model_id(args, operon_env("http://127.0.0.1", None, args.model), run, "sanity model id")
@@ -541,9 +566,12 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         counted = counted_spend(results)
         if round(counted + RESERVE_USD, 6) <= args.max_cost_usd:
             return False
-        print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
-        stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(counted, 6), "tasks_run": len(results),
-                   "tasks_planned": len(tasks)}
+        known = sum(row["cost_usd"] for row in results)
+        lost = {**bench_runner.lost_stop(results), **reserved(sum(cut_off(row) for row in results))}
+        print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{bench_runner.lost_words(lost)}; "
+              f"stopping before {task['id']}")
+        stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(known, 6), "tasks_run": len(results),
+                   "tasks_planned": len(tasks), **lost}
         return True
 
     def amend(report: dict[str, Any]) -> None:
@@ -677,6 +705,11 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
         lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
     elif bad or killed_runs(folder) or any(may_cost_more(r) for r in reports):
         lines.append("A run or task was cut off, so some calls may not be counted and the real cost may be higher.")
+    rows = [row for report in reports for row in report["results"]]
+    if count := bench_runner.lost_summary(rows).get("lost_calls"):
+        most = bench_runner.lost_stop(rows).get("lost_call_max_usd")
+        lines.append(f"{count} model call(s) may have been billed and returned no usage, so the real cost may be higher"
+                     + (f" by up to ${most:.2f}." if most else "."))
     return "\n".join(lines) + "\n", ok
 
 

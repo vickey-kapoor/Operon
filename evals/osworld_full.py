@@ -308,6 +308,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
     rows: dict[str, list[dict[str, Any]]] = {}
     seen: set[tuple[str, str]] = set()
     cost = 0.0
+    counted: list[dict[str, Any]] = []
     for report in reports:
         for row in report["results"]:
             if row.get("id") not in tasks:
@@ -317,6 +318,7 @@ def merge(paths: list[str]) -> dict[str, Any]:
                     continue
                 seen.add((row["id"], row["run_id"]))
             cost += float(row.get("cost_usd") or 0.0)
+            counted.append(row)
             rows.setdefault(row["id"], []).append(row)
     chosen: list[dict[str, Any]] = []
     for task in listed:
@@ -343,7 +345,8 @@ def merge(paths: list[str]) -> dict[str, Any]:
             "parts": [r.get("part") for r in reports],
             # Not "summary" and "results": the dashboard import must not read this file, or the cost counts twice.
             "totals": {"listed": len(listed), "scored": len(scored), "passed": sum(bool(r["passed"]) for r in scored),
-                       "cost_usd": round(cost, 4), "complete": len(scored) == len(listed)},
+                       "cost_usd": round(cost, 4), "complete": len(scored) == len(listed),
+                       **bench_runner.lost_summary(counted)},
             "by_domain": tally("domain"), "by_group": tally("group"), "rows": chosen}
 
 
@@ -358,7 +361,8 @@ def merge_command(args: argparse.Namespace) -> int:
     print(f"{head}: passed {totals['passed']} / {totals['listed']}")
     print("by domain:", json.dumps(merged["by_domain"]))
     print("by group:", json.dumps(merged["by_group"]))
-    print(f"cost of all runs: ${totals['cost_usd']:.2f}")
+    lost = f", and {totals['lost_calls']} lost call(s) whose cost is not logged" if totals.get("lost_calls") else ""
+    print(f"cost of all runs: ${totals['cost_usd']:.2f}{lost}")
     if args.out:
         Path(args.out).write_text(json.dumps(merged, indent=1), encoding="utf-8")
         print(f"merged: {args.out}")

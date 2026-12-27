@@ -269,7 +269,13 @@ async def test_the_report_has_time_cost_and_model_per_step(monkeypatch, tmp_path
             usage = ModelUsage(provider="gemini", model=model, request_kind="x", estimated_cost_usd=cost)
             (tmp_path / run_id / path).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / run_id / path).write_text(usage.model_dump_json(), encoding="utf-8")
+        from operon.api import run_usage
+
+        reads: list[str] = []
+        real_replay = run_usage.load_run_replay
+        monkeypatch.setattr(run_usage, "load_run_replay", lambda rid, **kw: (reads.append(rid), real_replay(rid, **kw))[1])
         report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+        assert reads == [run_id]  # cost and table share one reading of run.jsonl
 
         def broken(*args, **kwargs):
             raise RuntimeError("no table")
@@ -298,6 +304,13 @@ def test_the_step_table_puts_the_time_outside_any_step_under_other() -> None:
     assert sum(r["seconds"] for r in table["rows"]) + table["other"]["seconds"] == table["total"]["seconds"]
     assert frontdoor._step_table(timing, steps, None, None)["other"] is None
     assert frontdoor._step_table({**timing, 2: {**row, "seconds": None}}, steps, 9.0, 0.0)["other"] is None
+
+
+def test_a_step_row_with_no_timing_entry_has_no_cost() -> None:
+    table = frontdoor._step_table({}, [{"step": 1, "label": "Clicked"}], 2.0, None)
+    assert table["rows"][0]["cost_usd"] is None  # nothing was read for it: not $0 (KAN-177)
+    timed = {1: {"seconds": 1.0, "cost_usd": 0.0, "models": [], "calls": 0}}
+    assert frontdoor._step_table(timed, [{"step": 1, "label": "Clicked"}], 3.0, 0.0)["other"]["cost_usd"] == 0.0
 
 
 def test_format_report_says_cost_not_recorded_when_usage_has_a_gap() -> None:

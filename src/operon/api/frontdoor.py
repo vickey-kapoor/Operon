@@ -991,17 +991,19 @@ def _usage_cost(run_id: str) -> float | None:
 
 
 def _cost_and_step_table(run_id: str, final_rows: list[dict[str, Any]], duration: float | None) -> tuple[float | None, dict[str, Any] | None]:
-    """The report's total cost and its per-step table (KAN-576), from one reading of the usage files."""
+    """The report's total cost and its per-step table (KAN-576), from one reading of the usage files
+    and one of run.jsonl."""
     try:
         from operon.api import run_usage
 
-        parts = run_usage.usage_by_step(run_id)
+        entries = run_usage.load_entries(run_id)
+        parts = run_usage.usage_by_step(run_id, entries)
         cost = run_usage.known_cost(run_usage.total_usage(parts), 4)
     except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None, None
     try:
-        return cost, _step_table(run_usage.step_timing(run_id, parts), final_rows, duration, cost)
+        return cost, _step_table(run_usage.step_timing(run_id, parts, entries), final_rows, duration, cost)
     except Exception:
         logger.debug("step table failed for %s", run_id, exc_info=True)
         return cost, None
@@ -1013,7 +1015,8 @@ def _step_table(timing: dict[int | None, dict[str, Any]], final_rows: list[dict[
     labels = {row["step"]: row.get("label") or "" for row in final_rows}
     empty: dict[str, Any] = {"seconds": None, "cost_usd": 0.0, "models": [], "calls": 0}
     numbers = sorted(set(labels) | {step for step in timing if step is not None})
-    rows = [{"step": step, "label": labels.get(step, ""), **timing.get(step, empty)} for step in numbers]
+    unread = {**empty, "cost_usd": None}  # a row nothing was read for: its cost is unknown, not $0
+    rows = [{"step": step, "label": labels.get(step, ""), **timing.get(step, unread)} for step in numbers]
     spent = [row["seconds"] for row in rows]
     outside = None
     if duration is not None and None not in spent:

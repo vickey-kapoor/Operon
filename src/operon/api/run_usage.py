@@ -42,7 +42,7 @@ def latest_step_dir(run_dir: Path) -> Path | None:
     return max(candidates, key=lambda item: item[0])[1]
 
 
-def usage_by_step(run_id: str) -> dict[int | None, UsageAggregate]:
+def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | None, UsageAggregate]:
     """The run's model usage per step (KAN-576). Key None holds the calls that belong to no step."""
     root = _runs_root()
     run_dir = safe_run_dir(root, run_id)
@@ -57,7 +57,7 @@ def usage_by_step(run_id: str) -> dict[int | None, UsageAggregate]:
             _merge_usage(part(step), usage)
 
     latest_logged_step_index = 0
-    for entry in _replay(run_id, root):
+    for entry in load_entries(run_id) if entries is None else entries:
         if not isinstance(entry, (StepLog, PreStepFailureLog)):
             continue  # KAN-175: a run_end row carries no model usage
         latest_logged_step_index = max(latest_logged_step_index, entry.step_index)
@@ -106,11 +106,14 @@ def known_cost(usage: UsageAggregate, places: int) -> float | None:
     return round(usage.estimated_cost_usd, places)
 
 
-def step_timing(run_id: str, parts: dict[int | None, UsageAggregate] | None = None) -> dict[int | None, dict[str, Any]]:
+def step_timing(
+    run_id: str, parts: dict[int | None, UsageAggregate] | None = None, entries: list[Any] | None = None
+) -> dict[int | None, dict[str, Any]]:
     """Seconds, cost, models and calls per step (KAN-576); key None is the calls of no step."""
-    parts = usage_by_step(run_id) if parts is None else parts
+    entries = load_entries(run_id) if entries is None else entries
+    parts = usage_by_step(run_id, entries) if parts is None else parts
     spent: dict[int | None, list[float | None]] = {}
-    for entry in _replay(run_id, _runs_root()):
+    for entry in entries:
         if isinstance(entry, StepLog):
             spent.setdefault(entry.step_index, []).append(_step_seconds(entry))
         elif isinstance(entry, PreStepFailureLog):
@@ -129,9 +132,10 @@ def step_timing(run_id: str, parts: dict[int | None, UsageAggregate] | None = No
     return timing
 
 
-def _replay(run_id: str, root: Path) -> list[Any]:
+def load_entries(run_id: str) -> list[Any]:
+    """The run.jsonl rows, or none when the run has no log."""
     try:
-        return load_run_replay(run_id, root_dir=root)
+        return load_run_replay(run_id, root_dir=_runs_root())
     except FileNotFoundError:
         return []
 

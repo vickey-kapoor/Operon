@@ -1177,6 +1177,12 @@
       .then(function () { button.disabled = false; });
   }
 
+  // A step's cost is often under a cent: show its size, so the rows can be told apart.
+  function stepCostText(cost) {
+    if (typeof cost !== "number" || cost <= 0 || cost >= 0.01) return costText(cost);
+    return cost < 0.0001 ? "<$0.0001" : "$" + cost.toFixed(4);
+  }
+
   // KAN-576: where the time and money went, closed until asked for.
   function stepTimes(data) {
     var details = el("details", "step-times");
@@ -1190,7 +1196,7 @@
       var tr = body.appendChild(el("tr"));
       var models = part.models.length ? part.models.join(", ") : (part.cost_usd === 0 ? "none" : "not recorded");
       [step, what, typeof part.seconds === "number" ? part.seconds.toFixed(1) + " s" : "not recorded",
-        costText(part.cost_usd), models].forEach(function (text) { tr.appendChild(el("td", null, text)); });
+        stepCostText(part.cost_usd), models].forEach(function (text) { tr.appendChild(el("td", null, text)); });
     }
     data.rows.forEach(function (part) { row(String(part.step), part.label, part); });
     if (data.other) row("", "Other (planning, waiting, between steps)", data.other);

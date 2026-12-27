@@ -8,6 +8,7 @@ from operon.agent import control
 from operon.api.runtime import tasks
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
+from operon.store.checkpoints import _flag
 from tests.api.test_frontdoor import _client, _start, _use
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
@@ -85,3 +86,34 @@ async def test_declining_a_question_answers_it_or_continues(monkeypatch, tmp_pat
 
     said = "answered your question" if note else "without answering"
     assert len(hints) == 1 and said in hints[0] and executor.executed == []
+
+
+async def test_a_cut_off_question_run_is_resumed_first(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    hints: list[str] = []
+    async with _client() as client:
+        loop, _, run_id = await _asked(monkeypatch, tmp_path, client)
+        record = await loop.run_store.get_run(run_id)
+        _flag(record)  # what a restart does to a run that was waiting
+        await loop.run_store.save_state(record)
+        loop, executor = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])  # the new process
+        loop.perception_service.add_advisory_hints = lambda new, **_: hints.extend(new)
+        _use(monkeypatch, loop)
+
+        url = f"/app/api/runs/{run_id}"
+        assert (await client.get(url)).json()["waiting"]["kind"] == "interrupted"
+        before = (await loop.run_store.get_run(run_id)).model_dump()
+        refused = await client.post(f"{url}/answer", json={"text": "the work one"})
+        assert refused.status_code == 409 and "resume it first" in refused.text
+        assert (await loop.run_store.get_run(run_id)).model_dump() == before
+        assert control.peek_person_note(run_id) is None and not hints
+
+        assert (await client.post(f"{url}/resume-interrupted")).status_code == 200
+        waiting = (await client.get(url)).json()["waiting"]
+        assert (waiting["kind"], waiting["reason"]) == ("question", "Which account?")
+        ok = await client.post(f"{url}/answer", json={"text": "the work one", "question": waiting["question"]})
+        assert ok.status_code == 200, ok.text
+
+    assert control.peek_person_note(run_id) == "the work one"
+    assert any("answered your question" in hint and "Which account?" in hint for hint in hints)
+    assert executor.executed == []

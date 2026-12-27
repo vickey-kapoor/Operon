@@ -818,12 +818,14 @@ async def answer(run_id: str, text: str, question: str | None = None) -> dict[st
         raise FrontDoorError(f"The answer is over {MESSAGE_MAX} characters", 422)
     loop, record = await _require_run(
         run_id,  # an answer to another question starts no machine
-        drive_if=lambda r: _waits_for_the_person(r) and (question is None or question == r.question_id()),
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
+        and (question is None or question == r.question_id()),
     )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to answer")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    _refuse_cut_off(record)
     if not record.model_question:
         raise FrontDoorError("Run is not waiting on a question")
     try:

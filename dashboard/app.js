@@ -2063,6 +2063,21 @@ function everyRun(body) {
   body.append(...lines.reverse().flat());
 }
 
+// What a corrected run cost (summary.cost_corrected, evals/dashboard.py) leaves inexact in its task costs, or null.
+function estimatedTasks(run) {
+  const { tasks_estimated: estimated, tasks_unchanged: unchanged } = run.summary.cost_corrected || {};
+  const said = [];
+  if (estimated) {
+    said.push(estimated === 1 ? "1 task cost is an estimate, because its tokens were not saved."
+      : `${estimated} task costs are estimates, because their tokens were not saved.`);
+  }
+  if (unchanged) {
+    said.push(`${unchanged}${estimated ? "" : ` task cost${unchanged === 1 ? "" : "s"}`} could not be repriced, ` +
+      "so the tasks may not add up to the run's cost exactly.");
+  }
+  return said.length ? soft(said.join(" ")) : null;
+}
+
 function costPanel(run) {
   const byModel = Object.entries(run.summary.by_model || {}).sort((a, b) => (b[1].cost_usd || 0) - (a[1].cost_usd || 0));
   const tasks = el("div", {}, soft("Loading…"));
@@ -2071,7 +2086,7 @@ function costPanel(run) {
     tasks.replaceChildren(...rows.map((r) => el("div", { class: "miss" },
       el("span", { class: "name" }, r.task, el("span", { class: "sub" },
         `${isUngraded(run) ? "not graded" : OUTCOME_LABELS[r.outcome] || r.outcome} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
-      el("span", {}, fmtUsd(r.cost_usd)))));
+      el("span", {}, `${r.cost_estimated ? "about " : ""}${fmtUsd(r.cost_usd)}`))));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
   return el("div", { class: "panel", id: "cost-panel" },
     el("p", { class: "links small" }, runLink(run, "Workflow run ↗")),
@@ -2082,6 +2097,7 @@ function costPanel(run) {
         `cache ${fmtTokens(m.cache_read_tokens)} read, ${fmtTokens(m.cache_write_tokens)} written`)),
       el("span", {}, fmtUsd(m.cost_usd)))) : [soft("No per-model breakdown in this report.")]),
     el("h3", {}, "By task"),
+    estimatedTasks(run),
     tasks);
 }
 

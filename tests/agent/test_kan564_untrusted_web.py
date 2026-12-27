@@ -136,3 +136,14 @@ async def test_the_short_context_record_closes_a_mark_it_cut(monkeypatch, pages:
     for ident in ids:
         close = f'</untrusted_web_content id="{ident}">'
         assert line.count(close) == 1 and line.index(close) > line.index(f'<untrusted_web_content id="{ident}">')
+
+
+def test_the_record_keeps_the_closing_mark_when_it_cuts_a_long_turn_line() -> None:
+    """A turn with many calls passes the record's cap, which cuts its line a second time."""
+    opening = '<untrusted_web_content id="0123456789abcdef">'
+    closing = '</untrusted_web_content id="0123456789abcdef">'
+    result = f"status: 200 {opening} {'page ' * 60}{closing}"
+    turn = EarlierTurn(words="w", actions=[("go " * 33).strip()] * 58, result=result)
+    line = render_summary([turn], []).split("Earlier turns:\n")[1]
+    assert opening in line
+    assert line.count(closing) == 1 and line.endswith(closing)

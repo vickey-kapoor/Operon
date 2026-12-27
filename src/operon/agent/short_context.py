@@ -215,7 +215,8 @@ def render_summary(
     out.append("Earlier turns:")
     if first:
         out.append(f"({first} earlier turns not listed)")
-    out.extend(line[:MAX_SUMMARY_CHARS] for line in lines[first:])
+    # This cut can drop a closing mark too (KAN-564).
+    out.extend(close_open_marks(line[:MAX_SUMMARY_CHARS]) for line in lines[first:])
     return "\n".join(out)
 
 

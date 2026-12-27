@@ -172,8 +172,8 @@ class Settings(BaseModel):
     task_note: bool = _env_field("OPERON_TASK_NOTE", False)
     task_note_max_items: int = _env_field("OPERON_TASK_NOTE_MAX_ITEMS", 8)
     # On startup, runs the last process left in flight are marked interrupted and can be
-    # resumed from the current screen on request (KAN-80).
-    checkpoints: bool = _env_field("OPERON_CHECKPOINTS", False)
+    # resumed from the current screen on request (KAN-80). On by default (KAN-558).
+    checkpoints: bool = _env_field("OPERON_CHECKPOINTS", True)
     planner_model: str = _env_field("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite")
     # One independent check of the model's "done": a model that sees the final screen can send
     # the run back to work, at most twice per run (KAN-208).
@@ -564,7 +564,7 @@ class _Parser:
             planner=self.flag("OPERON_PLANNER", "off"),
             task_note=self.flag("OPERON_TASK_NOTE", "off"),
             task_note_max_items=min(50, max(1, self.number("OPERON_TASK_NOTE_MAX_ITEMS", "8", int, fatal=False))),
-            checkpoints=self.flag("OPERON_CHECKPOINTS", "off"),
+            checkpoints=self.flag("OPERON_CHECKPOINTS", "on"),
             planner_model=self.or_default("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite"),
             subtask_planner=self.flag("OPERON_SUBTASK_PLANNER", "off"),
             subtask_planner_model=self.or_default("OPERON_SUBTASK_PLANNER_MODEL", "claude-haiku-5-5"),

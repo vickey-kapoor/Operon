@@ -1215,6 +1215,64 @@ async def test_the_remote_decline_names_the_question_only_with_words(note, quest
     assert json.loads(sent[0]) == body
 
 
+class _CutOffClient:
+    """Records what the terminal sends for a run a restart interrupted (KAN-558)."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def status(self, run_id: str) -> dict:
+        self.sent.append("status")
+        return {"run_id": run_id, "waiting": _CUT_OFF}
+
+    async def resume_interrupted(self, run_id: str) -> dict:
+        self.sent.append("resume")
+        return {"run_id": run_id, "waiting": None}
+
+    async def stop(self, run_id: str) -> dict:
+        self.sent.append("stop")
+        return {"run_id": run_id, "waiting": None}
+
+
+_CUT_OFF = {"kind": "interrupted", "gate": None, "reason": "Interrupted: Operon restarted."}
+
+
+@pytest.mark.parametrize(
+    ("reply", "sent"),
+    [("r", "resume"), ("resume", "resume"), ("s", "stop"), ("", "status"), ("y", "status"), ("n", "status"), ("go on", "status")],
+)
+async def test_an_interrupted_run_is_only_resumed_when_asked_for(reply: str, sent: str) -> None:
+    client = _CutOffClient()  # it has no approve or decline to call
+    ask, asked = _answers(reply)
+    said: list[str] = []
+
+    await cli._answer(client, "run-1", _CUT_OFF, ask, said.append)
+
+    assert client.sent == [sent]
+    assert said == [_CUT_OFF["reason"]]
+    assert "[r] resume" in asked[0] and "approve" not in asked[0]
+
+
+async def test_without_a_terminal_an_interrupted_run_is_left_to_resume() -> None:
+    """KAN-558: approve is refused for such a run, so the advice must be to resume it."""
+
+    class Client(_CutOffClient):
+        base_url = "http://127.0.0.1:8080"
+
+        async def start(self, payload: dict) -> dict:
+            return {"run_id": "run-1", "environment": "browser", "permission_mode": "ask", "done": False,
+                    "in_takeover": False, "waiting": _CUT_OFF}
+
+    client, said = Client(), []
+
+    code, report = await cli.drive(client, {}, ask=lambda _: pytest.fail("asked"), out=said.append,
+                                   interactive=False, leave_paused=True)
+
+    assert (code, report, client.sent) == (2, None, [])
+    assert "Left paused: resume it with `operon resume run-1 --request`, or in the Run room." in said
+    assert not any("approve" in line for line in said)
+
+
 def test_a_local_run_sweeps_old_screens_first(monkeypatch) -> None:
     from operon.store import cleanup
 

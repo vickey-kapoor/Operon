@@ -116,14 +116,17 @@ def test_only_a_run_that_nothing_resumes_loses_its_private_screens(tmp_path: Pat
     assert paused.exists() and interrupted.exists() and live.exists()
 
 
-def test_a_crash_with_no_owner_file_is_judged_only_at_startup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("checkpoints", ["off", "on"])
+def test_a_crash_with_no_owner_file_is_judged_only_at_startup(tmp_path: Path, monkeypatch, checkpoints) -> None:
+    monkeypatch.setenv("OPERON_CHECKPOINTS", checkpoints)
     shot = _private_run(tmp_path / "runs", "running")[1]
 
     cleanup.cleanup_screenshots(tmp_path / "runs", tmp_path / "browser", tmp_path / "desktop", 7, startup=False)
     assert shot.exists()
 
     _sweep(tmp_path)
-    assert not shot.exists()
+    # With checkpoints on (the default since KAN-558), a crashed run can be resumed, so its screens stay.
+    assert shot.exists() is (checkpoints == "on")
 
 
 @pytest.mark.parametrize(

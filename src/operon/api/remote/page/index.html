@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Operon</title>
+  <link rel="stylesheet" href="/remote.css">
+</head>
+<body>
+  <h1>Operon</h1>
+  <p id="note" role="status"></p>
+
+  <section id="pair" hidden>
+    <p>On the PC, run <code>operon remote pair</code> and type the code here.</p>
+    <form id="pair-form">
+      <input id="code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX" required maxlength="32">
+      <button>Pair this phone</button>
+    </form>
+  </section>
+
+  <section id="home" hidden>
+    <form id="start-form">
+      <textarea id="intent" rows="3" placeholder="What should Operon do?" required></textarea>
+      <input id="start-url" type="url" placeholder="Start page (optional)">
+      <label><input id="ask" type="checkbox"> Ask me before every step</label>
+      <button>Start task</button>
+    </form>
+    <h2>Tasks from your phone</h2>
+    <ul id="runs"></ul>
+  </section>
+
+  <section id="run" hidden>
+    <button id="back" type="button">Back</button>
+    <h2 id="run-intent"></h2>
+    <p id="run-state"></p>
+
+    <div id="waiting" hidden>
+      <p id="waiting-reason"></p>
+      <p id="pc-only" hidden>This step types a saved secret. Approve this on the PC.</p>
+      <div id="yes-no">
+        <button id="approve" type="button">Yes, do it</button>
+        <button id="decline" type="button">No</button>
+      </div>
+      <form id="answer-form">
+        <input id="answer" placeholder="Your answer" maxlength="1000" required>
+        <button>Answer</button>
+      </form>
+    </div>
+
+    <div id="controls">
+      <button id="pause" type="button">Pause</button>
+      <button id="stop" type="button">Stop</button>
+      <form id="message-form">
+        <input id="message" placeholder="Send a note" maxlength="1000" required>
+        <button>Send</button>
+      </form>
+    </div>
+
+    <img id="shot" alt="The latest screen" hidden>
+    <ol id="steps"></ol>
+    <button id="report-button" type="button">Read the report</button>
+    <pre id="report"></pre>
+  </section>
+
+  <script src="/remote.js"></script>
+</body>
+</html>

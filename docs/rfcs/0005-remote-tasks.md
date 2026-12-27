@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design only. Waiting for Vickey to read it; no code yet |
+| **Status** | Built behind `OPERON_REMOTE` (off by default); not yet tried from a real phone |
 | **Created** | 2026-12-27 |
 | **Story** | KAN-557 (epic KAN-549) |
 

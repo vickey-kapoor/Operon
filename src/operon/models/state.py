@@ -33,6 +33,8 @@ class PendingApproval(StrictModel):
     dialog_message: str | None = None
     # A tool call raised it, so a yes never replays the turn (KAN-446).
     dialog_from_tool: bool = False
+    # KAN-557: a yes would type a saved secret (or might: the held call cannot be read). The phone cannot give it.
+    uses_secret: bool = False
 
 
 class AgentState(StrictModel):
@@ -126,6 +128,9 @@ class AgentState(StrictModel):
     earlier_requests: list[str] = Field(default_factory=list)
     # An earlier run of the chain was given files or a folder, so the account may quote them (the export says so).
     earlier_given_files: bool = False
+    # KAN-557: started from a paired phone. Kept for the whole run, whoever resumes it: no file or shell
+    # tools (agent/phone_limits.py), and only these runs are seen on the phone's port.
+    from_phone: bool = False
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

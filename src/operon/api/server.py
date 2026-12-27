@@ -72,8 +72,17 @@ async def _lifespan(app: FastAPI):
             # The API still serves browser tasks; desktop tasks report this error.
             logger.error("environment %r did not start: %s", environment_name(), exc)
 
+    # KAN-557: the phone's own port, only with OPERON_REMOTE on. It never stops the main API starting.
+    remote = None
+    if settings.remote:
+        from operon.api.remote.server import start_remote_server
+
+        remote = await start_remote_server(settings)
+
     daily = asyncio.create_task(_sweep_daily(settings))
     yield
+    if remote is not None:
+        await remote.stop()
     daily.cancel()
     with suppress(asyncio.CancelledError):
         await daily

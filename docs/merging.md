@@ -68,6 +68,9 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
   the PR instead of starting another round. Any other new commit also needs a new review, unless it is wording-only.
 - **Park a PR, don't ping (Vickey, 2026-12-21: "Only bug me for paid runs").** When a review limit is reached with findings left, post one
   comment on the PR listing them, turn it back to a draft, leave the Jira story In Review, and go on with other work. No scheduled report lists parked PRs since the daily 7 AM check ended: the draft PR and the In Review story are the record.
+  The project chat may give a parked PR another review round without asking Vickey, and decides when to merge, never
+  skipping a check (her spoken yes, 2026-12-27). A PR that weakens the paid-run safeguards or raises a cost cap still waits
+  for her "merge".
 - **Paid-run exception (label `needs-vickey`).** Only a PR that could start or change a paid run, change the merge
   check, or change a Claude Code config file waits for Vickey, and so does a change to the cloud infrastructure paid
   runs use (`infra/`) (Vickey, 2026-11-26; shrunk 2026-11-30, "Yes": script and eval changes that cannot start

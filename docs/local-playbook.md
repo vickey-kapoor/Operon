@@ -113,7 +113,8 @@ normal pipeline (light is fine); a major bump or a breaking note is held and she
   that way would read as her approval. Waiting on her is In Review, started is In Progress.
 - Story text, like KAN-555, in short plain words: What, Why, Today, Files likely touched, Check for $0, Paid step. No $0
   check, not ready to build. Plain title, no `Fix:` prefix. A spec's stories sit under its own epic, which links the spec;
-  her approval of the spec covers them; other work under KAN-380 "Operon open work".
+  her approval of the spec covers them; bugs under KAN-585 "Bug fixes", other work under KAN-380
+  "Operon open work".
 - A new bug found while coding becomes a `tech-debt` story without asking (only if small, free, no model call and not a
   gated file; else label `inbox`). A feature idea is not a story: tell Vickey in the summary.
 - Cancelled work: comment, move to Done, add label `cancelled`. No "deferred" stories.

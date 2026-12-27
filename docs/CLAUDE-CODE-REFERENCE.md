@@ -107,8 +107,9 @@ Approve), `~/.operon` and a local `.env`.
   short "Spec:" page per weekly initiative; bugs get none.
 - **Every epic links one spec, and her approval of the spec flows down (Vickey, 2026-12-27: "that approval should flow
   into epic and eventually into stories").** She approves the spec in Confluence; that covers its epic and the stories in
-  it, with no second approval in Jira. A story added after her approval needs a new yes. Bugs and other small work have
-  no spec and stay under KAN-380 "Operon open work".
+  it, with no second approval in Jira. A story added after her approval needs a new yes. Small bugs have no spec: they
+  sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`). Other work with no spec stays under
+  KAN-380 "Operon open work".
 - **One home per thing (Vickey, 2026-12-27).** Rules live only in this repo, Jira holds the work and its state,
   Confluence holds specs and a short home page. A task file outside the repo says how to run its task and links here.
 - Jira stories follow KAN-555 (Vickey, 2026-12-27), in short plain words: What, Why, Today, Files likely touched,
@@ -218,7 +219,7 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 
 | What | Where / how |
 |---|---|
-| Jira | Project **KAN**, board 1. One epic per approved spec; other work under KAN-380 "Operon open work". Done stories stay on the board (Vickey, 2026-12-27). |
+| Jira | Project **KAN**, board 1. One epic per approved spec; bugs under KAN-585 "Bug fixes"; other work under KAN-380 "Operon open work". Done stories stay on the board (Vickey, 2026-12-27). |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). `HF_TOKEN` there is a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by `osworld-v2-tasks.yml` ($0) and by the download step of a paid `osworld-v2` run; both wait for Approve. Actions: approval required for all external contributors. |
 | Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`), `/bench grounding` or `/bench batch` PR comments. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the five-task sanity test, `sanity.yml`, on a free GitHub runner, started by hand (Vickey, 2026-12-24, KAN-526). Syntax in `docs/benchmarks-reference.md`. |

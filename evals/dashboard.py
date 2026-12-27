@@ -363,6 +363,8 @@ def grounding_as_run(report: dict) -> dict:
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
     }
+    if timing := clean_timing(report.get("timing")):  # KAN-544: the whole run's model calls and times
+        summary["timing"] = timing
     if usage := clean_usage(s.get("usage")):  # KAN-521: the same sums as the task benchmarks
         summary.update(_usage_summary(usage, report.get("prices")))
     config = {

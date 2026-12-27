@@ -100,9 +100,10 @@ function parseStamp(stamp) {
 // Every date on the page is Chicago time (KAN-543). A "2026-12" month key is a calendar label, not a moment: it is
 // formatted as UTC (monthStart, monthFmt) so it can't slip to the month before.
 const dateFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
+const timeFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago", timeZoneName: "short" });
+// The Results pages and the footer name the zone by its city, not CST or CDT: "Dec 26, 8:57 AM Chicago".
 const clockFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
-// "Dec 26, 8:57 AM Chicago": the zone by its city, not CST or CDT.
-const timeFmt = { format: (at) => `${clockFmt.format(at)} Chicago` };
+const cityTime = (at) => `${clockFmt.format(at)} Chicago`;
 const startFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 const chicagoFmt = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23", timeZone: "America/Chicago" });
 // The Chicago calendar date and hour of a moment, as numbers.
@@ -131,10 +132,6 @@ function fmtUsd(v) {
 }
 // Axis ticks: as few digits as the value needs ($0.25, $2.5, $10).
 const fmtUsdAxis = (v) => `$${Number(v.toFixed(v < 1 ? 3 : 2))}`;
-// A cost that was not saved.
-function fmtCost(v) {
-  return v === null || v === undefined ? NOT_LOGGED : fmtUsd(v);
-}
 function fmtTokens(v) {
   if (v === null || v === undefined) return "–";
   if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
@@ -721,11 +718,11 @@ function bar(share, cls) {
     share === null ? null : el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` }));
 }
 
-// One line of a list on the Cost tab: name and a smaller line under it, a bar, an amount.
-function row(tag, attrs, name, sub, share, value) {
+// One line of a list on the Cost tab: name and a smaller line under it, a bar, an amount and, at the end, a mark.
+function row(tag, attrs, name, sub, share, value, end) {
   return el(tag, { ...attrs, class: "row" },
     el("span", { class: "name" }, name, sub ? el("span", { class: "sub" }, sub) : null),
-    bar(share), el("span", { class: "num" }, value));
+    bar(share), el("span", { class: "num" }, value), el("span", { class: "end" }, end));
 }
 
 // A table: `head` and each row are lists of cells; the first cell of a row is its heading. `cls` sets widths.
@@ -1310,7 +1307,7 @@ function runTasks(run) {
 // What makes a table's run name a button that opens its panel.
 function openerAttrs(run) {
   const open = state.selected === run.key;
-  return { type: "button", id: `run-${run.key}`, "aria-expanded": String(open), title: timeFmt.format(parseStamp(run.started_at)),
+  return { type: "button", id: `run-${run.key}`, "aria-expanded": String(open), title: cityTime(parseStamp(run.started_at)),
     onclick: () => { state.selected = open ? null : run.key; render(); } };
 }
 
@@ -1649,7 +1646,7 @@ function legendItems(host, items) {
 const MODE_NAMES = { grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite is grey; add a slot with a new suite.
-const SUITE_SLOTS = ["grounding|grounding", "osworld|osworld", "mind2web|mind2web", "webarena|webarena", "osworld2|osworld2", "osworldfull|osworldfull"];
+const SUITE_SLOTS = { "grounding|grounding": 9, "osworld|osworld": 12, "mind2web|mind2web": 13, "webarena|webarena": 14, "osworld2|osworld2": 15, "osworldfull|osworldfull": 16 };
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
 }
@@ -1668,8 +1665,7 @@ function suiteLabel(id) {
   return mode === suite ? MODE_NAMES[mode] || mode : `${MODE_NAMES[mode] || mode} · ${suite}`;
 }
 function suiteColor(id) {
-  const slot = SUITE_SLOTS.indexOf(id);
-  return slot >= 0 ? `var(--series-${slot + 1})` : "var(--soft)";
+  return SUITE_SLOTS[id] ? `var(--series-${SUITE_SLOTS[id]})` : "var(--soft)";
 }
 function costRuns() {
   return state.allRuns.filter(hasCost).sort((a, b) => parseStamp(a.started_at) - parseStamp(b.started_at));
@@ -1745,7 +1741,7 @@ function budgetWarning(b, monthName) {
   return over ? `Test runs: ${burnHeadline(b, monthName)}` : null;
 }
 const BILL_GROUPS = ["Model APIs", "Cloud", "Other"];
-const BILL_BASES = { billed: "Billed", estimated: "Estimated", "from you": "From you", "free plan": "Free plan", unknown: "Not logged" };
+const BILL_BASES = { billed: "Billed", estimated: "Estimated", "from you": "From you", "free plan": "Free plan", unknown: "Unknown" };
 function fmtBill(v) {
   const cents = Math.round(v * 100);
   return `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
@@ -1774,7 +1770,7 @@ function billTotals(month) {
   };
 }
 function billAmount(v) {
-  return v === null ? "Not logged" : fmtBill(v);
+  return v === null ? "Unknown" : fmtBill(v);
 }
 function billGroupValue(group) {
   return group.listed ? billAmount(group.total) : "–";
@@ -1784,80 +1780,40 @@ function billSentence(month, now = new Date()) {
   return `${soFar ? "known so far " : ""}for ${billMonthName(month.month)}, against the ${fmtCap(month.cap_usd)} a month cap`;
 }
 
-// The test runs of this Chicago month that the typed bill cannot hold yet: those started after it was last typed,
-// or all of them when no bill is typed for the month (KAN-543 point 2).
-function runsSinceBill(typed, now) {
-  const current = monthKey(now);
-  const after = typed ? Date.parse(typed.updated_at) : -Infinity;
-  return state.allRuns.filter((run) => {
-    const at = parseStamp(run.started_at);
-    return monthKey(at) === current && at.getTime() > after;
-  });
-}
-// Null while the runs or their VM costs load. A run with a missing part makes the sum a "+".
-function sinceTotal(typed, now) {
-  if (state.allRuns === null || state.runCosts === null) return null;
-  const costs = runsSinceBill(typed, now).map(runCost);
-  return { count: costs.length, usd: costs.reduce((sum, c) => sum + (c.total || 0), 0), plus: costs.some((c) => c.missing.length) };
-}
-const plusText = (usd, plus) => `${fmtBill(usd)}${plus ? "+" : ""}`;
-function sinceLine(typed, since) {
-  const name = typed ? "Test runs since then" : "Test runs this month";
-  const sub = since ? `${since.count} run${since.count === 1 ? "" : "s"} · our own estimate; free credit may cover it` : "Loading…";
-  return el("div", { class: "miss" }, el("span", { class: "name" }, name, el("span", { class: "sub" }, sub)),
-    el("span", {}, since ? plusText(since.usd, since.plus) : "…"));
-}
-
-function billPart(now = new Date()) {
+function billPart() {
   const bill = state.bill;
   const months = (bill && bill.months) || [];
   const skipped = ((bill && bill.skipped) || []).map((s) =>
     el("p", { class: "warn" }, `${billMonthName(s.month)} is left out: ${s.reason}.`));
-  if (!bill || bill.error || !bill.configured) {
+  if (!months.length) {
     const why = !bill ? "Loading the monthly bill…"
       : bill.error ? `Could not load the monthly bill: ${bill.error}`
-        : "No bill storage is connected, so there is no monthly bill to show.";
+      : !bill.configured ? "No bill storage is connected, so there is no monthly bill to show."
+      : "No month is saved in the bill storage yet.";
     return [el("h1", {}, "Monthly bill"), el("p", { class: "soft" }, why), ...skipped];
   }
-  const current = monthKey(now);
-  const keys = [...new Set([current, ...months.map((m) => m.month)])].sort().reverse();
-  const key = keys.includes(state.billMonth) ? state.billMonth : current;
-  const month = months.find((m) => m.month === key) || null;
-  const totals = month ? billTotals(month) : null;
-  const since = key === current ? sinceTotal(month, now) : null;
-  // This month adds the test runs to the typed bill; an earlier month stays as typed.
-  let amount = totals ? totals.total : null;
-  let plus = false;
-  if (key === current && since) {
-    plus = since.plus || Boolean(totals && totals.total === null);
-    amount = (amount || 0) + since.usd;
-  }
-  const waiting = key === current && !since;
-  const share = amount === null || !month ? 0 : amount / month.cap_usd;
-  const shown = waiting ? "Loading…" : amount === null ? NOT_LOGGED : plusText(amount, plus);
+  const month = months.find((m) => m.month === state.billMonth) || months[0];
+  const totals = billTotals(month);
+  const share = totals.total === null ? 0 : totals.total / month.cap_usd;
   const select = el("select", { id: "bill-month", "aria-label": "Month", onchange: (e) => { state.billMonth = e.target.value; render(); } },
-    keys.map((k) => el("option", { value: k, selected: k === key }, billMonthName(k))));
+    months.map((m) => el("option", { value: m.month, selected: m.month === month.month }, billMonthName(m.month))));
   const groupRow = (g) => {
     const items = month.items.filter((i) => i.group === g.name && i.counted && i.usd !== null && i.usd !== 0).map((i) => i.item);
-    const sub = [items.join(", "), g.unknown.length ? `${g.unknown.join(", ")}: cost not logged` : "", g.listed ? "" : "nothing listed"]
+    const sub = [items.join(", "), g.unknown.length ? `${g.unknown.join(", ")}: cost unknown` : "", g.listed ? "" : "nothing listed"]
       .filter(Boolean).join(". ");
     return row("div", {}, g.name, sub, g.total === null || !totals.total ? null : g.total / totals.total, billGroupValue(g), "");
   };
   return [
-    el("h1", {}, month ? `${shown} of ${fmtCap(month.cap_usd)}` : shown),
-    el("p", { class: "soft" }, month
-      ? `${billSentence(month, now).replace(/^./, (c) => c.toUpperCase())}. Bill updated ${timeFmt.format(new Date(month.updated_at))}.`
-      : `No bill typed yet for ${billMonthName(key)}.`),
+    el("h1", {}, `${billAmount(totals.total)} of ${fmtCap(month.cap_usd)}`),
+    el("p", { class: "soft" }, `${billSentence(month).replace(/^./, (c) => c.toUpperCase())}. Updated ${timeFmt.format(new Date(month.updated_at))}.`),
     select,
-    month && !waiting ? el("span", { class: `bar big${share >= 1 ? " over" : " best"}`, role: "img",
-      "aria-label": amount === null ? "Total not logged" : `${shown} of the ${fmtCap(month.cap_usd)} cap` },
-    el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` })) : null,
-    month && key === current ? el("div", { class: "miss" }, el("span", { class: "name" }, "Bill as typed"),
-      el("span", {}, billAmount(totals.total))) : null,
-    key === current ? sinceLine(month, since) : null,
-    totals && totals.unknown.length ? el("p", { class: "warn" }, `${NOT_LOGGED}, so not in the total: ${totals.unknown.join(", ")}.`) : null,
+    el("span", { class: `bar big${share >= 1 ? " over" : " best"}`, role: "img",
+      "aria-label": totals.total === null ? "Total unknown" : `${fmtBill(totals.total)} of the ${fmtCap(month.cap_usd)} cap` },
+    el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` })),
+    totals.unknown.length ? el("p", { class: "warn" }, `Not known yet, so not in the total: ${totals.unknown.join(", ")}.`) : null,
     ...skipped,
-    ...(month ? [el("h2", {}, "Where it went"), ...totals.groups.map(groupRow)] : []),
+    el("h2", {}, "Where it went"),
+    ...totals.groups.map(groupRow),
   ];
 }
 
@@ -1892,14 +1848,14 @@ function everyBill(body) {
     ...month.items.map((i) => el("div", { class: `miss${i.counted ? "" : " uncounted"}` },
       el("span", { class: "name" }, i.item, el("span", { class: "sub" },
         [i.group, BILL_BASES[i.basis], i.counted ? "" : "not in the total", i.note].filter(Boolean).join(" · "))),
-      el("span", {}, i.usd === null ? NOT_LOGGED : fmtBill(i.usd)))),
+      el("span", {}, i.usd === null ? "Unknown" : fmtBill(i.usd)))),
     el("h3", {}, "Month by month"),
     ...months.map((m) => {
       const t = billTotals(m);
       return el("div", { class: "miss" },
         el("span", { class: "name" }, billMonthName(m.month), el("span", { class: "sub" },
           t.groups.map((g) => `${g.name} ${billGroupValue(g)}`).join(" · "))),
-        el("span", {}, billAmount(t.total), t.total !== null && t.unknown.length ? el("span", { class: "sub" }, "+ not logged") : null));
+        el("span", {}, billAmount(t.total), t.total !== null && t.unknown.length ? el("span", { class: "sub" }, "+ unknown") : null));
     }));
 }
 
@@ -1930,14 +1886,14 @@ function renderCumulative(entries) {
       detail: (e) => `+${fmtUsd(entrySpend(e))} · ${suiteLabel(suiteId(e.run))}`, title: "Total spend over time" });
 }
 function renderPerRun(runs) {
-  const ids = [...new Set(runs.map(suiteId))].sort((a, b) => SUITE_SLOTS.indexOf(a) - SUITE_SLOTS.indexOf(b));
+  const ids = [...new Set(runs.map(suiteId))].sort((a, b) => SUITE_SLOTS[a] - SUITE_SLOTS[b]);
   legendItems(document.getElementById("lg-per-run"), ids.map((id) => ({ name: suiteLabel(id), color: suiteColor(id) })));
   barChart(document.getElementById("ch-per-run"), runs.map((run) => ({
     date: parseStamp(run.started_at),
     head: timeFmt.format(parseStamp(run.started_at)),
     segments: [{ name: suiteLabel(suiteId(run)), value: runSpend(run), color: suiteColor(suiteId(run)) }],
     notes: [`${configLabel(run)} · ${passedText(run)}`,
-      `agent ${fmtCost(run.summary.cost_usd)} · judge ${fmtCost(run.summary.judge_cost_usd)}` +
+      `agent ${fmtUsd(run.summary.cost_usd)} · judge ${fmtUsd(run.summary.judge_cost_usd)}` +
         (run.summary.gpu_cost_usd ? ` · GPU ${fmtUsd(run.summary.gpu_cost_usd)}` : "")],
     onclick: () => selectCostRun(run),
   })), { fmt: fmtUsd, fmtAxis: fmtUsdAxis, title: "Spend per run" });
@@ -2104,7 +2060,7 @@ function everyRun(body) {
     const flagged = run.config && run.config.flagged;
     const sub = [
       `${timeFmt.format(parseStamp(run.started_at))} · ${configLabel(run)} · ${passedText(run)}`,
-      `agent ${fmtCost(s.cost_usd)}, judge ${fmtCost(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""}` +
+      `agent ${fmtUsd(s.cost_usd)}, judge ${fmtUsd(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""}` +
         `${s.held_out_cost_usd ? `, held-out ${fmtUsd(s.held_out_cost_usd)}` : ""} · running total ${fmtUsd(running)}`,
       flagged ? `Flagged: ${flagged}` : "",
     ].filter(Boolean);
@@ -2125,7 +2081,7 @@ function costPanel(run) {
     tasks.replaceChildren(...rows.map((r) => el("div", { class: "miss" },
       el("span", { class: "name" }, r.task, el("span", { class: "sub" },
         `${isUngraded(run) ? "not graded" : OUTCOME_LABELS[r.outcome] || r.outcome} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
-      el("span", {}, fmtCost(r.cost_usd)))));
+      el("span", {}, fmtUsd(r.cost_usd)))));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
   return el("div", { class: "panel", id: "cost-panel" },
     el("p", { class: "links small" }, runLink(run, "Workflow run ↗")),
@@ -2134,7 +2090,7 @@ function costPanel(run) {
       el("span", { class: "name" }, name, el("span", { class: "sub" },
         `${fmtNum(m.requests)} requests · ${fmtTokens(m.input_tokens)} in, ${fmtTokens(m.output_tokens)} out · ` +
         `cache ${fmtTokens(m.cache_read_tokens)} read, ${fmtTokens(m.cache_write_tokens)} written`)),
-      el("span", {}, fmtCost(m.cost_usd)))) : [soft("No per-model breakdown in this report.")]),
+      el("span", {}, fmtUsd(m.cost_usd)))) : [soft("No per-model breakdown in this report.")]),
     el("h3", {}, "By task"),
     tasks);
 }
@@ -2156,7 +2112,7 @@ function spendCharts(body) {
       `${runs.length} runs with a cost, ${fmtUsd(runs.reduce((sum, r) => sum + runSpend(r), 0) / runs.length)} each on average.`),
     ...chart("Total spend over time", "Agent, judge and GPU spend, US dollars.", host("ch-cumulative")),
     ...chart("Spend per run", "Colored by suite. Choose a bar for the run.", legend("lg-per-run"), host("ch-per-run")),
-    ...chart("Spend by model", "Per day: the agent's models and the grader.", legend("lg-models"), host("ch-models")),
+    ...chart("Spend by model", "Per day: the agent's models and the judge.", legend("lg-models"), host("ch-models")),
     ...chart("Cache hit rate", "Share of input tokens read from the prompt cache. Higher is cheaper.", host("ch-cache")),
     ...chart("Most expensive tasks", "Average spend per attempt.", table("cost-top-tasks")),
     ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs (a part of the OSWorld full list counts as a normal run).", el("div", { id: "cost-waste" })),
@@ -2204,7 +2160,7 @@ function render() {
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
   window.scrollTo(0, y);
   document.getElementById("updated").textContent = state.runsError ? "Results could not be loaded."
-    : state.generated ? `Results last updated ${timeFmt.format(state.generated)}.` : "";
+    : state.generated ? `Results last updated ${cityTime(state.generated)}.` : "";
 }
 
 function navigate() {

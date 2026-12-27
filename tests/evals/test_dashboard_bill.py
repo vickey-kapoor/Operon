@@ -51,7 +51,7 @@ def test_totals_round_to_cents_name_unknown_costs_and_leave_out_uncounted_ones()
 def test_a_group_reads_unknown_or_empty_rather_than_zero() -> None:
     values = _run("""billTotals({ items: [c("Model APIs", "Example model", null), c("Cloud", "Example cloud", 0)] })
         .groups.map(billGroupValue)""")
-    assert values == ["Not logged", "$0.00", "–"]
+    assert values == ["Unknown", "$0.00", "–"]
 
 
 @needs_node

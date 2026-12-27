@@ -1,6 +1,5 @@
-"""KAN-543 points 2 and 11 (dashboard/app.js): only the five focus benchmarks' runs are on the site, and the Cost
-tab adds the test runs since the typed bill. Run in Node like test_dashboard_pages.py. All data and amounts are
-made up."""
+"""KAN-543 point 11 (dashboard/app.js): only the five focus benchmarks' runs are on the site, on both tabs. Run in
+Node like test_dashboard_pages.py. All data is made up."""
 
 from __future__ import annotations
 
@@ -52,52 +51,3 @@ def test_the_page_asks_for_no_nightly_check_and_no_judge_checks() -> None:
 def test_results_open_on_the_list_with_no_headline_above_it() -> None:
     page = _show("resultsView()", SETUP + 'state.runs = [mk("a", "osworld", "20261215T000000Z")]; state.tasks = [];')
     assert page.startswith("Benchmarks") and "Operon passes" not in page
-
-
-BILL = SETUP + """
-state.runCosts = new Map([vm(1, 0.5), vm(2, 0.25)]);
-const month = (key, at, usd) => ({ month: key, updated_at: at, cap_usd: 50, items: [
-  { group: "Cloud", item: "made-up cloud", usd, basis: "billed", counted: true, note: "" }] });
-const typed = month("2026-12", "2026-12-10T12:00:00-06:00", 7);
-const old = month("2026-11", "2026-11-30T12:00:00-06:00", 9);
-state.bill = { configured: true, months: [typed, old], skipped: [] };
-loadRuns({ runs: [
-  mk("before", "osworld", "20261210T175959Z"),
-  mk("same", "osworld", "20261210T180000Z"),
-  mk("after", "osworld", "20261210T180001Z", { cost_usd: 1 }, { github_run_url: gh(1) }),
-  mk("ground", "grounding", "20261220T000000Z", { cost_usd: 0.25 }),
-  mk("inhouse", "browser", "20261220T000000Z", { cost_usd: 99 }),
-  mk("november", "grounding", "20261201T030000Z", { cost_usd: 99 }),
-] });
-const NOW = new Date("2026-12-26T12:00:00Z");
-"""
-
-
-def test_the_headline_adds_the_test_runs_started_after_the_bill_was_typed() -> None:
-    # 9 p.m. Dec 1 UTC-6 is still November; "same" started at the very instant the bill was typed.
-    page = _show("billPart(NOW)", BILL)
-    assert "$8.75 of $50" in page
-    assert "Test runs since then|2 runs · our own estimate; free credit may cover it|$1.75" in page
-    retyped = _show("billPart(NOW)", BILL + "typed.updated_at = '2026-12-25T00:00:00Z';")
-    assert "$7.00 of $50" in retyped and "0 runs" in retyped
-
-
-def test_a_run_with_a_missing_part_makes_the_amount_a_plus() -> None:
-    page = _show("billPart(NOW)", BILL + "state.runCosts = new Map();")
-    assert "$8.25+ of $50" in page and "|$1.25+" in page
-
-
-def test_without_a_bill_for_this_month_every_run_of_the_month_counts() -> None:
-    page = _show("billPart(NOW)", BILL + "state.bill.months = [old];")
-    assert "No bill typed yet for December 2026" in page and "$3.75+|" in page and " of $50" not in page
-    assert "4 runs" in page and "Where it went" not in page
-
-
-def test_an_earlier_month_stays_as_typed() -> None:
-    page = _show("billPart(NOW)", BILL + "state.billMonth = '2026-11';")
-    assert "$9.00 of $50" in page and "Test runs" not in page
-
-
-def test_while_the_vm_costs_load_no_amount_is_claimed() -> None:
-    page = _show("billPart(NOW)", BILL + "state.runCosts = null;")
-    assert "$8.75" not in page and "Loading" in page

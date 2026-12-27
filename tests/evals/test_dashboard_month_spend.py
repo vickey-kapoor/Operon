@@ -101,9 +101,10 @@ process.stdout.write(host.text);"""
 
 def test_every_suite_colour_slot_is_defined() -> None:
     source = APP_JS.read_text(encoding="utf-8")
-    slots = re.search(r"const SUITE_SLOTS = \[(.*?)\];", source, re.S)
+    slots = re.search(r"const SUITE_SLOTS = \{(.*?)\};", source, re.S)
     assert slots
-    names = re.findall(r'"([^"]+)"', slots.group(1))
-    assert sorted(names) == sorted(f"{m}|{m}" for m in ("grounding", "osworld", "osworldfull", "osworld2", "mind2web", "webarena"))
+    numbers = dict(re.findall(r'"([^"]+)": (\d+)', slots.group(1)))
+    assert sorted(numbers) == sorted(f"{m}|{m}" for m in ("grounding", "osworld", "osworldfull", "osworld2", "mind2web", "webarena"))
     style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
-    assert style.count(f"--series-{len(names)}:") == 3  # light, system dark and forced dark
+    for number in numbers.values():
+        assert style.count(f"--series-{number}:") == 3, number  # light, system dark and forced dark

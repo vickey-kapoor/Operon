@@ -54,12 +54,9 @@ notes": they are scores and can stand in the compare tables, but have no tasks a
 test run). It stores the noted runs and makes a `run_costs` row for every stored run of this repository that has none,
 from GitHub's record of the run and its jobs. It is safe to repeat.
 
-**Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). For the
-current Chicago month its headline is the typed bill plus the test runs started after the bill was last typed
-(`updated_at`, compared as instants), shown on their own line "Test runs since then", marked as our own estimate that
-free credit may cover; a run's cost there is its model, grader and VM share, and a missing part makes the amount
-"$x+". With no bill typed for the month, every run of the month counts. Earlier months stay as typed. Below it is
-what test runs used by our own count, by month, flagged and partial runs and grounding evals included. Closed: every bill, every test run with its spend by model and task, and more spend charts
+**Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). Below
+it is what test runs used by our own count, by month, flagged and partial runs and grounding evals included. Closed:
+every bill, every test run with its spend by model and task, and more spend charts
 (this month's pace, running total, per run, by model, cache hit rate, priciest tasks, wasted spend, by suite).
 
 The pages show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile
@@ -130,7 +127,7 @@ A month is left out whole, and the page says why, when it breaks any of these ru
 - `basis` is `billed`, `estimated`, `from you`, `free plan` or `unknown`; `unknown` needs `usd` `null`.
 - `counted` is `true` or `false` (`false` is shown but left out of the totals); `note` is text or absent.
 
-A cost with `usd` `null` shows as "Not logged", is named under the total and is never counted as $0.
+A cost with `usd` `null` shows as "Unknown", is named under the total and is never counted as $0.
 
 ## Access
 

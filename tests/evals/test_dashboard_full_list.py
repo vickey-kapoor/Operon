@@ -259,7 +259,7 @@ def test_dates_are_shown_in_chicago_time() -> None:
     found = _run("""
     process.stdout.write(JSON.stringify([
       dateFmt.format(parseStamp("20261226T011154Z")),
-      timeFmt.format(parseStamp("20261226T011154Z")), timeFmt.format(parseStamp("20260715T040000Z")),
+      cityTime(parseStamp("20261226T011154Z")), cityTime(parseStamp("20260715T040000Z")),
       monthKey(parseStamp("20261201T030000Z")), monthKey(parseStamp("20261201T060000Z")),
       new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(monthStart("2026-12")),
       monthLongFmt.format(monthStart("2026-12")), billMonthName("2026-12")]));""")

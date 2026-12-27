@@ -132,12 +132,13 @@ p + p { margin-top: 6px; }
 /* ---------- rows ---------- */
 
 .row {
-  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.6fr) minmax(74px, auto); gap: 20px; align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.6fr) 74px 56px; gap: 20px; align-items: center;
   width: 100%; min-height: 72px; padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--ink);
 }
 .name { font-weight: 500; }
 .name .sub { color: var(--soft); }
 .num { text-align: end; font-weight: 500; white-space: nowrap; }
+.end { text-align: end; color: var(--soft); font-size: 14px; }
 .bar { display: block; height: 6px; background: var(--fill); border-radius: 3px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--ink); border-radius: 3px; }
 .bar.best i { background: var(--blue); }
@@ -212,7 +213,7 @@ a.bench:hover .name { color: var(--blue); }
 h1.page-title { font-size: clamp(28px, 4.4vw, 36px); line-height: 1.15; margin: 12px 0 8px; }
 section { margin-top: 44px; }
 section h2 { margin: 0; }
-.big { margin-top: 2px; font-size: clamp(36px, 6vw, 52px); line-height: 1.15; font-weight: 600; letter-spacing: -0.03em; }
+p.big { margin-top: 2px; font-size: clamp(36px, 6vw, 52px); line-height: 1.15; font-weight: 600; letter-spacing: -0.03em; }
 .said { margin: 4px 0 14px; max-width: 64ch; }
 .score-bar { max-width: 420px; margin-top: 6px; }
 h3.ruled { margin: 28px 0 0; padding-bottom: 6px; font-size: 16px; border-bottom: 1px solid var(--line); }
@@ -288,7 +289,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
   header { gap: 4px 20px; padding-top: 12px; }
   header b { flex: 1; }
   nav { order: 3; width: 100%; }
-  .row { grid-template-columns: minmax(0, 1fr) minmax(56px, auto); gap: 6px 14px; }
+  .row { grid-template-columns: minmax(0, 1fr) minmax(56px, auto) minmax(12px, auto); gap: 6px 14px; }
   .row .bar { grid-column: 1 / -1; order: 9; }
   .bench { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; }
   .bench > :nth-child(1) { grid-column: 1; grid-row: 1; }

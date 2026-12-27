@@ -233,3 +233,62 @@ def test_a_saved_loop_signature_holds_no_typed_value() -> None:
 
     assert WORD.lower() not in saved.lower() and "plumharbor" not in saved
     assert json.loads(saved)["progress_state"]["recent_actions"][0].startswith("type|")
+
+
+def _state(**fields):
+    from operon.models.state import AgentState
+
+    return AgentState(run_id="r", intent=fields.pop("intent", "task"), status=fields.pop("status", RunStatus.RUNNING), **fields)
+
+
+def test_a_key_made_of_typed_text_is_masked_and_field_names_stay() -> None:
+    from operon.agent.policy.progress_tracker import subgoal_signature
+
+    secret_text.register_typed_secret("sunflower77")
+    secret_text.register_typed_secret("checked")  # also a counter's key
+    state = _state(done_checks={"checked": 1})
+    state.progress_state.subgoal_completion_page_signatures[subgoal_signature("Type sunflower77")] = "page"
+    saved = state_json(state)
+    assert "sunflower77" not in saved
+    assert json.loads(saved)["done_checks"] == {"checked": 1}
+
+
+def test_tool_arguments_have_no_structural_exemption(tmp_path: Path) -> None:
+    secret_text.register_typed_secret("sunflower77")
+    secret_text.register_typed_secret("4821")
+    log = tmp_path / "run.jsonl"
+    log.write_text(json.dumps({"tool_args": {"status": "sunflower77", "file_path": "sunflower77", "pin": 4821}}) + "\n")
+    scrub_typed_secrets(tmp_path, ended=True)
+    saved = log.read_text()
+    assert "sunflower77" not in saved and "4821" not in saved
+
+
+@pytest.mark.parametrize("status", [RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED])
+def test_an_ended_run_keeps_no_card_number_with_nothing_typed(status: RunStatus) -> None:
+    card = "4111 1111" + " 1111 1111"
+    fields = {
+        "intent": f"pay with {card}", "start_url": f"https://x.test/?card={card.replace(' ', '')}",
+        "person_instructions": [f"use {card}"], "pause_reason": f"Type {card}?",
+    }
+    assert "1111" not in state_json(_state(status=status, **fields))
+    assert card in state_json(_state(**fields))  # a run that can resume works from its task text
+
+
+def test_a_card_in_a_loop_signature_is_masked() -> None:
+    from operon.agent.policy.progress_tracker import subgoal_signature
+
+    assert "1111" not in subgoal_signature("Type 4111 1111" + " 1111 1111")
+
+
+@pytest.mark.parametrize("text", ["1234", 'value="1234"'])
+def test_a_cut_leaves_no_part_of_a_short_value(text: str) -> None:
+    secret_text.register_typed_secret("1234")
+    end = text.index("1234") + 3
+    assert secret_text.mask_then_cut(text, end) == text[: end - 3]
+    assert secret_text.masked_head(text, end, 10) == text[: end - 3]
+    assert secret_text.cut_without_fragment(text, end) == text[: end - 3]
+
+
+def test_a_cut_inside_other_digits_is_not_moved_for_a_short_value() -> None:
+    secret_text.register_typed_secret("1234")
+    assert secret_text.mask_then_cut("id 912345", 7) == "id 9123"

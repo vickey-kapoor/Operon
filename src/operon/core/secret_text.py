@@ -335,6 +335,12 @@ class Needles(list[str]):
             return text
         return REDACTED if text in self.short else self.short_quoted.sub(REDACTED, text)
 
+    def short_spans(self, text: str) -> list[tuple[int, int]]:
+        """Where ``mask_short`` would mask ``text``."""
+        if self.short_quoted is None:
+            return []
+        return [(0, len(text))] if text in self.short else [m.span() for m in self.short_quoted.finditer(text)]
+
     def set_short(self, values: Iterable[str]) -> None:
         self.short = frozenset(values)
         if not self.short:
@@ -840,9 +846,11 @@ def loop_text(text: str) -> str:
 
 
 def _typed_spans(text: str) -> list[tuple[int, int]]:
-    """Where ``text`` holds a typed value or a card number. Short values are too short to be left half."""
+    """Where ``text`` holds a typed value or a card number. A short value counts only where ``mask_short`` masks it:
+    part of one would be left readable."""
     spans = [(m.start(), m.start() + end) for m in _CARD.finditer(text) if (end := _card_end(m))]
-    return spans + typed_needles().spans(text)
+    needles = typed_needles()
+    return spans + needles.spans(text) + needles.short_spans(text)
 
 
 def safe_end(text: str, limit: int) -> int:

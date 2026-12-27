@@ -30,6 +30,7 @@ from operon.core.secret_text import (
     Needles,
     clean_text,
     default_masker,
+    mask_cards,
     mask_typed,
     typed_needles,
 )
@@ -62,7 +63,15 @@ _STATE_FIELDS = (
 # masked in them too (KAN-553).
 _RESUME_FIELDS = ("intent", "start_url", "running_plan", "person_instructions")
 _ENDED = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
-_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The other texts of a state that can quote the task; an ended run's are cleaned with the resume fields.
+_PAUSE_FIELDS = ("pause_reason", "hitl_message", "pending_approval")
+# The keys of the loop's counters and records that are no model field. Every other dict key can be model or page text.
+_COUNTER_KEYS = frozenset({
+    "checked", "accepted", "rejected", "error", "proof_notes", "fits", "does_not_fit", "too_long", "request_id",
+    "category", "count", "first_step", "last_step", "pattern",
+})
+# Keys whose value is what the model sent to a tool: nothing under them is structure.
+_FREE = frozenset({"tool_args", "input", "args", "arguments"})
 _APPENDED = frozenset({".jsonl", ".log"})
 _REWRITTEN = _APPENDED | {".json", ".txt", ".md"}
 # Operon's own notes about the machine and the process: nothing typed is in them, and replay reads them as they are.
@@ -78,6 +87,7 @@ class _Fields(NamedTuple):
     words: dict[str, frozenset[str]]  # the values of an enum, Literal or ``^(a|b)$`` field
     all_words: frozenset[str]
     fixed: frozenset[str]  # numbers and times
+    names: frozenset[str]
     caps: dict[str, list[int]]  # every max_length the name has, smallest first
 
 
@@ -87,6 +97,7 @@ def _model_fields() -> _Fields:
         importlib.import_module(f"operon.models.{module.name}")
     words: dict[str, set[str]] = {}
     fixed: set[str] = set()
+    names: set[str] = set()
     caps: dict[str, set[int]] = {}
     models: list[type[BaseModel]] = [StrictModel]
     while models:
@@ -95,6 +106,7 @@ def _model_fields() -> _Fields:
         if not model.__module__.startswith("operon.models."):
             continue  # the files hold these models; one defined elsewhere must not change the rules
         for name, info in model.model_fields.items():
+            names.add(name)
             kinds: list[Any] = [info.annotation]
             while kinds:
                 kind = kinds.pop()
@@ -116,14 +128,16 @@ def _model_fields() -> _Fields:
         {name: frozenset(found) for name, found in words.items()},
         every,
         frozenset(fixed),
+        frozenset(names),
         {name: sorted(found) for name, found in caps.items()},
     )
 
 
 def _masked_key(key: str, mask: Callable[[str], str]) -> str:
-    """A dict key masked. A field name or an enum word stays, and so does the enum word a counter's key ends in
-    (``retry_counts`` is looked up by it)."""
-    if _FIELD_NAME.fullmatch(key) or key in _model_fields().all_words:
+    """A dict key masked: it can be text (``subgoal_completion_page_signatures``). A model's field name, a counter's
+    key or an enum word stays, and so does the enum word a counter's key ends in (``retry_counts`` is looked up by
+    it)."""
+    if key in _COUNTER_KEYS or key in _model_fields().names or key in _model_fields().all_words:
         return key
     head, colon, tail = key.rpartition(":")
     if colon and tail in _model_fields().all_words:
@@ -218,10 +232,10 @@ def state_json(state: AgentState, *, indent: int | None = None) -> str:
         data = state.model_dump()
         for name in _STATE_FIELDS:
             data[name] = mask.field(name, getattr(state, name), data[name])
-        if state.status in _ENDED and default_masker().typed_values():
+        if state.status in _ENDED:  # card numbers go whether or not one was typed into a card field
             needles = typed_needles()
-            for name in _RESUME_FIELDS:
-                data[name] = _scrubbed(data.get(name), needles)
+            for name in (*_RESUME_FIELDS, *_PAUSE_FIELDS):
+                data[name] = _without_cards(_scrubbed(data.get(name), needles, name))
         return data
 
     return _dump(_masked(build), indent)
@@ -260,6 +274,42 @@ def masked_to_compare(text: str, *, typed: bool = True) -> str:
     return _Mask(typed=typed).text(text) if _readable() else text
 
 
+def _without_cards(value: Any) -> Any:
+    if isinstance(value, str):
+        return mask_cards(value)
+    if isinstance(value, list):
+        return [_without_cards(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _without_cards(item) for key, item in value.items()}
+    return value
+
+
+def _scrubbed_free(value: Any, needles: Needles) -> Any:
+    """What the model sent to a tool, with the typed values masked in every key, string and number."""
+    if isinstance(value, str):
+        return mask_typed(value, needles)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return REDACTED if str(value) in needles.short or (len(str(value)) > 4 and str(value) in needles) else value
+    if isinstance(value, list):
+        return [_scrubbed_free(item, needles) for item in value]
+    if isinstance(value, dict):
+        return {
+            (key if key in needles.short else mask_typed(key, needles)): _scrubbed_free(item, needles)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _scrubbed_item(key: str, item: Any, needles: Needles) -> Any:
+    if key in _FREE:
+        return _scrubbed_free(item, needles)
+    if key == "action_outcomes" and isinstance(item, dict):  # signature -> screenshot paths
+        return {mask_typed(signature, needles): paths for signature, paths in item.items()}
+    if key in _STRUCTURAL or key.endswith(("_path", "_paths")):
+        return item
+    return _scrubbed(item, needles, key)
+
+
 def _scrubbed(value: Any, needles: Needles, name: str = "") -> Any:
     """Parsed JSON with the typed values masked in the strings of the field ``name``. What the file is loaded by
     stays: enum words, numbers and times of model fields, paths, and the length caps."""
@@ -278,9 +328,7 @@ def _scrubbed(value: Any, needles: Needles, name: str = "") -> Any:
         return [_scrubbed(item, needles, name) for item in value]
     if isinstance(value, dict):
         return {
-            _masked_key(key, lambda part: mask_typed(part, needles)): (
-                item if key in _STRUCTURAL or key.endswith(("_path", "_paths")) else _scrubbed(item, needles, key)
-            )
+            _masked_key(key, lambda part: mask_typed(part, needles)): _scrubbed_item(key, item, needles)
             for key, item in value.items()
         }
     return value

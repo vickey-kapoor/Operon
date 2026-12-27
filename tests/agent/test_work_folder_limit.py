@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -239,9 +240,10 @@ def test_the_model_and_the_checkers_are_told_the_folder(dirs, monkeypatch) -> No
     state = SimpleNamespace(task_files=[], work_folder=str(dirs.work))
     assert task_files.task_files_note(state) == task_files.given_line(state) == ""
     monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work))
-    assert str(dirs.work) in task_files.task_files_note(state)
-    assert str(dirs.work) in task_files.given_line(state)
+    quoted = json.dumps(str(dirs.work), ensure_ascii=False)  # both quote the path, doubling Windows backslashes
+    assert quoted in task_files.task_files_note(state)
+    assert quoted in task_files.given_line(state)
     state.task_files = [str(dirs.run / "files" / "data.csv")]
     note, line = task_files.task_files_note(state), task_files.given_line(state)
-    assert "data.csv" in note and str(dirs.work) in note
-    assert "data.csv" in line and str(dirs.work) in line
+    assert "data.csv" in note and quoted in note
+    assert "data.csv" in line and quoted in line

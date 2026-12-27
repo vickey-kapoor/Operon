@@ -215,7 +215,7 @@ async def test_the_desktop_type_registers_a_password_field(monkeypatch, tmp_path
     from operon.executor import desktop
 
     executor = desktop.DesktopExecutor(artifact_dir=tmp_path)
-    monkeypatch.setattr(executor, "_focused_is_password", AsyncMock(return_value=True))
+    monkeypatch.setattr(executor, "_focus_needs_masking", AsyncMock(return_value=True))
     monkeypatch.setattr(executor, "_enter_text", AsyncMock())
     monkeypatch.setattr(executor, "settle_now", AsyncMock())
     monkeypatch.setattr(executor, "_capture_after", AsyncMock(return_value=str(tmp_path / "a.png")))
@@ -227,14 +227,14 @@ async def test_the_desktop_type_registers_a_password_field(monkeypatch, tmp_path
 
 
 def test_the_accessibility_walk_finds_a_focused_password_field() -> None:
-    from operon.executor.atspi_helper import focused_is_password
+    from operon.executor.atspi_helper import focus_needs_masking
 
     def node(role: str, states: set[str], children: tuple = ()):
         return SimpleNamespace(states=lambda: states, raw_role=lambda: role, children=lambda: list(children))
 
     focused = node("password-text", {"focused"})
-    assert focused_is_password(node("desktop", set(), (node("frame", set(), (focused,)),)))
-    assert not focused_is_password(node("desktop", set(), (node("password-text", set()), node("text", {"focused"}))))
+    assert focus_needs_masking(node("desktop", set(), (node("frame", set(), (focused,)),)))
+    assert not focus_needs_masking(node("desktop", set(), (node("password-text", set()), node("text", {"focused"}))))
 
 
 @pytest.mark.asyncio

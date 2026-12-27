@@ -83,7 +83,7 @@ class LinuxAtspiBackend:
             return None
         return data if isinstance(data, dict) else None
 
-    async def focused_is_password(self) -> bool:
+    async def focus_needs_masking(self) -> bool:
         """Whether the focused field is a password field (KAN-553). Only used to mask records, so a helper that
         does not start, hangs or fails reads as no."""
         try:
@@ -91,7 +91,7 @@ class LinuxAtspiBackend:
         except Exception as exc:
             logger.debug("password field check did not finish: %s", type(exc).__name__)
             return False
-        return data is not None and data.get("password") is True
+        return data is not None and data.get("mask") is True
 
     async def read(self) -> StructureSnapshot:
         try:

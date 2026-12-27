@@ -124,7 +124,7 @@ def collect_controls(
     return out, truncated
 
 
-def focused_is_password(root: Any) -> bool:
+def focus_needs_masking(root: Any) -> bool:
     """Whether the focused node is a password field (KAN-553). Bounded, like the other walks."""
     visited = 0
     stack = [root]
@@ -404,7 +404,7 @@ def main(argv: list[str]) -> int:
         Atspi.init()
         root = Node(Atspi.get_desktop(0))
         if len(argv) >= 2 and argv[1] == "focused":
-            _print({"password": focused_is_password(root)})
+            _print({"mask": focus_needs_masking(root)})
         elif len(argv) >= 2 and argv[1] == "read":
             _print(read_snapshot(root))
         elif len(argv) >= 4 and argv[1] == "act":

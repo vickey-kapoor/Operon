@@ -1530,7 +1530,7 @@ class DesktopExecutor(Executor):
             if action.clear_before_typing:
                 await asyncio.to_thread(pyautogui.hotkey, 'ctrl', 'a')
                 await asyncio.sleep(0.05)
-            if await self._focused_is_password():
+            if await self._focus_needs_masking():
                 register_typed_secret(text)  # KAN-553: masks records only
             if secret_values:
                 # A secret never touches the clipboard (history, cloud sync, READ_CLIPBOARD).
@@ -1575,14 +1575,14 @@ class DesktopExecutor(Executor):
             raise SecretError("this desktop cannot type a secret without the clipboard")
         await asyncio.to_thread(sendinput.type_unicode, text)
 
-    async def _focused_is_password(self) -> bool:
+    async def _focus_needs_masking(self) -> bool:
         """Whether the focused field is a password field. Records only (KAN-553): never what is typed."""
         if sys.platform != "win32":
             return False
-        from operon.executor.windows_uia import focused_is_password
+        from operon.executor.windows_uia import focus_needs_masking
 
         try:
-            return await asyncio.wait_for(asyncio.to_thread(focused_is_password), 3.0)
+            return await asyncio.wait_for(asyncio.to_thread(focus_needs_masking), 3.0)
         except TimeoutError:  # a hung app must not hold up the type
             return False
 

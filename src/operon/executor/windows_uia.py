@@ -316,7 +316,7 @@ class UiaPywinDriver:
         raise ValueError(f"no option {option!r}")
 
 
-def focused_is_password() -> bool:
+def focus_needs_masking() -> bool:
     """Whether the control with keyboard focus is a password field (KAN-553). Only used to mask records, so any
     failure (not Windows, no uiautomation package, a COM error) reads as no. Blocking: call it from a thread."""
     try:

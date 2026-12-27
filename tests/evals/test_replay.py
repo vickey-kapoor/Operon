@@ -429,6 +429,10 @@ def test_file_roots_are_kept():
             {"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"},
             id="test_the_operon_version_is_not_a_recordable_setting",
         ),
+        pytest.param(
+            {"prompt_fingerprint": "0123456789abcdef", "OPERON_HARNESS_PROFILE": "thin"},
+            id="test_the_prompt_fingerprint_is_not_a_recordable_setting",
+        ),
     ],
 )
 def test_a_derived_value_is_not_a_recordable_setting(settings):

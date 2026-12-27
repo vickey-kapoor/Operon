@@ -102,6 +102,7 @@ from operon.agent.policy.trust_gate import (
     resolve_permission_mode,
 )
 from operon.agent.policy.verifier import VerifierService
+from operon.agent.prompt_version import prompt_fingerprint
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.short_context import ran_first
@@ -1161,6 +1162,18 @@ class AgentLoop:
                 raise  # KAN-158: a bug in Operon surfaces as itself in the test suite
             raise RunStartFailed(record.run_id) from exc
 
+    def _record_prompt_fingerprint(self, run_id: str) -> None:
+        """Save which prompts this run uses (KAN-578); a failure never stops the run."""
+        record_fingerprint = getattr(self.run_store, "record_prompt_fingerprint", None)
+        if record_fingerprint is None:
+            return
+        try:
+            backend = self.perception_service
+            fingerprint = prompt_fingerprint(backend) if isinstance(backend, AgentBackend) else None
+            record_fingerprint(run_id, fingerprint)
+        except Exception as exc:
+            self._recovered(run_id, "prompt_fingerprint", exc)
+
     async def _cancel_unfinished_start(self, run_id: str) -> None:
         """Mark a run whose start was cancelled CANCELLED and close what the start opened (KAN-358)."""
         try:
@@ -1190,6 +1203,7 @@ class AgentLoop:
         record_profile = getattr(self.run_store, "record_harness_profile", None)
         if record_profile is not None:
             record_profile(record.run_id, "thin")
+        self._record_prompt_fingerprint(record.run_id)
         # KAN-550: resolved once and kept on the run, so it keeps its limits across restarts. None = no limit.
         settings = get_settings()
         for name, asked, default in (

@@ -33,6 +33,7 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.follow_up import earlier_task_note
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.short_context import (
     EarlierTurn,
@@ -110,6 +111,24 @@ class ModelAdapterBackend(AgentBackend):
         self._hints: dict[str, list[tuple[str, str]]] = {}
 
     # ── AgentBackend ────────────────────────────────────────────────────────
+    def prompt_texts(self) -> dict[str, str]:
+        # A fixed task and screen size, so only the wording and the profile change the result.
+        mapper = CoordinateMapper(
+            space=self.profile.coords, sent_width=1280, sent_height=800,
+            screen_width=1280, screen_height=800, scroll_step=SCROLL_STEP_PX,
+        )
+        task_prompt = self._task_template.format(
+            intent="{intent}", environment_rules=PromptContext.environment_rules(self.environment)
+        ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps) + plan_prompt_text(
+            running_plan_on(), None
+        )
+        ctx = PromptContext(intent="{intent}", environment=self.environment, mapper=mapper, task_prompt=task_prompt)
+        return {
+            "task": task_prompt,
+            "system": self.format.system_prompt(ctx),
+            "tools": tool_text(self.format.tools(ctx)),
+        }
+
     @property
     def model_label(self) -> str | None:
         return self.profile.name or None

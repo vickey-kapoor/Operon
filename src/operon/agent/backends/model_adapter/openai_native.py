@@ -51,6 +51,7 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
     plan_prompt_text,
@@ -95,6 +96,10 @@ _DONE_RULE = (
     "When the task is fully done, reply with one short sentence saying what the screen shows and make no "
     "further calls. Put any answer the task asks for in that sentence."
 )
+
+
+def _instructions() -> str:
+    return f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
 
 
 def _custom_tools(environment: str) -> list[dict[str, Any]]:
@@ -293,6 +298,17 @@ class OpenAIComputerUseBackend(AgentBackend):
         # Runs where the human resumed with a correction rather than an approval.
         self._corrected: set[str] = set()
 
+    def prompt_texts(self) -> dict[str, str]:
+        return {
+            "template": self._task_template,
+            "environment_rules": PromptContext.environment_rules(self.environment),
+            "instructions": _instructions(),
+            "continue": _CONTINUE,
+            "task_suffix": task_suffix(get_settings()),
+            "plan": plan_prompt_text(running_plan_on(), None),
+            "tools": tool_text([{"type": "computer"}, *_custom_tools(self.environment)]),
+        }
+
     @property
     def model_label(self) -> str | None:
         return self.profile.name or None
@@ -367,7 +383,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         input_items, advice = await self._input(conv, state, image, outcome, restart=restart)
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
-        instructions = f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
+        instructions = _instructions()
         bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
         # A step cancelled while perceiving did not count, so the next one uses this folder again: keep what that
         # call spent and add to it (KAN-543).

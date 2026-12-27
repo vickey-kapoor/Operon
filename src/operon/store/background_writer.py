@@ -13,7 +13,10 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+
+from operon.core.run_logging import append_lock
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +27,16 @@ _thread_pool = concurrent.futures.ThreadPoolExecutor(
 )
 
 
-def _write_file(path: Path, content: str) -> None:
+def _write_file(path: Path, content: str | bytes) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Write a sibling temp file, then swap it in: a reader (the observer) never
         # sees a half-written file.
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(content, encoding="utf-8")
+        if isinstance(content, bytes):  # as they are: no newline translation
+            tmp.write_bytes(content)
+        else:
+            tmp.write_text(content, encoding="utf-8")
         _replace(tmp, path)
     except Exception:
         logger.warning("artifact write failed: %s", path, exc_info=True)
@@ -87,7 +93,7 @@ class BackgroundWriter:
         def _append_line(p: Path, content: str) -> None:
             try:
                 p.parent.mkdir(parents=True, exist_ok=True)
-                with p.open("a", encoding="utf-8") as fh:
+                with append_lock, p.open("a", encoding="utf-8") as fh:
                     fh.write(content)
                     fh.flush()
             except Exception:
@@ -103,6 +109,14 @@ class BackgroundWriter:
             fut.add_done_callback(lambda f: self._pending.remove(f) if f in self._pending else None)
         except RuntimeError:
             _append_line(path, line)
+
+    async def run(self, job: Callable[[], None]) -> None:
+        """Run ``job`` on the writer thread, after every write already queued and before any queued later, so a
+        rewrite of a file never overlaps an append to it."""
+        if self._sync:
+            job()
+            return
+        await asyncio.get_running_loop().run_in_executor(_thread_pool, job)
 
     async def flush(self) -> None:
         """Await all pending background writes.  Use in tests that check artifacts."""

@@ -15,6 +15,7 @@ so the model uses pixels instead. Password fields never report their value.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +54,9 @@ ROLE_BY_CONTROL_TYPE: dict[str, str] = {
 
 # Control types that take typed text (the roles the read lists as ``textbox``).
 TEXT_CONTROL_TYPES = frozenset(t for t, role in ROLE_BY_CONTROL_TYPE.items() if role == "textbox")
+
+
+logger = logging.getLogger(__name__)
 
 
 class UiaUnavailable(RuntimeError):
@@ -310,6 +314,18 @@ class UiaPywinDriver:
                 self._send(child.GetSelectionItemPattern().Select)
                 return
         raise ValueError(f"no option {option!r}")
+
+
+def focus_needs_masking() -> bool:
+    """Whether the control with keyboard focus is a password field (KAN-553). Only used to mask records, so any
+    failure (not Windows, no uiautomation package, a COM error) reads as no. Blocking: call it from a thread."""
+    try:
+        auto = UiaPywinDriver._auto()
+        with auto.UIAutomationInitializerInThread():
+            return bool(auto.GetFocusedControl().IsPassword)
+    except Exception as exc:
+        logger.debug("password field check did not finish: %s", type(exc).__name__)
+        return False
 
 
 def _process_name(pid: int) -> str:

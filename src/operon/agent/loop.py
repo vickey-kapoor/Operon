@@ -134,6 +134,7 @@ from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import (
+    append_lock,
     run_dir_in,
     run_log_scope,
     set_log_step,
@@ -148,8 +149,11 @@ from operon.core.running_plan_switch import (
 )
 from operon.core.secret_text import (
     WITHHELD,
+    default_masker,
     intent_for_api,
+    loop_text,
     mask_then_cut,
+    safe_end,
     saved_json,
     saved_text,
 )
@@ -196,7 +200,7 @@ from operon.models.verification import (
 )
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
-from operon.store.masked import masked_row, masked_to_compare
+from operon.store.masked import masked_row, masked_to_compare, scrub_typed_secrets
 from operon.store.memory import MemoryStore
 from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
@@ -747,7 +751,7 @@ def _remember_person_instruction(state: AgentState, said: str) -> None:
     text = said.strip()
     if not text:
         return
-    masked = _masked_or_withheld(text)
+    masked = loop_text(text)  # the checker reads it: what was typed into a field is masked by the record writers only
     # Text holding a secret is not cut in memory: a part of it would slip past the mask on the saved prompt.
     own = _cut_instruction(text) if masked == text else text
     entry_id = uuid4().hex
@@ -960,6 +964,8 @@ class RunScratch:
     dialog_skipped_fp: str | None = None
     # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
+    # KAN-553: the typed-value count this run's files were last rewritten for.
+    typed_scrubbed: int = 0
     # KAN-116: the last step that got the "write an Expect line" reminder.
     expect_reminded: int = 0
     # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
@@ -2075,6 +2081,7 @@ class AgentLoop:
                     return await self._step_run_locked(request, on_begin)
                 finally:
                     await self._flush_recovered_errors(request.run_id)
+                    await self._scrub_typed_secrets(request.run_id)
 
     def _recovered(
         self, run_id: str | None, site: str, exc: BaseException, *, level: int = logging.WARNING
@@ -2114,6 +2121,27 @@ class AgentLoop:
             merged[site] = merged.get(site, 0) + count
         record.recovered_errors = merged
         await self.run_store.save_state(record)
+
+    async def _scrub_typed_secrets(self, run_id: str) -> None:
+        """After a step: rewrite what was written before a password or card field was known (KAN-553). Once per new
+        typed value, and again when the run has ended, so state.json keeps nothing raw."""
+        masker = default_masker()
+        version = masker.typed_version
+        if not masker.typed_values():
+            return
+        try:
+            record = await self.run_store.get_run(run_id)
+            ended = record is not None and record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+            if self._peek(run_id).typed_scrubbed == version and not ended:
+                return
+            run_dir = self._run_dir(run_id)
+            memory = getattr(self.memory_store, "memory_path", None)
+            extra = (memory,) if isinstance(memory, Path) else ()
+            await bg_writer.run(lambda: scrub_typed_secrets(run_dir, extra, ended=ended))
+            if not ended:
+                self._scratch(run_id).typed_scrubbed = version
+        except Exception as exc:
+            self._recovered(run_id, "scrub_typed_secrets", exc)
 
     async def _step_run_locked(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
@@ -2638,10 +2666,10 @@ class AgentLoop:
     def _keep_report(planner: SubtaskPlannerState, words: str) -> None:
         # Masked before the cut, as every saved text is (KAN-426): as written, since a secret may hold a line break
         # or two spaces, and again on one line.
-        line = one_line(_masked_or_withheld(words))
+        line = one_line(loop_text(words))  # the planner model reads the report
         report = SubtaskReport(
             subtask=planner.subtask or "the whole task",
-            report=_masked_or_withheld(line)[:MAX_REPORT_CHARS],
+            report=(masked := loop_text(line))[: safe_end(masked, MAX_REPORT_CHARS)],
         )
         planner.reports = [*planner.reports, report][-KEPT_ITEMS:]
 
@@ -3252,7 +3280,7 @@ class AgentLoop:
             actions, steps = read_run_rows(rows)
             proof_steps = ctx.decision.action.proof_steps
             findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)
-            if masked_to_compare(closing) != closing:
+            if masked_to_compare(closing, typed=False) != closing:
                 findings = unquoted(findings)  # KAN-433: the findings are saved and sent back to the model
             # KAN-364: the typed field is the source; the prose parser is a fallback whose use is logged, to be measured.
             cited_by = steps_cited(closing, proof_steps)[1]
@@ -4004,7 +4032,7 @@ class AgentLoop:
         if root is None:
             return
         try:
-            with (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
+            with append_lock, (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"url": url_origin_for_log(url)}) + "\n")
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
@@ -4455,7 +4483,6 @@ class AgentLoop:
         """``text`` with every stored secret and secret shape masked; None when the secrets cannot be read,
         so the caller writes nothing of it (fail closed, KAN-376)."""
         from operon.core import vault
-        from operon.core.secret_text import default_masker
 
         try:
             return default_masker().mask(text)

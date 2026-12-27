@@ -52,6 +52,7 @@ from operon.core.key_names import (
 )
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir, safe_run_dir
+from operon.core.secret_text import register_typed_secret
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_for_type
 from operon.executor import dpi, screen_grab, sendinput
@@ -1529,6 +1530,8 @@ class DesktopExecutor(Executor):
             if action.clear_before_typing:
                 await asyncio.to_thread(pyautogui.hotkey, 'ctrl', 'a')
                 await asyncio.sleep(0.05)
+            if await self._focus_needs_masking():
+                register_typed_secret(text)  # KAN-553: masks records only
             if secret_values:
                 # A secret never touches the clipboard (history, cloud sync, READ_CLIPBOARD).
                 self._secrets_used.setdefault(self._current_run_id or "", set()).update(secret_values)
@@ -1571,6 +1574,17 @@ class DesktopExecutor(Executor):
         if sys.platform != "win32":
             raise SecretError("this desktop cannot type a secret without the clipboard")
         await asyncio.to_thread(sendinput.type_unicode, text)
+
+    async def _focus_needs_masking(self) -> bool:
+        """Whether the focused field is a password field. Records only (KAN-553): never what is typed."""
+        if sys.platform != "win32":
+            return False
+        from operon.executor.windows_uia import focus_needs_masking
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(focus_needs_masking), 3.0)
+        except TimeoutError:  # a hung app must not hold up the type
+            return False
 
     async def _enter_text(self, text: str) -> None:
         """Put ``text`` into the focused field. Clipboard-paste avoids character-ordering

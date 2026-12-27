@@ -320,6 +320,30 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 
 ## Cost records (KAN-521)
 
+**Billed cloud cost (KAN-545).** `cloud-costs.yml` ("Record the billed Google and Azure cost (free)", daily, or by hand
+with `dry_run`) runs `python -m evals.cloud_bill`: it reads this and the two earlier usage months from Google's billing
+export and Azure's Cost Management, and saves them in `cloud_costs` (cost before credits; Google's credit beside it).
+A day it gets is replaced; a stored day it does not get is kept. Only projects in the variable `GCP_BILLING_PROJECTS`
+(default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
+in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs).
+`cloud_run_costs` holds each run's billed share of the Google VM, saved once the export reaches a day past the run; until
+then the site shows the estimate.
+
+One-time setup (a cloud that is not set up is skipped):
+
+- **Google**: make the dataset and apply Terraform (`infra/gcp/README.md`, "The billed-cost reader"). In Billing > Billing
+  export, turn on **Detailed usage cost** into project `propane-cubist-479515-c5`, dataset `billing_export` (US
+  multi-region). The table appears within a day or so. Repo secret `GCP_BILLING_TABLE` =
+  `project.billing_export.gcp_billing_export_resource_v1_...` (a secret: the name holds the billing account id). Repo
+  variable `GCP_COST_SERVICE_ACCOUNT` = the Terraform output `cost_reader_email`; `GCP_WORKLOAD_IDENTITY_PROVIDER` is
+  already set. `GCP_BILLING_PROJECTS` only to count other projects (space or comma separated).
+- **Azure**: first check the subscription's offer: Cost Management does not support Azure Sponsorship or Azure for
+  Students offers. Register an app in Entra ID, add a federated credential for GitHub (repository
+  `vickey-kapoor/Operon`, entity **Branch** `main`), and give the app the role **Cost Management Reader** on the
+  subscription. Repo variable `AZURE_COST_CLIENT_ID`; repo secrets (or variables) `AZURE_COST_TENANT_ID` and
+  `AZURE_COST_SUBSCRIPTION_ID`.
+
+
 The dashboard shows only paid runs of the five focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, ScreenSpot-Pro; KAN-543); it has no nightly check tab, and the rest stays in the database.
 A run's summary holds its per-model spend and token sums (`by_model`, `unpriced_calls`), which no page charts (the Cost
 tab shows the monthly bill, not runs);

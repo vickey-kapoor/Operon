@@ -1,17 +1,21 @@
 // GET /api/runcosts: what each paid workflow run cost (KAN-521, KAN-543): its VM time and list price, and what the
 // model cost of its reports may lack. One row per workflow run; the page never needs the jobs list.
+// `billed_vm_usd` is the VM cost Google billed for the run, once its records reach far enough (KAN-545).
 // `lost` adds what each run's lost model calls cost (server/lostcalls.js).
 import { db, handle } from "../server/db.js";
 import { readLost } from "../server/lostcalls.js";
 
 async function readRuns() {
   // The table is made by the first import of a run's cost; before that the page shows the VM cost as unknown.
-  const exists = await db().query("SELECT to_regclass('run_costs') IS NOT NULL AS ok");
+  const exists = await db().query(
+    "SELECT to_regclass('run_costs') IS NOT NULL AS ok, to_regclass('cloud_run_costs') IS NOT NULL AS billed",
+  );
   if (!exists.rows[0].ok) return [];
+  const billed = exists.rows[0].billed;
   const { rows } = await db().query(
     `SELECT run_id::text AS run_id, run_url, created_at, conclusion, vm, vm_seconds, vm_usd_per_hour, vm_cost_usd,
-            model_cost_gaps, detail
-       FROM run_costs ORDER BY created_at, run_id`,
+            model_cost_gaps, detail${billed ? ", cloud_run_costs.vm_usd AS billed_vm_usd" : ""}
+       FROM run_costs ${billed ? "LEFT JOIN cloud_run_costs USING (run_id) " : ""}ORDER BY created_at, run_id`,
   );
   return rows;
 }

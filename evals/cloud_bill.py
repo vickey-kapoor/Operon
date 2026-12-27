@@ -1,0 +1,459 @@
+"""Once a day, save what Google Cloud and Azure billed in the eval site's Postgres database (KAN-545).
+
+    python -m evals.cloud_bill [--dry-run]
+
+Google: the BigQuery "Detailed usage cost" export (``GCP_BILLING_TABLE``, ``GCP_ACCESS_TOKEN``), for the projects in
+``GCP_BILLING_PROJECTS``. Azure: the Cost Management Query API, signed in with the GitHub job's OIDC token
+(``AZURE_COST_CLIENT_ID``, ``AZURE_COST_TENANT_ID``, ``AZURE_COST_SUBSCRIPTION_ID``). A cloud that is not set up is
+skipped. ``usd`` is the cost before credits; Google's credits are stored beside it and never taken off.
+
+The repository and its logs are public: nothing printed here may hold a billing table, account, subscription, tenant
+or token, another project's name, or an amount. An error is printed as its status and the API's error code only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from evals.run_costs import VM_NAME, VM_START_JOB, VM_STOP_JOB, _caller, _leaf
+
+DEFAULT_PROJECTS = "propane-cubist-479515-c5"
+VM_RESOURCE = VM_NAME.split()[0]
+# A disk or a stored image is paid whether or not a run is on, so its cost belongs to no run.
+DISK_SKU = re.compile(r"PD Capacity|Hyperdisk|Snapshot|Storage Image", re.I)
+TABLE_NAME = re.compile(r"[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+")
+ID = re.compile(r"[A-Za-z0-9.-]+")
+AZURE_API = "https://management.azure.com/"
+MAX_PAGES = 200
+SETTLED = timedelta(hours=24)  # a run's cost is saved once the export reaches this far past its end
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cloud_costs (
+    provider    text NOT NULL,
+    usage_month text NOT NULL,
+    usage_day   date NOT NULL,
+    usage_start timestamptz NOT NULL,
+    grain       text NOT NULL,
+    project     text NOT NULL,
+    service     text NOT NULL,
+    sku         text NOT NULL,
+    resource    text NOT NULL,
+    usd         double precision NOT NULL,
+    credit_usd  double precision NOT NULL,
+    exported_at timestamptz,
+    fetched_at  timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cloud_costs_day ON cloud_costs (provider, usage_month, usage_day);
+CREATE TABLE IF NOT EXISTS cloud_other_projects (
+    provider    text NOT NULL,
+    usage_month text NOT NULL,
+    projects    integer NOT NULL,
+    usd         double precision NOT NULL,
+    PRIMARY KEY (provider, usage_month)
+);
+CREATE TABLE IF NOT EXISTS cloud_run_costs (
+    run_id         bigint PRIMARY KEY,
+    vm_usd         double precision NOT NULL,
+    billed_through timestamptz NOT NULL,
+    computed_at    timestamptz NOT NULL DEFAULT now()
+);
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_ro') THEN
+    GRANT SELECT ON cloud_costs TO dashboard_ro;
+    GRANT SELECT ON cloud_other_projects TO dashboard_ro;
+    GRANT SELECT ON cloud_run_costs TO dashboard_ro;
+  END IF;
+END $$;
+"""
+COLUMNS = ("provider", "usage_month", "usage_day", "usage_start", "grain", "project", "service", "sku", "resource",
+           "usd", "credit_usd", "exported_at", "fetched_at")
+INSERT = f"INSERT INTO cloud_costs ({', '.join(COLUMNS)}) VALUES ({', '.join(f'%({c})s' for c in COLUMNS)})"
+
+Http = Callable[..., "tuple[int, Mapping[str, str], bytes]"]
+
+
+class CloudError(Exception):
+    """A failure whose message is safe to print."""
+
+
+@dataclass
+class Fetched:
+    rows: list[dict] = field(default_factory=list)
+    other: dict[str, tuple[int, float]] = field(default_factory=dict)  # month: (other projects, their cost)
+    first: datetime | None = None  # the first and last usage time the export holds
+    last: datetime | None = None
+
+
+def http_request(method: str, url: str, headers: dict, body: bytes | None = None) -> tuple[int, Mapping[str, str], bytes]:
+    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
+def _code(payload: Any) -> str:
+    """The API's own error code, and nothing of its message."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        error = error.get("status") or error.get("code")
+    return error if isinstance(error, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,60}", error) else "no error code"
+
+
+def _answer(status: int, raw: bytes, what: str) -> dict:
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    if status != 200 or not isinstance(payload, dict):
+        raise CloudError(f"{what} answered HTTP {status} ({_code(payload)})")
+    return payload
+
+
+def usage_months(now: datetime) -> list[str]:
+    """This usage month and the two before it, oldest first."""
+    count = now.year * 12 + now.month - 1
+    return [f"{n // 12}-{n % 12 + 1:02d}" for n in range(count - 2, count + 1)]
+
+
+def _when(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _usd_only(currency: object) -> None:
+    if currency != "USD":
+        raise CloudError("a cost is not in USD, so nothing of it is saved")
+
+
+# ---------- Google ----------
+
+def google_query(table: str, months: list[str]) -> str:
+    listed = ", ".join(f"'{m.replace('-', '')}'" for m in months)
+    return f"""
+SELECT
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:00:00Z',
+    IF(is_vm, TIMESTAMP_TRUNC(usage_start_time, HOUR), TIMESTAMP_TRUNC(usage_start_time, DAY))) AS usage_start,
+  IF(is_vm, 'hour', 'day') AS grain, invoice_month, project, service, sku, resource, currency,
+  SUM(cost) AS cost, SUM(credit) AS credit,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MIN(usage_start_time)) AS first_usage,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MAX(usage_start_time)) AS last_usage,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MAX(export_time)) AS export_time
+FROM (
+  SELECT usage_start_time, invoice.month AS invoice_month, project.id AS project, service.description AS service,
+    sku.description AS sku, resource.name AS resource, cost, currency,
+    IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0) AS credit, export_time,
+    REGEXP_CONTAINS(IFNULL(resource.name, ''), r'(^|/){VM_RESOURCE}$') AS is_vm
+  FROM `{table}`
+  WHERE invoice.month IN ({listed})
+)
+GROUP BY usage_start, grain, invoice_month, project, service, sku, resource, currency
+"""
+
+
+def _google_rows(env: Mapping[str, str], months: list[str], http: Http) -> list[dict]:
+    table = env["GCP_BILLING_TABLE"]
+    if not TABLE_NAME.fullmatch(table):
+        raise CloudError("GCP_BILLING_TABLE is not a project.dataset.table name")
+    base = f"https://bigquery.googleapis.com/bigquery/v2/projects/{table.split('.')[0]}/queries"
+    headers = {"Authorization": f"Bearer {env['GCP_ACCESS_TOKEN']}", "Content-Type": "application/json"}
+    body = {"query": google_query(table, months), "useLegacySql": False, "timeoutMs": 60000, "maxResults": 5000}
+    status, _, raw = http("POST", base, headers, json.dumps(body).encode())
+    page = _answer(status, raw, "BigQuery")
+    rows: list[dict] = []
+    names: list[str] = []
+    token = None
+    for _ in range(MAX_PAGES):
+        done = page.get("jobComplete") is True
+        if done:
+            names = names or [f["name"] for f in page.get("schema", {}).get("fields", [])]
+            rows += [dict(zip(names, (cell.get("v") for cell in row["f"]), strict=True)) for row in page.get("rows", [])]
+            token = page.get("pageToken")
+            if not token:
+                return rows
+        job = page["jobReference"]
+        query = {"location": job.get("location", "US"), "timeoutMs": 60000, "maxResults": 5000}
+        if done:
+            query["pageToken"] = token
+        status, _, raw = http("GET", f"{base}/{urllib.parse.quote(job['jobId'])}?{urllib.parse.urlencode(query)}", headers)
+        page = _answer(status, raw, "BigQuery")
+    raise CloudError("BigQuery did not finish its answer")
+
+
+def google_fetch(env: Mapping[str, str], months: list[str], http: Http) -> Fetched:
+    counted = set(re.split(r"[\s,]+", env.get("GCP_BILLING_PROJECTS") or DEFAULT_PROJECTS)) - {""}
+    found = Fetched()
+    others: dict[str, dict[str, float]] = {}
+    no_project = 0
+    for row in _google_rows(env, months, http):
+        _usd_only(row["currency"])
+        month = f"{row['invoice_month'][:4]}-{row['invoice_month'][4:]}"
+        first, last = _when(row["first_usage"]), _when(row["last_usage"])
+        found.first = min(found.first or first, first)
+        found.last = max(found.last or last, last)
+        if row["project"] not in counted:
+            if row["project"] is None:
+                no_project += 1
+            else:
+                of_month = others.setdefault(month, {})
+                of_month[row["project"]] = of_month.get(row["project"], 0.0) + float(row["cost"])
+            continue
+        found.rows.append({
+            "provider": "google", "usage_month": month, "usage_day": row["usage_start"][:10],
+            "usage_start": row["usage_start"], "grain": row["grain"], "project": row["project"],
+            "service": row["service"] or "", "sku": row["sku"] or "", "resource": row["resource"] or "",
+            "usd": float(row["cost"]), "credit_usd": 0.0 - float(row["credit"] or 0), "exported_at": row["export_time"],
+        })
+    found.other = {m: (len(p), round(sum(p.values()), 6)) for m, p in others.items()}
+    left_out = len({name for of_month in others.values() for name in of_month})
+    if left_out:
+        print(f"Google: {left_out} other projects left out")
+    if no_project:
+        print(f"Google: {no_project} rows with no project left out")
+    return found
+
+
+# ---------- Azure ----------
+
+def azure_token(env: Mapping[str, str], http: Http) -> str:
+    """GitHub's OIDC token, exchanged at Entra for one that may read costs. No key is stored anywhere."""
+    tenant, client = env["AZURE_COST_TENANT_ID"], env["AZURE_COST_CLIENT_ID"]
+    url, ask = env.get("ACTIONS_ID_TOKEN_REQUEST_URL"), env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    if not url or not ask:
+        raise CloudError("GitHub gave this job no OIDC token (permission id-token: write)")
+    if not ID.fullmatch(tenant):
+        raise CloudError("AZURE_COST_TENANT_ID is not a tenant id")
+    joined = f"{url}&{urllib.parse.urlencode({'audience': 'api://AzureADTokenExchange'})}"
+    status, _, raw = http("GET", joined, {"Authorization": f"Bearer {ask}"})
+    assertion = _answer(status, raw, "GitHub's token service")["value"]
+    form = urllib.parse.urlencode({
+        "grant_type": "client_credentials", "client_id": client, "scope": f"{AZURE_API}.default",
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        "client_assertion": assertion,
+    }).encode()
+    status, _, raw = http("POST", f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
+                          {"Content-Type": "application/x-www-form-urlencoded"}, form)
+    return _answer(status, raw, "Azure sign-in")["access_token"]
+
+
+def _retry_after(headers: Mapping[str, str]) -> float:
+    for name, value in headers.items():
+        if name.lower().endswith("retry-after") and str(value).isdigit():
+            return min(float(value), 120.0)
+    return 30.0
+
+
+def azure_fetch(env: Mapping[str, str], months: list[str], now: datetime, http: Http,
+                sleep: Callable[[float], None]) -> Fetched:
+    subscription = env["AZURE_COST_SUBSCRIPTION_ID"]
+    if not ID.fullmatch(subscription):
+        raise CloudError("AZURE_COST_SUBSCRIPTION_ID is not a subscription id")
+    headers = {"Authorization": f"Bearer {azure_token(env, http)}", "Content-Type": "application/json"}
+    body = json.dumps({
+        "type": "ActualCost", "timeframe": "Custom",
+        "timePeriod": {"from": f"{months[0]}-01T00:00:00Z", "to": f"{now:%Y-%m-%d}T23:59:59Z"},
+        "dataset": {
+            "granularity": "Daily",
+            "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}},
+            "grouping": [{"type": "Dimension", "name": "ServiceName"}, {"type": "Dimension", "name": "ResourceGroupName"}],
+        },
+    }).encode()
+    url = (f"{AZURE_API}subscriptions/{subscription}/providers/Microsoft.CostManagement/query"
+           "?api-version=2025-03-01")
+    found = Fetched()
+    for _ in range(MAX_PAGES):
+        for attempt in range(4):
+            status, answered, raw = http("POST", url, headers, body)
+            if status != 429 or attempt == 3:
+                break
+            sleep(_retry_after(answered))
+        if status == 204:  # the API's answer for "no costs"
+            return found
+        properties = _answer(status, raw, "Azure Cost Management")["properties"]
+        names = [c["name"].lower() for c in properties["columns"]]
+        cost = next((names.index(n) for n in ("cost", "pretaxcost") if n in names), None)
+        if cost is None or not {"usagedate", "servicename", "resourcegroupname", "currency"} <= set(names):
+            raise CloudError("Azure Cost Management answered with columns this script does not know")
+        for values in properties["rows"]:
+            row = dict(zip(names, values, strict=True))
+            _usd_only(row["currency"])
+            date = str(row["usagedate"])
+            day = f"{date[:4]}-{date[4:6]}-{date[6:8]}"
+            found.rows.append({
+                "provider": "azure", "usage_month": day[:7], "usage_day": day, "usage_start": f"{day}T00:00:00Z",
+                "grain": "day", "project": "", "service": row["servicename"] or "", "sku": "",
+                "resource": row["resourcegroupname"] or "", "usd": float(values[cost]), "credit_usd": 0.0,
+                "exported_at": None,
+            })
+        url = properties.get("nextLink")
+        if not url:
+            return found
+        if not url.startswith(AZURE_API):
+            raise CloudError("Azure Cost Management's next page is not on Azure")
+    raise CloudError("Azure Cost Management did not finish its answer")
+
+
+# ---------- the database ----------
+
+def save(conn: Any, provider: str, found: Fetched, now: datetime) -> None:
+    """Replace, in one transaction, each day the answer has. A stored day the answer lacks is kept: an export that
+    starts part-way through a month, or a short answer, never wipes what was saved before. An empty answer changes
+    nothing."""
+    months = sorted({row["usage_month"] for row in found.rows} | set(found.other))
+    with conn.transaction():
+        for month in months:
+            days = sorted({row["usage_day"] for row in found.rows if row["usage_month"] == month})
+            if days:
+                stored = {str(d) for (d,) in conn.execute(
+                    "SELECT DISTINCT usage_day FROM cloud_costs WHERE provider = %s AND usage_month = %s",
+                    (provider, month)).fetchall()}
+                kept = len(stored - set(days))
+                if kept:
+                    print(f"::warning::{provider}: {kept} stored day(s) of {month} are not in the answer and are kept")
+                conn.execute("DELETE FROM cloud_costs WHERE provider = %s AND usage_month = %s "
+                             "AND usage_day = ANY(%s::date[])", (provider, month, days))
+            conn.execute("DELETE FROM cloud_other_projects WHERE provider = %s AND usage_month = %s", (provider, month))
+            if month in found.other:
+                conn.execute("INSERT INTO cloud_other_projects (provider, usage_month, projects, usd) "
+                             "VALUES (%s, %s, %s, %s)", (provider, month, *found.other[month]))
+        if found.rows:
+            with conn.cursor() as cursor:
+                cursor.executemany(INSERT, [{**row, "fetched_at": now} for row in found.rows])
+
+
+# ---------- what each run's VM cost ----------
+
+def vm_spans(jobs: list[dict]) -> list[tuple[datetime, datetime]] | None:
+    """When the Google VM was on for a stored ``run_costs`` row, or None when a start has no completed stop."""
+    def named(prefix: str) -> list[dict]:
+        return [j for j in jobs if _leaf(j).startswith(prefix) and j.get("completed_at") and j.get("conclusion") != "skipped"]
+
+    stops = [j for j in named(VM_STOP_JOB) if j.get("conclusion") == "success"]
+    spans = []
+    for start in named(VM_START_JOB):
+        if not start.get("seconds"):
+            continue
+        begin = _when(start["completed_at"]) - timedelta(seconds=start["seconds"])
+        ends = [end for j in stops if _caller(j) == _caller(start) and (end := _when(j["completed_at"])) >= begin]
+        if not ends:
+            return None
+        spans.append((begin, min(ends)))
+    merged: list[tuple[datetime, datetime]] = []
+    for begin, end in sorted(spans):  # batch cells on the one VM count once
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((begin, end))
+    return merged
+
+
+def run_shares(runs: list[tuple], rows: list[dict], first: datetime, last: datetime) -> dict[int, tuple[float, str]]:
+    """{run id: (USD, how far the export reaches)}. Each billed VM hour is split among the runs on in that hour, by
+    their time in it. Disk rows and hours with no run belong to no run. A run is left out until the export reaches a day
+    past its end, and when it started before the export does."""
+    spans = {run_id: found for run_id, jobs in runs if (found := vm_spans(jobs or []))}
+    shares: dict[int, float] = {}
+    for row in rows:
+        if row["grain"] != "hour" or DISK_SKU.search(row["sku"]):
+            continue
+        hour = _when(row["usage_start"])
+        end_of_hour = hour + timedelta(hours=1)
+        on = {run_id: sum(max(0.0, (min(e, end_of_hour) - max(b, hour)).total_seconds()) for b, e in found)
+              for run_id, found in spans.items()}
+        total = sum(on.values())
+        for run_id, seconds in on.items():
+            if seconds:
+                shares[run_id] = shares.get(run_id, 0.0) + row["usd"] * seconds / total
+    through = f"{last.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+    return {run_id: (round(usd, 4), through) for run_id, usd in shares.items()
+            if spans[run_id][0][0] >= first and spans[run_id][-1][1] + SETTLED <= last}
+
+
+def save_run_costs(conn: Any, found: Fetched) -> int:
+    if found.first is None or found.last is None or not conn.execute("SELECT to_regclass('run_costs') IS NOT NULL").fetchone()[0]:
+        return 0
+    runs = conn.execute("SELECT run_id, jobs FROM run_costs WHERE vm LIKE %s", (f"{VM_RESOURCE}%",)).fetchall()
+    shares = run_shares(runs, found.rows, found.first, found.last)
+    with conn.transaction():
+        for run_id, (usd, through) in sorted(shares.items()):
+            conn.execute(
+                "INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (%s, %s, %s) "
+                "ON CONFLICT (run_id) DO UPDATE SET vm_usd = EXCLUDED.vm_usd, "
+                "billed_through = EXCLUDED.billed_through, computed_at = now()", (run_id, usd, through))
+    return len(shares)
+
+
+# ---------- the command ----------
+
+def connect(database_url: str) -> Any:
+    try:
+        import psycopg
+    except ImportError:  # pragma: no cover
+        sys.exit('This needs psycopg: pip install "psycopg[binary]"')
+    return psycopg.connect(database_url)
+
+
+def _failed(name: str, error: Exception) -> None:
+    # Any other exception's message may hold a URL with the table or subscription in it: print its type only.
+    why = str(error) if isinstance(error, CloudError) else type(error).__name__
+    print(f"::error::{name} costs were not saved: {why}")
+
+
+def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None, http: Http = http_request,
+         connect: Callable[[str], Any] = connect, now: datetime | None = None,
+         sleep: Callable[[float], None] = time.sleep) -> int:
+    parser = argparse.ArgumentParser(prog="python -m evals.cloud_bill", description="Save the billed cloud costs.")
+    parser.add_argument("--dry-run", action="store_true", help="read and count only; write nothing")
+    args = parser.parse_args(argv)
+    env = os.environ if env is None else env
+    now = now or datetime.now(timezone.utc)
+    months = usage_months(now)
+    clouds: list[tuple[str, tuple[str, ...], Callable[[], Fetched]]] = [
+        ("Google", ("GCP_ACCESS_TOKEN", "GCP_BILLING_TABLE"), lambda: google_fetch(env, months, http)),
+        ("Azure", ("AZURE_COST_CLIENT_ID", "AZURE_COST_TENANT_ID", "AZURE_COST_SUBSCRIPTION_ID"),
+         lambda: azure_fetch(env, months, now, http, sleep)),
+    ]
+    failed = False
+    for name, needed, fetch in clouds:
+        if not all(env.get(key) for key in needed):
+            print(f"::notice::{name} is not set up, so it is skipped.")
+            continue
+        try:
+            found = fetch()
+            if args.dry_run:
+                print(f"{name}: {len(found.rows)} rows (dry run, nothing written)")
+                continue
+            if not env.get("DATABASE_URL"):
+                raise CloudError("DATABASE_URL is not set")
+            conn = connect(env["DATABASE_URL"])
+            try:
+                conn.execute(SCHEMA)
+                conn.commit()
+                save(conn, name.lower(), found, now)
+                conn.commit()
+                print(f"{name}: {len(found.rows)} rows saved")
+                if name == "Google":
+                    print(f"Google: the VM cost of {save_run_costs(conn, found)} runs saved")
+                    conn.commit()
+            finally:
+                conn.close()
+        except Exception as error:  # one cloud failing must not stop the other
+            failed = True
+            _failed(name, error)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

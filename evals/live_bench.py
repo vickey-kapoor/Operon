@@ -1107,7 +1107,7 @@ def build_report(
     summary = summarize(results)
     if held:
         # Held-out spend stays in the summary as one total (no names), so the dashboard's
-        # Cost tab and monthly budget still count it.
+        # database still holds it.
         summary["held_out_cost_usd"] = round(sum(r.cost_usd + r.judge_cost_usd for r in held), 6)
     suite_name = mode_suite(args.mode, args.suite)
     model_key = f"{args.mode}_model"

@@ -18,7 +18,7 @@ const opened = (path) => { const v = detailView(path); for (const f of pending.s
 const ran = (key, mode, config = {}, extra = {}, success = 20, tasks = 25, at = "20261201T120000Z") =>
   run(key, at, success, tasks, { model: "gemini-3.5-flash", harness_profile: "thin", github_run_url: gh(5), ...config },
     { cost_usd: 1, ...extra }, mode);
-const use = (...runs) => { state.runs = runs; state.allRuns = runs; state.vmRuns = runs; };
+const use = (...runs) => { state.runs = runs; state.vmRuns = runs; };
 """
 
 

@@ -54,10 +54,8 @@ notes": they are scores and can stand in the compare tables, but have no tasks a
 test run). It stores the noted runs and makes a `run_costs` row for every stored run of this repository that has none,
 from GitHub's record of the run and its jobs. It is safe to repeat.
 
-**Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). Below
-it is what test runs used by our own count, by month, flagged and partial runs and grounding evals included. Closed:
-every bill, every test run with its spend by model and task, and more spend charts
-(this month's pace, running total, per run, by model, cache hit rate, priciest tasks, wasted spend, by suite).
+**Cost** shows one month's bill against its cap, with a month picker when two or more are stored, and a page each
+for Model APIs and Cloud (see [Monthly bill](#monthly-bill)). It does not count test runs.
 
 The pages show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile
 (Claude Sonnet 5.5, Opus 5.5 and Fable 5.2; GPT, GPT-6.2 Sol and GPT-6.3 Astra; KAN-168, KAN-361), each as its own

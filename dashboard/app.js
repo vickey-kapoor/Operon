@@ -724,8 +724,8 @@ function soft(text) {
   return el("p", { class: "soft small" }, text);
 }
 
-function bar(share, cls) {
-  return el("span", { class: `bar${cls ? ` ${cls}` : ""}`, "aria-hidden": "true" },
+function bar(share) {
+  return el("span", { class: "bar", "aria-hidden": "true" },
     share === null ? null : el("i", { style: `width:${Math.max(0, Math.min(1, share)) * 100}%` }));
 }
 

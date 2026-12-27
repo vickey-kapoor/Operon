@@ -92,7 +92,6 @@ def test_a_run_with_a_cost_note_shows_it_instead_of_the_general_warning() -> Non
     found = _run(SETUP + """
     costs(vmRow(1, 60, 0.1));
     const r = bare("a", "osworld", 1, { cost_may_be_low: true, cost_note: "an estimate at the price charged" });
-    state.allRuns = [r];
     out(runCost(r).notes.model);""")
     assert "an estimate at the price charged" in found and "not recorded" not in found
 
@@ -234,7 +233,7 @@ def test_a_low_gap_on_the_cost_record_counts_and_the_grader_and_notes_gaps_do_no
 
 
 def test_a_run_from_notes_is_never_the_headline_score() -> None:
-    setup = NOTES + "state.runs = [older, notes]; state.allRuns = state.runs; notes.summary.success = 25;"
+    setup = NOTES + "state.runs = [older, notes]; notes.summary.success = 25;"
     assert _run(setup + "out([pickRun(state.runs).run.key, pickRun([notes]).run, pickRun([notes]).why]);") == [
         "o", None, "Only a run from notes"]
     page = _show("page()", setup + """

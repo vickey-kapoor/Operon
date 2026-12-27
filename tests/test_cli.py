@@ -1247,3 +1247,23 @@ async def test_an_interrupted_run_is_only_resumed_when_asked_for(reply: str, sen
     assert client.sent == [sent]
     assert said == [_CUT_OFF["reason"]]
     assert "[r] resume" in asked[0] and "approve" not in asked[0]
+
+
+async def test_without_a_terminal_an_interrupted_run_is_left_to_resume() -> None:
+    """KAN-558: approve is refused for such a run, so the advice must be to resume it."""
+
+    class Client(_CutOffClient):
+        base_url = "http://127.0.0.1:8080"
+
+        async def start(self, payload: dict) -> dict:
+            return {"run_id": "run-1", "environment": "browser", "permission_mode": "ask", "done": False,
+                    "in_takeover": False, "waiting": _CUT_OFF}
+
+    client, said = Client(), []
+
+    code, report = await cli.drive(client, {}, ask=lambda _: pytest.fail("asked"), out=said.append,
+                                   interactive=False, leave_paused=True)
+
+    assert (code, report, client.sent) == (2, None, [])
+    assert "Left paused: resume it with `operon resume run-1 --request`, or in the Run room." in said
+    assert not any("approve" in line for line in said)

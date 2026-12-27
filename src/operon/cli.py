@@ -364,7 +364,10 @@ async def drive(
             if not interactive:
                 if leave_paused:
                     out(f"Waiting for you: {waiting['reason']}")
-                    out("Left paused: approve it through the API, or run again in a terminal.")
+                    if waiting["kind"] == "interrupted":  # KAN-558: a yes is refused until it is resumed
+                        out(f"Left paused: resume it with `operon resume {run_id} --request`, or in the Run room.")
+                    else:
+                        out("Left paused: approve it through the API, or run again in a terminal.")
                     page = getattr(client, "base_url", None)
                     if page:
                         out(f"Run {run_id} is on {page}")

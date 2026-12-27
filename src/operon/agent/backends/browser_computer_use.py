@@ -54,8 +54,9 @@ from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import mask_then_cut, saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
+from operon.core.untrusted import is_marked_fetch, mark
 from operon.models.capture import CaptureFrame
-from operon.models.execution import ToolOutput
+from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
@@ -151,6 +152,27 @@ GIVE_UP_FUNCTION: dict = {
 }
 # Calls whose output comes back from the ToolExecutor: file tools and the structure tools (KAN-270).
 _ANSWERED_TOOLS = frozenset(_tools.TOOL_NAMES) | frozenset(STRUCTURE_TOOL_NAMES)
+
+
+# Tools whose answer can hold text from a file, a command, the screen or a web page (KAN-570). write_file's is
+# Operon's own words.
+_UNTRUSTED_TOOLS = _ANSWERED_TOOLS - {_tools.WRITE_FILE}
+
+
+def _model_text(result: ToolOutput) -> str:
+    """A tool's answer as the model reads it. The stored output stays as it is: the UI and task note parse it."""
+    if result.tool not in _UNTRUSTED_TOOLS or (result.tool == _tools.HTTP_GET and is_marked_fetch(result.output)):
+        return result.output
+    return mark(result.output)
+
+
+def _failure_text(executed: ExecutedAction) -> str:
+    """A failed action's detail for the model, marked when a tool failed, since the detail quotes its answer."""
+    detail = executed.detail or ""
+    last = executed.tool_outputs[-1] if executed.tool_outputs else None
+    if last is None or last.ok or last.tool not in _UNTRUSTED_TOOLS:
+        return detail
+    return mark(detail)
 
 
 def _give_up_call(function_calls: list[dict]) -> dict | None:
@@ -671,7 +693,7 @@ class BrowserComputerUseBackend(AgentBackend):
                 # their keys stay as they left them (KAN-459).
                 calls_ran = calls_run(conversation.action_ends, recorded[-1].batch_failed_index or 0)
                 conversation.key_hold = _hold_after(conversation.last_calls[:calls_ran], conversation.key_hold)
-                failed = recorded[-1].detail
+                failed = _failure_text(recorded[-1])
                 if not calls_ran and conversation.turn_part_ran:
                     # The replay of the dialog's action failed at once: what it did the first time still stands.
                     already = (
@@ -988,8 +1010,8 @@ class BrowserComputerUseBackend(AgentBackend):
                 payload["error"] = f"Not run: {error}" if error else "This call did not run."
             elif result.ok:
                 payload.pop("error", None)
-                payload["output"] = result.output
+                payload["output"] = _model_text(result)
             else:
-                payload["error"] = result.output
+                payload["error"] = _model_text(result)
 
 

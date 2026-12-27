@@ -26,6 +26,15 @@ from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.app_catalog import launch_targets
+from operon.agent.ask_user import (
+    ASK_USER,
+    ASKED,
+    ASKED_MIXED,
+    OPENAI_TOOL,
+    ask_user_instruction,
+    ask_user_on,
+    question_action,
+)
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -101,10 +110,14 @@ _DONE_RULE = (
 
 
 def _instructions() -> str:
-    return f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
+    return f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}{ask_user_instruction()}"
 
 
 def _custom_tools(environment: str) -> list[dict[str, Any]]:
+    return [*_environment_tools(environment), *([OPENAI_TOOL] if ask_user_on() else [])]
+
+
+def _environment_tools(environment: str) -> list[dict[str, Any]]:
     if environment == "desktop":
         return [{
             "type": "function",
@@ -259,6 +272,8 @@ class _Conversation:
     pending: list[dict[str, Any]] = field(default_factory=list)
     acknowledged_actions: int = 0
     invalid: str | None = None
+    # What the last reply's calls hear when one of them asked the person a question (KAN-575).
+    asked: str | None = None
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
@@ -467,12 +482,24 @@ class OpenAIComputerUseBackend(AgentBackend):
             ]
         )
         conv.pending, conv.invalid = calls, None
+        asked = next(
+            (c for c in calls if ask_user_on() and c.get("type") == "function_call" and c.get("name") == ASK_USER), None
+        )
+        conv.asked = None if asked is None else (ASKED_MIXED if len(calls) > 1 else ASKED)
         conv.action_ends = []
         actions: list[NeutralAction] = []
         checks: list[dict[str, Any]] = []
         decision: PolicyDecision | None = None
         try:
-            for call in calls:
+            if asked is not None:
+                # KAN-575: nothing else of this reply runs, so its safety checks are never held or acknowledged.
+                decision = build_policy_decision({
+                    "action": question_action(_arguments(asked)),
+                    "rationale": text or "",
+                    "confidence": 0.7,
+                    "active_subgoal": "ask the person",
+                })
+            for call in [] if asked is not None else calls:
                 if call.get("type") == "computer_call":
                     checks.extend(call.get("pending_safety_checks") or [])
                     actions.extend(computer_actions(call))
@@ -647,13 +674,19 @@ class OpenAIComputerUseBackend(AgentBackend):
             else:
                 items.append({"type": "function_call_output", "call_id": call.get("call_id"), "output": outcome})
         extra = "\n\n".join(p for p in ((outcome if outcome != "OK" else ""), notes) if p)
-        if extra:
-            items.append({"role": "user", "content": [{"type": "input_text", "text": extra}]})
+        content: list[dict[str, Any]] = [{"type": "input_text", "text": extra}] if extra else []
+        if conv.asked and not any(call.get("type") == "computer_call" for call in conv.pending):
+            # KAN-575: the person may have changed the screen while answering, and no call output shows it.
+            content.append(screenshot_part)
+        if content:
+            items.append({"role": "user", "content": content})
         return items, advice
 
     def _outcome(self, conv: _Conversation, state: AgentState) -> str:
         if conv.invalid:
             return f"Error: those actions could not be run ({conv.invalid}), so nothing ran."
+        if conv.asked:
+            return conv.asked
         if conv.not_executed_reason:
             reason = conv.not_executed_reason
             ran = calls_run(conv.action_ends, conv.not_executed_ran)
@@ -708,6 +741,14 @@ def _named_for_person(action: NeutralAction) -> str:
     args = json.dumps(json.loads(saved_json(action.args or {})), ensure_ascii=False)
     shown = args if len(args) <= 500 else f"{args[:500]}... ({len(args) - 500} more characters)"
     return f"{action.name} {shown}{holding_phrase(list(action.held))}"
+
+
+def _arguments(call: dict[str, Any]) -> Any:
+    """A function call's arguments; None when they are not valid JSON."""
+    try:
+        return json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return None
 
 
 def _function_action(call: dict[str, Any]) -> NeutralAction:

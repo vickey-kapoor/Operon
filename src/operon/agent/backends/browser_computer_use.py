@@ -19,6 +19,14 @@ from operon.agent.actions.translation import (
     normalize_computer_use_actions,
     translate_computer_use_action,
 )
+from operon.agent.ask_user import (
+    ASK_USER,
+    ASKED_MIXED,
+    GEMINI_DECLARATION,
+    ask_user_instruction,
+    ask_user_on,
+    question_action,
+)
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -180,6 +188,13 @@ def _give_up_call(function_calls: list[dict]) -> dict | None:
     return next((call for call in function_calls if call.get("name") == GIVE_UP), None)
 
 
+def _ask_call(function_calls: list[dict]) -> dict | None:
+    """The turn's ask_user call, if ``OPERON_ASK_USER`` is on and the model made one (KAN-575)."""
+    if not ask_user_on():
+        return None
+    return next((call for call in function_calls if call.get("name") == ASK_USER), None)
+
+
 def _give_up_reason(call: dict, rationale: object) -> str:
     reason = str((call.get("args") or {}).get("reason") or "").strip()
     if not reason:
@@ -248,6 +263,9 @@ class BrowserComputerUseBackend(AgentBackend):
         declared = getattr(client, "function_declarations", None)
         if isinstance(declared, list) and not any(d.get("name") == GIVE_UP for d in declared):
             client.function_declarations = [*declared, GIVE_UP_FUNCTION]
+        declared = getattr(client, "function_declarations", None)
+        if ask_user_on() and isinstance(declared, list) and not any(d.get("name") == ASK_USER for d in declared):
+            client.function_declarations = [*declared, GEMINI_DECLARATION]
         self.prompt_path = prompt_path
         self.browser_runtime = browser_runtime
         # The tools the client declares (RFC 0002); their skill notes join the prompt.
@@ -278,6 +296,7 @@ class BrowserComputerUseBackend(AgentBackend):
                 "environment": getattr(self.client, "environment", None),
                 "excluded": getattr(self.client, "excluded_predefined_functions", None),
             }),
+            **({"ask_user": ask_user_instruction()} if ask_user_on() else {}),
         }
 
     @property
@@ -339,13 +358,23 @@ class BrowserComputerUseBackend(AgentBackend):
                 # The model never saw these hints: queue them again for the next try.
                 restore_hints(self._advisory_hints, saved_hints)
                 raise
-            if self.zoom.enabled and _give_up_call(response_payload.get("function_calls") or []) is None:
+            asked = _ask_call(response_payload.get("function_calls") or [])
+            if (
+                self.zoom.enabled
+                and asked is None
+                and _give_up_call(response_payload.get("function_calls") or []) is None
+            ):
                 response_payload, zoom_usage = await self._zoom_first_click(response_payload, screenshot, state)
             function_calls = response_payload.get("function_calls") or []
             conversation = self._conversations[state.run_id]
             conversation.last_calls = list(function_calls)
             conversation.last_rationale = response_payload.get("rationale")
-            if _give_up_call(function_calls) is None and any(_requires_confirmation(call) for call in function_calls):
+            if asked is not None:
+                # KAN-575: nothing of this turn runs, so nothing is ever held for a yes.
+                conversation.last_calls = []
+                if len(function_calls) > 1:
+                    conversation.not_run_reason = ASKED_MIXED
+            elif _give_up_call(function_calls) is None and any(_requires_confirmation(call) for call in function_calls):
                 conversation.held_calls = function_calls
                 conversation.held_rationale = conversation.last_rationale
 
@@ -363,7 +392,14 @@ class BrowserComputerUseBackend(AgentBackend):
             if "function_call" in response_payload
             else None
         )
-        if give_up is not None:
+        asked = _ask_call(response_payload.get("function_calls") or []) if model_turn else None
+        if asked is not None:
+            response_payload = {
+                **response_payload,
+                "action": question_action(asked.get("args")),
+                "active_subgoal": "ask the person",
+            }
+        elif give_up is not None:
             # The model gave up (KAN-202): the run ends as not done, with its reason.
             # Other calls in the same turn do not run.
             response_payload = {
@@ -849,7 +885,7 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
+        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + ask_user_instruction() + plan_prompt_text(
             running_plan_on(), state
         ) + task_files_note(state) + earlier_task_note(state)
 

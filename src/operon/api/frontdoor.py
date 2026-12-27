@@ -502,6 +502,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
         reason = getattr(record, "pause_reason", None) or "Check the plan."
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
+    asked = getattr(record, "model_question", None)
+    if asked:  # KAN-575: answered with words (``answer``), never approved
+        return {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
@@ -603,10 +606,13 @@ def _check_environment(loop, record) -> None:
             raise FrontDoorError(error_for_api(exc)) from exc
 
 
-async def _resume(loop, record, *, approve: bool, question: str | None = None) -> None:
+async def _resume(loop, record, *, approve: bool, question: str | None = None, answer: str | None = None) -> None:
     _check_environment(loop, record)
     try:
-        await _tasks.resume_and_schedule(loop, record.run_id, approve_gated_action=approve, question=question)
+        said = {} if answer is None else {"answer": answer}
+        await _tasks.resume_and_schedule(
+            loop, record.run_id, approve_gated_action=approve, question=question, **said
+        )
     except ValueError as exc:
         raise FrontDoorError(error_for_api(exc)) from exc
 
@@ -751,7 +757,10 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
     """Refuse the paused action; the model gets the person's correction instead.
 
     Words are kept as the person's newest instruction, so they count only for the ``question`` they were
-    written for (KAN-473). A bare no is always accepted."""
+    written for (KAN-473). A bare no is always accepted.
+
+    At the model's own question (KAN-575) there is no action to refuse: a note is the answer, and no note
+    continues without one."""
     note = (hint or "").strip()
     loop, record = await _require_run(
         run_id,  # words for another question start no machine
@@ -763,6 +772,12 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
     _refuse_cut_off(record)
+    if record.model_question:
+        if note:
+            return await answer(run_id, note, question)
+        await _resume(loop, record, approve=False)
+        _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
+        return await run_status(run_id)
     if note:
         try:
             check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind
@@ -800,6 +815,36 @@ async def send_message(run_id: str, note: str) -> dict[str, Any]:
         raise FrontDoorError("You are in control; hand back with a note instead")
     run_control.queue_note(run_id, text)
     return {"ok": True}
+
+
+async def answer(run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
+    """Reply to the question the model asked (KAN-575) and keep the run going. The words reach the model as the
+    person's message; nothing is approved. ``question`` is ``waiting.question`` as the person saw it."""
+    said = (text or "").strip()
+    if not said:
+        raise FrontDoorError("Type an answer first", 422)
+    if len(said) > MESSAGE_MAX:
+        raise FrontDoorError(f"The answer is over {MESSAGE_MAX} characters", 422)
+    loop, record = await _require_run(
+        run_id,  # an answer to another question starts no machine
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
+        and (question is None or question == r.question_id()),
+    )
+    if record.status is not RunStatus.WAITING_FOR_USER:
+        raise FrontDoorError(f"Run is {record.status.value}; nothing to answer")
+    if getattr(record, "in_takeover", False):
+        raise FrontDoorError("You are in control; hand back instead")
+    _refuse_cut_off(record)
+    if not record.model_question:
+        raise FrontDoorError("Run is not waiting on a question")
+    try:
+        check_question(loop, record, question)
+    except QuestionChangedError as exc:
+        raise FrontDoorError(error_for_api(exc)) from exc
+    # The loop queues the words only once nothing can refuse the resume.
+    await _resume(loop, record, approve=False, question=question, answer=said)
+    _ws_stream.publish_event({"type": "control_ack", "action": "answer", "run_id": run_id})
+    return await run_status(run_id)
 
 
 async def pause(run_id: str) -> dict[str, Any]:

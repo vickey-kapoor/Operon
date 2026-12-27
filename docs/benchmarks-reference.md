@@ -231,7 +231,7 @@ The launcher also records each grader reply's model, token counts and finish rea
 over every try in the report: `grader_usage`, and `grader_cost_usd` at the catalog's list price of the grader model, which the dashboard shows as the
 run's judge cost (KAN-543). The cost is null with a `grader_cost_note`, never a lower sum, when a call has no token count, the model has no price,
 a prompt is over 272K tokens, a try was stopped or killed, a request got no answer (timeout or dropped connection, also one the OpenAI client
-then sends again), or a line could not be written. Not counted is the `check-grader` job's one tiny trajectory (about $0.002): it writes no report.
+then sends again), a request has no recorded outcome (its process was killed, or its reply could not be read), or a line could not be written. Not counted is the `check-grader` job's one tiny trajectory (about $0.002): it writes no report.
 
 ```
 python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--gemini-base-url URL] [--max-cost-usd X] [--list]

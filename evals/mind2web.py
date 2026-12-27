@@ -643,6 +643,8 @@ def grader_output_path(output_dir: Path, model: str) -> Path:
 # grade. A request that got no answer (timeout, dropped connection) may still be billed, and the client sends it again
 # without saying so: each one is recorded with no counts, which leaves the cost unknown. It is seen at httpx's send,
 # which is only watched: the client's requests, retries and waits stay its own. An error answer (429, 5xx) is not billed.
+# A "sent" line is written before each request goes out and its outcome carries the same id: a request left without one
+# (its process was killed, or its reply could not be read) leaves the cost unknown too.
 GRADER_LAUNCHER = """\
 import json, os, runpy, sys
 argv = sys.argv[1:]
@@ -653,7 +655,17 @@ from openai.resources.chat.completions import Completions
 official_create = Completions.create
 def count(value):
     return value if type(value) is int and value >= 0 else None
-def record(model, reply):
+def append(row):
+    try:
+        with open(os.environ['OPERON_GRADER_USAGE'], 'a', encoding='utf-8') as f:
+            f.write(json.dumps(row) + '\\n')
+    except Exception as error:
+        try:
+            print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
+        except Exception:
+            pass
+waiting = [None]  # the id of the request that got a 2xx and whose reply is not yet recorded
+def record(model, reply, sent=None):
     try:
         usage = getattr(reply, 'usage', None)
         details = getattr(usage, 'prompt_tokens_details', None)
@@ -662,13 +674,14 @@ def record(model, reply):
             written = (getattr(details, 'model_extra', None) or {}).get('cache_write_tokens')
         choices = getattr(reply, 'choices', None)
         reason = choices[0].finish_reason if choices else None
-        line = json.dumps({'model': str(model), 'prompt_tokens': count(getattr(usage, 'prompt_tokens', None)),
+        row = {'model': str(model), 'prompt_tokens': count(getattr(usage, 'prompt_tokens', None)),
                            'completion_tokens': count(getattr(usage, 'completion_tokens', None)),
                            'cached_tokens': count(getattr(details, 'cached_tokens', None)),
                            'cache_write_tokens': count(written),
-                           'finish_reason': reason if isinstance(reason, str) else None})
-        with open(os.environ['OPERON_GRADER_USAGE'], 'a', encoding='utf-8') as f:
-            f.write(line + '\\n')
+                           'finish_reason': reason if isinstance(reason, str) else None}
+        if sent:
+            row['id'] = sent
+        append(row)
     except Exception as error:
         try:
             print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
@@ -679,23 +692,33 @@ def watch_requests():
         import httpx
         official_send = httpx.Client.send
         def watched_send(self, request, *args, **kwargs):
-            try:
+            if not str(request.url.path).endswith('/chat/completions'):
                 return official_send(self, request, *args, **kwargs)
+            waiting[0] = None
+            sent = os.urandom(8).hex()
+            append({'sent': sent})
+            try:
+                response = official_send(self, request, *args, **kwargs)
             except Exception:
-                if str(request.url.path).endswith('/chat/completions'):
-                    try:
-                        model = json.loads(request.content).get('model')
-                    except Exception:
-                        model = None
-                    record(model, None)
+                try:
+                    model = json.loads(request.content).get('model')
+                except Exception:
+                    model = None
+                record(model, None, sent)
                 raise
+            if response.status_code >= 400:  # an error answer is not billed
+                append({'id': sent, 'free': True})
+            else:
+                waiting[0] = sent
+            return response
         httpx.Client.send = watched_send
     except Exception as error:
         print(f'grader usage not recorded ({type(error).__name__})', file=sys.stderr, flush=True)
 watch_requests()
 def send(self, settings):
     reply = official_create(self, **settings)
-    record(settings.get('model'), reply)
+    record(settings.get('model'), reply, waiting[0])
+    waiting[0] = None
     return reply
 def create(self, **settings):
     if not str(settings.get('model')).startswith('gpt-6'):
@@ -818,10 +841,24 @@ def grader_spend(path: Path, gaps: list[str]) -> dict[str, Any]:
     total = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
     cost = 0.0
     why = list(gaps)
+    sent_ids: set[str] = set()
+    answered: set[str] = set()
     for line in lines:
-        total["calls"] += 1
         try:
             row = json.loads(line)
+            if "sent" in row:
+                sent_ids.add(row["sent"])
+                continue
+            if "id" in row:
+                answered.add(row["id"])
+            if "free" in row:
+                continue
+        except (ValueError, TypeError):
+            total["calls"] += 1
+            why.append("a usage line could not be read")
+            continue
+        total["calls"] += 1
+        try:
             price = prices.get(str(row["model"]).lower())
             sent, out = row["prompt_tokens"], row["completion_tokens"]
             cached, written = row.get("cached_tokens") or 0, row.get("cache_write_tokens") or 0
@@ -849,6 +886,9 @@ def grader_spend(path: Path, gaps: list[str]) -> dict[str, Any]:
             write_rate = price["input"] if price.get("cache_write") is None else price["cache_write"]
             cost += ((sent - hits - writes) * price["input"] + hits * read_rate + writes * write_rate
                      + out * price["output"]) / 1_000_000
+    if lost := len(sent_ids - answered):
+        total["calls"] += lost
+        why.append("a call was not recorded")
     spend: dict[str, Any] = {"grader_usage": total, "grader_cost_usd": None if why else round(cost, 6)}
     if why:
         spend["grader_cost_note"] = "not measured: " + "; ".join(dict.fromkeys(why))

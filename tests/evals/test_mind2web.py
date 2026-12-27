@@ -342,13 +342,18 @@ FAKE_OPENAI = textwrap.dedent('''
 
     def send_like_the_client(body):
         """The pinned client's requests: one httpx send each, sent again after no answer or a 5xx. FAKE_HTTP names what
-        the first sends of the process get (timeout, drop, 500); every later one gets a 200."""
+        the first sends of the process get (timeout, drop, 500, killed: the process dies with the request out, broken: a
+        200 whose body cannot be read); every later one gets a 200."""
         import httpx
 
         def handle(request):
             SENT.append(1)
             plan = os.environ["FAKE_HTTP"].split(",")
             what = plan[len(SENT) - 1] if len(SENT) <= len(plan) else "200"
+            if what == "killed":
+                os.kill(os.getpid(), 9)
+            if what == "broken":
+                return httpx.Response(200, content=b"{half")
             if what == "timeout":
                 raise httpx.ReadTimeout("timed out", request=request)
             if what == "drop":
@@ -362,6 +367,9 @@ FAKE_OPENAI = textwrap.dedent('''
                 except httpx.TransportError:
                     continue
                 if response.status_code < 500:
+                    response.read()
+                    if response.content == b"{half":
+                        raise RuntimeError("the reply could not be read")
                     return
         raise RuntimeError("no answer")
 
@@ -767,8 +775,8 @@ CALLING_GRADER = textwrap.dedent('''
 
     worker = multiprocessing.get_context("fork").Process(target=work)
     worker.start()
-    worker.join()
-    sys.exit(worker.exitcode)
+    worker.join()  # like upstream run.py, the worker's exit code is ignored
+    sys.exit(1 if os.environ.get("FAKE_CRASH") else 0)
 ''')
 
 # One call at GPT-6 Luna's list price: 600 input at $0.10, 300 cached at $0.01, 100 written at $0.125 and
@@ -832,6 +840,17 @@ def test_a_grader_killed_by_a_signal_leaves_the_cost_unknown(tmp_path: Path, mon
     data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",))
     assert data["grader_usage"]["input_tokens"] > 0
     assert data["grader_cost_usd"] is None and "signal" in data["grader_cost_note"]
+
+
+@pytest.mark.parametrize("lost", ["killed", "broken"])
+def test_a_request_with_no_recorded_outcome_leaves_the_cost_unknown(tmp_path: Path, monkeypatch, capsys,
+                                                                    lost: str) -> None:
+    """The first call is recorded; the second is sent and then its process is killed, which the grader does not
+    report, or its 200 reply cannot be read (KAN-543)."""
+    monkeypatch.setenv("FAKE_HTTP", f"200,{lost}")
+    data = graded_with_calls(tmp_path, monkeypatch, capsys, ids=("pass1",))
+    assert data["grader_usage"]["input_tokens"] > 0
+    assert data["grader_cost_usd"] is None and "not recorded" in data["grader_cost_note"]
 
 
 @pytest.mark.parametrize(("setting", "model", "why"), [

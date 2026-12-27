@@ -11,16 +11,16 @@ import pytest
 
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
-FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates",
+FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "mainOf", "pickRun", "benchmarkStates",
              "routeFor", "isUngraded", "hasNoScore", "passedText")
-CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "dateFmt", "GROUNDING_PER_SET")
+CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "dateFmt", "GROUNDING_PER_SET", "isDefaultSetup")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
 
 def _setup_source() -> str:
     source = APP_JS.read_text(encoding="utf-8")
-    return "\n".join(_function_source(source, name) for name in ("prettyModel", "modelName", "setupText"))
+    return "\n".join(_function_source(source, name) for name in ("prettyModel", "modelName", "setupText", "setupExtras"))
 
 
 def _run(expression: str):

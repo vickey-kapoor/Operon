@@ -64,12 +64,27 @@
             </select>
             <button id="send" class="btn-send" type="submit">Send</button>
           </div>
+          <div class="card-row">
+            <label class="chip"><input type="checkbox" id="schedule-on"><span>Schedule</span></label>
+            <div id="schedule-fields" class="card-row schedule-fields" hidden>
+              <label for="schedule-at" class="sr-only">Date and time</label>
+              <input id="schedule-at" class="mode-select" type="datetime-local">
+              <label class="chip"><input type="checkbox" id="schedule-weekly"><span>Every week</span></label>
+              <span class="cut-off-meta">Runs only while Operon is running. Files and folders cannot be scheduled.</span>
+            </div>
+          </div>
+          <p id="schedule-note" class="cut-off-meta" role="status" hidden></p>
           <p id="home-error" class="error-line" role="alert" hidden></p>
         </form>
         <section id="interrupted" class="cut-off" aria-labelledby="interrupted-title" hidden>
           <h3 id="interrupted-title" class="try-label">Cut off by a restart</h3>
           <p id="interrupted-error" class="error-line" role="alert" hidden></p>
           <ul id="interrupted-list" class="cut-off-list"></ul>
+        </section>
+        <section id="scheduled" class="cut-off" aria-labelledby="scheduled-title" hidden>
+          <h3 id="scheduled-title" class="try-label">Scheduled</h3>
+          <p id="scheduled-error" class="error-line" role="alert" hidden></p>
+          <ul id="scheduled-list" class="cut-off-list"></ul>
         </section>
         <h3 class="try-label">Try one</h3>
         <div id="samples" class="samples"></div>

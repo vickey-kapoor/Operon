@@ -150,7 +150,9 @@ def _refusal(response: Any) -> tuple[Any, bool]:
 
 
 def _run_id(path: str) -> str:
-    """The run a ``/app/api/runs`` path is about; empty for a start."""
+    """The run a ``/app/api/runs`` path is about; empty for a start or another path."""
+    if not path.startswith("/app/api/runs"):
+        return ""
     return path.removeprefix("/app/api/runs").strip("/").split("/")[0]
 
 
@@ -254,6 +256,15 @@ class RemoteClient:
 
     async def status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/app/api/runs/{run_id}")
+
+    async def schedules(self) -> dict[str, Any]:
+        return await self._call("GET", "/app/api/schedules")
+
+    async def add_schedule(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("POST", "/app/api/schedules", body)
+
+    async def remove_schedule(self, schedule_id: str) -> dict[str, Any]:
+        return await self._call("DELETE", f"/app/api/schedules/{schedule_id}")
 
     async def resume_interrupted(self, run_id: str) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/resume-interrupted")
@@ -923,6 +934,7 @@ def build_parser() -> argparse.ArgumentParser:
         browser_profile_command,
         keys_command,
         remote_command,
+        schedule_command,
         secrets_command,
     )
     from operon.environments import cli as environments_cli
@@ -932,6 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     keys_command.add_parser(sub)
     browser_profile_command.add_parser(sub)
     remote_command.add_parser(sub)
+    schedule_command.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)
     return parser

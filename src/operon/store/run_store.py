@@ -118,6 +118,10 @@ class FileBackedRunStore(RunStore):
         since the server started."""
         return run_id in self._runs
 
+    def held_runs(self) -> list[AgentState]:
+        """Every run this store has loaded (see ``holds_run``)."""
+        return list(self._runs.values())
+
     async def get_run(self, run_id: str) -> AgentState | None:
         """Return a stored run record, if present."""
         cached = self._runs.get(run_id)

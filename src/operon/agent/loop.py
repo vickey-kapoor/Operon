@@ -90,6 +90,7 @@ from operon.agent.policy.file_guard import (
     limit_message,
     reaches_browser_profile,
     writes_run_record,
+    writes_schedules,
 )
 from operon.agent.policy.progress_tracker import (
     ProgressTracker,
@@ -1132,6 +1133,11 @@ class AgentLoop:
         """The run's scratch for a read. A run with none gets a throwaway default that is not
         stored, so a read never creates state that cleanup would then have to drop."""
         return self._runs.get(run_id) or RunScratch()
+
+    @property
+    def mid_step(self) -> bool:
+        """A step, a resume or a start is using this loop's executor now."""
+        return self._executor_lock.locked()
 
     async def start_run(self, request: RunTaskRequest) -> RunResponse:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
@@ -4326,6 +4332,12 @@ class AgentLoop:
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
                         "is Operon's own record of this run, which a run may not change. "
                         "Correct it to write to another folder, or stop the run."
+                    )
+                if writes_schedules(leaf) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is Operon's list of scheduled tasks, which a run may not change. "
+                        "Correct it to write to another file, or stop the run."
                     )
                 if reaches_browser_profile(leaf) is not None:
                     return (

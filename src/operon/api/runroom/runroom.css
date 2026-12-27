@@ -68,6 +68,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
 .cut-off-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 14px; background: #fff; border: 1px solid var(--border); border-radius: 12px; }
 .cut-off-intent { flex: 1 1 240px; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .cut-off-meta { color: var(--text2); font-size: 13px; }
+.schedule-fields { margin-top: 0; }
 .cut-off-item button:disabled { opacity: 0.5; cursor: not-allowed; }
 .samples { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sample { min-height: 56px; padding: 10px 14px; text-align: left; background: #fff; border: 1px solid var(--border); border-radius: 12px; cursor: pointer; color: var(--text); }

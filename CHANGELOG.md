@@ -20,6 +20,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 - Start and follow browser tasks from your phone, off by default (`OPERON_REMOTE`): a second loopback port for
   a paired phone behind `tailscale serve`, `operon remote pair`, and no file or shell tools for those tasks.
   Typing a saved secret is approved on the PC only. See [docs/remote.md](docs/remote.md) (KAN-557).
+- Schedule a task to run later or every week: `operon schedule add`, or tick **Schedule** in the Run room. It runs
+  while Operon is running, always with a dollar limit (KAN-556).
 - A notice on your phone when a task finishes, fails or needs you: set `OPERON_PHONE_NOTIFY_URL` to an ntfy
   topic address. Off by default (KAN-555).
 - CI runs the offline tests on macOS on every pull request, and the merge gate requires them.

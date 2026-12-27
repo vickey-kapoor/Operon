@@ -55,7 +55,7 @@ src/operon/
   models/        Pydantic schemas for state, perception, policy, execution, logs, memory
   prompts/       packaged model prompts and tool notes
   store/         run persistence, memory, replay, cleanup, background writer
-  cli.py         the `operon` command (subcommands in *_command.py)
+  cli.py         the `operon` command (subcommands in *_command.py, such as schedule_command.py)
   app_window.py  the Run room in its own window (`operon app`)
 ```
 
@@ -249,6 +249,7 @@ POST /app/api/runs/{run_id}/input
 POST /app/api/runs/{run_id}/resume-interrupted
 GET  /app/api/interrupted
 POST /app/api/stream-token
+GET  /app/api/schedules   POST /app/api/schedules   DELETE /app/api/schedules/{id}   (KAN-556, started by `api/scheduler.py`)
 ```
 
 The browser and desktop routes also have `POST /run/{run_id}/resume-interrupted` and

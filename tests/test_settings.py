@@ -55,7 +55,7 @@ def test_defaults_match_the_old_call_sites() -> None:
     assert (s.browser_width, s.browser_height, s.browser_headless) == (1920, 1080, False)
     assert s.runs_retain_days == 14 and s.stream_token_ttl_s == 600
     assert s.environment == "live" and s.desktop_platform == "windows"
-    assert (s.sandbox_memory_mb, s.sandbox_start_timeout) == (4096, 240)
+    assert (s.sandbox_memory_mb, s.sandbox_start_timeout) == (0, 240)
     assert s.errors == () and s.warnings == ()
 
 

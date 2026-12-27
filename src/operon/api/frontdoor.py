@@ -282,6 +282,27 @@ async def begin_run(
     ``/desktop/cleanup``. ``files_checked`` says the route already ran ``check_task_files``, which decodes the
     uploads, so it is not run twice. Returns the RunResponse.
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
+    runtime = current_runtime()
+    counted = 1 if environment == "desktop" else 0
+    runtime.desktop_starts += counted
+    try:
+        return await _begin_run(
+            request, environment, auto_run=auto_run, loop_factory=loop_factory,
+            close_apps_when_done=close_apps_when_done, files_checked=files_checked,
+        )
+    finally:
+        runtime.desktop_starts -= counted
+
+
+async def _begin_run(
+    request: RunTaskRequest,
+    environment: str,
+    *,
+    auto_run: bool,
+    loop_factory: Callable[[], AgentLoop] | None,
+    close_apps_when_done: bool,
+    files_checked: bool,
+) -> RunResponse:
     if not files_checked:
         await check_task_files(request, environment)
     await check_follow_up(request, environment)

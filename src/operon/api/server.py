@@ -79,13 +79,19 @@ async def _lifespan(app: FastAPI):
 
         remote = await start_remote_server(settings)
 
-    daily = asyncio.create_task(_sweep_daily(settings))
+    background = [asyncio.create_task(_sweep_daily(settings))]
+    if not settings.test_safe_mode:  # KAN-556: start scheduled tasks while the server runs
+        from operon.api.scheduler import Scheduler
+
+        background.append(asyncio.create_task(Scheduler().run_forever()))
     yield
     if remote is not None:
         await remote.stop()
-    daily.cancel()
-    with suppress(asyncio.CancelledError):
-        await daily
+    for task in background:
+        task.cancel()
+    for task in background:
+        with suppress(asyncio.CancelledError):
+            await task
 
     # Shutdown: release executor-held OS resources so they don't outlive the
     # server — the browser executor's persistent Chromium + Playwright, and the

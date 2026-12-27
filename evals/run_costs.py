@@ -194,7 +194,8 @@ def _reports_owed(job: dict) -> int:
 
 def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
     """The ``run_costs`` row of a workflow run, from the API's run object and every job of every attempt
-    (``filter=all``). None when no job ran at all, such as a comment that was not /bench."""
+    (``filter=all``). None when no job ran at all, such as an old /bench comment run
+    for a comment that was not /bench."""
     run_id = run.get("id")
     if not isinstance(run_id, int) or isinstance(run_id, bool):
         raise ValueError("the run has no numeric id")
@@ -222,7 +223,7 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
     if finished and (not ran or any(j["labels"] for j in ran)) and all(j["seconds"] is not None for j in hosted):
         runner_seconds = sum(j["seconds"] for j in hosted)
     attempt = run.get("run_attempt")
-    # For a /bench comment or a batch, the run's head commit is not the code its cells measured.
+    # For an old /bench comment run or a batch, the run's head commit is not the code its cells measured.
     measured = run.get("event") != "issue_comment" and not str(run.get("path") or "").startswith(".github/workflows/benchmark.yml")
     return {
         "run_id": run_id,

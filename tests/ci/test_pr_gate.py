@@ -3333,7 +3333,7 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 # only notice a listed workflow starting to look like a paid one.
 _PAID_WORKFLOWS = (
     "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml", "webgames.yml",
-    "gate-dryrun.yml", "gate-dryrun-called.yml", "osworld-v2-tasks.yml",
+    "gate-dryrun.yml", "gate-dryrun-called.yml",
     "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
     "osworld-full-bench.yml",
 )
@@ -3628,7 +3628,6 @@ def test_the_playbook_and_pipeline_skill_do_not_dispatch_ci_on_a_pr_branch() -> 
 _FREE_WORKFLOW_WRITES = {
     ".github/workflows/ci.yml": {("nightly-report", "issues")},  # the nightly failure issue
     ".github/workflows/security.yml": {("codeql", "security-events")},  # CodeQL results
-    ".github/workflows/dashboard-data.yml": {("import", "pull-requests")},  # the /bench results comment, on the import job only (KAN-245)
 }
 
 

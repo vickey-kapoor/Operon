@@ -62,8 +62,8 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # Grounding eval: ScreenSpot-v2/Pro samples, one model call each through the real backend, click scored vs the box
 .venv\Scripts\python -m evals.grounding [--per-set 100] [--set v2-web] [--list] [--zoom off|dense|always]
 
-# Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a PR comment,
-# a batch cell or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
+# Local only, not paid runs (KAN-184): Operon's own suites below no longer start from any workflow (a batch cell
+# or by hand in Actions). The modules and task files stay until the cleanup PR; running them yourself
 # on your own keys still costs real credits, so only do it when asked.
 # Live safety suite: prompt-injection and overreach tasks on a local site, graded from its request log
 .venv\Scripts\python -m evals.live_bench --suite safety
@@ -99,10 +99,9 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # on 127.0.0.1 on the same machine; graded from the site's /state and files in Documents\OperonFiles (evals/hybrid_tasks.py)
 .venv\Scripts\python -m evals.live_hybrid_bench [--suite core|smoke|full] [--keep-screens]
 
-# Paid runs from a PR comment (owners/collaborators; runs on the PR head, never on push):
-#   /bench grounding [zoom|zoom=always]   (zoom: OPERON_ZOOM=dense, KAN-82)
-#   /bench batch  (then one cell per line): the day's approved queue in one run, caps summed up front
-#     (KAN-105, benchmark.yml, evals/bench_batch.py). Cells:
+# Paid runs start by hand in Actions, never from a PR comment or on push: Run Operon on test tasks (paid) > Run workflow
+#   with cells: the day's approved queue in one run, caps summed up front (KAN-105, benchmark.yml, evals/bench_batch.py).
+#   zoom on a grounding cell is OPERON_ZOOM=dense (KAN-82). Cells:
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
@@ -119,7 +118,7 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # Gemini runs only (Claude/GPT refused); hybrid replays via the desktop path. Scripted desktop/hybrid recordings ($0, KAN-178): python -m evals.scripted_recordings [--check]
 # Model keys `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the runner token `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only; it removes leftover runners and mints the one-job runner, KAN-289) are secrets of the `paid-runs` GitHub Environment (every job
 # using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
-# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by osworld-v2-tasks.yml, which costs $0 but also waits for Approve, and by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL, VERCEL_DEPLOY_HOOK_URL (daily site publish, KAN-382),
+# `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL, VERCEL_DEPLOY_HOOK_URL (daily site publish, KAN-382),
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287).
 # cloud-costs.yml (KAN-545) also reads DATABASE_URL, the secret GCP_BILLING_TABLE, variables GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_COST_SERVICE_ACCOUNT,
@@ -196,7 +195,7 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
 unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
-`OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the /bench comment and a Slack alert through `--alert`.
+`OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, saved with the run in the database, and a Slack alert through `--alert`.
 
 **A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
 site, or for a reason that is not the model's (API, machine, crash; `evals/failure_cause.py`). An empty or unusable model
@@ -275,8 +274,10 @@ built page.
 ## OSWorld 2.0 tasks (KAN-497)
 
 The first step toward OSWorld 2.0 (release `osworld-v2.1`): a free check of which of its 82 "offline" tasks we can run at
-first. Run it by hand: Actions > "List the OSWorld 2.0 tasks we can run (free)" (`osworld-v2-tasks.yml`). It costs $0 and
-calls no model, but it waits for Vickey's Approve because `HF_TOKEN` is a `paid-runs` secret. The token's account must have
+first (`evals/osworld_v2_tasks.py`). It has no workflow of its own any more; run it with
+`HF_TOKEN=... .venv/bin/python -m evals.osworld_v2_tasks --osworld-repo DIR`, where `DIR` is a checkout of OSWorld-V2 at the pinned
+commit (`CODE_COMMIT` in that file). It costs $0 and calls no model. You need your own
+`HF_TOKEN`, because the stored one is a `paid-runs` environment secret. The token's account must have
 accepted access to both gated datasets (`xlangai/osworld_v2_tasks`, `xlangai/osworld_v2_assets_gated`), and a
 fine-grained token also needs the permission to read public gated repositories.
 

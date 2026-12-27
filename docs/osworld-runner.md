@@ -96,7 +96,7 @@ can take up to 90 s and counts in the task's 25 minute limit, so compare `timed_
 
 Comparing hybrid with vision-only: run the two as a pair in one batch (`osworld cap=8` and `osworld hybrid cap=8`), so
 both run the same commit; a repeated cell is refused, so each pair is its own batch and that day's one paid run. The
-pair's caps add up to $16, above the $10 default batch cap that `/bench batch` uses, so start it by hand with the
+pair's caps add up to $16, above the $10 default batch cap, so start it by hand with the
 `max_total_usd` input set to 16, with Vickey's OK for that amount. The last full 25-task run's saved
 $3.11 used the old 3.5 Flash price (about half that until 2026-12-31, estimated), and the default `cap=3` leaves
 little or no room from 2027, so set the same higher cap on both arms, and leave out a run whose report shows `budget_stop`. Both arms have
@@ -161,8 +161,7 @@ merge, then step 7.
 5. Deployment branches and tags: Selected branches and tags, `main` only.
 6. Add `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `RUNNER_ADMIN_TOKEN` as environment secrets (for
    `RUNNER_ADMIN_TOKEN` make a new token and revoke the old one; do not copy the old value). Add `HF_TOKEN` there too:
-   a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by `osworld-v2-tasks.yml` (and by the download step of an `osworld-v2` run, below); `osworld-v2-tasks.yml` costs $0
-   but also waits for Approve. It is never a repo secret.
+   a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by the download step of an `osworld-v2` run (below). It is never a repo secret.
 7. After the merge, delete the four repo secrets: while they exist, any job without the environment can read them.
 8. Check the gate at $0 with `gate-dryrun.yml` ("Check the paid-run Approve gate"). No model call and no machine start. No job written in that file checks out
    code (real mode's OSWorld dry run checks out the default branch in its free settings check).
@@ -195,15 +194,15 @@ merge, then step 7.
    - That a key is valid: the checks show it is non-empty, not that it works.
    - The main-only rule on `paid-runs` itself (real mode runs on main, so it never meets the rule).
    - The admin-bypass and self-review settings.
-   - The `benchmark.yml` and `/bench` paths.
+   - The `benchmark.yml` path.
    - OSWorld's second Approve (`bench`): a dry run skips that job.
    - That the VM can be started or stopped: a dry run only reads its status.
    - The Anthropic and OpenAI keys inside `paid-runs` (a dry run uses the default model).
    - That the runner token is in `paid-runs` and works: a dry run skips that check (only a real run shows it).
      The job outside the environment asks whether the `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` repo secrets are set (true
      or false only) and fails when one is, so it does show those repo secrets are deleted.
-   - That `HF_TOKEN` is in `paid-runs` and works: only a run of `osworld-v2-tasks.yml`, or the download step of an
-     `osworld-v2` run, shows it.
+   - That `HF_TOKEN` is in `paid-runs` and works: only the download step of an
+     `osworld-v2` run shows it.
    - That an agent's token could not approve through the API: the no-approve rule covers that.
    - That `RUNNER_ADMIN_TOKEN` (a `paid-runs` environment secret with Administration write) cannot change the `paid-runs` settings: only the
      no-change rule covers that.
@@ -216,7 +215,7 @@ and confirm the "Check the secrets" step passes, which shows the keys arrive. A 
 up to 30 days, so Reject the runs you do not want.
 
 A hand start of `grounding.yml`, `benchmark.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` or `sanity.yml` from a branch is now blocked (the environment accepts `main` only). To test a branch, use
-a batch cell `grounding ref=<branch>` or `/bench grounding` on the PR. A batch needs two Approve clicks per OSWorld cell,
+a batch cell `grounding ref=<branch>` or `grounding pr=<n>`. A batch needs two Approve clicks per OSWorld cell,
 and its cells run one after another.
 
 ## One part of OSWorld's full list on the same VM (KAN-524)

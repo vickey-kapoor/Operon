@@ -4,7 +4,7 @@ Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, O
 and WebGames (KAN-483).
 Operon's own suites no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 Runs are queued during the day and run together once Vickey approves the batch. The batch
-workflow (``.github/workflows/benchmark.yml``: a manual run or a ``/bench batch`` PR comment)
+workflow (``.github/workflows/benchmark.yml``, started by hand)
 passes its cell list here; this module checks every line and turns it into the job matrices
 the workflow runs: grounding, Mind2Web, WebArena and WebGames cells on hosted runners, OSWorld cells one after
 another (one VM).
@@ -216,7 +216,7 @@ def parse_line(line: str, number: int) -> Cell | None:
         return None
     where = f"line {number} ({text!r})"
     # gemini and thin change nothing; accepted so earlier batches still parse.
-    words = [w for w in text.split() if w not in ("/bench", "gemini", "thin")]
+    words = [w for w in text.split() if w not in ("gemini", "thin")]
     for word in words:
         if word in ("full", "same-critic"):
             raise BatchError(f"{where}: the Full harness was removed (KAN-183); {word!r} no longer exists. Runs are thin.")

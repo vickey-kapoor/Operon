@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from evals import osworld_free
 from evals import osworld_v2_tasks as tool
@@ -926,7 +925,6 @@ def test_no_parser_warning_about_a_task_is_shown(tmp_path: Path) -> None:
         "    (repo / name).write_text(text, encoding='utf-8')\n"
         "with pytest.MonkeyPatch.context() as patch:\n"
         "    patch.setenv('HF_TOKEN', t.TOKEN)\n"
-        "    patch.delenv('GITHUB_STEP_SUMMARY', raising=False)\n"
         "    routes = t.release(repo, patch, {'001': t.task(\"x = '\\\\d'\")})\n"
         "    sys.exit(tool.main(['--osworld-repo', str(repo)], opener=t.Opener(routes)))\n",
         encoding="utf-8",
@@ -1000,15 +998,13 @@ def release(repo: Path, monkeypatch: pytest.MonkeyPatch, tasks: dict[str, str]) 
 
 
 @pytest.fixture()
-def run(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]):
-    summary = tmp_path / "summary.md"
+def run(repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]):
     monkeypatch.setenv("HF_TOKEN", TOKEN)
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
     def _run(opener: Opener) -> tuple[int, str]:
         code = tool.main(["--osworld-repo", str(repo)], opener=opener, sleep=lambda _s: None)
         out, err = capfd.readouterr()
-        everything = out + err + (summary.read_text(encoding="utf-8") if summary.exists() else "")
+        everything = out + err
         assert TOKEN not in everything and MARKER not in everything
         return code, out
 
@@ -1057,7 +1053,7 @@ def test_no_token_touches_no_network(monkeypatch: pytest.MonkeyPatch, run: Any) 
     monkeypatch.setenv("HF_TOKEN", "")
     opener = Opener({})
     code, out = run(opener)
-    assert code == 1 and "HF_TOKEN is missing from the paid-runs environment" in out and not opener.requests
+    assert code == 1 and "HF_TOKEN is not set" in out and not opener.requests
 
 
 @pytest.mark.parametrize("repo_name", [tool.TASKS_REPO, tool.ASSETS_REPO])
@@ -1116,19 +1112,5 @@ def test_a_redirect_to_another_host_drops_the_token() -> None:
         follow("http://huggingface.co/b")
 
 
-def test_the_workflow() -> None:
-    text = (ROOT / ".github" / "workflows" / "osworld-v2-tasks.yml").read_text(encoding="utf-8")
-    wf = yaml.safe_load(text)
-    assert list(wf[True]) == ["workflow_dispatch"] and not wf[True]["workflow_dispatch"]
-    assert wf["permissions"] == {}
-    [job] = wf["jobs"].values()
-    assert job["environment"] == "paid-runs" and job["runs-on"] == "ubuntu-latest"
-    assert job["permissions"] == {"contents": "read"} and "default_branch" in job["if"]
-    assert job["env"]["OSWORLD_COMMIT"] == tool.CODE_COMMIT
-    [with_token] = [s for s in job["steps"] if "HF_TOKEN" in json.dumps(s)]
-    assert with_token["env"] == {"HF_TOKEN": "${{ secrets.HF_TOKEN }}"} and "secrets." not in with_token["run"]
-    assert text.count("secrets.") == 1
-    [checkout] = [s for s in job["steps"] if "actions/checkout" in s.get("uses", "")]
-    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
-    assert [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s] == ["actions/checkout"]
-    assert "API_KEY" not in text and "pip install" not in text
+def test_the_free_list_workflow_is_gone() -> None:
+    assert not (ROOT / ".github" / "workflows" / "osworld-v2-tasks.yml").exists()

@@ -74,7 +74,7 @@ tasks. Earlier runs of any other model still in the database are not shown.
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
 - `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task views.
-- `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists.
+- `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
 - `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config, not the database. `server/bill.js` reads and checks it.
@@ -132,6 +132,22 @@ A month is left out whole, and the page says why, when it breaks any of these ru
   `explained` (`false` leaves the line out of the "explained" sum; default `true`), and must add up within 0.01.
 
 A cost with `usd` `null` shows as "Not logged", is named under the total and is never counted as $0.
+
+## Lost model calls
+
+A call Operon gave up on can still be billed. When a paid run has been compared with the provider's own usage report,
+the difference goes in the same store as the bill, in the key `run_lost_calls`. The numbers below are made up:
+
+```json
+{"updated_at": "2026-12-27T06:00:00Z",
+ "runs": {"77": {"usd": 1.23, "count": 2, "note": "Example sentence"}, "78": {"usd": 0, "count": 0}}}
+```
+
+A key of `runs` is the GitHub workflow run id. `usd` is what the run's lost calls cost (a number, 0 or more), `count`
+how many there were (a whole number), both 0 when nothing was missing, and `note` optional text. A bad entry is skipped
+and the server log names its run id. For a run with an entry, the page shows the cost as its own row, adds it to the
+totals, and no longer marks the model cost as too low for lost calls; other gaps still do. When one workflow run holds
+several GPT runs, the entry is ignored, as it cannot be split.
 
 ## Access
 

@@ -262,3 +262,75 @@ def test_every_task_table_marks_an_estimated_cost_and_says_how_many() -> None:
     page = _show("everyTask(r)", setup)
     assert "about $0.120" in page and "about $0.500" not in page
     assert page.endswith("1 task cost is an estimate, because its tokens were not saved.")
+
+
+# KAN-543 part k: what a run's lost model calls cost, from the provider's usage report. All numbers are made up.
+LOST = SETUP + """
+const gpt = (key, id, extra = {}) => bare(key, "osworld", id, extra, { model: "gpt-6.3-astra" });
+const entry = (usd, count, note) => ({ usd, count, ...(note ? { note } : {}) });
+const setup = (runs, lost) => { costs(vmRow(1, 3600, 0.5)); state.vmRuns = runs; state.lostCalls = lost;
+  state.runs = runs; state.tasks = []; runs.forEach((x) => { state.reports[x.key] = { results: [] }; }); };
+"""
+
+
+def test_a_lost_call_is_its_own_row_and_the_total_needs_no_plus() -> None:
+    setup = LOST + """
+    const r = gpt("a", 1, { lost_calls: 3 });
+    setup([r], { 1: entry(0.25, 3, "It ran on far too long.") });
+    """
+    assert _run(setup + "out([runCost(r).total, runCost(r).missing, runCost(r).perPass]);") == [1.75, [], 0.35]
+    panel = _show("runPanel(r, [r])", setup)
+    assert "|$1.00|Three lost answers (API)|It ran on far too long.|$0.250|Google VM" in panel
+    assert "too low" not in panel and "no usage reported" not in panel and "OpenAI's page" not in panel
+    page = _show('costSection(r)', setup)
+    assert "$1.75|" in page and "$1.75+" not in page
+    assert "Three lost answers (API)|It ran on far too long.|$0.25|Google VM" in page
+    assert "$1.75" in _show("runsTable([r], [r])", setup) and "$1.25|$0.50|$1.75" in _show("runsTable([r], [r])", setup)
+
+
+def test_a_zero_entry_removes_the_plus_and_adds_no_row() -> None:
+    setup = LOST + 'const r = gpt("a", 1); setup([r], { 1: entry(0, 0) });'
+    assert _run(setup + "out([runCost(r).total, runCost(r).missing]);") == [1.5, []]
+    assert "lost answer" not in _show("runPanel(r, [r])", setup)
+    assert "lost answer" not in _show("costSection(r)", setup)
+
+
+def test_other_gaps_keep_the_plus() -> None:
+    setup = LOST + 'const r = gpt("a", 1, { steps_without_usage: 1 }); setup([r], { 1: entry(0.25, 1) });'
+    assert _run(setup + "out(runCost(r).missing);") == ["model"]
+    assert "One lost answer (API)|$0.250" in _show("runPanel(r, [r])", setup)
+
+
+def test_without_an_entry_nothing_changes_and_a_shared_workflow_run_ignores_it() -> None:
+    found = _run(LOST + """
+    const a = gpt("a", 1, { mean_seconds: 10 }), b = gpt("b", 1, { mean_seconds: 10 });
+    const g = bare("g", "osworld", 1, { mean_seconds: 10 }, { model: "gemini-x" });
+    const seen = (runs, lost) => { setup(runs, lost); const x = runCost(a); return [x.total, x.missing, x.lost]; };
+    out([seen([a], {}), seen([a, b], { 1: entry(0.25, 1) }), seen([a, g], { 1: entry(0.25, 1) })[2].value,
+      (setup([a, g], { 1: entry(0.25, 1) }), runCost(g).lost)]);""")
+    assert found == [[1.5, ["model"], None], [1.25, ["model"], None], 0.25, None]
+
+
+def test_the_parts_of_a_pass_add_up_and_the_notes_say_so() -> None:
+    setup = FULL.replace("const pass = fullListPasses([a, b], tasks)[0];", "") + """
+    a.config.model = b.config.model = "gpt-6.3-astra";
+    state.lostCalls = { 1: { usd: 0.2, count: 2, note: "Ran long." }, 2: { usd: 0.1, count: 1, note: "Ran long." } };
+    const pass = fullListPasses([a, b], tasks)[0];
+    """
+    found = _run(setup + "const x = runCost(pass); out([x.lost, x.total, x.missing]);")
+    assert found[0]["count"] == 3 and found[0]["note"] == "Ran long." and abs(found[0]["value"] - 0.3) < 1e-9
+    assert abs(found[1] - 2.8) < 1e-9 and found[2] == ["VM"]
+    page = _show("costSection(pass)", setup)
+    assert "Three lost answers (API)|Ran long.|$0.30|Google VM" in page
+    table = _show("partsTable(pass)", setup)
+    assert "The model column includes the lost answers: two in the first part and one in the second." in table
+    assert "All parts|3 of 4|$2.30" in table
+    compare = _show("(() => { const b = new Node('div'); compareModels(b); return b; })()", setup)
+    assert ("Costs are Operon's own count. The full list includes $0.30 for three lost answers, "
+            "found in OpenAI's usage report.") in compare
+
+
+def test_nothing_is_said_about_lost_answers_when_there_are_none() -> None:
+    setup = FULL
+    assert "lost answer" not in _show("partsTable(pass)", setup)
+    assert "lost answer" not in _show("(() => { const b = new Node('div'); compareModels(b); return b; })()", setup)

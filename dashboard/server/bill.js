@@ -154,7 +154,8 @@ function billedItem(provider, rows, left) {
   };
 }
 
-// The typed bill with each provider's typed Cloud items replaced, in the months it has billed records, by one item.
+// The typed bill with each provider's typed Cloud items replaced, in the months its billed records start on day 1, by
+// one item. A month with nothing typed for that provider shows the billed item whenever its records start.
 // `rows` are {month, provider, service, usd, first_day, last_day, fetched_at}; `others` {month, provider, projects}.
 export function withCloud(bill, rows, others = []) {
   if (!rows.length) return bill;
@@ -170,6 +171,13 @@ export function withCloud(bill, rows, others = []) {
       if (!records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) continue;
       const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
       const at = items.findIndex(typed);
+      // Records that start part-way through the month are only a part of it: a typed amount stays.
+      const start = records.map((r) => r.first_day).sort()[0];
+      if (at >= 0 && !start.endsWith("-01")) {
+        const said = `${PROVIDERS[provider].records} start ${dayName(start)}, so the typed amount stays.`;
+        items = items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
+        continue;
+      }
       const left = others.find((o) => o.month === key && o.provider === provider)?.projects;
       const kept = items.filter((i) => !typed(i));
       kept.splice(at < 0 ? kept.length : at, 0, billedItem(provider, records, left));

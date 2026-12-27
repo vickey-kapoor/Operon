@@ -327,7 +327,8 @@ with `dry_run`) runs `python -m evals.cloud_bill`: it reads this and the two ear
 export and Azure's Cost Management, and saves them in `cloud_costs` (cost before credits; Google's credit beside it).
 A day it gets is replaced; a stored day it does not get is kept. Only projects in the variable `GCP_BILLING_PROJECTS`
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
-in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs).
+in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
+when a month's records start after day 1, its typed items stay and their note gives the start date.
 `cloud_run_costs` holds each run's billed share of the Google VM, saved once the export reaches a day past the run and
 has every hour it was on, for a run whose VM time `run_costs` knows; until then the site shows the estimate.
 

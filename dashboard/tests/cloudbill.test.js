@@ -178,3 +178,20 @@ test("runcosts still sends the estimates when the billed table cannot be read", 
   assert.equal(status, 200);
   assert.equal(body.runs[0].vm_cost_usd, 0.2);
 });
+
+test("records that start after day 1 do not replace a typed amount, and the note says when they start", async () => {
+  typed = { "bill_2026-12": december() };
+  cloud = [row("google", "Compute Engine", 1, { first_day: "2026-12-09" }), row("azure", "Storage", 2)];
+  const [month] = (await call(bill)).body.months;
+  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Google Cloud Gemini", 3], ["Google Cloud VM", 4],
+    ["Google Cloud disk", 5], ["Azure", 2], ["Example cloud", 7]]);
+  assert.equal(month.items[1].note, "made up Google's billing records start Dec 9, so the typed amount stays.");
+  assert.equal(month.items[0].note, "made up"); // Model APIs is not a Cloud item
+});
+
+test("records that start after day 1 still show in a month with no typed amount of that provider", async () => {
+  typed = { "bill_2026-12": { ...december(), items: [item("Model APIs", "Example model", 3)] } };
+  cloud = [row("google", "Compute Engine", 1, { first_day: "2026-12-09" })];
+  const [month] = (await call(bill)).body.months;
+  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Example model", 3], ["Google Cloud", 1]]);
+});

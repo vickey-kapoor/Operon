@@ -25,6 +25,7 @@ from evals.bench_runner import (
     _run_folders,
     run_prices,
     stopped_row,
+    utc_text,
     write_atomically,
 )
 
@@ -56,11 +57,13 @@ def keep_cost(note: Path) -> str | None:
     new = sorted(_run_folders(str(runs_root)) - set(data["before"]))
     if not new:  # no model call was saved
         return None
-    row = stopped_row(str(runs_root), new, data["row"], max(0, round(time.time() - data["started"])))
+    row = stopped_row(str(runs_root), new, data["row"], max(0, round(time.time() - data["started"])),
+                      data["started"])
     results.append(row)
     add_to_summary(report["summary"], results, row)
     report["prices"] = run_prices(results, report["started_at"])
     report["complete"] = False
+    report["finished_at"] = utc_text()
     write_atomically(target, json.dumps(report, indent=1))
     return f"Added ${row['cost_usd']:.4f} of a task that was cut off to {target.name}."
 

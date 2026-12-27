@@ -59,6 +59,7 @@ from evals.bench_runner import (
     lost_words,
     merge_usage,
     run_prices,
+    utc_text,
     write_atomically,
 )
 from evals.failure_cause import no_score_line
@@ -625,6 +626,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
             "budget_stop": stopped,
             # KAN-543: saved as it goes, so a killed run keeps what it spent. Only a complete report has a score.
             "complete": complete,
+            "finished_at": utc_text() if complete else None,
             "samples_planned": len(samples),
             "summary": summary,
             "prices": run_prices([{"usage": summary["usage"]}], started_at),

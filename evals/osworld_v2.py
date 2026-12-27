@@ -56,11 +56,13 @@ from evals.bench_runner import (
     GEMINI_LABELS,
     GEMINI_MODELS,
     MODEL_LABELS,
+    STOPPED_NOTE,
     BenchSpec,
     add_list_flag,
     add_run_flags,
     check_model_flags,
     clean_lost,
+    clean_timing,
     clean_usage,
     desktop_env,
     merge_usage,
@@ -466,6 +468,11 @@ def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict
     result["cost_usd"] = round(task_spend(task_runs), 4)
     result["usage"] = task_usage(task_runs)
     result.update(task_lost(task_runs))
+    folders = sorted(p.name for p in task_runs.iterdir() if p.is_dir())
+    if timing := result.get("timing"):  # calls and steps over every run folder, as the spend
+        timing.update(bench_runner.call_counts(task_runs, folders))
+        if timing["error_at"]:
+            timing["error_step"] = bench_runner.last_step(task_runs, folders)
     result["steps"] = count_steps(task_runs) or _replayed_steps(replayed)
     for folder in task_runs.iterdir():
         if folder.is_dir() and folder.name != result["run_id"]:
@@ -857,6 +864,8 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
     if "usage" in row:  # KAN-521: known keys, numbers, plain model ids and fixed kinds only
         safe["usage"] = clean_usage(row["usage"])
     safe.update(clean_lost(row))
+    if timing := clean_timing(row.get("timing")):  # KAN-544: times and numbers only
+        safe["timing"] = timing
     return safe
 
 
@@ -870,8 +879,19 @@ def read_raw(private: Path) -> dict[str, Any]:
     return {}
 
 
-def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Tasks that started but have no result: their spend still counts."""
+def _started_of(private: Path, number: str) -> float | None:
+    """When the running task began, from the note ``bench_runner.record_stopped_task`` leaves; None if unknown."""
+    try:
+        note = json.loads((private / "raw" / f"{SPEC.prog}-runs" / STOPPED_NOTE).read_text(encoding="utf-8"))
+        return float(note["started"]) if note["row"]["id"] == number else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]],
+                    ended: float | None = None) -> list[dict[str, Any]]:
+    """Tasks that started but have no result: their spend still counts. ``ended`` is when the run was over, None
+    while it still goes on."""
     rows = []
     finished = {r["id"] for r in done}
     for number in numbers:
@@ -884,12 +904,19 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
                           "steps": count_steps(root), "failure_cause": "bench_error", "cut_off": True,
                           **{k: sum(g[k] for g in gaps) for k in (gaps[0] if gaps else {})}}, numbers)
         assert row is not None
-        rows.append({**row, "error": "run ended early", "error_type": None})
+        folders = sorted(p.name for p in root.iterdir() if p.is_dir())
+        timing = bench_runner.task_timing(root, folders, started=_started_of(private, number), finished=ended,
+                                          error_at=ended)
+        if ended is None:
+            timing["finished_at"] = None
+        timing["error_step"] = bench_runner.last_step(root, folders)
+        rows.append({**row, "error": "run ended early", "error_type": None, "timing": timing})
     return rows
 
 
 def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argparse.Namespace, *, planned: int,
-                  suite_size: int, complete: bool, started_at: str) -> dict[str, Any]:
+                  suite_size: int, complete: bool, started_at: str,
+                  finished_at: str | None = None) -> dict[str, Any]:
     stop = raw.get("budget_stop")
     model_id = raw.get("model_id")
     if model_id not in GEMINI_MODELS:
@@ -907,7 +934,7 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
     return {
         # A demo is not a result of the benchmark, so it does not carry the benchmark's name.
         "benchmark": "osworld-v2.1-demo" if args.demo else SPEC.benchmark, "harness": "thin", "auto_confirm": True,
-        "started_at": started_at, "git_sha": bench_runner.checkout_commit(),
+        "started_at": started_at, "finished_at": finished_at, "git_sha": bench_runner.checkout_commit(),
         "version": bench_runner.checkout_version(), "model": args.model,
         "model_id": model_id, "done_check": done_check,
         "max_steps": args.max_steps, "max_task_cost_usd": args.max_task_cost_usd,
@@ -938,13 +965,14 @@ class PublicReport:
     def save(self, *, finished: bool = False, code: int = -1) -> dict[str, Any]:
         self._raw = read_raw(self._private) or self._raw  # the child may be half way through writing it
         rows = [safe for row in self._raw.get("results", []) if (safe := public_row(row, self._numbers))]
-        rows += unfinished_rows(self._private, self._numbers, rows)
+        rows += unfinished_rows(self._private, self._numbers, rows, ended=time.time() if finished else None)
         state = (rows, self._raw.get("budget_stop"))
         if not finished and (not rows or state == self._saved):
             return {}
         complete = finished and code == 0 and self._raw.get("complete") is True
         report = public_report(self._raw, rows, self._args, planned=len(self._numbers), suite_size=self._suite_size,
-                               complete=complete, started_at=self._started_at)
+                               complete=complete, started_at=self._started_at,
+                               finished_at=bench_runner.utc_text() if finished else None)
         self.target.parent.mkdir(parents=True, exist_ok=True)
         partial = self.target.with_name(f".{self.target.name}.tmp")
         partial.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")

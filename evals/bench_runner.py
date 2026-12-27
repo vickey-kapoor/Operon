@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -331,6 +331,91 @@ def lost_summary(results: list[dict[str, Any]]) -> dict[str, int]:
     return {"lost_calls": int(sum(counts))} if counts else {}
 
 
+# KAN-544: a task row's ``timing``: only times, seconds, counts and None, so a public report can carry it.
+TIMING_TIMES = ("started_at", "finished_at", "error_at")
+TIMING_SECONDS = ("setup_s", "operon_s", "grade_s", "model_call_s", "wait_s", "error_after_s")
+TIMING_COUNTS = ("model_calls", "retries", "timeouts", "rate_limits", "error_step")
+CALL_FIELDS = ("model_calls", "model_call_s", "retries", "timeouts", "rate_limits", "wait_s")
+
+
+def utc_text(seconds: float | None = None) -> str:
+    """A time as ``YYYY-MM-DDTHH:MM:SSZ`` (UTC); now without ``seconds``."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def clean_timing(value: Any) -> dict[str, Any] | None:
+    """A ``timing`` rebuilt from known keys, times and numbers; None when ``value`` is not one."""
+    if not isinstance(value, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key in TIMING_TIMES:
+        at = value.get(key)
+        clean[key] = at if isinstance(at, str) and _RETRY_AT_RE.fullmatch(at) else None
+    for key in TIMING_SECONDS:
+        number = _amount(value.get(key))
+        clean[key] = None if number is None else round(float(number), 1)
+    for key in TIMING_COUNTS:
+        number = _amount(value.get(key))
+        clean[key] = None if number is None else int(number)
+    return clean
+
+
+def call_counts(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
+    """The model calls of these runs, from their ``model_calls.jsonl``; every count is None when no run has the file
+    (not recorded, never 0). A broken line is skipped."""
+    calls: list[dict[str, Any]] = []
+    recorded = False
+    for run_id in run_ids:
+        if not run_id or runs_root is None:
+            continue
+        try:
+            text = (Path(runs_root) / run_id / "model_calls.jsonl").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        recorded = True
+        for line in text.split("\n"):  # not splitlines(), as in read_steps
+            try:
+                call = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(call, dict) and isinstance(call.get("outcome"), str):
+                calls.append(call)
+    if not recorded:
+        return dict.fromkeys(CALL_FIELDS)
+    return {"model_calls": len(calls),
+            "model_call_s": round(float(sum(_amount(c.get("seconds")) or 0.0 for c in calls)), 1),
+            "retries": sum((_amount(c.get("attempt")) or 0) > 1 for c in calls),
+            "timeouts": sum(c["outcome"] == "timeout" for c in calls),
+            "rate_limits": sum(c["outcome"] == "rate_limit" for c in calls),
+            "wait_s": round(float(sum(_amount(c.get("wait_s")) or 0.0 for c in calls)), 1)}
+
+
+def last_step(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> int | None:
+    """The highest ``step_N`` folder number of these runs; None when there is none."""
+    numbers = [int(p.name[5:]) for run_id in run_ids if run_id and runs_root is not None
+               for p in (Path(runs_root) / run_id).glob("step_*") if p.name[5:].isdigit() and p.is_dir()]
+    return max(numbers, default=None)
+
+
+def task_timing(runs_root: str | Path | None, run_ids: Iterable[str | None], *, started: float | None,
+                finished: float | None = None, setup_s: float | None = None, operon_s: float | None = None,
+                grade_s: float | None = None, error_at: float | None = None) -> dict[str, Any]:
+    """A task row's ``timing``. ``started``, ``finished`` (now without it) and ``error_at`` are ``time.time()``
+    values; ``error_at`` is when the runner saw a bench error or a timeout, None for a task with neither. A phase that
+    did not happen, or that the runner does not have, is None."""
+    ids = list(run_ids)
+    seen = error_at is not None
+    return {"started_at": None if started is None else utc_text(started),
+            "finished_at": utc_text(finished),
+            "setup_s": None if setup_s is None else round(setup_s, 1),
+            "operon_s": None if operon_s is None else round(operon_s, 1),
+            "grade_s": None if grade_s is None else round(grade_s, 1),
+            **call_counts(runs_root, ids),
+            "error_at": utc_text(error_at) if seen else None,
+            "error_step": last_step(runs_root, ids) if seen else None,
+            "error_after_s": round(max(0.0, error_at - started), 1) if seen and started is not None else None}
+
+
 def _empty_bucket() -> dict[str, Any]:
     return {"calls": 0, **dict.fromkeys(USAGE_TOKEN_SOURCES), "cost_usd": None, "unpriced_calls": 0,
             "calls_without_tokens": 0, "calls_without_count": 0}
@@ -576,14 +661,17 @@ def wait_for_desktop(url: str, *, min_bytes: int = 200_000, timeout_s: float = 1
     return False
 
 
-def write_task_log(logs_dir: str | None, task_id: str, header: str, stdout: str, stderr: str) -> str | None:
-    """Save one task's Operon output to ``<logs_dir>/<task id>.log``; None if unset or unwritable."""
+def write_task_log(logs_dir: str | None, task_id: str, header: str, stdout: str, stderr: str,
+                   started: float | None = None) -> str | None:
+    """Save one task's Operon output to ``<logs_dir>/<task id>.log``; None if unset or unwritable. ``started`` (a
+    ``time.time()``) is noted under ``header``, on a ``===`` line that readers of the log skip."""
     if not logs_dir:
         return None
     path = Path(logs_dir) / f"{task_id}.log"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        body = f"{header}\n\n=== stdout ===\n{stdout}\n\n=== stderr ===\n{stderr}\n"
+        when = "" if started is None else f"=== started_at {utc_text(started)}\n"
+        body = f"{header}\n{when}\n=== stdout ===\n{stdout}\n\n=== stderr ===\n{stderr}\n"
         path.write_text(body, encoding="utf-8", errors="replace")
     except OSError as exc:
         print(f"warning: could not write {path}: {exc}", file=sys.stderr)
@@ -685,10 +773,13 @@ def write_atomically(path: Path, text: str) -> None:
     os.replace(partial, path)
 
 
-def stopped_row(runs_root: str, new: list[str], row: dict[str, Any], seconds: int) -> dict[str, Any]:
+def stopped_row(runs_root: str, new: list[str], row: dict[str, Any], seconds: int,
+                started: float | None = None) -> dict[str, Any]:
     """The row of a task that was cut off: the benchmark's own ``row`` with what the run folders ``new`` spent."""
     gaps = [run_usage_gaps(run_id, runs_root) for run_id in new]
-    return {**row, "run_id": new[-1], "error": "stopped", "cut_off": True, "seconds": seconds,
+    now = time.time()
+    return {**row, "timing": task_timing(runs_root, new, started=now - seconds if started is None else started,
+                                         finished=now, error_at=now), "run_id": new[-1], "error": "stopped", "cut_off": True, "seconds": seconds,
             "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
             "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
             **run_lost(runs_root, *new),
@@ -706,12 +797,12 @@ def record_stopped_task(runs_root: str, results: list[dict[str, Any]], row: Call
     A signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this. So, given the ``report``
     the run saves beside ``runs_root``, a note of the task is written first, from which ``evals.stopped_cost`` adds
     the row afterwards (KAN-543): the workflow runs it in a step of its own, also after a cancel."""
-    before, started = _run_folders(runs_root), time.monotonic()
+    before, started, wall = _run_folders(runs_root), time.monotonic(), time.time()
     if report:
         try:
             Path(runs_root).mkdir(parents=True, exist_ok=True)
             write_atomically(Path(runs_root) / STOPPED_NOTE, json.dumps(
-                {"report": report.name, "rows": len(results), "before": sorted(before), "started": time.time(),
+                {"report": report.name, "rows": len(results), "before": sorted(before), "started": wall,
                  "row": row("")}))
         except OSError as exc:
             print(f"warning: the note of the running task could not be written, so a killed process would lose its "
@@ -721,7 +812,7 @@ def record_stopped_task(runs_root: str, results: list[dict[str, Any]], row: Call
     except BaseException:
         new = sorted(_run_folders(runs_root) - before)
         if new:
-            results.append(stopped_row(runs_root, new, row(new[-1]), round(time.monotonic() - started)))
+            results.append(stopped_row(runs_root, new, row(new[-1]), round(time.monotonic() - started), wall))
         raise
 
 
@@ -853,6 +944,8 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     timed_out, ran, score = False, False, 0.0
     exit_code = 0
     log = None
+    setup_s = operon_s = grade_s = error_at = None
+    mark = started  # when the running phase began
     try:
         observation = env.reset(task_config=config)
         if spec.none_reset_is_error and observation is None:
@@ -860,6 +953,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
         address = url()
         wait_for_desktop(address, min_bytes=spec.desktop_min_bytes)
         phase = "operon"
+        setup_s, mark = time.monotonic() - mark, time.monotonic()
         try:
             ran = True
             done = run(operon_command(spec, task["instruction"], max_steps, python), env=task_env(address),
@@ -874,24 +968,36 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             out_text, err_text = partial
             run_id = parse_run_id("".join(partial))
             timed_out = True
+            error_at = time.time()
             note = f"operon timed out after {timeout_s:.0f}s"
-        log = write_task_log(logs_dir, task["id"], note, out_text, err_text)
+        operon_s = time.monotonic() - mark
+        log = write_task_log(logs_dir, task["id"], note, out_text, err_text, wall_started)
         run_id = run_id or find_run_since(runs_root, wall_started)
         if needs_state and runs_root:
             why = broke_off(None if we_stopped() else exit_code, timed_out, run_state(run_id, runs_root)[0])
             if why:  # the task log holds what it printed; stderr may hold a secret, so none of it is quoted here
                 raise RuntimeError(f"{why}; {SEE_TASK_LOG}")
         phase = "evaluate"
+        mark = time.monotonic()
         if before_evaluate and not timed_out:
             before_evaluate(run_id)
         time.sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
         score = float(env.evaluate())  # the benchmark's own evaluator decides
+        grade_s = time.monotonic() - mark
     except Exception as exc:  # one task's failure must not stop the others
+        error_at = error_at or time.time()
+        spent_s = time.monotonic() - mark
+        if phase == "reset":
+            setup_s = spent_s
+        elif phase == "operon" and operon_s is None:
+            operon_s = spent_s
+        elif phase == "evaluate":
+            grade_s = spent_s
         error = f"{type(exc).__name__}: {exc}"[:300]
         note = f"{phase} error: {error}"
         score = 0.0
         if ran and not log:
-            log = write_task_log(logs_dir, task["id"], note, out_text, err_text)
+            log = write_task_log(logs_dir, task["id"], note, out_text, err_text, wall_started)
     if ran:
         run_id = run_id or find_run_since(runs_root, wall_started)
     run_status, stop_reason = run_state(run_id, runs_root)
@@ -907,7 +1013,9 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             "note": note, "log": log, "status": status, "stop_reason": stop_reason, "run_status": run_status,
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
-            "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id)}
+            "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id),
+            "timing": task_timing(runs_root, [run_id], started=wall_started, setup_s=setup_s, operon_s=operon_s,
+                                  grade_s=grade_s, error_at=error_at)}
 
 
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:
@@ -1058,7 +1166,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     planned = len(tasks)
     stopped: dict[str, Any] | None = None
 
-    def save(complete: bool = False) -> dict[str, Any]:
+    def save(complete: bool = False, *, ended: bool = False) -> dict[str, Any]:
         hybrid = spec.hybrid and args.hybrid == "on"
         running_plan = spec.planning and args.running_plan == "on"
         planner = args.planner if spec.planning else ""
@@ -1074,7 +1182,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   + (" · done check" if done_check else ""),
                   "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
-                  "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
+                  "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped,
+                  "finished_at": utc_text() if ended else None}
         if amend:
             amend(report)
         write_atomically(target, json.dumps(report, indent=1))
@@ -1093,7 +1202,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                 break
             if stop_before and stop_before(task):
                 break
-            started = time.monotonic()
+            started, wall = time.monotonic(), time.time()
             runs_root = str(out / f"{spec.prog}-runs")
             with record_stopped_task(runs_root, results, lambda run_id: error_result(task, "stopped", "stopped",
                                                                                      run_id=run_id), target):
@@ -1103,6 +1212,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                     error = f"{type(exc).__name__}: {exc}"[:300]
                     result = error_result(task, f"setup error: {error}", error,
                                           seconds=round(time.monotonic() - started))
+                    result["timing"] = task_timing(None, [], started=wall, setup_s=time.monotonic() - started,
+                                                   error_at=time.time())
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
             spent += capped_cost(result)
@@ -1113,7 +1224,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
             print(f"{label} {task['domain']} {task['id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
         finished = True
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
         if after_run:
             after_run(results, out, git_sha)
         close = getattr(env, "close", None)

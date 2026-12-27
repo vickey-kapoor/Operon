@@ -15,14 +15,17 @@ import httpx
 import pytest
 
 from operon.api import ws_stream
+from operon.api.frontdoor import _waiting
 from operon.api.runtime import loops, tasks
 from operon.api.server import _lifespan, app
+from operon.core.settings import get_settings
 from operon.models.common import RunResponse, RunStatus, StepRequest, StopReason
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store import owner as run_owner
+from operon.store.background_writer import bg_writer
 from operon.store.checkpoints import (
     find_interrupted,
     list_interrupted,
@@ -550,3 +553,88 @@ def test_the_resume_hint_does_not_call_a_stopped_type_typed() -> None:
     line = build_resume_hint(state).splitlines()[-1]
 
     assert line == "- clicked (4,5); the page asked a question before anything was typed -> done"
+
+
+# -- on by default (KAN-558) ---------------------------------------------------
+
+
+def test_checkpoints_are_on_when_the_variable_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPERON_CHECKPOINTS", raising=False)
+
+    assert get_settings().checkpoints is True
+
+
+async def test_by_default_a_restarted_run_is_listed_and_resumes_where_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scheduled: list[str]
+) -> None:
+    monkeypatch.delenv("OPERON_CHECKPOINTS", raising=False)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPERON_RUNS_RETAIN_DAYS", "-1")
+    first, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    run_id = first.run_store.create_run("Save the form", max_steps=10).run_id
+    for _ in range(3):
+        await first.step_run(StepRequest(run_id=run_id))
+    await bg_writer.flush()
+    assert run_owner.read(tmp_path / run_id)["pid"] == os.getpid()
+    _write_owner(tmp_path, run_id, "dead")  # the process dies
+
+    await _lifespan_once()  # the next server start
+
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        listed = (await client.get("/app/api/interrupted")).json()["runs"]
+        assert [(r["run_id"], r["step_count"]) for r in listed] == [(run_id, 3)]
+        waiting = (await client.get(f"/app/api/runs/{run_id}")).json()["waiting"]
+        assert waiting["kind"] == "interrupted" and waiting["gate"] is None
+        assert waiting["reason"].startswith("Interrupted: Operon restarted")
+        resumed = await client.post(f"/app/api/runs/{run_id}/resume-interrupted")
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["step_count"] == 3 and resumed.json()["waiting"] is None
+        assert scheduled == [run_id]
+
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    assert (await loop.run_store.get_run(run_id)).step_count == 4
+
+
+@pytest.mark.parametrize(("flag", "kind"), [("on", "interrupted"), ("off", "needs_you")])
+async def test_only_with_checkpoints_on_is_an_interrupted_run_shown_as_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flag: str, kind: str
+) -> None:
+    run_id = _crash(tmp_path, RunStatus.RUNNING)
+    mark_interrupted_runs(tmp_path)
+    monkeypatch.setenv("OPERON_CHECKPOINTS", flag)
+    loop, _ = build_loop(monkeypatch, tmp_path, [STOP])
+
+    waiting = _waiting(loop, await loop.run_store.get_run(run_id))
+
+    assert waiting is not None and waiting["kind"] == kind
+
+
+# -- a yes or a no does not answer an interrupted run (KAN-558) ----------------
+
+
+@pytest.mark.parametrize("environment", ["browser", "desktop"])
+@pytest.mark.parametrize(("verb", "body"), [("approve", None), ("decline", {"note": "do something else"})])
+async def test_an_interrupted_run_refuses_approve_and_decline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scheduled: list[str], environment: str, verb: str, body
+) -> None:
+    monkeypatch.delenv("OPERON_CHECKPOINTS", raising=False)
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    run_id = _crash(tmp_path, RunStatus.WAITING_FOR_USER, environment=environment)
+    mark_interrupted_runs(tmp_path)
+    loop, executor = build_loop(monkeypatch, tmp_path, [STOP])
+    _use(monkeypatch, loop)
+    machine = AsyncMock()
+    monkeypatch.setattr(loops, "ensure_desktop_provider", machine)
+    before = (tmp_path / run_id / "state.json").read_text(encoding="utf-8")
+
+    async with _client() as client:
+        response = await client.post(f"/app/api/runs/{run_id}/{verb}", json=body)
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "This run was cut off by a restart; resume it first"
+    assert (tmp_path / run_id / "state.json").read_text(encoding="utf-8") == before
+    assert scheduled == [] and executor.executed == []
+    machine.assert_not_awaited()

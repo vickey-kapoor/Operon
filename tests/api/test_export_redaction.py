@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from operon.api import observer
 from operon.api.run_export import effective_secret_steps, write_clean_zip
 from operon.api.server import app
 from operon.core import vault
@@ -374,3 +375,22 @@ async def test_a_crashed_step_saved_while_secrets_could_not_be_read_is_marked(
 
     assert PLACEHOLDER not in files["computer_use_parsed.json"]
     assert effective_secret_steps(tmp_path / "run") == {1}
+
+
+@pytest.mark.parametrize("how", ["cleaned", "raw", "clean_zip"])
+def test_no_export_carries_the_owner_file(run: Path, tmp_path: Path, how: str) -> None:
+    """KAN-558: owner.json names this computer and a process; it stays here, in the raw download too."""
+    (run / "owner.json").write_text(json.dumps({"pid": 1, "created": 1, "host": "my-own-pc"}), encoding="utf-8")
+    if how == "clean_zip":
+        write_clean_zip(run, tmp_path / "out.zip")
+        data = (tmp_path / "out.zip").read_bytes()
+    else:
+        data = observer.build_run_bundle(RUN_ID, raw=how == "raw")
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        assert not any(name.endswith("owner.json") for name in names)
+        assert not any(b"my-own-pc" in archive.read(name) for name in names)
+        if how != "raw":
+            dropped = json.loads(archive.read("export_manifest.json"))["dropped"]
+            assert any(row["file"].endswith("owner.json") for row in dropped)

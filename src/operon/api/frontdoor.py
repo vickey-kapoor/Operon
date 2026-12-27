@@ -133,6 +133,17 @@ def _waits_for_the_person(record) -> bool:
     return record.status is RunStatus.WAITING_FOR_USER and not getattr(record, "in_takeover", False)
 
 
+def _cut_off(record) -> bool:
+    """A restart interrupted this run and only a resume answers it (KAN-558)."""
+    return get_settings().checkpoints and record.stop_reason is StopReason.INTERRUPTED
+
+
+def _refuse_cut_off(record) -> None:
+    """A yes or a no here would skip the re-ask resume_interrupted does."""
+    if _cut_off(record):
+        raise FrontDoorError("This run was cut off by a restart; resume it first")
+
+
 def _under_the_persons_control(record) -> bool:
     """hand_back and user_input need the machine only while the person has taken over a live run."""
     return record.status not in TERMINAL and bool(getattr(record, "in_takeover", False))
@@ -481,6 +492,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         return None
     if getattr(record, "in_takeover", False):
         return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+    if _cut_off(record):
+        reason = getattr(record, "pause_reason", None) or "Interrupted by a restart."
+        return {"kind": "interrupted", "gate": None, "reason": mask_for_api(reason)}
     not_ready = getattr(loop, "question_not_ready", None)
     asking = not_ready(record) if callable(not_ready) else None
     if isinstance(asking, str):  # KAN-473: nothing to answer yet
@@ -652,12 +666,13 @@ async def approve(run_id: str, plan: list[str] | None = None, question: str | No
     ``question`` is ``waiting.question`` as the person saw it; a yes for another question is refused."""
     loop, record = await _require_run(
         run_id,  # a yes for another question starts no machine
-        drive_if=lambda r: _waits_for_the_person(r) and (question is None or question == r.question_id()),
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r) and (question is None or question == r.question_id()),
     )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    _refuse_cut_off(record)
     try:
         check_question(loop, record, question)  # here too: an edited plan resumes without a yes
     except QuestionChangedError as exc:
@@ -731,13 +746,14 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
     note = (hint or "").strip()
     loop, record = await _require_run(
         run_id,  # words for another question start no machine
-        drive_if=lambda r: _waits_for_the_person(r)
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
         and (not note or question is None or question == r.question_id()),
     )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
+    _refuse_cut_off(record)
     if note:
         try:
             check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind

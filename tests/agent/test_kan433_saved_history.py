@@ -345,6 +345,7 @@ def test_marking_a_run_interrupted_rewrites_it_masked(tmp_path: Path) -> None:
     path = tmp_path / "runs" / state.run_id / "state.json"
     path.write_text(state.model_dump_json(), encoding="utf-8")  # as saved before KAN-433
     os.utime(path, (0, 0))
+    (path.parent / "owner.json").unlink(missing_ok=True)  # the process that made it is gone
 
     assert checkpoints.mark_interrupted_runs(tmp_path / "runs") == [state.run_id]
 

@@ -364,7 +364,10 @@ async def drive(
             if not interactive:
                 if leave_paused:
                     out(f"Waiting for you: {waiting['reason']}")
-                    out("Left paused: approve it through the API, or run again in a terminal.")
+                    if waiting["kind"] == "interrupted":  # KAN-558: a yes is refused until it is resumed
+                        out(f"Left paused: resume it with `operon resume {run_id} --request`, or in the Run room.")
+                    else:
+                        out("Left paused: approve it through the API, or run again in a terminal.")
                     page = getattr(client, "base_url", None)
                     if page:
                         out(f"Run {run_id} is on {page}")
@@ -481,6 +484,14 @@ async def _answer(
         if reply.lower() in {"s", "stop"}:
             return await client.stop(run_id)
         return await client.hand_back(run_id, reply or None)
+    if kind == "interrupted":  # KAN-558: only a resume answers it, and only when asked for
+        out(waiting["reason"])
+        reply = (await asyncio.to_thread(ask, "[r] resume from the current screen / [s] stop: ")).strip().lower()
+        if reply in {"r", "resume"}:
+            return await _answered(client, run_id, waiting, client.resume_interrupted(run_id), out)
+        if reply in {"s", "stop"}:
+            return await client.stop(run_id)
+        return await client.status(run_id)  # still interrupted: asked again
     # A gate's reason already says what it wants ("Approval needed ...", "Blocked by policy ...").
     out(waiting["reason"] if kind == "approval" else f"Operon needs you: {waiting['reason']}")
     reply = (await asyncio.to_thread(

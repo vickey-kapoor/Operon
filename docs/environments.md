@@ -320,9 +320,9 @@ instead: it owns the token, the wait for the guest and `build_executor()`. Overr
 
 ## Checkpoints and resume
 
-Run state is saved to `state.json` as a run goes. With `OPERON_CHECKPOINTS=on`, starting the API
+Run state is saved to `state.json` as a run goes. With `OPERON_CHECKPOINTS` on (the default), starting the API
 marks runs the last process left in flight as interrupted instead of stranding them, and
-`operon runs --interrupted` lists them. `operon resume <run_id>` (or
+`operon runs --interrupted` and the Run room's home page list them. `operon resume <run_id>` (or
 `POST /run/{id}/resume-interrupted`) continues one from the current screen. A restart cannot
 bring back the browser page, a sandbox's open apps or the model's conversation, so the model gets
 the task, the saved actions and a fresh screenshot. For a sandbox or container environment,

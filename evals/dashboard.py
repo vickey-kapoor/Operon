@@ -403,9 +403,19 @@ class UnusableReport(ValueError):
     with a warning; any other error in a report fails the import, as it did before KAN-287 (KAN-306)."""
 
 
-def _drop_score(config: dict, summary: dict) -> None:
-    """Flag a run in which every task broke down and take its score away. Its spend is still imported."""
-    config["flagged"] = no_score_flag()
+def _killed_before_a_task_finished(report: dict) -> bool:
+    """A run saved as incomplete with no finished task (KAN-543): none yet, or only the one it was stopped on."""
+    return report.get("complete") is False and all(r.get("cut_off") for r in report["results"])
+
+
+# A killed run has no task that broke down, only none that finished (KAN-543). "no score:" is what the readers match.
+UNFINISHED_FLAG = "no score: incomplete, the run ended before any task finished"
+
+
+def _drop_score(report: dict, config: dict, summary: dict) -> None:
+    """Flag a run in which every task broke down, or none finished, and take its score away. Its spend is still
+    imported."""
+    config["flagged"] = UNFINISHED_FLAG if _killed_before_a_task_finished(report) else no_score_flag()
     summary.update({"passed": None, "success_rate": None})
     if "mean_score" in summary:
         summary["mean_score"] = None
@@ -506,7 +516,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
     if no_score(report["results"]):
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # For a run not flagged here, prepare() flags a budget_stop or complete=False; check_alerts sends the Slack
@@ -550,7 +560,7 @@ def osworld_full_as_run(report: dict, stamp: str | None = None) -> dict:
     part = report.get("part")
     listed = report.get("suite_size") or len(load_list()["tasks"])
     scored = sum(is_osworld_full_score(r) for r in report["results"])
-    if scored < listed and config.get("flagged") != no_score_flag():  # every task broke down keeps "no score"
+    if scored < listed and not str(config.get("flagged")).startswith("no score:"):  # a run with no score keeps that
         where = f"part {str(part).replace('/', ' of ')}" if part else "partial"
         config["flagged"] = f"{where}: {scored} of {listed} tasks"
     if part:
@@ -608,7 +618,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -647,7 +657,7 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
     }
     full = report.get("suite_size") or 52
     if no_score(report["results"]):
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     run = {"suite": "webgames", "mode": "webgames", "started_at": started_at, "judge_model": None,
@@ -732,7 +742,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     run = {"suite": "webarena", "mode": "webarena", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -888,7 +898,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         add_usage(report, prices)
     if report.get("complete") is False:  # kept in the summary: another flag may be the one shown
         report["summary"] = {**report["summary"], "incomplete": True}
-        if not report["results"]:  # KAN-543: saved before its first task ended: a cost, never a 0% score
+        if _killed_before_a_task_finished(report):  # KAN-543: a cost, never a 0% score
             report["summary"]["success_rate"] = None
     if report.get("partial") and not config.get("flagged"):
         config["flagged"] = "partial run (--only / --category)"
@@ -1523,7 +1533,9 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
     Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
     ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
-    Other score and cost changes are not critical, so they are not sent."""
+    Other score and cost changes are not critical, so they are not sent. Nor is anything of a sanity run (KAN-543)."""
+    if report.get("mode") == "sanity":
+        return []
     problems = []
     drop = (report.get("summary") or {}).get("drop")
     if drop:

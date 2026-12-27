@@ -104,7 +104,7 @@ def test_every_suite_colour_slot_is_defined() -> None:
     slots = re.search(r"const SUITE_SLOTS = \{(.*?)\};", source, re.S)
     assert slots
     numbers = dict(re.findall(r'"([^"]+)": (\d+)', slots.group(1)))
-    assert sorted(numbers) == sorted(f"{m}|{m}" for m in ("grounding", "osworld", "osworldfull", "osworld2", "mind2web", "webarena"))
+    assert sorted(numbers) == sorted(f"{m}|{m}" for m in ("grounding", "osworld", "osworldfull", "osworld2", "mind2web", "webarena", "sanity"))
     style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
     for number in numbers.values():
         assert style.count(f"--series-{number}:") == 3, number  # light, system dark and forced dark

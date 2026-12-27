@@ -201,5 +201,19 @@ def test_a_report_saved_before_the_first_task_ended_imports_as_no_score(benchmar
     summarize = br.summarize if benchmark.startswith("osworld") else mind2web.summarize
     report = prepare({"benchmark": benchmark, "started_at": "20260102T000000Z", "model": "", "results": [],
                       "summary": summarize([]), "complete": False, "tasks_planned": 3, "suite_size": 3}, {})
-    assert report["config"]["flagged"] and report["summary"]["incomplete"] is True
+    assert "incomplete" in report["config"]["flagged"]
+    assert "broke down" not in report["config"]["flagged"] and report["summary"]["incomplete"] is True
     assert report["summary"].get("success_rate") is None and report["summary"]["cost_usd"] == 0
+
+
+@pytest.mark.parametrize("benchmark", ["osworld-verified-subset", "online-mind2web-subset", "webarena-verified-subset",
+                                       "webgames-base"])
+def test_a_run_killed_before_any_task_finished_is_incomplete_not_every_task_broke_down(benchmark: str) -> None:
+    summarize, row = _rows()[{"osworld": "osworld", "online": "mind2web", "webarena": "webarena",
+                              "webgames": "webgames"}[benchmark.split("-")[0]]]
+    cut = {**row, "cost_usd": 0.5, "seconds": 9, "cut_off": True, "steps_without_usage": 0, "unreadable_usage_files": 0}
+    report = prepare({"benchmark": benchmark, "started_at": "20260102T000000Z", "model": "", "results": [cut],
+                      "summary": summarize([cut]), "complete": False, "tasks_planned": 3, "suite_size": 3}, {})
+    assert report["config"]["flagged"] == "no score: incomplete, the run ended before any task finished"
+    assert report["summary"].get("success_rate") is None
+    assert report["summary"]["incomplete"] is True

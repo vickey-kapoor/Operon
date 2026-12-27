@@ -11,6 +11,7 @@ import yaml
 from evals import bench_runner, sanity
 from evals.dashboard import (
     DROP_POINTS,
+    check_alerts,
     find_reports,
     from_another_benchmarks_artifact,
     prepare,
@@ -18,6 +19,8 @@ from evals.dashboard import (
     to_rows,
 )
 from evals.run_costs import PAID_JOBS, SANITY_JOB, SANITY_MODEL_STEPS, run_cost_record
+from tests.evals.test_dashboard_brief import APP_JS
+from tests.evals.test_dashboard_pages import _run, needs_node
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,6 +35,13 @@ def _report(model: str = "claude-sonnet-5-5", **over) -> dict:
             "model_id": None if model else "gemini-3.6-flash", "label": "x · Sanity test", "results": [row],
             "summary": bench_runner.summarize([row]), "tasks_planned": 5, "suite_size": 5, "complete": True,
             "budget_stop": None, **over}
+
+# A loaded page with one benchmark run and one sanity run; task rows are joined to them by run_key.
+PAGE = """
+const out = (v) => process.stdout.write(JSON.stringify(v));
+loadRuns({ runs: [run("o", "20261215T000000Z", 1, 2, {}, { cost_usd: 1 }, "osworld"),
+  run("s", "20261215T000000Z", 1, 2, { flagged: "sanity test: not a benchmark score" }, { cost_usd: 3 }, "sanity")] });
+"""
 
 
 @pytest.mark.parametrize("model", ["", "claude-sonnet-5-5"])
@@ -83,7 +93,34 @@ def test_the_sanity_job_names_are_the_workflows_own() -> None:
     assert set(SANITY_MODEL_STEPS) <= {s.get("name") for s in job["steps"]}
 
 
-def test_results_never_shows_a_sanity_run() -> None:
-    app = (ROOT / "dashboard" / "app.js").read_text(encoding="utf-8")
-    assert 'const COST_ONLY_MODES = new Set(["grounding", "sanity"]);' in app
-    assert 'if (COST_ONLY_MODES.has(run.mode) || run.mode === "osworldfull"' in app
+@needs_node
+def test_a_sanity_run_is_a_cost_and_never_a_result() -> None:
+    found = _run(PAGE + """
+    out([state.runs.map((r) => r.mode), state.allRuns.map((r) => r.mode),
+      suiteLabel(suiteId(state.allRuns[1])), suiteColor(suiteId(state.allRuns[1])), runCost(state.allRuns[1]).vm]);""")
+    assert found == [["osworld"], ["osworld", "sanity"], "Sanity test", "var(--series-17)", 0]
+    style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
+    assert style.count("--series-17:") == 3
+
+
+@needs_node
+def test_sanity_spend_is_wasted_only_on_failed_tasks_not_for_its_standing_flag() -> None:
+    wasted = _run(PAGE + """
+    const host = { replaceChildren: (...n) => { host.shown = n.map(text).join(" "); } };
+    document.getElementById = () => host;
+    state.tasks = [["s", "success", 1], ["s", "failure", 2]].map(([run_key, outcome, cost_usd], i) =>
+      ({ run_key, task: `t${i}`, outcome, cost_usd }));
+    renderWaste(state.allRuns);
+    out(host.shown);""")
+    assert "Flagged runs" not in wasted and "$2.00|50% of $4.00 spent" in wasted  # the failed task only
+
+
+def test_a_sanity_report_saved_before_its_first_task_ended_has_no_rate() -> None:
+    report = prepare(_report(results=[], summary=bench_runner.summarize([]), complete=False), {})
+    assert report["summary"]["success_rate"] is None and report["summary"]["incomplete"] is True
+
+
+def test_a_sanity_run_that_hits_its_cost_cap_sends_no_slack_message() -> None:
+    stop = {"limit_usd": 1.0, "spent_usd": 0.9, "tasks_run": 1, "tasks_planned": 5}
+    sent: list[str] = []
+    assert check_alerts(None, prepare(_report(budget_stop=stop), {}), sent.append) == [] and sent == []

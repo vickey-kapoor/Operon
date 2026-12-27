@@ -248,10 +248,11 @@ def encoded_pattern(value: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
-# ``vault``'s placeholder (a test checks they are the same; this module loads without ``vault``). Its ``{{secret:`` and
+# ``vault``'s placeholder, written without its two ``\s*`` beside the name, which made the search polynomial (a test
+# checks both find the same spans; this module loads without ``vault``). Its ``{{secret:`` and
 # ``}}`` are never masked, only its name: a saved step must still say that it typed a secret, also when a value typed
 # into a field is the word "secret".
-_PLACEHOLDER = re.compile(r"\{\{\s*secret:([^{}]*?)\s*\}\}")
+_PLACEHOLDER = re.compile(r"\{\{\s*secret:([^{}]*)\}\}")
 
 
 def _outside_markers(spans: list[tuple[int, int]], text: str) -> list[tuple[int, int]]:

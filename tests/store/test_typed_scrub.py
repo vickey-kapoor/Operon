@@ -316,4 +316,7 @@ def test_a_typed_value_never_breaks_a_secret_placeholder(tmp_path: Path) -> None
     assert secret_text.mask_typed(text, secret_text.typed_needles()) == kept
     assert secret_text.safe_end(text, len("type {{sec")) == len("type {{sec")  # the marker is no secret to keep whole
     assert "{{secret:LOGIN}}" in state_json(_state(status=RunStatus.SUCCEEDED, intent="use {{secret:LOGIN}}"))
-    assert secret_text._PLACEHOLDER.pattern == vault._PLACEHOLDER.pattern
+    for text in ("{{secret:A}}", "x {{ secret: B C }} y {{secret:}}{{secret:D}}", "{{secret: \n}}", "{secret:E}"):
+        spans = [m.span() for m in secret_text._PLACEHOLDER.finditer(text)]
+        assert spans == [m.span() for m in vault._PLACEHOLDER.finditer(text)]
+    assert r"\s*?" not in secret_text._PLACEHOLDER.pattern and r"\s*\}" not in secret_text._PLACEHOLDER.pattern

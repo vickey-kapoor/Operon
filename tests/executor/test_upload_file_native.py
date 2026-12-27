@@ -10,6 +10,13 @@ import pytest
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 
+
+@pytest.fixture(autouse=True)
+def visible_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tests/conftest.py turns on test-safe mode, which hides every browser and so refuses a native upload."""
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")
+
+
 # ---------------------------------------------------------------------------
 # 1. Enum presence checks
 # ---------------------------------------------------------------------------
@@ -56,6 +63,7 @@ def _make_executor_and_page(
     executor._current_run_id = run_id
     executor._headless = headless
     executor._run_headless = {}
+    executor._run_mode = {}
     executor._post_action_delay = 0.0
     executor._artifact_dir = MagicMock()
     executor._sessions = {}
@@ -141,6 +149,19 @@ async def test_browser_native_executor_upload_file_native_headless_guard() -> No
     assert result.success is False
     assert "headed" in result.detail
     assert result.failure_category is FailureCategory.EXECUTION_ERROR
+
+
+@pytest.mark.asyncio
+async def test_browser_native_executor_upload_file_native_refused_when_the_run_left_headless_blank() -> None:
+    """KAN-547: a blank choice on a hidden browser read as "visible", so the picker macro could type into another app."""
+    executor, _ = _make_executor_and_page(headless=True)
+    executor.configure_run("run_test", headless=None, mode="observable")
+
+    action = AgentAction(action_type=ActionType.UPLOAD_FILE_NATIVE, x=100, y=200, text=r"C:\tmp\test.txt")
+    result = await executor.execute(action)
+
+    assert result.success is False
+    assert "requires headed browser mode" in result.detail
 
 
 @pytest.mark.asyncio

@@ -1821,8 +1821,9 @@ class AgentLoop:
                 run_control.queue_decision(
                     run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
                 )
-        # With no answer and no words of the person's waiting (a live-view correction), the model hears it got none.
-        if asked and (answer is not None or approve_gated_action or hint is None):
+        # With no answer, and no words of the person's waiting (a message or a live-view correction), the model
+        # hears it got none.
+        if asked and (answer is not None or (not hint and not run_control.peek_person_note(run_id))):
             add_hints = getattr(self.perception_service, "add_advisory_hints", None)
             if answer is not None:
                 # The person's own words go where their messages go, so they are kept and masked like one.

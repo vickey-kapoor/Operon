@@ -47,6 +47,7 @@ ctx.renderTail(run, []);
 const form = find((n) => n.tag === "form"), box = find((n) => n.tag === "input");
 if (!find((n) => n.textContent === "<b>Which?</b>")) throw new Error("question not shown as text");
 if (!find((n) => n.textContent === "Operon has a question")) throw new Error("no title");
+if (!find((n) => /password or code.*Take over/.test(n.textContent))) throw new Error("no password warning");
 box.value = "half typed";
 ctx.renderTail(run, []);
 if (find((n) => n.tag === "input") !== box) throw new Error("a poll redrew the card");
@@ -81,14 +82,37 @@ class _Client:
         self.calls.append(("approve", question))
         return {}
 
+    async def stop(self, run_id):
+        self.calls.append(("stop",))
+        return {}
+
+    async def take_over(self, run_id):
+        self.calls.append(("take",))
+        return {}
+
 
 @pytest.mark.parametrize(
-    ("typed", "call"), [("the work one", ("answer", "the work one", "q1")), ("", ("approve", "q1"))]
+    ("typed", "call"),
+    [
+        ("the work one", ("answer", "the work one", "q1")),
+        ("", ("approve", "q1")),
+        # A short word is an answer; only a slash word is a command.
+        ("s", ("answer", "s", "q1")),
+        ("t", ("answer", "t", "q1")),
+        ("stop", ("answer", "stop", "q1")),
+        ("/stop", ("stop",)),
+        ("/take", ("take",)),
+    ],
 )
 async def test_the_terminal_answers_or_continues(typed, call) -> None:
-    client, printed = _Client(), []
+    client, printed, asked = _Client(), [], []
     waiting = {"kind": "question", "reason": "Which?", "question": "q1"}
 
-    await cli._answer(client, "r", waiting, lambda _: typed, printed.append)
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return typed
 
-    assert client.calls == [call] and printed == ["Operon has a question: Which?"]
+    await cli._answer(client, "r", waiting, ask, printed.append)
+
+    assert client.calls == [call] and printed[0] == "Operon has a question: Which?"
+    assert "password or code" in " ".join(printed + asked) and "/take" in asked[0]

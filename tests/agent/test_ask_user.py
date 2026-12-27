@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from operon.agent import control
+from operon.agent.ask_user import GEMINI_DECLARATION, ask_user_instruction
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.core.paths import prompts_dir
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
@@ -200,3 +202,21 @@ async def test_after_a_restart_the_question_and_answer_still_reach_the_model(tmp
     await _step(loop, run_id)
 
     assert "Done now." in client.requests[0] and QUESTION in client.requests[0]
+
+
+async def test_continuing_with_a_message_waiting_does_not_say_there_was_no_answer(tmp_path, on) -> None:
+    backend, client = _recording([_reply(_ask()), _reply(_click())])
+    loop, _, _ = _loop(tmp_path, backend)
+    run_id = await _start(loop)
+    await _step(loop, run_id)
+
+    control.queue_note(run_id, "use the work one")
+    await loop.resume_run(run_id)
+    await _step(loop, run_id)
+
+    assert "use the work one" in client.requests[1] and "without answering" not in client.requests[1]
+
+
+def test_the_model_is_told_never_to_ask_for_a_password(on) -> None:
+    for text in (ask_user_instruction(), GEMINI_DECLARATION["description"]):
+        assert "Never ask for a password or one-time code" in text and "take over" in text

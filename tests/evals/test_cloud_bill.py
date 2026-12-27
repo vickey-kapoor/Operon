@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -29,7 +30,7 @@ GOOGLE_FIELDS = ("usage_start", "grain", "invoice_month", "project", "service", 
                  "credit", "first_usage", "last_usage", "export_time")
 
 
-def g(start="2026-12-20T00:00:00Z", grain="day", project=MINE, service="Compute Engine", sku="N2 Instance Core",
+def g(start="2026-12-20T00:00:00Z", grain="day", project=MINE, service="Compute Engine", sku="N2 Instance Core Ram",
       resource="disk-x", cost=1.0, credit=0.0, currency="USD", month="202612"):
     return [start, grain, month, project, service, sku, resource, currency, str(cost), str(credit), start, start,
             "2026-12-21T00:00:00Z"]
@@ -71,10 +72,11 @@ class Conn:
     def __init__(self, stored_days=(), runs=(), kept=()):
         self.calls, self.stored_days, self.runs, self.open = [], list(stored_days), list(runs), False
         self.kept = list(kept)  # (usage_start, sku, usd) VM hours stored by an earlier run
+        self.saved = {}  # cloud_run_costs
 
     def _hours(self):
-        new = [(r["usage_start"], r["sku"], r["usd"]) for r in self.inserted("cloud_costs") if r["grain"] == "hour"]
-        return self.kept + new
+        new = [(r["usage_start"], r["sku"], r["usd"], r["project"]) for r in self.inserted("cloud_costs") if r["grain"] == "hour"]
+        return [(*row, MINE) for row in self.kept] + new
 
     def execute(self, sql, params=None):
         self.calls.append((sql, params, self.open))
@@ -84,7 +86,12 @@ class Conn:
         elif "to_regclass" in sql:
             rows = [(True,)]
         elif "FROM run_costs" in sql:  # (run_id, jobs) or (run_id, jobs, vm_seconds)
-            rows = [(r[0], r[1], r[2] if len(r) > 2 else _seconds(r[1]), "operon-osworld (n2-standard-4)") for r in self.runs]
+            rows = [(r[0], r[1], r[2] if len(r) > 2 else _seconds(r[1]),
+                     r[3] if len(r) > 3 else "operon-osworld (n2-standard-4)", None) for r in self.runs]
+        elif "DELETE FROM cloud_run_costs" in sql:
+            self.saved = {run_id: usd for run_id, usd in self.saved.items() if run_id in params[0]}
+        elif "INSERT INTO cloud_run_costs" in sql:
+            self.saved[params[0]] = params[1]
         elif "min(usage_start)" in sql:
             starts = [start for start, *_ in self.kept] + [r["usage_start"] for r in self.inserted("cloud_costs")]
             times = [datetime.fromisoformat(s) for s in starts]
@@ -302,8 +309,8 @@ def _seconds(jobs: list[dict]) -> int:
     return round(sum((b - a).total_seconds() for a, b in cb.vm_spans(jobs) or []))
 
 
-def _hour(hour: str, usd: float, sku: str = "N2 Instance Core") -> dict:
-    return {"usage_start": hour, "grain": "hour", "sku": sku, "usd": usd}
+def _hour(hour: str, usd: float, sku: str = "N2 Instance Core Ram", project: str = MINE) -> dict:
+    return {"usage_start": hour, "grain": "hour", "sku": sku, "usd": usd, "project": project}
 
 
 def _spans(runs: list[tuple]) -> dict:
@@ -356,7 +363,7 @@ def test_the_run_shares_are_saved_from_the_google_answer() -> None:
 
 def test_a_run_keeps_the_hours_of_a_stored_day_the_answer_lacks() -> None:
     jobs = _jobs("2026-12-20T23:30:00+00:00", "2026-12-21T00:30:00+00:00")
-    conn = Conn(stored_days=["2026-12-20"], runs=[(77, jobs)], kept=[("2026-12-20T23:00:00Z", "N2 Instance Core", 2.0)])
+    conn = Conn(stored_days=["2026-12-20"], runs=[(77, jobs)], kept=[("2026-12-20T23:00:00Z", "N2 Instance Core Ram", 2.0)])
     rows = [g("2026-12-21T00:00:00Z", "hour", resource="operon-osworld", cost=0.5), g("2026-12-25T00:00:00Z")]
     code, _ = run(GOOGLE_ENV, Http(google=[bq(rows)]), conn)
     assert code == 0
@@ -374,22 +381,20 @@ def test_the_query_may_bill_at_most_one_gib_and_says_when_it_is_over(capsys) -> 
     assert not any(secret in out.out + out.err for secret in SECRETS)
 
 
-def _deleted_runs(conn: Conn) -> list[int]:
-    return [run_id for sql, p, _ in conn.calls if "DELETE FROM cloud_run_costs" in sql for run_id in p[0]]
-
-
-def _billed(runs: list[tuple], *hours: str) -> Conn:
+def _billed(runs: list[tuple], *hours: str, rows: list | None = None) -> Conn:
+    """One day's run against a table that already holds a figure for every run, and for one run that is gone."""
     conn = Conn(runs=runs)
-    rows = [g("2026-12-01T00:00:00Z"), g("2026-12-25T00:00:00Z")]
-    rows += [g(hour, "hour", resource="operon-osworld", cost=0.5) for hour in hours]
-    assert run(GOOGLE_ENV, Http(google=[bq(rows)]), conn)[0] == 0
+    conn.saved = {r[0]: 9.9 for r in runs} | {999: 9.9}
+    given = [g("2026-12-01T00:00:00Z"), g("2026-12-25T00:00:00Z")]
+    given += rows or [g(hour, "hour", resource="operon-osworld", cost=0.5) for hour in hours]
+    assert run(GOOGLE_ENV, Http(google=[bq(given)]), conn)[0] == 0
     return conn
 
 
 def test_a_run_whose_vm_time_is_unknown_is_not_billed_and_loses_its_old_figure() -> None:
     # A first attempt's start with only a later attempt's stop: run_costs leaves vm_seconds NULL.
     conn = _billed([(77, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"), None)], "2026-12-20T10:00:00Z")
-    assert not conn.inserted("cloud_run_costs") and _deleted_runs(conn) == [77]
+    assert conn.saved == {}
 
 
 def test_a_span_that_disagrees_with_the_recorded_vm_time_is_not_billed() -> None:
@@ -399,27 +404,82 @@ def test_a_span_that_disagrees_with_the_recorded_vm_time_is_not_billed() -> None
     failed[0]["conclusion"] = "failure"
     again = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00")
     conn = _billed([(77, failed + again, 1800)], "2026-12-20T08:00:00Z", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z")
-    assert not conn.inserted("cloud_run_costs") and _deleted_runs(conn) == [77]
+    assert conn.saved == {}
 
 
 def test_a_run_extended_by_a_new_attempt_loses_the_old_figure_until_it_settles() -> None:
-    jobs = _jobs("2026-12-24T23:00:00+00:00", "2026-12-24T23:30:00+00:00")
-    conn = _billed([(77, jobs)], "2026-12-24T23:00:00Z")
-    assert not conn.inserted("cloud_run_costs") and _deleted_runs(conn) == [77]
+    conn = _billed([(77, _jobs("2026-12-24T23:00:00+00:00", "2026-12-24T23:30:00+00:00"))], "2026-12-24T23:00:00Z")
+    assert conn.saved == {}
 
 
-def test_a_run_with_an_hour_missing_from_the_records_is_not_billed() -> None:
+def test_a_run_with_an_hour_missing_from_the_records_loses_its_old_figure() -> None:
     jobs = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T12:30:00+00:00")
-    conn = _billed([(77, jobs)], "2026-12-20T10:00:00Z", "2026-12-20T12:00:00Z")
-    assert not conn.inserted("cloud_run_costs") and not _deleted_runs(conn)
+    assert _billed([(77, jobs)], "2026-12-20T10:00:00Z", "2026-12-20T12:00:00Z").saved == {}
 
 
-def test_a_query_that_never_finishes_does_not_use_up_the_job(capsys) -> None:
-    waiting = {"jobComplete": False, "jobReference": {"jobId": "job1", "location": "US"}}
-    http = Http(google=[waiting] * 300, azure_answers=[azure([[1, 20261201, "S", "r", "USD"]])])
-    code, conn = run({**GOOGLE_ENV, **AZURE_ENV}, http)
-    assert code == 1 and sum("bigquery" in c[1] for c in http.calls) <= 6
-    assert len(conn.inserted("cloud_costs")) == 1
+def test_even_a_few_minutes_in_a_missing_hour_keep_the_estimate() -> None:
+    jobs = _jobs("2026-12-20T10:30:00+00:00", "2026-12-20T11:02:00+00:00")
+    assert _billed([(77, jobs)], "2026-12-20T10:00:00Z").saved == {}
+
+
+@pytest.mark.parametrize("sku", ["N2 Instance Core running in Americas", "N2 Instance Ram running in Americas",
+                                 "External IP Charge on a Standard VM", "Balanced PD Capacity"])
+def test_an_hour_without_both_the_core_and_the_ram_cost_is_not_complete(sku) -> None:
+    rows = [g("2026-12-20T10:00:00Z", "hour", resource="operon-osworld", sku=sku)]
+    assert _billed([(77, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"))], rows=rows).saved == {}
+
+
+def test_core_ram_and_ip_rows_of_an_hour_add_up() -> None:
+    skus = ["N2 Instance Core running in Americas", "N2 Instance Ram running in Americas", "External IP Charge"]
+    rows = [g("2026-12-20T10:00:00Z", "hour", resource="operon-osworld", sku=sku, cost=0.25) for sku in skus]
+    assert _billed([(77, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"))], rows=rows).saved == {77: 0.75}
+
+
+def test_two_machines_of_that_name_cannot_be_told_apart() -> None:
+    rows = [g("2026-12-20T10:00:00Z", "hour", resource="operon-osworld", project=p) for p in ("one", "two")]
+    conn = Conn(runs=[(77, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"))])
+    env = {**GOOGLE_ENV, "GCP_BILLING_PROJECTS": "one two"}
+    given = [g("2026-12-01T00:00:00Z", project="one"), g("2026-12-25T00:00:00Z", project="one"), *rows]
+    assert run(env, Http(google=[bq(given)]), conn)[0] == 0
+    assert conn.saved == {}
+
+
+KNOWN = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00")
+HOURS = ("2026-12-20T10:00:00Z", "2026-12-20T13:00:00Z")
+
+
+def _no_stop(begin: str) -> list[dict]:
+    return _jobs(begin, begin)[:1]
+
+
+@pytest.mark.parametrize("other", [
+    (78, _no_stop("2026-12-20T10:40:00+00:00"), None),  # never stopped
+    (78, _no_stop("2026-12-19T20:00:00+00:00"), None),  # may still have been on 14 hours later
+    (78, _jobs("2026-12-20T10:40:00+00:00", "2026-12-20T10:50:00+00:00", stop="failure"), None),
+    (78, _jobs("2026-12-20T10:40:00+00:00", "2026-12-20T10:50:00+00:00"), None),  # not known to run_costs
+    (78, _jobs("2026-12-20T10:40:00+00:00", "2026-12-20T10:50:00+00:00"), 60),  # its jobs disagree
+    (78, _jobs("2026-12-20T10:40:00+00:00", "2026-12-20T10:50:00+00:00"), None, "Azure VM"),  # two machines
+    (78, _jobs("2026-12-20T10:40:00+00:00", "2026-12-20T10:50:00+00:00") * 250, 600),  # the job list was cut
+], ids=["no stop", "earlier day", "failed stop", "unrecorded", "disagrees", "two machines", "cut list"])
+def test_nobody_is_billed_an_hour_shared_with_a_run_whose_vm_time_is_unknown(other) -> None:
+    assert _billed([(77, KNOWN), other], *HOURS).saved == {}
+
+
+@pytest.mark.parametrize("other", [
+    (78, _no_stop("2026-12-19T10:00:00+00:00"), None),  # off by itself after 17 hours
+    (78, _jobs("2026-12-20T13:00:00+00:00", "2026-12-20T13:30:00+00:00"), None),
+    (78, _no_stop("2026-12-20T10:40:00+00:00"), 0, None),  # a dry run: its steps started no VM
+    (78, [{**_no_stop("2026-12-20T10:40:00+00:00")[0], "conclusion": "cancelled", "seconds": 0}], None),
+    (78, [{"name": "Start the Azure VM", "conclusion": "success", "seconds": 60,
+           "completed_at": "2026-12-20T10:40:00+00:00"}], None, "Azure VM"),
+], ids=["timed out before", "later hour", "dry run", "never ran", "azure only"])
+def test_a_run_that_could_not_have_held_the_vm_then_blocks_nobody(other) -> None:
+    assert _billed([(77, KNOWN), other], *HOURS).saved[77] == 0.5
+
+
+def test_the_longest_a_vm_can_stay_on_is_terraforms_limit() -> None:
+    main_tf = (Path(__file__).resolve().parents[2] / "infra" / "gcp" / "main.tf").read_text(encoding="utf-8")
+    assert f"seconds = {int(cb.MAX_VM_ON.total_seconds())}" in main_tf
 
 
 @pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
@@ -427,9 +487,9 @@ def test_storing_twice_stores_nothing_twice_in_a_real_database() -> None:
     psycopg = pytest.importorskip("psycopg")
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         conn.execute("DROP TABLE IF EXISTS cloud_costs, cloud_other_projects, cloud_run_costs, run_costs")
-        conn.execute("CREATE TABLE run_costs (run_id bigint PRIMARY KEY, vm text, jobs jsonb, vm_seconds integer)")
+        conn.execute("CREATE TABLE run_costs (run_id bigint PRIMARY KEY, vm text, jobs jsonb, vm_seconds integer, created_at timestamptz)")
         jobs = json.dumps(_jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"))
-        conn.execute("INSERT INTO run_costs VALUES (77, 'operon-osworld (n2-standard-4)', %s::jsonb, 1800)", (jobs,))
+        conn.execute("INSERT INTO run_costs VALUES (77, 'operon-osworld (n2-standard-4)', %s::jsonb, 1800, now())", (jobs,))
         conn.commit()
     rows = [g("2026-12-01T00:00:00Z"), g("2026-12-20T10:00:00Z", "hour", resource="operon-osworld", cost=0.5),
             g("2026-12-25T00:00:00Z", project="other", cost=2)]

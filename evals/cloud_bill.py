@@ -33,12 +33,15 @@ DEFAULT_PROJECTS = "propane-cubist-479515-c5"
 VM_RESOURCE = VM_NAME.split()[0]
 # A disk or a stored image is paid whether or not a run is on, so its cost belongs to no run.
 DISK_SKU = re.compile(r"PD Capacity|Hyperdisk|Snapshot|Storage Image", re.I)
+# A VM hour's bill is complete only with both of the machine's own charges.
+MACHINE_SKUS = (re.compile(r"\bCore\b", re.I), re.compile(r"\bRam\b", re.I))
+MAX_VM_ON = timedelta(seconds=61200)  # infra/gcp/main.tf max_run_duration: Google stops the VM then, whatever happened
+STORED_JOBS = 500  # evals.run_costs.MAX_JOBS: a list this long may have been cut
 TABLE_NAME = re.compile(r"[a-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+")
 ID = re.compile(r"[A-Za-z0-9.-]+")
 AZURE_API = "https://management.azure.com/"
 MAX_PAGES = 200
 MAX_WAITS = 5  # minutes, about: each asks BigQuery to wait up to 60 s
-MISSING_HOUR = 300  # a run on for this long in an hour with no VM row is missing data
 # BigQuery charges for bytes read past 1 TiB a month. A query over 1 GiB fails and costs nothing.
 MAX_BYTES_BILLED = 2**30
 TOO_BIG = "bytesBilledLimitExceeded"
@@ -372,35 +375,13 @@ def vm_spans(jobs: list[dict]) -> list[tuple[datetime, datetime]] | None:
     return merged
 
 
-def run_shares(spans: dict[int, list], rows: list[dict], first: datetime, last: datetime) -> dict[int, tuple[float, str]]:
-    """{run id: (USD, how far the export reaches)} for runs' ``vm_spans``. Each billed VM hour is split among the runs on
-    in that hour, by their time in it. Disk rows and hours with no run belong to no run. A run is left out until the
-    export reaches a day past its end, when it started before the export does, and when an hour it was on for has no VM
-    row: a part of the bill must not stand for the whole."""
-    shares: dict[int, float] = {}
-    billed: set[datetime] = set()
-    for row in rows:
-        if row["grain"] != "hour" or DISK_SKU.search(row["sku"]):
-            continue
-        hour = _when(row["usage_start"])
-        billed.add(hour.astimezone(timezone.utc))
-        on = {run_id: _on(found, hour) for run_id, found in spans.items()}
-        total = sum(on.values())
-        for run_id, seconds in on.items():
-            if seconds:
-                shares[run_id] = shares.get(run_id, 0.0) + row["usd"] * seconds / total
-
-    def whole(found: list) -> bool:
-        hour = found[0][0].astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        while hour < found[-1][1]:
-            if _on(found, hour) > MISSING_HOUR and hour not in billed:
-                return False
+def _hours(spans: list):
+    """The start of each hour that ``spans`` were on in."""
+    for begin, end in spans:
+        hour = begin.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        while hour < end:
+            yield hour
             hour += timedelta(hours=1)
-        return True
-
-    through = f"{last.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
-    return {run_id: (round(usd, 4), through) for run_id, usd in shares.items()
-            if spans[run_id][0][0] >= first and spans[run_id][-1][1] + SETTLED <= last and whole(spans[run_id])}
 
 
 def _on(spans: list, hour: datetime) -> float:
@@ -409,13 +390,65 @@ def _on(spans: list, hour: datetime) -> float:
     return sum(max(0.0, (min(e, end) - max(b, hour)).total_seconds()) for b, e in spans)
 
 
+def run_shares(spans: dict[int, list], rows: list[dict], first: datetime, last: datetime,
+               unknown: list | tuple = ()) -> dict[int, tuple[float, str]]:
+    """{run id: (USD, how far the export reaches)} for runs' ``vm_spans``. Each billed VM hour is split among the runs on
+    in that hour, by their time in it. Disk rows and hours with no run belong to no run.
+
+    A figure is given only when all of it is known: the run started after the export did and ended a day before its end,
+    every hour it was on has the machine's core and RAM rows from one project, and no hour of it may have been shared with
+    a run of unknown VM time (``unknown``, the widest each could have held the VM)."""
+    hours: dict[datetime, list[dict]] = {}
+    for row in rows:
+        if row["grain"] == "hour" and not DISK_SKU.search(row["sku"]):
+            hours.setdefault(_when(row["usage_start"]).astimezone(timezone.utc), []).append(row)
+    complete = {hour for hour, found in hours.items()
+                if len({r["project"] for r in found}) == 1
+                and all(any(sku.search(r["sku"]) for r in found) for sku in MACHINE_SKUS)}
+    blocked = set(_hours(list(unknown)))
+    shares: dict[int, float] = {}
+    for run_id, mine in spans.items():
+        on_in = set(_hours(mine))
+        if (not on_in or mine[0][0] < first or mine[-1][1] + SETTLED > last or on_in - complete or on_in & blocked):
+            continue
+        shares[run_id] = sum(sum(r["usd"] for r in hours[hour]) * _on(mine, hour)
+                             / sum(_on(other, hour) for other in spans.values()) for hour in on_in)
+    through = f"{last.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+    return {run_id: (round(usd, 4), through) for run_id, usd in shares.items()}
+
+
+def _vm_jobs(jobs: list[dict], prefix: str) -> list[dict]:
+    """The VM start or stop jobs that ran (a skipped one, or one refused at Approve, has 0 seconds)."""
+    return [j for j in jobs if _leaf(j).startswith(prefix) and j.get("conclusion") != "skipped" and j.get("seconds") != 0]
+
+
+def _began(job: dict) -> datetime | None:
+    if job.get("completed_at") and job.get("seconds") is not None:
+        return _when(job["completed_at"]) - timedelta(seconds=job["seconds"])
+    return _when(job["started_at"]) if job.get("started_at") else None
+
+
+def widest_spans(jobs: list[dict], created: datetime | None) -> list:
+    """The longest a run whose VM time is unknown could have held the VM: from its first start to its last job, and to
+    Google's own limit when a start has no successful stop."""
+    starts = _vm_jobs(jobs, VM_START_JOB)
+    begins = [b for j in starts if (b := _began(j))] or ([created] if created else [])
+    if not begins:
+        return []
+    stops = [j for j in _vm_jobs(jobs, VM_STOP_JOB) if j.get("conclusion") == "success" and j.get("completed_at")]
+    stopped = len(jobs) < STORED_JOBS and bool(starts) and all(
+        (b := _began(s)) and any(_caller(j) == _caller(s) and _when(j["completed_at"]) >= b for j in stops) for s in starts)
+    end = max([_when(j["completed_at"]) for j in jobs if j.get("completed_at")] or [min(begins)])
+    return [(min(begins), end if stopped else max(end, max(begins) + MAX_VM_ON))]
+
+
 def recorded_spans(jobs: list[dict], vm: str | None, vm_seconds: int | None) -> list | None:
     """``vm_spans`` of a ``run_costs`` row, only when they agree with the VM time it recorded. The record was made with
     the jobs' steps and attempts, which are not stored: unknown there (such as a start whose only stop is a later
     attempt's), or a different total here, means the spans cannot be trusted."""
-    if vm_seconds is None or not (vm or "").startswith(VM_RESOURCE):
+    if vm_seconds is None or not (vm or "").startswith(VM_RESOURCE) or len(jobs) >= STORED_JOBS:
         return None
-    spans = vm_spans(jobs or [])
+    spans = vm_spans(jobs)
     if not spans or abs(sum((e - b).total_seconds() for b, e in spans) - vm_seconds) > 5:
         return None
     return spans
@@ -423,31 +456,40 @@ def recorded_spans(jobs: list[dict], vm: str | None, vm_seconds: int | None) -> 
 
 def save_run_costs(conn: Any, found: Fetched) -> int:
     """Each run's share, from the stored rows, not the answer alone: a day the answer lacks is kept, and a run on that
-    day must not lose its hours. A figure saved before is removed when the run's VM time is no longer known, or has
-    grown past what the export has settled."""
+    day must not lose its hours. The table then holds these figures only: one saved before that cannot be worked out
+    now, for whatever reason, is removed."""
     if not conn.execute("SELECT to_regclass('run_costs') IS NOT NULL").fetchone()[0]:
         return 0
-    runs = conn.execute("SELECT run_id, jobs, vm_seconds, vm FROM run_costs").fetchall()
-    spans = {run_id: recorded_spans(jobs, vm, seconds) for run_id, jobs, seconds, vm in runs}
+    known: dict[int, list] = {}
+    unknown: list = []
+    for run_id, jobs, seconds, vm, created in conn.execute(
+            "SELECT run_id, jobs, vm_seconds, vm, created_at FROM run_costs").fetchall():
+        jobs = jobs or []
+        if vm is None and seconds == 0:  # the steps, seen when the record was made, say no VM was started
+            continue
+        if not (vm or "").startswith(VM_RESOURCE) and not _vm_jobs(jobs, VM_START_JOB):
+            continue
+        spans = recorded_spans(jobs, vm, seconds)
+        if spans:
+            known[run_id] = spans
+        else:
+            unknown += widest_spans(jobs, created)
     oldest, newest = conn.execute(
         "SELECT min(usage_start), max(usage_start) FROM cloud_costs WHERE provider = 'google'").fetchone()
     # A stored row's time is cut to its hour or day, so the answer's own time is kept for a day both have.
     first, last = found.first or oldest, max(filter(None, (found.last, newest)), default=None)
     if oldest and first and oldest.astimezone(timezone.utc).date() < first.date():
         first = oldest
-    known = {run_id: s for run_id, s in spans.items() if s}
-    shares: dict[int, tuple[float, str]] = {}
-    stale = [run_id for run_id, s in spans.items() if not s]
-    if first and last:
-        stored = conn.execute(
-            "SELECT to_char(usage_start AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), sku, usd "
-            "FROM cloud_costs WHERE provider = 'google' AND grain = 'hour'").fetchall()
-        hours = [{"usage_start": start, "grain": "hour", "sku": sku, "usd": usd} for start, sku, usd in stored]
-        shares = run_shares(known, hours, first, last)
-        stale += [run_id for run_id, s in known.items() if s[-1][1] + SETTLED > last]
+    if not (first and last):  # nothing was ever billed, so no figure can have been saved
+        return 0
+    stored = conn.execute(
+        "SELECT to_char(usage_start AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), sku, usd, project "
+        "FROM cloud_costs WHERE provider = 'google' AND grain = 'hour'").fetchall()
+    rows = [{"usage_start": start, "grain": "hour", "sku": sku, "usd": usd, "project": project}
+            for start, sku, usd, project in stored]
+    shares = run_shares(known, rows, first, last, unknown)
     with conn.transaction():
-        if stale:
-            conn.execute("DELETE FROM cloud_run_costs WHERE run_id = ANY(%s::bigint[])", (sorted(stale),))
+        conn.execute("DELETE FROM cloud_run_costs WHERE run_id <> ALL(%s::bigint[])", (sorted(shares),))
         for run_id, (usd, through) in sorted(shares.items()):
             conn.execute(
                 "INSERT INTO cloud_run_costs (run_id, vm_usd, billed_through) VALUES (%s, %s, %s) "

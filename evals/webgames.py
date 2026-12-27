@@ -39,6 +39,7 @@ from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,
     MODEL_LABELS,
+    _amount,
     add_list_flag,
     benchmark_env,
     capped_cost,
@@ -47,7 +48,9 @@ from evals.bench_runner import (
     checkout_version,
     current_gemini_model,
     find_run_since,
+    lost_stop,
     lost_summary,
+    lost_words,
     parse_run_id,
     record_stopped_task,
     run_cost,
@@ -580,7 +583,10 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
         for task in tasks:
             if cap and spent >= cap:
                 stopped = True
-                print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
+                lost = lost_stop(results)
+                known = sum(_amount(r.get("cost_usd")) or 0.0 for r in results)
+                print(f"::warning::cost cap ${cap:.2f} reached after ${known:.2f}{lost_words(lost)}; "
+                      f"stopping before task {task['task_id']}")
                 break
             with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
                 result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),

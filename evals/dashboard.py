@@ -73,6 +73,8 @@ from evals.bench_runner import (
     clean_lost,
     clean_prices,
     clean_usage,
+    lost_stop,
+    lost_words,
     merge_usage,
     run_prices,
 )
@@ -444,7 +446,8 @@ def plain_budget_stop(run: dict, report: dict, results: list[dict]) -> None:
     if stop is True:
         run["budget_stop"] = {"limit_usd": report.get("cost_cap_usd") or report.get("max_cost_usd") or 0,
                               "spent_usd": report["summary"].get("cost_usd", 0.0),
-                              "tasks_run": len(results), "tasks_planned": report.get("tasks_planned") or len(results)}
+                              "tasks_run": len(results), "tasks_planned": report.get("tasks_planned") or len(results),
+                              **lost_stop(results)}
     elif not stop:
         run.pop("budget_stop", None)
 
@@ -752,6 +755,8 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     return run
 
 
+# KAN-543: a row keeps these only as ``clean_lost`` rebuilds them.
+LOST_ROW_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
 USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "sanity")
 MAX_INTEGER_COLUMN = 2**31 - 1
@@ -917,7 +922,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
     report["config"] = config
     report["results"] = [
-        {k: v for k, v in {**result, **clean_lost(result)}.items() if k not in DROPPED_RESULT_FIELDS}
+        {k: v for k, v in {**{f: x for f, x in result.items() if f not in LOST_ROW_FIELDS},
+                           **clean_lost(result)}.items() if k not in DROPPED_RESULT_FIELDS}
         for result in report["results"]
     ]
     if "lost_calls" in (report.get("summary") or {}):  # KAN-543: a count or nothing, as the report is data
@@ -1557,7 +1563,7 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
     if stop:
         problems.append(
             f"Stopped at the ${stop['limit_usd']:g} cost cap after {stop['tasks_run']} of "
-            f"{stop['tasks_planned']} tasks (spent ${stop['spent_usd']:.2f})."
+            f"{stop['tasks_planned']} tasks (spent ${stop['spent_usd']:.2f}{lost_words(stop)})."
         )
     if problems:
         notify(alert_text(report, problems))

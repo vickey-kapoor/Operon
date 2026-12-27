@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -25,9 +26,28 @@ _DEFAULT_URL = "https://api.openai.com/v1/responses"
 # 13,746 tokens. Without it a runaway answer outlasted the timeout, was asked again and was billed with no record.
 MAX_OUTPUT_TOKENS = 25_000
 # A failure that shows the request never reached OpenAI. Any other may have been served and billed.
+_TIMEOUT_STATUSES = frozenset({408, 504})  # the request may have been served and billed
+# For a lost call with no input count known: characters a token, and tokens allowed for each screenshot (well over
+# what one costs). The request's text and screenshots only: history the server holds is not in it.
+_CHARS_PER_TOKEN, _TOKENS_PER_IMAGE = 4, 5_000
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol)
 
 logger = logging.getLogger(__name__)
+
+
+def _estimated_input(payload: dict[str, Any]) -> int:
+    """A safe guess of a request's input tokens, from its own text and screenshots."""
+    images = 0
+
+    def text_only(value: Any) -> Any:
+        nonlocal images
+        if isinstance(value, dict):
+            images += "image_url" in value
+            return {k: text_only(v) for k, v in value.items() if k != "image_url"}
+        return [text_only(v) for v in value] if isinstance(value, list) else value
+
+    text = json.dumps(text_only(payload), default=str)
+    return len(text) // _CHARS_PER_TOKEN + images * _TOKENS_PER_IMAGE
 
 
 class OpenAIResponsesClient:
@@ -50,13 +70,14 @@ class OpenAIResponsesClient:
         self._last_usage: ModelUsage | None = None
         self._attempts: list[dict[str, Any]] = []
         self._last_input_tokens: int | None = None
+        self._estimated_input_tokens = 0
 
     def latest_usage(self) -> ModelUsage | None:
         """Everything the last ``create`` is known to have spent, also when it failed."""
         return self._last_usage
 
     def latest_attempts(self) -> list[dict[str, Any]]:
-        """The attempts of the last ``create`` that gave no answer."""
+        """The attempts of the last ``create`` that gave no answer, and an answer that came with no usage."""
         return [dict(a) for a in self._attempts]
 
     async def create(
@@ -85,6 +106,7 @@ class OpenAIResponsesClient:
                 timeout=httpx.Timeout(self.timeout_seconds, connect=10.0), transport=self._transport
             )
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        self._estimated_input_tokens = _estimated_input(payload)
         billed: list[ModelUsage] = []  # the usage of every reply that reported one
         try:
             return await self._send(payload, headers, billed)
@@ -117,7 +139,8 @@ class OpenAIResponsesClient:
                     continue
                 raise ModelTransportError(f"OpenAI request failed: {exc}") from exc
             if response.status_code >= 400:
-                note(f"HTTP {response.status_code}", "refused")
+                note(f"HTTP {response.status_code}",
+                     "lost" if response.status_code in _TIMEOUT_STATUSES else "refused")
                 if response.status_code in _RETRY_STATUSES:
                     delay = schedule.next_delay(
                         status=response.status_code, retry_after=response.headers.get("retry-after")
@@ -151,7 +174,10 @@ class OpenAIResponsesClient:
                     billed.append(usage)
                 note("no output", "unusable" if usage is not None else "lost")
                 raise ModelTransportError(f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}")
-            billed.append(usage if usage is not None else self._usage({}))
+            if usage is None:
+                note("no usage", "no usage")  # the answer is used; what it cost is unknown, so it counts as lost
+            else:
+                billed.append(usage)
             return body
 
     def _spent(self, billed: list[ModelUsage]) -> ModelUsage | None:
@@ -161,7 +187,7 @@ class OpenAIResponsesClient:
             total = merge_usage(total, usage)
         if billed and billed[-1].input_tokens is not None:
             self._last_input_tokens = billed[-1].input_tokens
-        lost = sum(a["outcome"] == "lost" for a in self._attempts)
+        lost = sum(a["outcome"] in ("lost", "no usage") for a in self._attempts)
         if total is None and not lost:
             return None
         if total is None:
@@ -172,7 +198,9 @@ class OpenAIResponsesClient:
         if lost and pricing.input_per_mtok is not None and pricing.output_per_mtok is not None:
             # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate.
             rate = max(pricing.input_per_mtok, pricing.cache_write_per_mtok or 0.0)
-            each = MAX_OUTPUT_TOKENS * pricing.output_per_mtok + (self._last_input_tokens or 0) * rate
+            known = self._last_input_tokens
+            input_tokens = self._estimated_input_tokens if known is None else known
+            each = MAX_OUTPUT_TOKENS * pricing.output_per_mtok + input_tokens * rate
             most = round(lost * each / 1_000_000, 8)
         return total.model_copy(update={"lost_calls": lost, "lost_call_max_usd": most})
 
@@ -181,14 +209,17 @@ class OpenAIResponsesClient:
             return value if isinstance(value, int) and value >= 0 else None
 
         input_tokens, output_tokens = count(usage.get("input_tokens")), count(usage.get("output_tokens"))
-        details = usage.get("input_tokens_details") or {}
+        def record(value: Any) -> dict[str, Any]:  # odd details are unknown, never an error
+            return value if isinstance(value, dict) else {}
+
+        details = record(usage.get("input_tokens_details"))
         cached = count(details.get("cached_tokens"))
         # Stored in the prompt cache for reuse: part of input_tokens, apart from the cached ones. Never more than the
         # input the cached ones leave.
         written = count(details.get("cache_write_tokens"))
         if written is not None and input_tokens is not None:
             written = min(written, max(0, input_tokens - (cached or 0)))
-        reasoning = count((usage.get("output_tokens_details") or {}).get("reasoning_tokens"))
+        reasoning = count(record(usage.get("output_tokens_details")).get("reasoning_tokens"))
         pricing = self.profile.pricing
         input_cost = output_cost = total = None
         if pricing.input_per_mtok is not None and input_tokens is not None:

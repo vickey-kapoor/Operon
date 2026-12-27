@@ -14,8 +14,13 @@ import pytest
 from PIL import Image
 
 from evals import bench_runner as br
-from evals import grounding, live_bench, osworld, sanity
-from evals.dashboard import _report_gaps, prepare
+from evals import grounding, live_bench, osworld, osworld_full, sanity
+from evals.dashboard import (
+    _report_gaps,
+    check_alerts,
+    plain_budget_stop,
+    prepare,
+)
 from operon.models.capture import CaptureFrame
 from tests.agent.backends.model_adapter.test_openai_lost_calls import (
     ANSWER,
@@ -101,7 +106,8 @@ def test_the_page_shows_a_lost_call_as_a_cost_that_is_too_low() -> None:
 def test_a_lost_call_makes_the_run_cap_stop_earlier(tmp_path) -> None:
     report = _suite(tmp_path, [_row(lost_calls=1, lost_call_max_usd=2.0), _row()], cap=1.0)
     assert len(report["results"]) == 1
-    assert report["budget_stop"]["spent_usd"] == pytest.approx(2.1)
+    stop = report["budget_stop"]  # the known spend stays apart from what the lost call may have cost
+    assert (stop["spent_usd"], stop["lost_call_max_usd"], stop["lost_calls"]) == (0.1, 2.0, 1)
     assert report["summary"]["cost_usd"] == 0.1  # what is known, never the guess
 
 
@@ -112,8 +118,10 @@ def test_the_other_runners_count_a_lost_call_against_their_caps(tmp_path) -> Non
     (tmp_path / "gemini" / "sanity-1.json").write_text(json.dumps(
         {"complete": True, "summary": {"cost_usd": 0.1}, "results": [row]}), encoding="utf-8")
     assert sanity.spent_before(tmp_path) == pytest.approx(2.1)
-    task = types.SimpleNamespace(cost_usd=0.1, judge_cost_usd=0.0, lost_call_max_usd=2.0)
-    assert live_bench.spent_usd([task]) == pytest.approx(2.1)
+    task = types.SimpleNamespace(cost_usd=0.1, judge_cost_usd=0.0, lost_call_max_usd=2.0, lost_calls=1)
+    assert live_bench.spent_usd([task]) == pytest.approx(0.1)
+    stop = live_bench.budget_stop([task], 2, 1.0)
+    assert (stop["spent_usd"], stop["lost_call_max_usd"], stop["lost_calls"]) == (0.1, 2.0, 1)
 
 
 async def test_a_grounding_cap_counts_a_lost_call(tmp_path, monkeypatch) -> None:
@@ -125,7 +133,8 @@ async def test_a_grounding_cap_counts_a_lost_call(tmp_path, monkeypatch) -> None
     dataset = types.SimpleNamespace(image=lambda sample: image.read_bytes())
     results, stopped = await grounding.run_samples(samples, dataset, lambda sample: _backend(client), tmp_path,
                                                    concurrency=1, max_cost_usd=0.5)
-    assert len(results) == 1 and stopped["spent_usd"] == pytest.approx(results[0].lost_call_max_usd)
+    assert len(results) == 1 and (stopped["spent_usd"], stopped["lost_calls"]) == (0, 3)
+    assert stopped["lost_call_max_usd"] == pytest.approx(results[0].lost_call_max_usd)
     assert results[0].usage["lost_calls"] == 3 and results[0].cost_usd == 0
 
 
@@ -144,3 +153,37 @@ def test_an_old_report_imports_unchanged_and_a_hostile_one_is_cleaned() -> None:
     assert "lost_calls" not in stored["summary"] and result["lost_call_max_usd"] is None
     assert len(result["model_retries"]) == 50 and "secret" not in json.dumps(result)
     assert result["model_retries"][0] == {"step": None, "at": None, "waited_s": None, "reason": None, "outcome": "lost"}
+
+
+def test_a_cap_stop_and_its_alert_keep_the_known_spend_apart(capsys) -> None:
+    report = {"benchmark": osworld.SPEC.benchmark, "harness": "thin", "started_at": "20261215T000000Z", "model": "",
+              "summary": {"tasks": 1, "passed": 1, "cost_usd": 0.1}, "results": [_row()], "tasks_planned": 2,
+              "suite_size": 2, "complete": True, "budget_stop": {
+                  "limit_usd": 1, "spent_usd": 0.1, "tasks_run": 1, "tasks_planned": 2,
+                  "lost_call_max_usd": 2.0, "lost_calls": 1}}
+    sent: list[str] = []
+    check_alerts(None, prepare(report, {}), sent.append)
+    assert "(spent $0.10 plus up to $2.00 for 1 lost call)" in sent[0]
+    assert br.lost_words({"lost_call_max_usd": "rm -rf", "lost_calls": "x"}) == ""
+    # Mind2Web, WebArena and WebGames record a plain flag: the rows say what the lost calls may have cost.
+    run = {"budget_stop": True}
+    plain_budget_stop(run, {"cost_cap_usd": 1, "summary": {"cost_usd": 0.1}},
+                      [_row(lost_calls=1, lost_call_max_usd=2.0)])
+    assert (run["budget_stop"]["spent_usd"], run["budget_stop"]["lost_call_max_usd"]) == (0.1, 2.0)
+
+
+def test_an_invalid_lost_field_of_a_row_is_dropped() -> None:
+    report = {"benchmark": osworld.SPEC.benchmark, "harness": "thin", "started_at": "20261215T000000Z", "model": "",
+              "summary": {"tasks": 1, "passed": 1, "cost_usd": 0.1}, "tasks_planned": 1, "suite_size": 1,
+              "complete": True, "results": [_row(lost_calls="<b>", lost_call_max_usd=-1, model_retries="x")]}
+    row = prepare(report, {})["results"][0]
+    assert "lost_calls" not in row and row["lost_call_max_usd"] is None and row["model_retries"] == []
+
+
+def test_the_full_list_totals_carry_lost_calls(tmp_path) -> None:
+    listed = json.loads(osworld_full.LIST_FILE.read_text(encoding="utf-8"))
+    task = listed["tasks"][0]
+    identity = {"benchmark": osworld_full.SPEC.benchmark, "task_list_sha256": osworld_full.list_hash(listed["tasks"])}
+    part = tmp_path / "part.json"
+    part.write_text(json.dumps({**identity, "results": [{**_row("r1", lost_calls=2), "id": task["id"]}]}), "utf-8")
+    assert osworld_full.merge([str(part)])["totals"]["lost_calls"] == 2

@@ -55,6 +55,8 @@ from evals.bench_runner import (
     call_usage,
     checkout_version,
     current_gemini_model,
+    lost_stop,
+    lost_words,
     merge_usage,
     run_prices,
     write_atomically,
@@ -432,13 +434,20 @@ async def run_samples(
     stopped: dict | None = None
 
     def spent() -> float:
+        return round(sum(r.cost_usd for r in results), 6)
+
+    def counted() -> float:
         # KAN-543: the cap also counts the most the lost calls can have cost.
-        return round(sum(r.cost_usd + r.lost_call_max_usd for r in results), 6)
+        return spent() + sum(r.lost_call_max_usd for r in results)
+
+    def lost() -> dict:
+        return lost_stop([{"lost_call_max_usd": r.lost_call_max_usd,
+                           "lost_calls": (r.usage or {}).get("lost_calls")} for r in results])
 
     async def worker() -> None:
         nonlocal stopped
         while queue:
-            if max_cost_usd > 0 and spent() >= max_cost_usd:
+            if max_cost_usd > 0 and counted() >= max_cost_usd:
                 stopped = stopped or {"limit_usd": max_cost_usd, "spent_usd": spent(), "tasks_planned": len(samples)}
                 return
             sample = queue.pop(0)
@@ -454,7 +463,7 @@ async def run_samples(
 
     await asyncio.gather(*(worker() for _ in range(max(1, concurrency))))
     if stopped:
-        stopped.update(spent_usd=spent(), tasks_run=len(results))
+        stopped.update(spent_usd=spent(), tasks_run=len(results), **lost())
     order = {s.id: i for i, s in enumerate(samples)}
     results.sort(key=lambda r: order[r.id])
     return results, stopped
@@ -652,7 +661,8 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         print()
         print(format_report(summary))
         if stopped:
-            print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples.")
+            print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples "
+                  f"(spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}).")
         print(f"\nsaved {path}")
     if all(r.outcome == "error" for r in results):  # also when no sample ran
         print(f"::error::{no_score_line(results, 'sample')}", file=sys.stderr)  # stderr: stdout may be the JSON

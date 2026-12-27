@@ -104,7 +104,9 @@ from evals.bench_runner import (
     clean_lost,
     clean_retries,
     current_gemini_model,
+    lost_stop,
     lost_summary,
+    lost_words,
 )
 from evals.categories import (
     CATEGORY_NAMES,
@@ -855,17 +857,18 @@ def cost_summary(results: list[TaskResult], successes: int) -> dict:
 
 
 def spent_usd(results: list[TaskResult]) -> float:
-    """What the run has cost so far: the agent's model calls plus the judge's."""
-    # KAN-543: the cap also counts the most the lost calls can have cost.
-    return round(sum(r.cost_usd + r.judge_cost_usd + (r.lost_call_max_usd or 0.0) for r in results), 6)
+    """What the run is known to have cost so far: the agent's model calls plus the judge's."""
+    return round(sum(r.cost_usd + r.judge_cost_usd for r in results), 6)
 
 
 def budget_stop(results: list[TaskResult], planned: int, max_cost_usd: float) -> dict | None:
     """The ``budget_stop`` record once a run has spent its cap with tasks left, else None."""
     spent = spent_usd(results)
-    if max_cost_usd <= 0 or spent < max_cost_usd or len(results) >= planned:
+    lost = lost_stop([{"lost_call_max_usd": r.lost_call_max_usd, "lost_calls": r.lost_calls} for r in results])
+    # KAN-543: the cap also counts the most the lost calls can have cost.
+    if max_cost_usd <= 0 or spent + lost.get("lost_call_max_usd", 0.0) < max_cost_usd or len(results) >= planned:
         return None
-    return {"limit_usd": max_cost_usd, "spent_usd": spent, "tasks_run": len(results), "tasks_planned": planned}
+    return {"limit_usd": max_cost_usd, "spent_usd": spent, "tasks_run": len(results), "tasks_planned": planned, **lost}
 
 
 def _previous_report(
@@ -1308,7 +1311,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 stopped = budget_stop(results, len(planned), max_cost_usd)
                 if stopped:
                     print(
-                        f"Stopping: spent ${stopped['spent_usd']:.2f}, over the ${max_cost_usd:.2f} cap "
+                        f"Stopping: spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
                         f"(--max-cost-usd / MAX_RUN_COST_USD, times --repeat), after {len(results)} of {len(planned)} tasks.",
                         file=sys.stderr, flush=True,
                     )

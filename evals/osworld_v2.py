@@ -916,7 +916,9 @@ def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argpars
         "prices": run_prices(rows, started_at),
         "tasks_planned": planned, "suite_size": suite_size, "complete": complete,
         "budget_stop": {"limit_usd": _number(stop.get("limit_usd")), "spent_usd": _number(stop.get("spent_usd")),
-                        "tasks_run": int(_number(stop.get("tasks_run"))), "tasks_planned": planned}
+                        "tasks_run": int(_number(stop.get("tasks_run"))), "tasks_planned": planned,
+                        **({"lost_call_max_usd": float(_number(stop.get("lost_call_max_usd"))),
+                            "lost_calls": int(_number(stop.get("lost_calls")))} if "lost_call_max_usd" in stop else {})}
         if isinstance(stop, dict) else None,
     }
 

@@ -34,7 +34,8 @@ the grader where there is one, the Google VM, its network and disk, the GitHub m
 rest, closed: failed tasks, tasks with no score, the parts of a full-list pass and the smaller or earlier runs. A small
 sample has a table of every task, and ScreenSpot-Pro a table of every run. A run in a table opens to its own panel
 (cost first, then its tasks, screenshots and traces). A part that was not saved reads "Not logged", never $0, and the
-total then ends in "+" ("$0.12+"), as does every GPT run's, whose price count was too low. The VM's cost is its time
+total then ends in "+" ("$0.12+"), as does a run with lost calls and a GPT run that did not record lost calls
+(its cost count was too low). The VM's cost is its time
 at list price, without credits; the network line is $0.00 from Google's last report and the disk ($15 a month, one
 constant in `app.js`) is not in any run's total. The older OSWorld runs' Azure Linux VM is priced the same way ($0.096 an hour list price), and
 its page shows no Google network or disk lines; an Azure machine of unknown size stays "Not logged". Modes that never

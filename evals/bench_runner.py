@@ -226,7 +226,7 @@ def _model_key(name: Any) -> str:
 
 # KAN-543: a model call that may have been billed and returned no usage. ``lost_calls`` is in a bucket or a row only
 # when its run recorded it, so a missing field means "not recorded", never 0.
-RETRY_OUTCOMES = ("lost", "refused", "cut_off", "unusable")
+RETRY_OUTCOMES = ("lost", "no usage", "refused", "cut_off", "unusable")
 MAX_RETRY_ROWS = 50
 _RETRY_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _RETRY_REASON_RE = re.compile(r"[A-Za-z0-9_ ]{1,60}")
@@ -299,6 +299,24 @@ def capped_cost(row: dict[str, Any]) -> float:
     """What a task counts against a spending cap: its known cost and the most its lost calls can have cost. Never
     a report's ``cost_usd``, which holds only what is known."""
     return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
+
+
+def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a ``budget_stop`` adds when lost calls counted against the cap: the most they can have cost and how many
+    there were. Empty when none did. ``spent_usd`` beside it stays the known spend."""
+    most = sum(_amount(r.get("lost_call_max_usd")) or 0.0 for r in rows)
+    if not most:
+        return {}
+    return {"lost_call_max_usd": round(most, 6), "lost_calls": int(sum(_amount(r.get("lost_calls")) or 0 for r in rows))}
+
+
+def lost_words(stop: dict[str, Any]) -> str:
+    """The words after a "spent $X" message for what ``lost_stop`` recorded; empty without it."""
+    most, count = _amount(stop.get("lost_call_max_usd")), _amount(stop.get("lost_calls"))
+    if not most:
+        return ""
+    calls = "lost calls" if count is None else f"{int(count)} lost call{'' if count == 1 else 's'}"
+    return f" plus up to ${most:.2f} for {calls}"
 
 
 def lost_summary(results: list[dict[str, Any]]) -> dict[str, int]:
@@ -1061,9 +1079,11 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
-                print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
-                stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(spent, 6), "tasks_run": len(results),
-                           "tasks_planned": planned}
+                known, lost = round(sum(r["cost_usd"] for r in results), 6), lost_stop(results)
+                print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{lost_words(lost)}; "
+                      f"stopping before {task['id']}")
+                stopped = {"limit_usd": args.max_cost_usd, "spent_usd": known, "tasks_run": len(results),
+                           "tasks_planned": planned, **lost}
                 break
             if stop_before and stop_before(task):
                 break

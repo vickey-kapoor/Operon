@@ -203,3 +203,39 @@ def test_a_client_that_does_not_track_lost_calls_never_claims_none() -> None:
     total = UsageAggregate()
     _merge_usage(total, other)
     assert total.lost_calls is None
+
+
+@pytest.mark.parametrize(("status", "lost"), [(408, 1), (504, 1), (500, 0), (429, 0)])
+async def test_only_a_timeout_status_is_lost(monkeypatch, status, lost) -> None:
+    client, _ = _client(monkeypatch, httpx.Response(status, text="x"), ANSWER)
+    await _create(client)
+    assert client.latest_usage().lost_calls == lost
+
+
+async def test_an_answer_without_usage_is_used_and_counted_lost(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, {k: v for k, v in ANSWER.items() if k != "usage"})
+    assert (await _create(client))["id"] == "r2"
+    usage = client.latest_usage()
+    assert (usage.lost_calls, usage.request_count, usage.input_tokens) == (1, 1, None)
+    assert [a["outcome"] for a in client.latest_attempts()] == ["no usage"]
+
+
+async def test_with_no_input_count_the_estimate_counts_the_requests_text_and_screenshots(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, TIMEOUT, ANSWER)
+    client._last_input_tokens = None
+    client.max_retries = 0
+    with pytest.raises(ModelTransportError):
+        await client.create(input_items=[{"type": "input_text", "text": "a" * 4000},
+                                         {"type": "input_image", "image_url": "data:image/png;base64," + "A" * 10**6}],
+                            tools=[], previous_response_id=None)
+    input_tokens = (client.latest_usage().lost_call_max_usd * 1e6 - 25_000 * 8) / 2.5
+    assert 6000 <= input_tokens < 6200
+
+
+@pytest.mark.parametrize("details", ["many", [1], 7])
+async def test_odd_usage_details_are_unknown_not_an_error(monkeypatch, details) -> None:
+    odd = {**USAGE, "input_tokens_details": details, "output_tokens_details": details}
+    client, _ = _client(monkeypatch, {**ANSWER, "usage": odd})
+    await _create(client)
+    usage = client.latest_usage()
+    assert usage.input_tokens == 1000 and usage.cache_read_input_tokens is None and usage.thoughts_tokens is None

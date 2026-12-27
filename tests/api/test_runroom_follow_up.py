@@ -58,7 +58,25 @@ vm.runInContext(code, ctx);
   vm.runInContext("sendMessage", ctx)({ preventDefault() {} });
   held.callsAfterSecond = calls.length;
   calls.splice(0, calls.length, ...first);
-  console.log(JSON.stringify({ shown, calls, went: went.slice(0, 1), held }));
+  // KAN-554: a follow-up of r1 is still in flight when another ended run is opened.
+  await new Promise((r) => setImmediate(r));
+  const other = [];
+  for (const outcome of ["resolve", "reject"]) {
+    let settle;
+    ctx.api = () => new Promise((res, rej) => { settle = outcome === "resolve" ? res : rej; });
+    ctx.currentRunId = "r1";
+    ctx.lastRun = { done: true, environment: "desktop" };
+    vm.runInContext("setComposer", ctx)(ctx.lastRun);
+    els["message-input"].value = "again";
+    vm.runInContext("sendMessage", ctx)({ preventDefault() {} });
+    ctx.currentRunId = "r9";
+    vm.runInContext("setComposer", ctx)(ctx.lastRun);
+    const during = els["message-send"].disabled;
+    settle(outcome === "resolve" ? { run_id: "r2" } : new Error("no"));
+    await new Promise((r) => setImmediate(r));
+    other.push([during, els["message-send"].disabled]);
+  }
+  console.log(JSON.stringify({ shown, calls, went: went.slice(0, 1), held, other }));
 })();
 """
 
@@ -76,3 +94,4 @@ def test_an_ended_run_takes_a_follow_up_task(tmp_path: Path) -> None:
     assert out["went"] == ["/app/runs/r2"]
     assert out["held"]["calls"] == 0 and out["held"]["shown"] and "run ended" in out["held"]["note"]
     assert out["held"]["draft"] == "click the other button" and out["held"]["callsAfterSecond"] == 1
+    assert out["other"] == [[True, False], [True, False]]  # the other run's box works once the request ends

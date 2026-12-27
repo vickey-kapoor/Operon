@@ -13,7 +13,7 @@ from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
-from operon.agent.follow_up import MAX_ACCOUNT_CHARS, earlier_task_note
+from operon.agent.follow_up import MAX_ACCOUNT_CHARS, build_account, earlier_task_note
 from operon.agent.policy.thin import OwnDoneVerifier
 from operon.api import frontdoor
 from operon.api.runtime import loops as _loops
@@ -21,6 +21,9 @@ from operon.core.paths import prompts_dir
 from operon.core.secret_text import register_typed_secret
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
+from operon.models.execution import ExecutedAction
+from operon.models.plan import RunningPlan
+from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.state import AgentState
 from operon.store.run_store import FileBackedRunStore
 from tests.fixtures.frontdoor import build_loop
@@ -273,3 +276,25 @@ async def test_a_follow_up_of_a_run_with_files_keeps_the_download_warning(monkey
         record = await loop.run_store.get_run(run_id)
         record.status = RunStatus.CANCELLED
         await loop.run_store.save_state(record)
+
+
+@pytest.mark.parametrize("logged", [True, False])
+def test_the_account_keeps_the_answer_the_plan_held(logged: bool) -> None:
+    stop = AgentAction(action_type=ActionType.STOP)
+    executed = ExecutedAction(action=stop, success=True, detail="stopped")
+    answer = f"The lamp costs 40, sold with {PASSWORD}."
+    register_typed_secret(PASSWORD)
+    earlier = AgentState(run_id="r", intent=FIRST, status=RunStatus.SUCCEEDED, action_history=[executed])
+    rows = []
+    if logged:
+        decision = PolicyDecision(action=stop, rationale="Done. " + "x" * 2000, confidence=0.9, active_subgoal="s")
+        rows = [SimpleNamespace(executed_action=executed, policy_decision=decision, plan_answer=answer,
+                                verification_result=None)]
+    else:
+        earlier.running_plan = RunningPlan(steps=[], answer=answer)
+
+    account = build_account(earlier, rows)
+
+    final = next(line for line in account.splitlines() if line.startswith("Final message: "))
+    assert "The lamp costs 40, sold with [secret]." in final and PASSWORD not in account
+    assert final.count("The lamp costs 40") == 1

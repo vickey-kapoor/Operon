@@ -34,6 +34,7 @@ from operon.agent.running_plan import (
     MAX_STEPS,
     clip_plan_text,
     render_plan,
+    with_plan_answer,
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
@@ -41,7 +42,7 @@ from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.plan_view import plan_field, with_plan_answer
+from operon.api.plan_view import plan_field
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks

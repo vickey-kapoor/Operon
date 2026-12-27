@@ -1102,6 +1102,12 @@
     note.hidden = false;
   }
 
+  // The open run may not be the one followed, and an ended run is not polled again: set its box here.
+  function followUpSendingDone() {
+    followUpSending = false;
+    if (lastRun) setComposer(lastRun);
+  }
+
   function startFollowUp(text) {
     if (followUpSending) return;
     var after = currentRunId;
@@ -1113,11 +1119,11 @@
     $("message-send").disabled = true;
     note.hidden = true;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      followUpSending = false;
+      followUpSendingDone();
       refreshRuns();
       if (currentRunId === after) navigate("/app/runs/" + encodeURIComponent(run.run_id));
     }).catch(function (e) {
-      followUpSending = false;
+      followUpSendingDone();
       if (currentRunId !== after) return;
       $("message-send").disabled = false;
       if (e && e.status === 401) return;

@@ -28,6 +28,7 @@ from operon.agent.done_proof import (
     sent_chars,
     typed_part_uncounted,
 )
+from operon.agent.running_plan import with_plan_answer
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
 from operon.agent.structure.runner import (
@@ -39,7 +40,6 @@ from operon.agent.subtask_planner import REPORTED_LABEL, REPORTED_REASON
 from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
-from operon.api.plan_view import with_plan_answer
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.paths import safe_run_dir
 from operon.core.secret_text import Needles, clean_text, default_masker

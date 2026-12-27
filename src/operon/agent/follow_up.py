@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent.legacy_rationale import legacy_rationales, shown_rationale
-from operon.agent.running_plan import saved_words
+from operon.agent.running_plan import MAX_ANSWER_CHARS, saved_words, with_plan_answer
 from operon.core.paths import safe_run_dir
 from operon.core.secret_text import REDACTED, WITHHELD, safe_end, saved_text
 from operon.models.common import RunStatus
@@ -158,16 +158,30 @@ def _action_lines(earlier: AgentState, rows: list[StepLog]) -> list[str]:
     return lines
 
 
-def _final_message(earlier: AgentState, rows: list[StepLog]) -> str:
-    """What the model said as it stopped: its stop's text, else (a model that stops in plain words) its reason."""
+def _final_words(earlier: AgentState, rows: list[StepLog]) -> tuple[str, str | None]:
+    """What the model said as it stopped (its stop's text, else, for a model that stops in plain words, its reason)
+    and the ANSWER line of its plan, which the loop strips from those words (KAN-388)."""
     if rows:
         action = rows[-1].executed_action.action
         if action.action_type is not ActionType.STOP:
-            return ""
-        return action.text or shown_rationale(saved_words(rows[-1].policy_decision.rationale))
+            return "", None
+        said = action.text or shown_rationale(saved_words(rows[-1].policy_decision.rationale))
+        return said, rows[-1].plan_answer
     if earlier.action_history and earlier.action_history[-1].action.action_type is ActionType.STOP:
-        return earlier.action_history[-1].action.text or ""
-    return ""
+        plan = earlier.running_plan  # no readable log: the plan as the run last held it
+        return earlier.action_history[-1].action.text or "", plan.answer if plan else None
+    return "", None
+
+
+def _final_message(earlier: AgentState, rows: list[StepLog]) -> str:
+    """The final words and the plan's answer, once, masked and cut. A long message is cut to leave the answer whole."""
+    said, plan_answer = _final_words(earlier, rows)
+    words = " ".join(saved_text(said or "").split())
+    answer = _clean(plan_answer, MAX_ANSWER_CHARS)
+    shown = _cut(words, _MAX_TEXT_CHARS)
+    if with_plan_answer(shown, answer) is None:
+        return shown
+    return with_plan_answer(_cut(words, _MAX_TEXT_CHARS - len(answer) - 1), answer) or shown
 
 
 def build_account(earlier: AgentState, rows: list[StepLog]) -> str:
@@ -176,7 +190,7 @@ def build_account(earlier: AgentState, rows: list[StepLog]) -> str:
     ended += [part.value for part in (earlier.stop_reason, earlier.failure_cause) if part is not None]
     head = [f"Instruction: {_clean(earlier.intent, _MAX_TEXT_CHARS)}", f"How it ended: {', '.join(ended)}"]
     if final := _final_message(earlier, rows):
-        head.append(f"Final message: {_clean(final, _MAX_TEXT_CHARS)}")
+        head.append(f"Final message: {final}")
 
     tail: list[str] = []
     if earlier.running_plan is not None and earlier.running_plan.steps:

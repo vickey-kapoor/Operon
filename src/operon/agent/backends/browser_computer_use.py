@@ -29,6 +29,7 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.running_plan import (
     plan_prompt_text,
     plan_reminder,
@@ -811,7 +812,7 @@ class BrowserComputerUseBackend(AgentBackend):
             advisory_hints=hint_block,
         ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
             running_plan_on(), state
-        ) + task_files_note(state)
+        ) + task_files_note(state) + earlier_task_note(state)
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:

@@ -275,6 +275,14 @@ def cut_keeping_plan(text: str, limit: int) -> str:
     return f"{words}\n\nPLAN:\n{render_plan(plan)}".strip()
 
 
+def with_plan_answer(said: str | None, plan_answer: str | None) -> str | None:
+    """The model's words plus the plan's ANSWER line, once (KAN-388): the report's last message and the
+    Run room's stop answer share this rule. None when there is no answer to add or the words hold it."""
+    if not plan_answer or plan_answer in (said or ""):
+        return None
+    return f"{said} {plan_answer}" if said else plan_answer
+
+
 def is_plan_only(text: str | None) -> bool:
     """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done."""
     return bool(text and text.strip()) and not visible_words(text).strip() and running_plan_on()

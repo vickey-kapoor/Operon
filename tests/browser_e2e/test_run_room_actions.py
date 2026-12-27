@@ -80,11 +80,14 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             assert not any(NOTE in request for request in model.requests[:turns_before])
             assert [s["function_call"]["name"] for s in model.served[:3]] == ["navigate", "click_at", "click_at"]
 
-            # 4. Stop ends the run and the composer is switched off.
+            # 4. Stop ends the run and the composer takes a follow-up task (KAN-554).
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#composer-stop").click()
             expect(page.locator("#status-pill")).to_have_text("Stopped", timeout=20_000)
-            expect(page.locator("#message-input")).to_be_disabled()
+            expect(page.locator("#message-input")).to_be_enabled()
+            expect(page.locator("#message-input")).to_have_attribute("placeholder", "Now also do this...")
+            expect(page.locator("#message-input")).to_have_value("")
+            expect(page.locator("#message-send")).to_have_text("Start follow-up")
             expect(page.locator(".approve-card")).to_have_count(0)
             assert problems == []
         finally:

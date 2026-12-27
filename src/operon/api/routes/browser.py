@@ -58,6 +58,7 @@ async def run_task(request: RunTaskRequest) -> RunResponse:
     """Create a new run and immediately kick off the agent loop in the background."""
     try:
         await _frontdoor.check_task_files(request, "browser")
+        await _frontdoor.check_follow_up(request, "browser")
     except _frontdoor.FrontDoorError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     if not test_safe_mode_enabled():

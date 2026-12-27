@@ -32,6 +32,7 @@ from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.short_context import (
     EarlierTurn,
@@ -250,7 +251,7 @@ class ModelAdapterBackend(AgentBackend):
             intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
         ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps) + plan_prompt_text(
             running_plan_on(), state
-        )
+        ) + earlier_task_note(state)
         return PromptContext(intent=state.intent, environment=self.environment, mapper=mapper, task_prompt=task_prompt)
 
     def _settle_last_turn(self, run: _Run, state: AgentState) -> None:

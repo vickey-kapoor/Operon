@@ -209,6 +209,8 @@ class RunTaskRequest(StrictModel):
     # KAN-397 (OPERON_TASK_FILES): files saved into the run's own folder, or one folder the run may use.
     files: list[TaskFile] = Field(default_factory=list, max_length=10)
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    # KAN-554: the ended run this task follows up on. It is only read.
+    follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
     @field_validator("intent", mode="before")
     @classmethod

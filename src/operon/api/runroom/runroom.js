@@ -532,6 +532,8 @@
     $("expand").setAttribute("aria-pressed", "false");
     freeStepLog();
     answered = null;
+    composerRunning = false;
+    draftHeld = false;
     $("message-note").hidden = true;
     $("message-input").value = "";
     $("steps").textContent = "";
@@ -1032,14 +1034,20 @@
 
   function setComposer(run) {
     var off = !!run.done;
-    $("message-input").disabled = off;
-    $("message-send").disabled = off;
+    // Words typed while the run was going were meant for it: the first Send after it ends only asks.
+    if (off && composerRunning && $("message-input").value.trim()) draftHeld = true;
+    composerRunning = !off;
+    // KAN-554: after a run ends, the same box takes a follow-up task.
+    $("message-input").disabled = false;
+    $("message-send").disabled = followUpSending;
     $("composer-stop").disabled = off;
     // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
     var hand = !off && !!run.in_takeover;
-    $("message-send").textContent = hand ? "Hand back with note" : "Send";
-    $("message-input").placeholder = hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
-    if (off) $("message-note").hidden = true;
+    $("message-send").textContent = off ? "Start follow-up" : hand ? "Hand back with note" : "Send";
+    $("message-input").placeholder = off ? "Now also do this..."
+      : hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
+    if (draftHeld) showHeldNote();
+    else if (off) $("message-note").hidden = true;
   }
 
   function stopRun() {
@@ -1060,12 +1068,18 @@
     var input = $("message-input");
     var text = input.value.trim();
     if (!text || !currentRunId || input.disabled) return;
+    if (lastRun && lastRun.done) {
+      // Enter must not turn a message for the ended run into a new task by itself.
+      if (draftHeld) { draftHeld = false; showHeldNote(); return; }
+      startFollowUp(text);
+      return;
+    }
     if (inControl()) { toggleControl(text); return; }
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
       // Keep a draft typed while this request was in flight (KAN-391).
-      if (input.value.trim() === text) input.value = "";
+      if (input.value.trim() === text) { input.value = ""; draftHeld = false; }
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
     }).catch(function (e) {
@@ -1075,6 +1089,49 @@
         : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
+  }
+
+  // A new run that is told what the ended one did (KAN-554).
+  var followUpSending = false;
+  var composerRunning = false;
+  var draftHeld = false;
+
+  function showHeldNote() {
+    var note = $("message-note");
+    note.textContent = "The run ended while you were typing. Press Start follow-up again to send this as a new task.";
+    note.hidden = false;
+  }
+
+  // The open run may not be the one followed, and an ended run is not polled again: set its box here.
+  function followUpSendingDone() {
+    followUpSending = false;
+    if (lastRun) setComposer(lastRun);
+  }
+
+  function startFollowUp(text) {
+    if (followUpSending) return;
+    var after = currentRunId;
+    var note = $("message-note");
+    var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
+    var mode = $("mode-select").value;
+    if (mode) body.permission_mode = mode;
+    followUpSending = true;
+    $("message-send").disabled = true;
+    note.hidden = true;
+    api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+      followUpSendingDone();
+      refreshRuns();
+      if (currentRunId === after) navigate("/app/runs/" + encodeURIComponent(run.run_id));
+    }).catch(function (e) {
+      followUpSendingDone();
+      if (currentRunId !== after) return;
+      $("message-send").disabled = false;
+      if (e && e.status === 401) return;
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; the run may have started. Check Past runs before you send it again."
+        : e.detail || "Could not start the follow-up.";
+      note.hidden = false;
+    });
   }
 
   // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----

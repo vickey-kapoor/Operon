@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
-from operon.agent import task_files
+from operon.agent import follow_up, task_files
 from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import (
     AgentLoop,
@@ -34,6 +34,7 @@ from operon.agent.running_plan import (
     MAX_STEPS,
     clip_plan_text,
     render_plan,
+    with_plan_answer,
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
@@ -41,7 +42,7 @@ from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.plan_view import plan_field, with_plan_answer
+from operon.api.plan_view import plan_field
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
@@ -97,6 +98,8 @@ class FrontDoorTask(StrictModel):
     # KAN-397 (OPERON_TASK_FILES): uploaded files, or one folder on this computer the run may use.
     files: list[TaskFile] = Field(default_factory=list, max_length=task_files.MAX_FILES)
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    # KAN-554: an ended run this task follows up on ("now also do this").
+    follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class FrontDoorError(Exception):
@@ -196,6 +199,7 @@ async def start_task(
         review_plan=task.review_plan,
         files=task.files,
         work_folder=task.work_folder,
+        follow_up_of=task.follow_up_of,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -229,6 +233,19 @@ async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: st
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
 
 
+async def check_follow_up(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
+    """Refuse a follow-up of a run that is unknown, has not ended or ran elsewhere (KAN-554), before anything is
+    started. ``begin_run`` calls it; a route that brings up a browser first calls it itself too."""
+    run_id = task.follow_up_of
+    if not run_id:
+        return
+    await bg_writer.flush()
+    try:
+        await asyncio.to_thread(follow_up.load_ended, run_id, environment, runs_root())
+    except follow_up.FollowUpError as exc:
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
+
+
 async def begin_run(
     request: RunTaskRequest,
     environment: str,
@@ -250,6 +267,7 @@ async def begin_run(
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
     if not files_checked:
         await check_task_files(request, environment)
+    await check_follow_up(request, environment)
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):
@@ -264,6 +282,8 @@ async def begin_run(
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
+    except follow_up.FollowUpError as exc:  # changed since the check above; no run was created
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except task_files.TaskFilesError as exc:  # changed since the check above; no run was created
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except RunStartFailed as exc:

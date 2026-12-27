@@ -10,6 +10,12 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Changed
+- You stay signed in to websites between tasks: browser runs, the chat page and app window included, now use
+  Operon's own browser profile by default. Sign in once with `operon browser-profile open`. A kept sign-in
+  means a task tricked by a web page could act as you there; `OPERON_BROWSER_PROFILE=off` turns it off. The
+  model's file tools cannot open the profile folder (KAN-573).
+
 ### Added
 - A notice on your phone when a task finishes, fails or needs you: set `OPERON_PHONE_NOTIFY_URL` to an ntfy
   topic address. Off by default (KAN-555).

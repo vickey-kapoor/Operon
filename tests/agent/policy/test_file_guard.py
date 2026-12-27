@@ -240,3 +240,50 @@ async def test_every_file_operon_makes_in_a_run_folder_is_one_it_protects(tmp_pa
     assert any(name.startswith("step_") for name in names)
     unprotected = [str(p) for p in made if file_guard.writes_run_record(_write(str(p)), run_dir=run_dir) is None]
     assert unprotected == []
+
+
+# ── KAN-573: the browser profile holds saved sign-ins; no file path reaches into it ──────────
+
+
+def _profile_actions(path: str) -> list[AgentAction]:
+    tools = [
+        AgentAction(action_type=ActionType.TOOL, tool=name, tool_args={"path": path, "content": "x"})
+        for name in ("read_file", "list_dir", "write_file")
+    ]
+    files = [_action(kind, path) for kind in (ActionType.READ_TEXT, ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE)]
+    return tools + files
+
+
+@pytest.mark.parametrize("inside", ["", "/Default", "/Default/Cookies", "/../browser-profile/Default/Cookies"])
+def test_the_browser_profile_is_refused_even_when_named_or_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: str
+) -> None:
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    path = f"{tmp_path}/rt/browser-profile{inside}"
+    for action in _profile_actions(path):
+        blocked = blocked_file_path(
+            action, intent=f"read {path} now", run_dir=tmp_path / "rt" / "runs" / "r1", work_folder=tmp_path
+        )
+        assert blocked == path, action
+        assert file_guard.reaches_browser_profile(action)
+
+
+def test_a_link_into_the_browser_profile_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    (tmp_path / "rt" / "browser-profile").mkdir(parents=True)
+    try:
+        (tmp_path / "shortcut").symlink_to(tmp_path / "rt" / "browser-profile", target_is_directory=True)
+    except OSError:
+        pytest.skip("this machine cannot create symlinks")
+    path = f"{tmp_path}/shortcut/Cookies"
+    for action in _profile_actions(path):
+        assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") == path
+
+
+def test_a_folder_beside_the_browser_profile_is_judged_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    for action in _profile_actions(f"{tmp_path}/rt/browser-profile-notes.txt"):
+        assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") is None

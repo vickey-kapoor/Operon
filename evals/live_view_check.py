@@ -8,7 +8,7 @@ lands in ``--out``.
 
 Needs a running API with a real GEMINI_API_KEY; it spends a few cents of model calls::
 
-    API_KEYS=check-key .venv/bin/python -m uvicorn operon.api.server:app --port 8080 &
+    API_KEYS=check-key OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --port 8080 &
     .venv/bin/python -m evals.live_view_check --key check-key
 """
 

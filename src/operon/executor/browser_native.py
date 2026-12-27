@@ -1589,38 +1589,119 @@ class NativeBrowserExecutor(Executor):
         # closes cleanly when the task ends.
         return await self._ensure_session_batch(run_id, foreground=foreground)
 
+    def _observable_launch_args(self) -> list[str]:
+        # --headless=new renders to an off-screen surface that CDP
+        # Page.startScreencast CAN capture — no OS window appears.
+        # Launches pass headless=False to tell Playwright not to inject its own
+        # --headless flag (which would force old headless mode); we manage it ourselves.
+        # Caveat: some sites detect headless via JS fingerprinting.
+        # --headless=new is far less detectable than old headless but not
+        # invisible. If specific benchmarks regress with anti-bot blocks
+        # after this change, browser fingerprint masking is the fix, not
+        # reverting this flag.
+        return [
+            "--headless=new",
+            f"--window-size={self._viewport_width},{self._viewport_height}",
+            "--remote-debugging-port=9222",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]
+
+    def _take_profile(self, run_id: str) -> tuple[Path, ProfileLock] | None:
+        """Operon's profile folder and its lock for this run, or None when it uses a fresh browser.
+
+        One Chromium can hold the profile at a time (KAN-406): a run that cannot take the lock (another
+        run, or the sign-in window) gets a fresh browser, as before."""
+        if not get_settings().browser_profile:
+            return None
+        lock = ProfileLock()
+        try:
+            profile_dir = ensure_profile_dir()
+            acquired = lock.try_acquire()
+        except (ProfileError, OSError) as exc:
+            # A folder or lock that cannot be prepared is the same outcome as a busy one.
+            logger.warning(
+                "OPERON_BROWSER_PROFILE is on but the profile cannot be prepared (%s): run %s uses a fresh, empty browser",
+                exc, run_id,
+            )
+            return None
+        if not acquired:
+            logger.warning(
+                "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
+                "`operon browser-profile open`): run %s uses a fresh, empty browser",
+                run_id,
+            )
+            return None
+        return profile_dir, lock
+
+    async def _ensure_session_observable_profile(
+        self, run_id: str, profile_dir: Path, profile_lock: ProfileLock, *, foreground: bool
+    ) -> _BrowserSession:
+        """An observable run on Operon's profile: its own Chromium on port 9222, closed with the run."""
+        playwright = None
+        context = None
+        try:
+            from playwright.async_api import async_playwright
+
+            # The shared browser holds port 9222, which the live view connects to.
+            if self._obs_browser is not None:
+                await self._disconnect_live_view()
+                await self.close_persistent_browser()
+            playwright = await async_playwright().start()
+            context_kwargs, video_dir = self._context_kwargs(run_id)
+            context = await playwright.chromium.launch_persistent_context(
+                user_data_dir=str(profile_dir),
+                headless=False,  # as for the shared browser: --headless=new is in the args
+                args=self._observable_launch_args(),
+                **context_kwargs,
+            )
+            page = context.pages[0] if context.pages else await context.new_page()
+            self._attach_page_listeners(page, run_id)
+            if foreground and hasattr(page, "bring_to_front"):
+                await page.bring_to_front()
+            await self._attach_live_view(page, 9222)
+            session = _BrowserSession(
+                playwright=playwright,
+                browser=None,
+                context=context,
+                page=page,
+                video_dir=video_dir,
+                browser_pid=None,
+                profile_lock=profile_lock,
+            )
+        except BaseException:
+            # As in batch mode: the lock is freed only after Chromium and the driver are stopped.
+            try:
+                await self._close_started_parts(context=context, playwright=playwright)
+            finally:
+                profile_lock.release()
+                await self._disconnect_live_view()
+            raise
+        self._sessions[run_id] = session
+        self._fresh_session_run_id = run_id
+        return session
+
     async def _ensure_session_observable(self, run_id: str, *, foreground: bool = True) -> _BrowserSession:
-        """Observable mode: reuse the persistent browser across tasks; only context+page are new."""
+        """Observable mode: reuse the persistent browser across tasks; only context+page are new.
+        With Operon's browser profile, each run has its own Chromium on the profile instead (KAN-573)."""
         await self._close_other_sessions(run_id)
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:
             raise RuntimeError("playwright is not installed for native browser execution.") from exc
 
+        profile = self._take_profile(run_id)
+        if profile is not None:
+            return await self._ensure_session_observable_profile(run_id, *profile, foreground=foreground)
+
         # First observable run: launch Chromium and keep it alive.
         # Subsequent runs skip launch entirely and reuse _obs_browser.
         if self._obs_browser is None:
             obs_playwright = await async_playwright().start()
             try:
-                # --headless=new renders to an off-screen surface that CDP
-                # Page.startScreencast CAN capture — no OS window appears.
-                # headless=False tells Playwright not to inject its own --headless
-                # flag (which would force old headless mode); we manage it ourselves.
-                # Caveat: some sites detect headless via JS fingerprinting.
-                # --headless=new is far less detectable than old headless but not
-                # invisible. If specific benchmarks regress with anti-bot blocks
-                # after this change, browser fingerprint masking is the fix, not
-                # reverting this flag.
-                launch_args = [
-                    "--headless=new",
-                    f"--window-size={self._viewport_width},{self._viewport_height}",
-                    "--remote-debugging-port=9222",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                ]
                 obs_browser = await obs_playwright.chromium.launch(
                     headless=False,  # Playwright must not inject --headless; we own it
-                    args=launch_args,
+                    args=self._observable_launch_args(),
                 )
             except Exception:
                 await obs_playwright.stop()
@@ -1700,39 +1781,17 @@ class NativeBrowserExecutor(Executor):
                 "--window-position=0,0",
             ]
             context_kwargs, video_dir = self._context_kwargs(run_id)
-            if get_settings().browser_profile:
-                # One persistent Chromium can hold the profile at a time (KAN-406): a run that cannot
-                # take the lock (another run, or the sign-in window) gets a fresh browser, as before.
-                profile_dir: Path | None = None
-                profile_lock = ProfileLock()
-                try:
-                    profile_dir = ensure_profile_dir()
-                    acquired = profile_lock.try_acquire()
-                except (ProfileError, OSError) as exc:
-                    # A folder or lock that cannot be prepared is the same outcome as a busy one.
-                    profile_dir, acquired = None, False
-                    logger.warning(
-                        "OPERON_BROWSER_PROFILE is on but the profile cannot be prepared (%s): run %s uses a fresh, empty browser",
-                        exc, run_id,
-                    )
-                    profile_lock = None
-                else:
-                    if not acquired:
-                        profile_lock = None
-                        logger.warning(
-                            "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
-                            "`operon browser-profile open`): run %s uses a fresh, empty browser",
-                            run_id,
-                        )
-                if profile_dir is not None and acquired:
-                    # A failure here is cleaned up by the handler below, which frees the lock
-                    # only after Chromium and the driver are stopped.
-                    context = await playwright.chromium.launch_persistent_context(
-                        user_data_dir=str(profile_dir),
-                        headless=launch_headless,
-                        args=launch_args,
-                        **context_kwargs,
-                    )
+            profile = self._take_profile(run_id)
+            if profile is not None:
+                profile_dir, profile_lock = profile
+                # A failure here is cleaned up by the handler below, which frees the lock
+                # only after Chromium and the driver are stopped.
+                context = await playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(profile_dir),
+                    headless=launch_headless,
+                    args=launch_args,
+                    **context_kwargs,
+                )
             if context is None:
                 browser = await playwright.chromium.launch(
                     headless=launch_headless,
@@ -2211,6 +2270,19 @@ class NativeBrowserExecutor(Executor):
         except Exception:
             logger.debug("Observable mode: stopping the screencast failed", exc_info=True)
 
+    async def _disconnect_live_view(self) -> None:
+        """Drop the live view's connection to a Chromium that has been closed, so the next observable
+        run connects to its own on the same port."""
+        from operon.browser.manager import get_active_manager
+
+        manager = get_active_manager()
+        if manager is None:
+            return
+        try:
+            await manager.disconnect()
+        except Exception:
+            logger.debug("Observable mode: disconnecting the live view failed", exc_info=True)
+
     async def _close_session(self, session: _BrowserSession, *, observable: bool = False) -> None:
         # Every step runs even when an earlier one fails or is cancelled, so Chromium is stopped before
         # the profile is freed; the first error (a cancellation too) is re-raised at the end (KAN-406).
@@ -2247,11 +2319,14 @@ class NativeBrowserExecutor(Executor):
             await step(close_page())
         else:
             await step(session.context.close())
-        if not observable:
+        # An observable run on the profile has a Chromium of its own, like a batch run (KAN-573).
+        if not observable or session.profile_lock is not None:
             if session.browser is not None:
                 await step(session.browser.close())
             if session.playwright is not None:
                 await step(session.playwright.stop())
+            if observable:
+                await step(self._disconnect_live_view())
         # Only after Chromium is gone may another run or the sign-in window take the profile. After a step was cut
         # short it may still run, so the lock stays held: it is an OS file lock (profile.py) that the system frees
         # when this process, which is shutting down, ends.

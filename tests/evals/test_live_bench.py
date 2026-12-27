@@ -595,6 +595,26 @@ async def test_a_server_without_the_settings_endpoint_keeps_its_old_default(monk
         assert await live_bench.server_trust_gate(client) == expected
 
 
+async def test_browser_tasks_refuse_a_server_that_keeps_sign_ins(tmp_path, monkeypatch) -> None:
+    """KAN-573: tasks must not start with the sign-ins and storage an earlier one left."""
+
+    async def fake_run_task(client, task, judge, **kwargs):
+        raise AssertionError("no task may start")
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/observer/api/settings":
+            return httpx.Response(200, json={"trust_gate": "off", "browser_profile": "on"})
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(live_bench, "run_task", fake_run_task)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
+    args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--json"])
+    with pytest.raises(SystemExit, match="OPERON_BROWSER_PROFILE=off"):
+        await live_bench.run_bench(args, judge=None)
+
+
 def test_run_usage_flags_steps_without_usage_and_unreadable_files(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
     run = tmp_path / "run-1"

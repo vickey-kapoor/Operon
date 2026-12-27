@@ -86,6 +86,7 @@ from operon.agent.policy.click_text import make_click_reader, read_click_text
 from operon.agent.policy.file_guard import (
     FILE_PATH_ACTIONS,
     blocked_file_path,
+    reaches_browser_profile,
     writes_run_record,
 )
 from operon.agent.policy.progress_tracker import (
@@ -4294,6 +4295,12 @@ class AgentLoop:
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
                         "is Operon's own record of this run, which a run may not change. "
                         "Correct it to write to another folder, or stop the run."
+                    )
+                if reaches_browser_profile(leaf) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is in Operon's browser profile, which holds your saved sign-ins and which a run may not "
+                        "open as files. Stop the run, or correct it to use another path."
                     )
                 return (
                     f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "

@@ -3,9 +3,10 @@
 The offline eval (``python -m evals``) scripts the model. This runs the
 real agent on real pages and grades each run the same way: a run's own claim
 ("succeeded") is compared with what a judge model sees on the final screenshot.
-It needs a server started with a real ``GEMINI_API_KEY``::
+It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks, with
+``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573)::
 
-    .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:
@@ -436,6 +437,18 @@ async def server_trust_gate(client: httpx.AsyncClient) -> str:
     except (httpx.HTTPError, ValueError, AttributeError):
         value = None
     return value if value in {"on", "off"} else trust_gate_label()
+
+
+async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
+    """Browser tasks must not start with the sign-ins and storage an earlier one left (KAN-573). The running
+    server holds that setting, so ask it; a server too old to say has the profile off."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("browser_profile") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value == "on":
+        sys.exit("The server keeps sign-ins between tasks. Restart it with OPERON_BROWSER_PROFILE=off for benchmarks.")
 
 
 def server_mode(mode: str) -> str:
@@ -1300,6 +1313,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
         headers = {"X-API-Key": api_key} if api_key else {}
         async with httpx.AsyncClient(base_url=args.base_url, timeout=300.0, headers=headers) as client:
             (await client.get("/health")).raise_for_status()
+            if args.mode == "browser":
+                await require_no_browser_profile(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":

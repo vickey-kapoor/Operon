@@ -18,6 +18,9 @@ os.environ["OPERON_INTENT_CHECK"] = "off"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")
+# KAN-573: the browser profile is on by default, and lives under the runtime root: tests that launch a
+# browser must not share one in the checkout's .var. A test of the profile sets the flag itself.
+os.environ.setdefault("OPERON_BROWSER_PROFILE", "off")
 # Starlette's TestClient and httpx test transports send Host: testserver / test.
 os.environ.setdefault("OPERON_ALLOWED_HOSTS", "testserver,test")
 # Offline tests call the API without a key; importing the server must not write

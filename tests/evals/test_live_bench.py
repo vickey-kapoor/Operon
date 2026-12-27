@@ -285,7 +285,7 @@ async def test_run_bench_stops_at_the_cost_cap_and_records_it(tmp_path, monkeypa
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--max-cost-usd", "5"])
@@ -316,7 +316,7 @@ async def test_a_run_that_dies_midway_leaves_an_incomplete_report(tmp_path, monk
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--max-cost-usd", "0"])
 
@@ -341,7 +341,7 @@ async def test_a_finished_run_marks_its_report_complete(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path), "--json"])
     assert await live_bench.run_bench(args, judge=None) == 0
@@ -402,7 +402,7 @@ async def test_run_bench_repeats_every_task_pass_by_pass(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     # 5 smoke tasks x 3 passes at $0.51 each is $7.65: over $5, but under the cap times --repeat.
     args = live_bench.build_parser(default_suite="smoke").parse_args(
@@ -517,7 +517,7 @@ async def test_a_bench_report_records_the_trust_gate_and_warns_when_on(tmp_path,
     monkeypatch.delenv("OPERON_TRUST_GATE", raising=False)
     monkeypatch.setattr(live_bench, "run_task", fake_run_task)
     real_client = httpx.AsyncClient
-    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True}))
+    health = httpx.MockTransport(lambda request: httpx.Response(200, json={"ok": True, "browser_profile": "off"}))
     monkeypatch.setattr(live_bench.httpx, "AsyncClient", lambda **kw: real_client(transport=health, **kw))
     args = live_bench.build_parser(default_suite="smoke").parse_args(["--out-dir", str(tmp_path / "on"), "--json"])
     assert await live_bench.run_bench(args, judge=None) == 0
@@ -568,7 +568,7 @@ async def test_the_report_takes_the_trust_gate_from_the_server(tmp_path, monkeyp
 
     def server(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/observer/api/settings":
-            return httpx.Response(200, json={"trust_gate": "off"})
+            return httpx.Response(200, json={"trust_gate": "off", "browser_profile": "off"})
         return httpx.Response(200, json={"ok": True})
 
     monkeypatch.chdir(tmp_path)
@@ -659,8 +659,8 @@ def test_kan_510_the_report_records_the_old_model_name_as_3_6_flash(mode, monkey
 @pytest.mark.parametrize(
     ("reply", "allowed"),
     [
-        (httpx.Response(404, json={"detail": "Not Found"}), True),  # a server from before the setting
-        (httpx.Response(200, json={"trust_gate": "off"}), True),
+        (httpx.Response(404, json={"detail": "Not Found"}), False),
+        (httpx.Response(200, json={"trust_gate": "off"}), False),
         (httpx.Response(200, json={"browser_profile": "off"}), True),
         (httpx.Response(200, json={"browser_profile": "on"}), False),
         (httpx.Response(200, json={"browser_profile": None}), False),

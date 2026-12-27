@@ -497,7 +497,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
 Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
-`OPERON_ZOOM=dense`. `OPERON_STRUCTURE` stays off.
+`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` stays off.
 
 ## Invariants
 

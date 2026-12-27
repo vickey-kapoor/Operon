@@ -70,7 +70,7 @@ Approve), `~/.operon` and a local `.env`.
   "merge", and never adds `spec-approved`. The chat notes each such yes in one line in
   `/mnt/project-files/weekly/chat-approvals.md`, the weekly summary lists them, and she can undo any with one word.
   Unsure whether something is small: ask her. The chat also gives her a short daily digest of what it approved and what
-  was built (time still to be set), and flags anything stuck for more than a day.
+  was built (6 PM Chicago), and flags anything stuck for more than a day.
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.

@@ -71,6 +71,10 @@ Approve), `~/.operon` and a local `.env`.
   `/mnt/project-files/weekly/chat-approvals.md`, the weekly summary lists them, and she can undo any with one word.
   Unsure whether something is small: ask her. The chat also gives her a short daily digest of what it approved and what
   was built (6 PM Chicago), and flags anything stuck for more than a day.
+  Also (same day): the chat approves a small thing only once its checks and reviews pass, never on its own read alone; at
+  most three builds run at once across project threads; what needs her gets the one Jira label `needs-you` and is listed
+  first in the digest; after two weeks (about 2027-01-10) she and the chat review what it approved and adjust "small";
+  once a month they check what was approved, built and sent to her, and tighten or loosen these rules.
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.

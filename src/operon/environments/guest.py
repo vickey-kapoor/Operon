@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from operon.core.secret_text import DEFERRED_CUTS, DeferredCuts
+from operon.core.secret_text import DEFERRED_CUTS, DeferredCuts, private_screen_watch
 from operon.core.vault import HOST_FILLED
 from operon.models.policy import AgentAction
 
@@ -165,7 +165,8 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
         token = HOST_FILLED.set(body.secret_filled)
         deferred = DEFERRED_CUTS.set(cuts)
         try:
-            result = await executor.execute(body.action)
+            with private_screen_watch() as private:
+                result = await executor.execute(body.action)
         finally:
             DEFERRED_CUTS.reset(deferred)
             HOST_FILLED.reset(token)
@@ -173,6 +174,8 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
         reply = {"result": result.model_dump(mode="json"), "files": files}
         if cuts is not None:
             reply["cuts"] = cuts.items
+        if private:
+            reply["private_screen"] = True  # KAN-552: it typed into a password or card field; an older host ignores it
         return reply
 
     @app.post("/call", dependencies=guarded)

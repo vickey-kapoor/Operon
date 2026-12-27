@@ -125,3 +125,7 @@ async def test_a_run_saves_neither_the_password_nor_the_card(_fresh_masker, chro
     assert "[secret]" in saved
     for value in (WORD, CARD, CARD.replace(" ", "")):
         assert value not in saved
+    for step in (result.run_dir / "step_1", result.run_dir / "step_2"):
+        assert (step / "private_screen").is_file()
+        assert not list(step.glob("*.png"))
+    assert not (result.run_dir / "step_3" / "before.png").exists()

@@ -9,91 +9,49 @@ and every recording, and lists each dropped file in ``export_manifest.json``.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from operon.agent.task_files import FILES_DIR
 from operon.core import vault
 from operon.core.secret_text import (
-    WITHHELD,
     clean_json_text,
     clean_jsonl_text,
     clean_text,
     default_masker,
 )
+from operon.store.private_screens import (
+    IMAGE_SUFFIXES as _IMAGE_SUFFIXES,
+)
+from operon.store.private_screens import (
+    MEDIA_SUFFIXES as _MEDIA_SUFFIXES,
+)
+from operon.store.private_screens import (
+    log_rows,
+    screenshot_is_secret,
+    secret_step_indexes,
+    step_folders,
+)
+from operon.store.private_screens import (
+    saved_decision_typed_secret as _saved_decision_typed_secret,
+)
+from operon.store.private_screens import (
+    step_of as _step_of,
+)
 
 MANIFEST_NAME = "export_manifest.json"
 
-_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
-_MEDIA_SUFFIXES = frozenset({".webm", ".mp4", ".mkv", ".mov", ".avi", ".wav", ".mp3", ".m4a"})
-_STEP_DIR = re.compile(r"step_(\d+)")
-# Where a step's decided action is saved before it runs: the Gemini and Claude backends, then the model adapter and
-# OpenAI backends. No backend writes the last name today; runs saved by older versions hold it.
-_DECISION_FILES = ("computer_use_parsed.json", "model_parsed.json", "policy_decision.json")
-
-
-def _log_rows(run_dir: Path) -> list[dict]:
-    log = run_dir / "run.jsonl"
-    if not log.is_file():
-        return []
-    rows: list[dict] = []
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and isinstance(row.get("step_index"), int):
-            rows.append(row)
-    return rows
-
-
-def secret_step_indexes(run_dir: Path) -> set[int]:
-    """Indexes of steps whose action (or an earlier attempt of it) typed a secret placeholder."""
-    found: set[int] = set()
-    for row in _log_rows(run_dir):
-        actions = [(row.get("policy_decision") or {}).get("action"), (row.get("executed_action") or {}).get("action")]
-        actions += [(attempt or {}).get("action") for attempt in row.get("earlier_attempts") or [] if isinstance(attempt, dict)]
-        if any(vault.action_uses_secret(action) for action in actions):
-            found.add(row["step_index"])
-    return found
-
-
-def _saved_decision_typed_secret(step_dir: Path) -> bool:
-    """True when the step's saved decision types a ``{{secret:NAME}}`` placeholder, or when that cannot be ruled
-    out: the file was withheld, or it holds a placeholder and its action cannot be read. A placeholder that is only
-    in the model's words (its reason, its goal) does not count, since logged steps are read here too."""
-    for name in _DECISION_FILES:
-        try:
-            text = (step_dir / name).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if not (vault.has_placeholder(text) or WITHHELD in text):
-            continue
-        try:
-            saved = json.loads(text)
-        except ValueError:
-            saved = None
-        if saved == {"withheld": WITHHELD}:
-            return True
-        if not vault.has_placeholder(text):
-            continue
-        decision = saved.get("decision", saved) if isinstance(saved, dict) else None
-        action = decision.get("action") if isinstance(decision, dict) else None
-        if not isinstance(action, dict) or vault.action_uses_secret(action):
-            return True
-    return False
-
 
 def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, stored: list[str] | None = None) -> set[int]:
-    """The steps whose images must not leave the machine: the logged secret steps, plus, when the run holds any
+    """The steps whose images must not leave the machine: the logged secret steps and the steps marked as private
+    (a password or card field, a card number), plus, when the run holds any
     secret (a secret step or a stored vault value), every step folder with no ``run.jsonl`` row (a crash mid-step,
     a live run), which cannot be shown to be secret-free. ``folders`` defaults to the ``step_N`` folders on disk.
     Every export path (zip, GIF, video, dashboard) uses this one rule. A stored secret that cannot be read raises
     ``vault.SecretError`` (KAN-414): the caller fails closed and shows or ships no image."""
     secret = secret_step_indexes(run_dir)
     if folders is None:
-        folders = {int(m.group(1)) for p in run_dir.iterdir() if p.is_dir() and (m := _STEP_DIR.fullmatch(p.name))}
+        folders = step_folders(run_dir)
     # A crashed step has no row, but the decision its backend saved may still show the placeholder it typed (this
     # holds even when the vault entry was deleted since).
     secret = secret | {number for number in folders if _saved_decision_typed_secret(run_dir / f"step_{number}")}
@@ -101,30 +59,8 @@ def effective_secret_steps(run_dir: Path, folders: set[int] | None = None, store
         return secret
     # Only a step log row (one that carries the executed action) logs a step. A ``run_end`` row written after a
     # crash has the step count too, but says nothing about what that step did.
-    logged = {row["step_index"] for row in _log_rows(run_dir) if isinstance(row.get("executed_action"), dict)}
+    logged = {row["step_index"] for row in log_rows(run_dir) if isinstance(row.get("executed_action"), dict)}
     return secret | (folders - logged)
-
-
-def screenshot_is_secret(step_index: int, is_before: bool, secret_steps: set[int]) -> bool:
-    """True when an image of ``step_index`` may show a typed secret: any image of a secret step,
-    and, in the step right after it, any image not proven to be an after-screen (the screen the
-    typing left behind). ``is_before`` means "not an after-screen": ``before.png`` and every
-    derivative of it, such as ``zoom_crop.png``, so a new derivative fails closed."""
-    return step_index in secret_steps or (is_before and step_index - 1 in secret_steps)
-
-
-def _step_of(relative: Path) -> tuple[int, bool] | None:
-    """(step index, is it NOT a proven after-screen) for a file directly inside ``step_N``.
-
-    Only ``after.png`` is proven to be taken after the step's action. ``before.png`` and anything
-    cut from it (``zoom_crop.png``) show the previous step's screen."""
-    if len(relative.parts) < 2:
-        return None
-    match = _STEP_DIR.fullmatch(relative.parts[0])
-    if match is None:
-        return None
-    # exactly step_N/after.png is proven; an after.jpg, or an after.png in a subfolder, is not
-    return int(match.group(1)), not (len(relative.parts) == 2 and relative.name == "after.png")
 
 
 def image_is_secret(step: tuple[int, bool] | None, run_has_secret: bool, secret_steps: set[int]) -> bool:
@@ -225,7 +161,10 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
         if suffix in _MEDIA_SUFFIXES or relative is None:
             dropped.append({"file": arcname, "reason": "recording: it may show typed secrets and cannot be checked"})
             continue
-        data = source.read_bytes()
+        try:
+            data = source.read_bytes()
+        except FileNotFoundError:
+            continue  # deleted since it was listed: a run that just ended removes its private screens
         try:
             text = data.decode("utf-8") if b"\0" not in data else None
         except UnicodeDecodeError:
@@ -267,7 +206,9 @@ def manifest_bytes(dropped: list[dict[str, str]], run_dir: Path) -> bytes:
             "Saved secrets, API keys, Bearer and Authorization values and user:pass@host URLs are replaced by "
             f"{vault.REDACTED} in text files. Screenshots can still show what was on screen, such as a secret typed "
             "into a plain text field or an app that echoes it; look before you share. The after-screen of the step "
-            "following a secret step is kept, so it can still show what the typing left behind. Recordings are left out."
+            "following a secret step is kept, so it can still show what the typing left behind. A step that typed into a "
+            "password or card field, or typed a card number, counts as a secret step. When a run ends, Operon deletes "
+            "the screenshots of secret steps and that run's recordings from its own disk. Recordings are left out."
         ),
         "dropped": dropped,
     }

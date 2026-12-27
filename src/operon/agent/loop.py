@@ -86,6 +86,7 @@ from operon.agent.policy.click_text import make_click_reader, read_click_text
 from operon.agent.policy.file_guard import (
     FILE_PATH_ACTIONS,
     blocked_file_path,
+    limit_message,
     reaches_browser_profile,
     writes_run_record,
 )
@@ -1171,6 +1172,7 @@ class AgentLoop:
         given = None
         if request.files or request.work_folder:
             given = await asyncio.to_thread(task_files.read_request, request.files, request.work_folder)
+        given = await asyncio.to_thread(task_files.under_limit, given)  # KAN-563
         record = self.run_store.create_run(
             intent=request.intent,
             start_url=request.start_url,
@@ -4163,12 +4165,15 @@ class AgentLoop:
            permission mode (KAN-89) then adjusts it: ``ask`` confirms every action,
            ``auto`` skips confirmations; neither relaxes a DENY.
         3. File guard: a read_text / upload_file* path the user never named, outside
-           the run dir and OPERON_ALLOWED_FILE_ROOTS. It also refuses any write over
-           Operon's own record of the run, which naming the path does not lift.
+           the run dir and OPERON_ALLOWED_FILE_ROOTS. With OPERON_WORK_FOLDER set, any
+           file path outside the run dir and the work folder, named or not, and an
+           upload from the work folder that the task does not name. It also refuses any
+           write over Operon's own record of the run, which naming the path does not lift.
 
         Gates 1-2 (and the coordinate-thrash pause in step) can be approved by
         resuming (see ``resume_run``); the file guard cannot, since its fix is
-        naming the path in the task or allowing its folder.
+        naming the path in the task or allowing its folder (under OPERON_WORK_FOLDER,
+        using a file inside the work folder).
         """
         action = decision.action
         # KAN-413: the plan's "doing now" line joins the stated reason for the trust gate only.
@@ -4294,10 +4299,8 @@ class AgentLoop:
             if leaf.action_type not in FILE_PATH_ACTIONS:
                 continue
             run_dir = safe_run_dir(self.run_store.root_dir, run_id)
-            blocked_path = blocked_file_path(
-                leaf, intent=intent, run_dir=run_dir,
-                work_folder=Path(work_folder) if work_folder else None,
-            )
+            folder = Path(work_folder) if work_folder else None
+            blocked_path = blocked_file_path(leaf, intent=intent, run_dir=run_dir, work_folder=folder)
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
                 if writes_run_record(leaf, run_dir=run_dir) is not None:
@@ -4313,6 +4316,10 @@ class AgentLoop:
                         "sign-ins, which a run may not open or upload as files. Stop the run, or correct it to "
                         "use another path."
                     )
+                shown = _masked_or_withheld(blocked_path)
+                limited = limit_message(leaf, blocked_path, shown=shown, work_folder=folder)
+                if limited is not None:
+                    return limited
                 return (
                     f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "
                     "named in the task and is outside the run directory and OPERON_ALLOWED_FILE_ROOTS. "

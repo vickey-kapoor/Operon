@@ -219,6 +219,8 @@ class Settings(BaseModel):
     # "" when unset or not a known mode: the server default (risky).
     permission_mode: str = _env_field("OPERON_PERMISSION_MODE", "")
     allowed_file_roots: tuple[str, ...] = _env_field("OPERON_ALLOWED_FILE_ROOTS", ())
+    # KAN-563: one folder that file actions are kept to (with the run's own folder); "" = no limit.
+    work_folder: str = _env_field("OPERON_WORK_FOLDER", "")
     # None: unset (the tool list's own default, "on").
     tools: str | None = _env_field("OPERON_TOOLS")
     # Structure tools read_controls / act_on_controls (KAN-270); off by default.
@@ -298,6 +300,12 @@ class Settings(BaseModel):
     def is_benchmark_run(self) -> bool:
         """A benchmark run: ``OPERON_BENCHMARK`` is on, or the environment is a benchmark task VM (OSWorld, waa; KAN-235)."""
         return benchmark_run(self.benchmark, self.environment)
+
+    @property
+    def file_limit_folder(self) -> str:
+        """``OPERON_WORK_FOLDER`` where it applies, else "" (KAN-563). A benchmark task VM's file tools act
+        on the VM, not this computer, so there is no limit there."""
+        return "" if benchmark_run(False, self.environment) else self.work_folder
 
     @classmethod
     def env_names(cls) -> dict[str, str]:
@@ -593,6 +601,7 @@ class _Parser:
             trust_category_list=_split(self.text("OPERON_TRUST_CATEGORY_LIST"), lower=True),
             permission_mode=permission,
             allowed_file_roots=_split(self.text("OPERON_ALLOWED_FILE_ROOTS")),
+            work_folder=self.text("OPERON_WORK_FOLDER").strip(),
             tools=self.raw("OPERON_TOOLS"),
             structure=self.flag("OPERON_STRUCTURE", "off"),
             task_files=self.flag("OPERON_TASK_FILES", "off"),

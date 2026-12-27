@@ -202,7 +202,8 @@ class ToolRunner:
         path = tool_path(_string_arg(args, "path"))
         if not path.is_file():
             raise ToolError(f"failed: {path} is not a file")
-        if get_settings().task_files and _is_pdf(path):
+        settings = get_settings()
+        if (settings.task_files or settings.file_limit_folder) and _is_pdf(path):
             text = await self._pdf_text(path, run_id)
             # A text at the reader's own cap is only the start of a longer one: a secret may be cut at its end (KAN-449).
             return _cut(text, TEXT_LIMIT, len(text) + (len(text) >= pdf_text.MAX_CHARS))

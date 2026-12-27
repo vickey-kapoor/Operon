@@ -603,3 +603,18 @@ def test_a_task_cut_off_by_ctrl_c_is_saved_with_its_spend_and_in_no_count(site_d
     assert (summary["mean_seconds"] is None) == (not finished)
     assert summary["by_cause"] == {} and sum(s["tasks"] for s in summary["by_skill"].values()) == finished
     assert summary["cost_usd"] == 0.5 + 0.25 * finished
+
+
+def test_a_lost_call_counts_against_the_cap(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
+    """KAN-543: the first task's known cost is under the cap; the most its lost call can have cost is not."""
+    operon = fake_operon(["x"])
+
+    def run(cmd, **kwargs):
+        done = operon(cmd, **kwargs)
+        for path in (tmp_path / "out").rglob("*_usage.json"):
+            path.write_text(json.dumps({"estimated_cost_usd": 0.0, "lost_calls": 1, "lost_call_max_usd": 1.0}))
+        return done
+
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--max-cost-usd", "0.5")
+    assert report["budget_stop"] is True and len(report["results"]) == 1 and report["tasks_planned"] == 2
+    assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == 0

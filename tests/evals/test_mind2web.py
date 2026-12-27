@@ -1735,3 +1735,22 @@ def test_kan_515_a_run_that_never_ended_broke_down(tmp_path: Path, saved: str, h
 
     task = {"task_id": "abc00000", "confirmed_task": "t", "website": "https://s.test/", "level": "easy"}
     assert m.run_one(task, max_steps=3, timeout_s=5, out=tmp_path, run=fake)["status"] == status
+
+
+def test_a_lost_call_counts_against_the_cap(tmp_path: Path) -> None:
+    """KAN-543: two tasks' known cost is under the cap; the most a lost call can have cost is not."""
+    seen: list = []
+    operon = fake_operon(tmp_path, seen, cost=0.1)
+
+    def run(cmd, **kwargs):
+        done = operon(cmd, **kwargs)
+        for path in tmp_path.rglob("*_usage.json"):
+            path.write_text(json.dumps({"estimated_cost_usd": 0.1, "lost_calls": 1, "lost_call_max_usd": 1.0}))
+        return done
+
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path)), "--out-dir", str(tmp_path / "o"), "--max-cost-usd", "1.0"],
+           run=run)
+    assert len(seen) == 1
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert report["budget_stop"] is True and report["summary"]["lost_calls"] == 2
+    assert report["summary"]["cost_usd"] == pytest.approx(0.2)

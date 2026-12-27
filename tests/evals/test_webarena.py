@@ -657,3 +657,21 @@ def test_kan_515_one_verdict_among_broken_tasks_is_a_score(tmp_path: Path, priva
     code, report, _ = run_main(tmp_path, FakeRun(), FakeSite(["no"]), "--limit", "2")
     assert code == 0 and report["graded"] is True
     assert "::error::" not in capsys.readouterr().out
+
+
+def test_a_lost_call_counts_against_the_cap(tmp_path: Path, private_tmp: Path) -> None:
+    """KAN-543: the first task's known cost is under the cap; the most its lost call can have cost is not."""
+    fake = FakeRun()
+
+    def run(cmd, *args, **kwargs):
+        done = fake(cmd, *args, **kwargs)
+        for path in (tmp_path / "out").rglob("*_usage.json"):
+            path.write_text(json.dumps({"estimated_cost_usd": 0.1, "lost_calls": 1, "lost_call_max_usd": 2.0}))
+        return done
+
+    out = tmp_path / "out"
+    w.main(["run", "--checker-python", checker_python(tmp_path), "--out-dir", str(out), "--limit", "2",
+            "--max-cost-usd", "1.0"], run=run, site=FakeSite())
+    report = json.loads(next(out.rglob("webarena-*.json")).read_text(encoding="utf-8"))
+    assert report["budget_stop"] is True and len(report["results"]) == 1 and report["tasks_planned"] == 2
+    assert report["results"][0]["cost_usd"] == pytest.approx(0.1) and report["results"][0]["lost_calls"] == 1

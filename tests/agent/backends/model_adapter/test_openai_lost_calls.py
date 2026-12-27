@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from evals import bench_runner as br
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import ModelProfile, Pricing
@@ -17,8 +18,10 @@ from operon.agent.backends.model_adapter.transports import (
     ModelTransportError,
     OpenAIResponsesClient,
 )
+from operon.api.run_usage import _merge_usage
 from operon.core.paths import prompts_dir
 from operon.models.policy import ActionType
+from operon.models.usage import ModelUsage, UsageAggregate, merge_usage
 from operon.store.background_writer import bg_writer
 
 from .conftest import state
@@ -170,3 +173,33 @@ async def test_a_call_cancelled_while_waiting_leaves_the_record(monkeypatch, fra
     step = Path(shot.artifact_path).parent
     assert _saved(step, "model_retries.json")["retries"][0]["reason"] == "CancelledError"
     assert _saved(step, "model_usage.json")["lost_calls"] == 1
+
+
+async def test_a_step_run_again_in_the_same_folder_keeps_the_earlier_spend(monkeypatch, frame) -> None:
+    client, seen = _client(monkeypatch, "hang", TIMEOUT, ANSWER)
+    backend = _backend(client)
+    shot = frame("step_1")
+    task = asyncio.create_task(backend.perceive(shot, state()))
+    while not seen:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await backend.perceive(shot, state())  # the step did not count, so the next one is step 1 again
+    await bg_writer.flush()
+    step = Path(shot.artifact_path).parent
+    usage = _saved(step, "model_usage.json")
+    assert (usage["lost_calls"], usage["request_count"], usage["input_tokens"]) == (2, 3, 1000)
+    assert [a["reason"] for a in _saved(step, "model_retries.json")["retries"]] == ["CancelledError", "ReadTimeout"]
+    assert backend.latest_debug_artifacts().usage.lost_calls == 2
+
+
+def test_a_client_that_does_not_track_lost_calls_never_claims_none() -> None:
+    other = ModelUsage(provider="gemini", model="m", request_kind="image")
+    assert other.lost_calls is None and merge_usage(other, other).lost_calls is None
+    tracked = other.model_copy(update={"lost_calls": 0})
+    assert merge_usage(other, tracked).lost_calls == 0
+    assert "lost_calls" not in br.call_usage(other)
+    total = UsageAggregate()
+    _merge_usage(total, other)
+    assert total.lost_calls is None

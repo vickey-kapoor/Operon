@@ -31,8 +31,9 @@ class ModelUsage(StrictModel):
     # The billed requests summed into this record (zoom turns, retries). Whatever merges records adds it (KAN-521).
     request_count: int = Field(default=1, ge=1)
     # KAN-543: requests that may have reached the provider and returned no usage, and the most they can have cost.
+    # None: this client does not track them (only OpenAI's Responses client does), which is not the same as 0.
     # ``request_count`` counts them too; ``lost_call_max_usd`` is for spending caps only, never part of the cost.
-    lost_calls: int = Field(default=0, ge=0)
+    lost_calls: int | None = Field(default=None, ge=0)
     lost_call_max_usd: float | None = Field(default=None, ge=0)
 
 
@@ -40,7 +41,7 @@ class UsageAggregate(StrictModel):
     """Aggregated usage across one run or many runs."""
 
     request_count: int = Field(default=0, ge=0)
-    lost_calls: int = Field(default=0, ge=0)
+    lost_calls: int | None = Field(default=None, ge=0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     total_tokens: int = Field(default=0, ge=0)

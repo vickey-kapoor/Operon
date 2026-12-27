@@ -162,14 +162,14 @@ class OpenAIResponsesClient:
         if billed and billed[-1].input_tokens is not None:
             self._last_input_tokens = billed[-1].input_tokens
         lost = sum(a["outcome"] == "lost" for a in self._attempts)
-        if not lost:
-            return total
+        if total is None and not lost:
+            return None
         if total is None:
             total = ModelUsage(provider="openai", model=self.profile.model, request_kind="image", request_count=lost)
         else:
             total = total.model_copy(update={"request_count": total.request_count + lost})
         pricing, most = self.profile.pricing, None
-        if pricing.input_per_mtok is not None and pricing.output_per_mtok is not None:
+        if lost and pricing.input_per_mtok is not None and pricing.output_per_mtok is not None:
             # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate.
             rate = max(pricing.input_per_mtok, pricing.cache_write_per_mtok or 0.0)
             each = MAX_OUTPUT_TOKENS * pricing.output_per_mtok + (self._last_input_tokens or 0) * rate

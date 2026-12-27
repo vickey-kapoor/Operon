@@ -15,6 +15,7 @@ from operon.api import frontdoor, scheduler, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
 from operon.core.runtime import current_runtime
+from operon.models.common import RunStatus, RunTaskRequest
 from operon.store.schedules import ScheduleStore
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
@@ -133,6 +134,71 @@ async def test_a_billed_desktop_is_refused(world, monkeypatch, started) -> None:
     await world.runner.tick()
     entry = world.store.list()[0]
     assert started == [] and entry.last_status == "failed" and "billed machine" in entry.last_error
+
+
+async def test_a_desktop_task_waits_while_a_desktop_run_is_open_then_says_why_it_was_missed(
+    world, started
+) -> None:
+    held = SimpleNamespace(status=RunStatus.WAITING_FOR_USER)  # paused or taken over
+    current_runtime().desktop_loop = SimpleNamespace(run_store=SimpleNamespace(held_runs=lambda: [held]))
+    _add(world.store, environment="desktop")
+    for moment in (DUE, DUE + timedelta(hours=1, seconds=1)):
+        world.clock[0] = moment
+        await world.runner.tick()
+    entry = world.store.list()[0]
+    assert started == [] and (entry.last_status, entry.last_error) == ("missed", "another run was still open")
+
+
+@pytest.mark.parametrize("status", [RunStatus.PENDING, RunStatus.RUNNING, RunStatus.WAITING_FOR_USER])
+def test_an_open_desktop_run_holds_back_desktop_tasks_only(status) -> None:
+    held = SimpleNamespace(status=status)
+    current_runtime().desktop_loop = SimpleNamespace(run_store=SimpleNamespace(held_runs=lambda: [held]))
+    assert scheduler._busy("desktop") and not scheduler._busy("browser")
+    held.status = RunStatus.SUCCEEDED
+    assert not scheduler._busy("desktop")
+
+
+async def test_a_desktop_start_on_its_way_counts(monkeypatch) -> None:
+    seen: list[bool] = []
+
+    async def check(*_args) -> None:
+        seen.append(scheduler._busy("desktop"))
+        raise frontdoor.FrontDoorError("stop here")
+
+    monkeypatch.setattr(frontdoor, "check_follow_up", check)
+    with pytest.raises(frontdoor.FrontDoorError):
+        await frontdoor.begin_run(RunTaskRequest(intent="x"), "desktop")
+    assert seen == [True] and not scheduler._busy("desktop")
+
+
+async def test_a_browser_task_waits_for_a_step_by_hand_but_not_for_a_paused_run(world, started) -> None:
+    current_runtime().browser_loop = world.loop
+    held = world.loop.run_store.create_run(intent="paused", max_steps=5)
+    await world.loop.run_store.set_status(held.run_id, RunStatus.WAITING_FOR_USER)
+    _add(world.store)
+    world.clock[0] = DUE
+    async with world.loop._executor_lock:  # what /step and /resume hold while they act
+        await asyncio.wait_for(world.runner.tick(), 5)  # a start here would wait for the lock for ever
+        assert started == []
+    await world.runner.tick()
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("variable,value", [
+    ("OPERON_BROWSER_MODEL", "gemini-9-unpriced"),
+    ("OPERON_DONE_CHECK_MODEL", "gemini-9-unpriced"),
+])
+async def test_an_unpriced_model_is_refused_at_add_and_at_fire(world, monkeypatch, started, variable, value) -> None:
+    _add(world.store)
+    monkeypatch.setenv("OPERON_DONE_CHECK", "on")
+    monkeypatch.setenv(variable, value)
+    world.clock[0] = DUE
+    await world.runner.tick()
+    entry = world.store.list()[0]
+    assert started == [] and "no price for the model" in entry.last_error
+    async with _client() as client:
+        refused = await client.post("/app/api/schedules", json={"intent": "x", "at": "2999-01-04 08:00"})
+    assert refused.status_code == 400 and value in refused.text
 
 
 async def test_a_damaged_file_starts_nothing_and_says_so_once(world, started, caplog) -> None:

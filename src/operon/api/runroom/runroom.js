@@ -340,7 +340,7 @@
   function scheduleText(item) {
     var parts = [item.next_at ? "Next: " + whenText(item.next_at) : "Done"];
     if (item.repeat === "weekly") parts.push("every week");
-    if (item.last_status === "missed") parts.push("Missed " + whenText(item.last_at));
+    if (item.last_status === "missed") parts.push("Missed " + whenText(item.last_at) + (item.last_error ? " (" + item.last_error + ")" : ""));
     if (item.last_status === "failed") parts.push("Failed: " + (item.last_error || "did not start"));
     return parts.join(" \u00b7 ");
   }

@@ -48,8 +48,11 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   into the box under a finished run.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
-  runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. Every
-  scheduled run has a dollar limit (`max_cost_usd`, else `OPERON_MAX_TASK_USD`; with no limit it is refused). A
+  runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
+  browser task waits while a run is being stepped. A desktop task also waits while any desktop run has not ended
+  (paused and taken over too) or is starting. Every
+  scheduled run has a dollar limit (`max_cost_usd`, else `OPERON_MAX_TASK_USD`; with no limit, or a model Operon has no price for, it
+  is refused). A
   desktop task on a billed environment is refused, and so is a task or start page holding a password or key: use
   `{{secret:NAME}}`. Files and work folders cannot be scheduled. In the Run room, tick **Schedule**. On the command
   line: `operon schedule add|list|remove`.

@@ -197,6 +197,10 @@ class ScheduleStore:
         )
         with self._locked():
             entries = self._load()
+            # Finished one-off tasks make room, oldest first.
+            done = sorted((old for old in entries if old.next_at is None), key=lambda old: old.last_at or "")
+            for old in done[: max(0, len(entries) - MAX_SCHEDULES + 1)]:
+                entries.remove(old)
             if len(entries) >= MAX_SCHEDULES:
                 raise ScheduleError(f"There can be at most {MAX_SCHEDULES} scheduled tasks. Remove one first.")
             self._save([*entries, entry])
@@ -211,7 +215,9 @@ class ScheduleStore:
             self._save(kept)
         return True
 
-    def claim(self, schedule_id: str, due: str, now: datetime, *, status: str | None = None) -> Schedule | None:
+    def claim(
+        self, schedule_id: str, due: str, now: datetime, *, status: str | None = None, error: str | None = None
+    ) -> Schedule | None:
         """Take the occurrence ``due``: move on to the next one (or mark a once-only task done) and save,
         before anything starts, so it can never run twice. None when someone else already took it."""
         with self._locked():
@@ -226,7 +232,7 @@ class ScheduleStore:
                     entry.next_at = following
                 else:
                     entry.next_at = None
-                entry.last_status, entry.last_error, entry.last_run_id = status, None, None
+                entry.last_status, entry.last_error, entry.last_run_id = status, error, None
                 entry.last_at = now.astimezone(self.tz).strftime(_TIME_FORMAT)
                 self._save(entries)
                 return entry

@@ -112,3 +112,18 @@ def test_there_is_a_limit(tmp_path, monkeypatch) -> None:
     with pytest.raises(ScheduleError, match="at most 1"):
         store.add(intent="y", at="2027-01-04 08:00", now=NOW)
     assert store.remove(entry.id) and not store.remove(entry.id)
+
+
+def test_finished_one_off_tasks_make_room_oldest_first(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(schedules, "MAX_SCHEDULES", 3)
+    store = _store(tmp_path)
+    old, newer = (store.add(intent=name, at="2027-01-04 08:00", now=NOW) for name in ("old", "newer"))
+    for days, entry in ((1, newer), (0, old)):
+        store.claim(entry.id, entry.next_at, NOW + timedelta(days=days))
+    store.add(intent="waiting", at="2027-01-04 08:00", now=NOW)
+    store.add(intent="fourth", at="2027-01-04 08:00", now=NOW)
+    assert [entry.intent for entry in store.list()] == ["newer", "waiting", "fourth"]
+    store.add(intent="fifth", at="2027-01-04 08:00", now=NOW)
+    assert [entry.intent for entry in store.list()] == ["waiting", "fourth", "fifth"]
+    with pytest.raises(ScheduleError, match="at most 3"):
+        store.add(intent="sixth", at="2027-01-04 08:00", now=NOW)

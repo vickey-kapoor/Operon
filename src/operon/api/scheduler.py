@@ -11,12 +11,20 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
+from operon.agent.backends.model_adapter.registry import (
+    ModelRegistryError,
+    resolve_profile,
+)
 from operon.api import frontdoor
+from operon.api.runtime import loops as _loops
+from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api
 from operon.core.settings import get_settings
 from operon.environments import get_provider
+from operon.models.catalog import catalog
 from operon.models.common import RunTaskRequest
+from operon.models.usage import price_date
 from operon.store.schedules import (
     HOLDS_SECRET,
     Schedule,
@@ -30,6 +38,34 @@ logger = logging.getLogger(__name__)
 
 TICK_S = 30.0
 GRACE = timedelta(hours=1)
+STILL_OPEN = "another run was still open"
+
+
+def _unpriced_model(environment: str) -> str | None:
+    """A model a run would call that Operon has no price for: its calls count as $0, so no dollar limit works."""
+    settings = get_settings()
+    config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
+    models: list[tuple[str, str]] = []  # (price table, model id)
+    if config.backend == "model":
+        profile = resolve_profile()
+        if profile.adapter == "claude_native":
+            models.append(("anthropic", profile.model))
+        elif profile.pricing.input_per_mtok is None or profile.pricing.output_per_mtok is None:
+            return profile.model
+    else:
+        models.append(("gemini", config.primary_model))
+    if settings.subtask_planner:
+        models.append(("anthropic", settings.subtask_planner_model))
+    elif settings.planner:
+        models.append(("gemini", settings.planner_model))
+    if settings.done_check:
+        models.append(("gemini", settings.done_check_model))
+    if settings.intent_check:
+        models.append(("gemini", settings.intent_check_model))
+    for provider, model in models:
+        if catalog().price(provider, model.strip().lower(), price_date()) is None:
+            return model
+    return None
 
 
 def refusal(environment: str, max_cost_usd: float | None) -> str | None:
@@ -37,6 +73,13 @@ def refusal(environment: str, max_cost_usd: float | None) -> str | None:
     limit = get_settings().max_task_usd if max_cost_usd is None else max_cost_usd
     if not limit:
         return "A scheduled task needs a dollar limit: give one, or set OPERON_MAX_TASK_USD above 0."
+    try:
+        unpriced = _unpriced_model(environment)
+    except ModelRegistryError as exc:
+        return error_for_api(exc)
+    if unpriced is not None:
+        return (f"Operon has no price for the model {unpriced!r}, so a dollar limit could not stop the run. "
+                "A scheduled task needs a priced model.")
     if environment == "desktop":
         try:
             billed = get_provider().billed
@@ -48,12 +91,21 @@ def refusal(environment: str, max_cost_usd: float | None) -> str | None:
     return None
 
 
-def _busy() -> bool:
-    """A run of this process is being stepped now."""
-    return any(
+def _busy(environment: str) -> bool:
+    """Whether a task for ``environment`` must wait for another run of this process."""
+    runtime = current_runtime()
+    if any(
         context.auto_run_task is not None and not context.auto_run_task.done()
-        for context in list(current_runtime().runs.values())
-    )
+        for context in list(runtime.runs.values())
+    ):
+        return True
+    if environment == "browser":  # a step or resume by hand; a paused run does not count
+        return any(getattr(loop, "mid_step", False) for loop in [runtime.browser_loop, *runtime.run_loops.values()])
+    # The desktop has one mouse: any run that has not ended holds it, as does a start on its way.
+    if runtime.desktop_starts or _loops.start_in_flight():
+        return True
+    store = getattr(runtime.desktop_loop, "run_store", None)
+    return store is not None and any(run.status not in frontdoor.TERMINAL for run in store.held_runs())
 
 
 def _local_now() -> datetime:
@@ -65,6 +117,7 @@ class Scheduler:
         self.store = store if store is not None else ScheduleStore()
         self.clock = clock
         self._file_problem_logged = False
+        self._waited: set[tuple[str, str]] = set()  # (id, due time) held back by another run
 
     async def tick(self) -> None:
         """Start what is due now: at most one task, and none while another run is being stepped."""
@@ -80,9 +133,16 @@ class Scheduler:
             for when, _id, entry in due:
                 if when > now or entry.next_at is None:
                     continue
+                key = (entry.id, entry.next_at)
                 if now - when > GRACE:
-                    await asyncio.to_thread(self.store.claim, entry.id, entry.next_at, now, status="missed")
-                elif not started and not _busy():
+                    reason = STILL_OPEN if key in self._waited else None
+                    await asyncio.to_thread(
+                        self.store.claim, entry.id, entry.next_at, now, status="missed", error=reason
+                    )
+                    self._waited.discard(key)
+                elif _busy(entry.environment):
+                    self._waited.add(key)
+                elif not started:
                     started = True
                     await self._run(entry, now)
         except ScheduleFileError as exc:

@@ -22,7 +22,7 @@ export async function readBill(connection = process.env.GLOBAL_CONFIG) {
   return { configured: true, months, skipped };
 }
 
-async function readItems(connection) {
+export async function readItems(connection) {
   let status;
   try {
     const url = new URL(connection);

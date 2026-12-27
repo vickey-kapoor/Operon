@@ -20,6 +20,7 @@ beforeEach(() => {
   answer = () => ({ rows: [] });
   process.env.DASHBOARD_DATABASE_URL = READ_ONLY_URL;
   process.env.DATABASE_URL = OWNER_URL;
+delete process.env.GLOBAL_CONFIG; // the lost-call store is tested in lostcalls.test.js
   pg.Pool.prototype.query = async function fakeQuery(sql, params) {
     calls.push({ sql, params, connectionString: this.options.connectionString });
     return answer(sql, params);
@@ -112,13 +113,13 @@ test("freescore: sends only the two summary blocks of each scorecard", async () 
 test("runcosts: sends the rows without the jobs, and an empty list before the table exists", async () => {
   const runs = [{ run_id: "77", vm_cost_usd: null }];
   database(() => ({ rows: runs }));
-  assert.deepEqual((await call("runcosts")).body, { runs });
+  assert.deepEqual((await call("runcosts")).body, { runs, lost: {} });
   const sql = calls.at(-1).sql;
   assert.match(sql, /run_id::text AS run_id/);
   assert.match(sql, /model_cost_gaps/);
   assert.ok(!/\bjobs\b/.test(sql), sql);
   answer = () => ({ rows: [{ ok: false }] });
-  assert.deepEqual((await call("runcosts")).body, { runs: [] });
+  assert.deepEqual((await call("runcosts")).body, { runs: [], lost: {} });
 });
 
 test("a database error is a 500 with a plain message and no detail", async () => {

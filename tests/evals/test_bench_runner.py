@@ -19,7 +19,8 @@ MODEL_SETTINGS = {"OPERON_DONE_CHECK_MODEL", "OPERON_PLANNER_MODEL", "OPERON_INT
 SHARED_NAMES = (MODEL_SETTINGS - {"OPERON_MODEL_PROFILE", "GEMINI_MODEL"}) | {
     "PYTHONUNBUFFERED", "OPERON_AUTO_CONFIRM", "OPERON_INTENT_CHECK", "OPERON_TOOLS", "OPERON_STRUCTURE",
     "OPERON_SHORT_CONTEXT", "OPERON_SUBTASK_PLANNER", "OPERON_RUNNING_PLAN", "OPERON_PLANNER", "OPERON_GIVE_UP_LINE",
-    "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS"}
+    "OPERON_BROWSER_HAR_DIR", "OPERON_BROWSER_EXTRA_HEADERS",
+    "OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS"}
 
 
 def _settings_set_in(tree: ast.AST, names: set[str]) -> set[str]:
@@ -76,6 +77,20 @@ def test_no_other_benchmark_takes_the_shells_give_up_line(monkeypatch: pytest.Mo
         assert env["OPERON_GIVE_UP_LINE"] == "off", name
     monkeypatch.setenv("OPERON_GIVE_UP_LINE", "off")
     assert osworld_full.operon_env("http://vm:5000")["OPERON_GIVE_UP_LINE"] == "on"
+
+
+def test_every_benchmark_turns_the_task_limits_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-550: benchmarks keep their own limits, whatever the shell holds."""
+    from evals import bench_runner, osworld_full, osworld_v2, sanity
+
+    limits = ("OPERON_MAX_TASK_USD", "OPERON_MAX_TASK_MINUTES", "OPERON_MAX_STEP_SECONDS")
+    for name in limits:
+        monkeypatch.setenv(name, "7")
+    envs = {**_runner_envs(), "sanity": sanity.operon_env("http://vm:5000", "/runs", ""),
+            "osworld_full": osworld_full.operon_env("http://vm:5000"),
+            "osworld_v2": bench_runner.desktop_env(osworld_v2.SPEC, "http://vm:5000", "/runs")}
+    for runner, env in envs.items():
+        assert [env[name] for name in limits] == ["0", "0", "0"], runner
 
 
 def test_one_new_shared_setting_reaches_every_runner(monkeypatch: pytest.MonkeyPatch) -> None:

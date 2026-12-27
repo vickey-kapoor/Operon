@@ -187,6 +187,8 @@ curl -X POST http://127.0.0.1:8080/desktop/step \
 Request fields for both `run-task` routes: `intent` (required), `start_url`, `headless`,
 `mode` (`batch` or `observable`), `max_steps` (1 to 200), `permission_mode` (`ask`, `risky` or `auto`),
 `review_plan`, `files` and `work_folder` (with `OPERON_TASK_FILES` on), `clear_desktop` and `benchmark`.
+`max_cost_usd`, `max_minutes` and `max_step_seconds` set the run's dollar, task time and step time limits
+(default: `OPERON_MAX_TASK_USD`, `OPERON_MAX_TASK_MINUTES`, `OPERON_MAX_STEP_SECONDS`; 0 is no limit).
 
 ## Parallel browser runs (OPERON_PARALLEL_RUNS, KAN-81)
 

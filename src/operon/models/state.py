@@ -55,6 +55,12 @@ class AgentState(StrictModel):
     plan_review: Literal["wanted", "waiting", "done"] | None = None
     step_count: int = Field(default=0, ge=0)
     max_steps: int = Field(default=25, ge=1, le=200)
+    # KAN-550: the limits this run started with (None: no limit, as on runs saved before them), and the time
+    # spent inside its steps so far. A wait for the person is in no step, so it does not count.
+    max_cost_usd: float | None = None
+    max_minutes: float | None = None
+    max_step_seconds: float | None = None
+    active_seconds: float = Field(default=0.0, ge=0)
     observation_history: list[ScreenPerception] = Field(default_factory=list)
     action_history: list[ExecutedAction] = Field(default_factory=list)
     verification_history: list[VerificationResult] = Field(default_factory=list)

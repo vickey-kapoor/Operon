@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from operon.agent.follow_up import earlier_requests_line
 from operon.core import paths
 from operon.core.settings import get_settings
 
@@ -286,8 +287,7 @@ def given_line(state: Any) -> str:
 
 def task_as_read(state: Any) -> str:
     """The task text as those calls read it. ``state.intent`` itself is never changed."""
-    line = given_line(state)
-    return f"{state.intent} {line}" if line else state.intent
+    return " ".join(p for p in (state.intent, given_line(state), earlier_requests_line(state)) if p)
 
 
 def task_files_note(state: Any) -> str:

@@ -119,6 +119,11 @@ class AgentState(StrictModel):
     # let the run work in. Saved raw: a resumed run reads and guards by them.
     task_files: list[str] = Field(default_factory=list)
     work_folder: str | None = None
+    # KAN-554: a follow-up run names the ended run it follows, holds a masked account of it for the model, and
+    # what the person asked before (their words only, for the calls that judge or plan). Empty on other runs.
+    follow_up_of: str | None = None
+    earlier_task: str | None = None
+    earlier_requests: list[str] = Field(default_factory=list)
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

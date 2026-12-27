@@ -1032,13 +1032,15 @@
 
   function setComposer(run) {
     var off = !!run.done;
-    $("message-input").disabled = off;
-    $("message-send").disabled = off;
+    // KAN-554: after a run ends, the same box takes a follow-up task.
+    $("message-input").disabled = false;
+    $("message-send").disabled = followUpSending;
     $("composer-stop").disabled = off;
     // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
     var hand = !off && !!run.in_takeover;
-    $("message-send").textContent = hand ? "Hand back with note" : "Send";
-    $("message-input").placeholder = hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
+    $("message-send").textContent = off ? "Start follow-up" : hand ? "Hand back with note" : "Send";
+    $("message-input").placeholder = off ? "Now also do this..."
+      : hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
     if (off) $("message-note").hidden = true;
   }
 
@@ -1060,6 +1062,7 @@
     var input = $("message-input");
     var text = input.value.trim();
     if (!text || !currentRunId || input.disabled) return;
+    if (lastRun && lastRun.done) { startFollowUp(text); return; }
     if (inControl()) { toggleControl(text); return; }
     var note = $("message-note");
     $("message-send").disabled = true;
@@ -1075,6 +1078,35 @@
         : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
+  }
+
+  // A new run that is told what the ended one did (KAN-554).
+  var followUpSending = false;
+
+  function startFollowUp(text) {
+    if (followUpSending) return;
+    var after = currentRunId;
+    var note = $("message-note");
+    var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
+    var mode = $("mode-select").value;
+    if (mode) body.permission_mode = mode;
+    followUpSending = true;
+    $("message-send").disabled = true;
+    note.hidden = true;
+    api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+      followUpSending = false;
+      refreshRuns();
+      if (currentRunId === after) navigate("/app/runs/" + encodeURIComponent(run.run_id));
+    }).catch(function (e) {
+      followUpSending = false;
+      if (currentRunId !== after) return;
+      $("message-send").disabled = false;
+      if (e && e.status === 401) return;
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; the run may have started. Check Past runs before you send it again."
+        : e.detail || "Could not start the follow-up.";
+      note.hidden = false;
+    });
   }
 
   // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----

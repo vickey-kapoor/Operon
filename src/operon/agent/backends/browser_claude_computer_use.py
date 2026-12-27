@@ -24,6 +24,7 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.running_plan import (
     is_plan_only,
@@ -410,7 +411,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
                 retry_counts=json.dumps(state.retry_counts, sort_keys=True),
                 advisory_hints="\n".join(f"- {h}" for h in hints) if hints else "none",
-            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state) + earlier_task_note(state)
             return {"role": "user", "content": [{"type": "text", "text": prompt}, image_block]}
 
         if not conversation.pending_calls:

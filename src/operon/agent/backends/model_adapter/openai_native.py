@@ -49,6 +49,7 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
 from operon.agent.running_plan import (
     is_plan_only,
@@ -596,7 +597,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         if first:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state) + earlier_task_note(state)
             summary = last = ""
             if restart:
                 history = list(conv.history)

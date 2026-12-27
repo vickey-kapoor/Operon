@@ -57,7 +57,7 @@ _STRUCTURAL = frozenset({
 # ``person_instructions`` and the pause fields are masked where they are set.
 _STATE_FIELDS = (
     "action_history", "observation_history", "verification_history", "progress_state", "current_subgoal",
-    "failure_detail", "subtask_planner",
+    "failure_detail", "subtask_planner", "earlier_task", "earlier_requests",
 )
 # The parts left raw while a run can be resumed. Once it has ended, what was typed into a password or card field is
 # masked in them too (KAN-553).

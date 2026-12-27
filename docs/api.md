@@ -32,6 +32,13 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   once. `decline` refuses it, and an optional note tells the model what to do instead. While there is no
   question to answer yet (it is still being written, or an approved start page is opening), `waiting.kind` is
   `asking`: no yes and no note is taken.
+- **Follow-up (KAN-554).** After a run has ended (done, failed, stopped or at its step limit), start a task with
+  `"follow_up_of": "<run_id>"` to say "now also do this". It is a new run with its own logs, limits and gates; the
+  earlier run is only read, so it works after a restart. The model is given a short masked record of what the earlier
+  run was asked and did (no tool output, page text or typed text). A browser follow-up without `start_url` opens the
+  earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
+  environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
+  into the box under a finished run.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
@@ -79,6 +86,7 @@ operon run "Search Wikipedia for Alan Turing" --url https://www.wikipedia.org --
 operon run --desktop "Open Notepad and type hello"
 operon run --request "Search Wikipedia for Alan Turing"   # send to a running API (OPERON_API_URL)
 operon run --review-plan "Search Wikipedia for Alan Turing"   # check and edit the plan before it starts
+operon run --after <run_id> "Now also open the article on Enigma"   # follow up on a run that has ended
 ```
 
 `operon run` prints each step and asks in the terminal when the run waits for you: `y`
@@ -128,7 +136,7 @@ GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the 
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder}
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of}
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC

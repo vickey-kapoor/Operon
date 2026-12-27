@@ -19,7 +19,7 @@ from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
-from operon.agent import task_files
+from operon.agent import follow_up, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -48,6 +48,7 @@ from operon.agent.failure_cause import (
     error_text,
     note_failure,
 )
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
@@ -1094,6 +1095,17 @@ class AgentLoop:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
         if get_settings().subtask_planner and self.subtask_planner_client is None:
             check_planner_config(get_settings())  # KAN-396: refused before anything is made or opened
+        # KAN-554: a follow-up reads the ended run first, so a run that cannot be followed changes nothing.
+        earlier = None
+        if request.follow_up_of:
+            environment = "browser" if self.environment is UnifiedEnvironment.BROWSER else "desktop"
+            await bg_writer.flush()
+            earlier = await asyncio.to_thread(
+                follow_up.read_follow_up, request.follow_up_of, environment, self.run_store.root_dir
+            )
+            if environment == "browser" and not request.start_url:
+                # It goes through the start-page checks below like any other start_url.
+                request = request.model_copy(update={"start_url": earlier.start_url})
         start_check: TrustResult | None = None
         if request.start_url:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
@@ -1133,7 +1145,7 @@ class AgentLoop:
             max_steps=request.max_steps,
         )
         try:
-            return await self._start_saved_run(record, request, start_check, given)
+            return await self._start_saved_run(record, request, start_check, given, earlier)
         except asyncio.CancelledError:
             # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
             # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
@@ -1157,17 +1169,17 @@ class AgentLoop:
 
     async def _start_saved_run(
         self, record, request: RunTaskRequest, start_check: TrustResult | None,
-        given: task_files.TaskInputs | None = None,
+        given: task_files.TaskInputs | None = None, earlier: follow_up.FollowUp | None = None,
     ) -> RunResponse:
         """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
 
         Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
         with run_log_scope(record.run_id, self._run_dir(record.run_id)):
-            return await self._start_saved_run_in_scope(record, request, start_check, given)
+            return await self._start_saved_run_in_scope(record, request, start_check, given, earlier)
 
     async def _start_saved_run_in_scope(
         self, record, request: RunTaskRequest, start_check: TrustResult | None,
-        given: task_files.TaskInputs | None = None,
+        given: task_files.TaskInputs | None = None, earlier: follow_up.FollowUp | None = None,
     ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
@@ -1192,6 +1204,12 @@ class AgentLoop:
                 run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
                 record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
             record.work_folder = str(given.work_folder) if given.work_folder else None
+            await self.run_store.save_state(record)
+        if earlier is not None:
+            # KAN-554: saved before the planner or any step, so both see it.
+            record.follow_up_of = earlier.run_id
+            record.earlier_task = earlier.account
+            record.earlier_requests = earlier.requests
             await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"
@@ -1382,7 +1400,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record) + earlier_task_note(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -2547,7 +2565,7 @@ class AgentLoop:
         prompt = ""
         try:
             prompt = build_prompt(
-                task_files.task_as_read(state),
+                task_files.task_as_read(state) + earlier_task_note(state),
                 plan=state.running_plan,
                 reports=planner.reports,
                 progress=build_task_note(

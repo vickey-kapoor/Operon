@@ -177,9 +177,9 @@ async def test_bring_browser_to_foreground_retries_until_success(tmp_path: Path)
         attempts["count"] += 1
         return attempts["count"] >= 3
 
-    executor._focus_browser_window = lambda _pid=None: fake_focus()
+    executor._focus_browser_window = lambda _pid: fake_focus()
 
-    await executor._bring_browser_to_foreground()
+    await executor._bring_browser_to_foreground(4321)
 
     assert attempts["count"] == 3
 
@@ -187,12 +187,63 @@ async def test_bring_browser_to_foreground_retries_until_success(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_bring_browser_to_foreground_uses_app_activate_fallback(tmp_path: Path) -> None:
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False)
-    executor._focus_browser_window = lambda _pid=None: False
+    executor._focus_browser_window = lambda _pid: False
     executor._app_activate_browser_window = Mock(return_value=True)
 
-    await executor._bring_browser_to_foreground()
+    await executor._bring_browser_to_foreground(4321)
 
-    executor._app_activate_browser_window.assert_called_once()
+    executor._app_activate_browser_window.assert_called_once_with(4321)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_browser_pid_leaves_every_window_alone(tmp_path: Path) -> None:
+    """KAN-547: with no pid the window search matched every Chromium-based app (ChatGPT, VS Code, Chrome)."""
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False)
+    executor._focus_browser_window = Mock(return_value=True)
+    executor._app_activate_browser_window = Mock(return_value=True)
+
+    await executor._bring_browser_to_foreground(None)
+
+    executor._focus_browser_window.assert_not_called()
+    executor._app_activate_browser_window.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "default_headless", "requested", "safe_mode", "takes_focus"),
+    [
+        ("observable", True, None, False, False),  # what the Run room sends
+        ("observable", False, None, False, False),  # observable is always hidden, whatever BROWSER_HEADLESS says
+        ("observable", False, False, False, False),
+        ("batch", True, None, False, False),  # None means the default, not "visible"
+        ("batch", False, True, False, False),
+        ("batch", False, False, True, False),  # test-safe mode hides every browser
+        ("batch", False, None, False, True),
+        ("batch", True, False, False, True),
+    ],
+)
+async def test_only_a_visible_browser_is_brought_to_the_front(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    default_headless: bool,
+    requested: bool | None,
+    safe_mode: bool,
+    takes_focus: bool,
+) -> None:
+    """KAN-547: starting a hidden run pulled the person's other apps to the front."""
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", str(safe_mode).lower())
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=default_headless)
+    executor._bring_browser_to_foreground = AsyncMock()
+    executor.set_current_run_id("run-1")
+    executor.configure_run("run-1", headless=requested, mode=mode)
+    executor._sessions["run-1"] = SimpleNamespace(browser_pid=4321)
+    executor._fresh_session_run_id = "run-1"
+
+    await executor.focus_window()
+    await executor._foreground_if_fresh_session()
+
+    assert executor._bring_browser_to_foreground.await_count == (2 if takes_focus else 0)
 
 
 def test_recorded_video_path_prefers_finalized_session_name(tmp_path: Path) -> None:

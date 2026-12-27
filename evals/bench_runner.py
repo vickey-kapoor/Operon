@@ -28,6 +28,8 @@ from evals.failure_cause import (
     by_cause,
     no_score,
     no_score_line,
+    not_the_models_cause,
+    run_cause,
 )
 
 # The OSWorld allow-lists come from osworld_models.json, generated from models.yaml (the one catalog of model ids,
@@ -739,6 +741,17 @@ def run_loop_flag(run_id: str | None, runs_root: str | Path | None = None) -> di
     return flag
 
 
+def run_error_at(error_at: float | None, ended: float, run_id: str | None, runs_root: str | Path | None,
+                 *, passed: bool = False) -> float | None:
+    """A row's ``timing.error_at``: what the runner saw itself (a bench error, a timeout), else ``ended``, when
+    ``operon run`` did, for a failed task whose run saved a failure that is not the model's (KAN-544): Operon ends by
+    itself then, so nothing is raised. ``failure_cause.not_the_models_cause`` says which those are."""
+    if error_at is not None or passed:
+        return error_at
+    state_cause, detail = run_failure(run_id, runs_root)
+    return ended if not_the_models_cause(run_cause(*run_state(run_id, runs_root), state_cause), detail) else None
+
+
 def failure_cause(*, passed: bool, bench_error: bool, timed_out: bool, run_status: str | None,
                   stop_reason: str | None, state_cause: str | None) -> str | None:
     """The one cause for a non-passing task (evals.failure_cause.bench_cause, which needs no Operon install)."""
@@ -945,6 +958,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     exit_code = 0
     log = None
     setup_s = operon_s = grade_s = error_at = None
+    operon_ended = wall_started
     mark = started  # when the running phase began
     try:
         observation = env.reset(task_config=config)
@@ -970,7 +984,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             timed_out = True
             error_at = time.time()
             note = f"operon timed out after {timeout_s:.0f}s"
-        operon_s = time.monotonic() - mark
+        operon_s, operon_ended = time.monotonic() - mark, time.time()
         log = write_task_log(logs_dir, task["id"], note, out_text, err_text, wall_started)
         run_id = run_id or find_run_since(runs_root, wall_started)
         if needs_state and runs_root:
@@ -1015,7 +1029,8 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
             "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id),
             "timing": task_timing(runs_root, [run_id], started=wall_started, setup_s=setup_s, operon_s=operon_s,
-                                  grade_s=grade_s, error_at=error_at)}
+                                  grade_s=grade_s,
+                                  error_at=run_error_at(error_at, operon_ended, run_id, runs_root, passed=passed))}
 
 
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:

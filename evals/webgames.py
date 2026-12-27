@@ -54,6 +54,7 @@ from evals.bench_runner import (
     parse_run_id,
     record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
     run_lost,
     run_prices,
@@ -486,7 +487,8 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             **run_lost(runs_root, run_id),
             # The puzzle page needs no setup to speak of, and the password match is no grading phase.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
-                                  error_at=ended if error or timed_out else None)}
+                                  error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
+                                                        runs_root, passed=passed))}
 
 
 def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:

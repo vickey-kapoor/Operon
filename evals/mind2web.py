@@ -60,6 +60,7 @@ from evals.bench_runner import (
     read_steps,
     record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
     run_lost,
     run_prices,
@@ -403,7 +404,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id),
             # No setup phase, and the official grader runs later, over the whole report.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
-                                  error_at=ended if error or timed_out else None)}
+                                  error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
+                                                        runs_root))}
 
 
 def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:

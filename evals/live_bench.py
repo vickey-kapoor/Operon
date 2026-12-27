@@ -107,6 +107,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    run_error_at,
     task_timing,
     utc_text,
 )
@@ -674,7 +675,9 @@ async def run_task(
     grade_s = time.monotonic() - mark if run_id else None
     if status == "error" or outcome == "timeout":
         error_at = ended
-    elif outcome == "error":  # the grading broke
+    if run_id:
+        error_at = run_error_at(error_at, ended, run_id, _run_dir(run_id).parent, passed=outcome == "success")
+    if error_at is None and outcome == "error":  # the grading broke
         error_at = time.time()
     # Only the browser loop has a primary backend with a fallback to count.
     cu, other = _backends_used(run_id) if run_id and mode == "browser" else (0, 0)

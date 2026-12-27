@@ -55,6 +55,7 @@ from evals.bench_runner import (
     parse_run_id,
     record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
     run_lost,
     run_prices,
@@ -551,7 +552,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             grade_s = time.monotonic() - checked
         passed = verdict["passed"]
         # A task left without a verdict broke on our side, when Operon ended or when its grading did.
-        error_at = ended if error or ours or timed_out else time.time() if passed is None else None
+        error_at = run_error_at(ended if error or timed_out else None, ended, run_id, runs_root, passed=passed is True)
+        if error_at is None and passed is None:
+            error_at = time.time()
         cause = (ours or "bench_error" if passed is None else
                  bench_cause(passed=passed, bench_error=False, run_status=run_status, stop_reason=stop_reason,
                              state_cause=state_cause, timed_out=timed_out))

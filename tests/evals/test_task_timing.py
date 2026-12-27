@@ -266,3 +266,106 @@ async def test_a_live_bench_task_has_timing(tmp_path: Path, monkeypatch) -> None
     interrupted = live_bench.interrupted_result({"task": live_bench.TASKS[0], "attempt": 1, "run_id": "run-1",
                                                  "started": time.monotonic(), "wall": time.time()})
     assert interrupted.timing["error_step"] == 2
+
+
+# Operon can end by itself and save a failure that is not the model's (the API gave up after its retries): no runner
+# code raises, so the error fields come from the saved state.
+API_DIED = {"status": "failed", "failure_cause": "api_error", "failure_detail": "GeminiError: HTTP 503"}
+MODELS_OWN = [{"status": "failed", "failure_cause": "max_steps"}, {"status": "succeeded"},
+              {"status": "failed", "failure_cause": "api_error", "failure_detail": "candidate parts were missing"}]
+
+
+def _osworld_state(tmp_path: Path, monkeypatch, state: dict, score: float = 0.0) -> dict:
+    runs = tmp_path / "runs"
+
+    def operon(cmd, **_):
+        (_run_dir(runs, "abc12345") / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "Run abc12345 started", "")
+
+    monkeypatch.setattr(br, "wait_for_desktop", lambda *a, **k: True)
+    env = types.SimpleNamespace(reset=lambda task_config: {}, evaluate=lambda: score)
+    return br.run_one(osworld.SPEC, env, {"domain": "d", "id": "i", "instruction": "x"}, {}, url=lambda: "u",
+                      task_env=lambda url: {}, max_steps=1, timeout_s=5, python=None, runs_root=str(runs), settle_s=0,
+                      logs_dir=None, run=operon)
+
+
+def _broke(timing: dict) -> bool:
+    if _errors(timing) == NO_ERROR:
+        return False
+    assert STAMP.fullmatch(timing["error_at"]) and timing["error_step"] and timing["error_after_s"] >= 0
+    return True
+
+
+def test_an_osworld_run_that_saved_an_api_failure_has_the_error_fields(tmp_path: Path, monkeypatch) -> None:
+    assert _broke(_osworld_state(tmp_path / "api", monkeypatch, API_DIED)["timing"])
+    for n, state in enumerate(MODELS_OWN):
+        assert not _broke(_osworld_state(tmp_path / str(n), monkeypatch, state)["timing"])
+    assert not _broke(_osworld_state(tmp_path / "passed", monkeypatch, API_DIED, score=1.0)["timing"])
+
+
+def test_an_osworld_2_task_whose_run_saved_an_api_failure_has_the_error_fields(tmp_path: Path, monkeypatch) -> None:
+    def capped_run(task_runs, *_a):
+        def run(cmd, **_):
+            (_run_dir(task_runs, "abc12345") / "state.json").write_text(json.dumps(API_DIED), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "Run abc12345 started", "")
+        return run
+
+    monkeypatch.setattr(osworld_v2, "capped_run", capped_run)
+    monkeypatch.setattr(br, "wait_for_desktop", lambda *a, **k: True)
+    env = types.SimpleNamespace(reset=lambda task_config: {}, evaluate=lambda: 0.0, vm_ip="x", server_port=1)
+    cfg = {"setup_timeout": 30, "tasks_dir": "t", "max_task_cost_usd": 1.0, "cost_poll_s": 1, "demo_recording": "",
+           "operon_python": "python", "model": "", "done_check": "off", "gemini_model": "", "max_steps": 1,
+           "task_timeout": 5, "settle_s": 0}
+    row = osworld_v2.run_task(env, {"domain": "d", "id": "001"}, cfg, {}, lambda path: {"instruction": "x"},
+                              runs_root=str(tmp_path / "runs"), logs_dir=str(tmp_path / "logs"))
+    assert _broke(osworld_v2.public_row(row, ["001"])["timing"])
+
+
+def test_a_mind2web_run_that_saved_an_api_failure_has_the_error_fields(tmp_path: Path) -> None:
+    operon = mind2web_operon(tmp_path, [])
+
+    def run(cmd, env, **kw):
+        done = operon(cmd, env, **kw)
+        (next(Path(env["OPERON_RUNS_ROOT"]).iterdir()) / "state.json").write_text(json.dumps(API_DIED), encoding="utf-8")
+        return done
+
+    out = tmp_path / "o"
+    mind2web.main(["run", "--tasks-file", str(mind2web_tasks(tmp_path, 1)), "--out-dir", str(out), "--max-cost-usd", "0"],
+                  run=run)
+    report = json.loads(next(out.rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    assert _broke(report["results"][0]["timing"])
+
+
+def test_a_webarena_run_that_saved_an_api_failure_has_the_error_fields(tmp_path: Path, private_tmp: Path) -> None:  # noqa: F811
+    _, report, _ = run_main(tmp_path, FakeRun(state=API_DIED))
+    assert _broke(report["results"][0]["timing"])
+
+
+def test_a_webgames_run_that_saved_an_api_failure_has_the_error_fields(site_dir: Path, tasks_file: Path,  # noqa: F811
+                                                                       tmp_path: Path) -> None:
+    run = fake_operon(["x"], status="failed", cause="api_error", detail=API_DIED["failure_detail"])
+    report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--only", "one", code=1)
+    assert _broke(report["results"][0]["timing"])
+
+
+async def test_a_live_bench_run_that_saved_an_api_failure_has_the_error_fields(tmp_path: Path, monkeypatch) -> None:
+    (_run_dir(tmp_path, "run-1") / "state.json").write_text(json.dumps(API_DIED), encoding="utf-8")
+    (tmp_path / "run-1" / "step_1" / "before.png").write_bytes(b"png")  # a screen to judge, so grading works
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+
+    async def no_sleep(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(live_bench.asyncio, "sleep", no_sleep)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-1", "status": "running"})
+        return httpx.Response(200, json={"status": "failed", "step_count": 2})
+
+    async def judge(task, screenshot):
+        return live_bench.Verdict(False, "not there")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await live_bench.run_task(client, live_bench.TASKS[0], judge, timeout_s=60, approve_pauses=0)
+    assert _broke(result.timing)

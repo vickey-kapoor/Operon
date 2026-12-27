@@ -33,6 +33,7 @@ from operon.core.secret_text import (
     deferred_cut,
     longest_secret,
     masked_for_model,
+    register_typed_secret,
 )
 from operon.core.vault import has_placeholder
 from operon.models.execution import ToolOutput
@@ -301,6 +302,8 @@ class StructureRunner:
             try:
                 problem, control = await self._item_problem(backend, view, cid, op, value, gate)
                 if problem is None and control is not None:
+                    if op == "type" and isinstance(value, str) and hides_value(control):
+                        register_typed_secret(value)  # KAN-553: a password field, so no record keeps it
                     try:
                         result = await asyncio.wait_for(backend.act(control, op, value), ACT_TIMEOUT_S)
                     except TimeoutError:

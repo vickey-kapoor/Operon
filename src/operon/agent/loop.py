@@ -147,6 +147,7 @@ from operon.core.running_plan_switch import (
 )
 from operon.core.secret_text import (
     WITHHELD,
+    default_masker,
     intent_for_api,
     mask_then_cut,
     saved_json,
@@ -194,7 +195,7 @@ from operon.models.verification import (
 )
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
-from operon.store.masked import masked_row, masked_to_compare
+from operon.store.masked import masked_row, masked_to_compare, scrub_typed_secrets
 from operon.store.memory import MemoryStore
 from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
@@ -898,6 +899,8 @@ class RunScratch:
     dialog_skipped_fp: str | None = None
     # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
+    # KAN-553: the typed-value count this run's files were last rewritten for.
+    typed_scrubbed: int = 0
     # KAN-116: the last step that got the "write an Expect line" reminder.
     expect_reminded: int = 0
     # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
@@ -2004,6 +2007,7 @@ class AgentLoop:
                     return await self._step_run_locked(request, on_begin)
                 finally:
                     await self._flush_recovered_errors(request.run_id)
+                    await self._scrub_typed_secrets(request.run_id)
 
     def _recovered(
         self, run_id: str | None, site: str, exc: BaseException, *, level: int = logging.WARNING
@@ -2043,6 +2047,27 @@ class AgentLoop:
             merged[site] = merged.get(site, 0) + count
         record.recovered_errors = merged
         await self.run_store.save_state(record)
+
+    async def _scrub_typed_secrets(self, run_id: str) -> None:
+        """After a step: rewrite what was written before a password or card field was known (KAN-553). Once per new
+        typed value, and again when the run has ended, so state.json keeps nothing raw."""
+        masker = default_masker()
+        version = masker.typed_version
+        if not masker.typed_values():
+            return
+        try:
+            record = await self.run_store.get_run(run_id)
+            ended = record is not None and record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+            if self._peek(run_id).typed_scrubbed == version and not ended:
+                return
+            run_dir = self._run_dir(run_id)
+            memory = getattr(self.memory_store, "memory_path", None)
+            extra = (memory,) if isinstance(memory, Path) else ()
+            await bg_writer.run(lambda: scrub_typed_secrets(run_dir, extra, ended=ended))
+            if not ended:
+                self._scratch(run_id).typed_scrubbed = version
+        except Exception as exc:
+            self._recovered(run_id, "scrub_typed_secrets", exc)
 
     async def _step_run_locked(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
@@ -4258,7 +4283,6 @@ class AgentLoop:
         """``text`` with every stored secret and secret shape masked; None when the secrets cannot be read,
         so the caller writes nothing of it (fail closed, KAN-376)."""
         from operon.core import vault
-        from operon.core.secret_text import default_masker
 
         try:
             return default_masker().mask(text)

@@ -95,6 +95,12 @@ class LinuxDesktopExecutor(LiveViewMixin, _desktop.DesktopExecutor):
     _focus_guard_platform = False
     _structure_backend: StructureBackend | None = None
 
+    async def _focused_is_password(self) -> bool:
+        """The accessibility tree's answer (KAN-553), whether or not OPERON_STRUCTURE is on: records only."""
+        from operon.executor.atspi_backend import LinuxAtspiBackend
+
+        return await LinuxAtspiBackend().focused_is_password()
+
     @property
     def structure_backend(self) -> StructureBackend | None:
         """The Linux accessibility-tree backend (KAN-272), only when OPERON_STRUCTURE is on."""

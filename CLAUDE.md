@@ -130,6 +130,8 @@ These are load-bearing — violating them silently breaks the agent.
   read structure themselves, and no code outside those places may depend on it. Visual servo and the
   other gates apply to an act-by-id as to a click, unless the story that builds it (KAN-270) says
   otherwise in an RFC update.
+  One more executor-side read runs even with the flag off (KAN-553): whether the focused field is a password or
+  card field, only to mask records.
   Improving perception is still the fix for bad pixel targeting.
 - **One harness: the thin harness (KAN-183).** The Full harness (rules, guards, step critic,
   retries) was removed. `agent/policy/thin.py` is the only policy: the model's action is never

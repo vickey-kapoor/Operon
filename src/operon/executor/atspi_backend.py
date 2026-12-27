@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 SYSTEM_PYTHON = "/usr/bin/python3"
 HELPER_PATH = Path(__file__).with_name("atspi_helper.py")
 TIMEOUT_S = 10.0
+FOCUS_TIMEOUT_S = 3.0  # KAN-553: a type waits no longer than this for the check
 NO_TREE = "no-accessibility-tree"
 
 
@@ -81,6 +82,16 @@ class LinuxAtspiBackend:
         except ValueError:
             return None
         return data if isinstance(data, dict) else None
+
+    async def focused_is_password(self) -> bool:
+        """Whether the focused field is a password field (KAN-553). Only used to mask records, so a helper that
+        does not start, hangs or fails reads as no."""
+        try:
+            data = await asyncio.wait_for(self._run("focused"), FOCUS_TIMEOUT_S)
+        except Exception as exc:
+            logger.debug("password field check did not finish: %s", type(exc).__name__)
+            return False
+        return data is not None and data.get("password") is True
 
     async def read(self) -> StructureSnapshot:
         try:

@@ -148,6 +148,59 @@ _PEM = re.compile(
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
 
 
+# Payment card numbers (KAN-553), with no field known. One run of 13 to 19 digits, or the printed groups (4-4-4-4,
+# Amex 4-6-5, Diners 4-6-4) with one separator. It may not be part of a longer word, id or decimal number. Every
+# repeat is bounded, so the scan is linear. ``_is_card`` then asks for a real issuer prefix, its length and Luhn.
+_CARD = re.compile(
+    r"(?<![A-Za-z0-9_])(?<![0-9]\.)(?<![A-Za-z0-9]-)"
+    r"(?:\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{1,3})?|\d{4}([ -])\d{6}\2\d{4,5}|\d{13,19})"
+    r"(?![A-Za-z0-9_])(?!\.\d)(?!-[A-Za-z0-9])",
+    re.ASCII,
+)
+# (first prefix, last prefix, lengths): Visa, Mastercard, Amex, Diners, JCB, Discover, UnionPay, Maestro.
+_CARD_ISSUERS: tuple[tuple[int, int, tuple[int, ...]], ...] = (
+    (4, 4, (13, 16, 19)),
+    (51, 55, (16,)),
+    (2221, 2720, (16,)),
+    (34, 34, (15,)),
+    (37, 37, (15,)),
+    (300, 305, (14, 16, 19)),
+    (36, 36, (14, 16, 19)),
+    (38, 39, (14, 16, 19)),
+    (3528, 3589, (16, 17, 18, 19)),
+    (6011, 6011, (16, 17, 18, 19)),
+    (644, 649, (16, 17, 18, 19)),
+    (65, 65, (16, 17, 18, 19)),
+    (62, 62, (16, 17, 18, 19)),
+    (50, 50, (16, 17, 18, 19)),
+    (56, 58, (16, 17, 18, 19)),
+    (67, 67, (16, 17, 18, 19)),
+)
+
+
+def _is_card(number: str) -> bool:
+    """Whether ``number`` (digits, maybe spaces or dashes) is a payment card number: issuer, length and Luhn."""
+    digits = number.replace(" ", "").replace("-", "")
+    if not any(
+        len(digits) in lengths and first <= int(digits[: len(str(first))]) <= last
+        for first, last, lengths in _CARD_ISSUERS
+    ):
+        return False
+    total = sum(sum(divmod(int(d) * (1 + i % 2), 10)) for i, d in enumerate(reversed(digits)))
+    return total % 10 == 0
+
+
+def mask_cards(text: str) -> str:
+    """``text`` with every payment card number replaced by ``[secret]``."""
+    return _CARD.sub(lambda m: REDACTED if _is_card(m.group()) else m.group(), text)
+
+
+def _is_short_typed(value: str) -> bool:
+    """A CVV or a PIN: masked only where it is a whole value, or everywhere it appears it would wreck ids, times and
+    coordinates."""
+    return len(value) < 4 or (len(value) == 4 and value.isdigit())
+
+
 _MAX_PATTERN_VALUE = 1024
 # ``encoded_pattern`` takes any number of zeros in an entity, so an encoded copy has no longest form until a run of
 # them is cut to this many (or the longest run a stored secret itself holds, ``_entity_zeros``); then one character is at
@@ -185,6 +238,9 @@ class Needles(list[str]):
     # the leftmost match wins. Replacing the short value "1234" first would break up the longer "PIN1234!?" before its
     # own (encoded) match ran, leaving a fragment of it behind.
     combined: re.Pattern[str] | None
+    # Short typed values (KAN-553): masked only as a whole text or a whole quoted string.
+    short: frozenset[str] = frozenset()
+    short_quoted: re.Pattern[str] | None = None
 
     def __init__(
         self,
@@ -253,6 +309,21 @@ class Needles(list[str]):
         if run:
             spans.append((run[0], run[1]))
         return spans
+
+    def mask_short(self, text: str) -> str:
+        """``text`` with a short typed value masked where it is the whole text, or a whole quoted string in it."""
+        if self.short_quoted is None:
+            return text
+        return REDACTED if text in self.short else self.short_quoted.sub(REDACTED, text)
+
+    def set_short(self, values: Iterable[str]) -> None:
+        self.short = frozenset(values)
+        if not self.short:
+            return
+        forms = {form for value in self.short for form in (value, json.dumps(value)[1:-1])}
+        alternation = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
+        # The closing quote may be escaped (a JSON string inside a JSON string). Bounded, so linear.
+        self.short_quoted = re.compile(r"""(?<=["'])(?:""" + alternation + r""")(?=\\{0,8}["'])""")
 
     def mask(self, text: str) -> str:
         """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so
@@ -365,7 +436,10 @@ def secret_needles(stored: list[str] | None = None, *, strict: bool = False) -> 
     from operon.core import vault
 
     values = vault.stored_secret_values(strict=strict) if stored is None else stored
-    return build_needles([*values, *_env_secret_values()])
+    typed = default_masker().typed_values()
+    needles = build_needles([*values, *_env_secret_values(), *(v for v in typed if not _is_short_typed(v))])
+    needles.set_short(v for v in typed if _is_short_typed(v))
+    return needles
 
 
 def mask_values(value: Any, secret_values: Iterable[str]) -> Any:
@@ -412,7 +486,8 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
     text = _BASIC.sub(lambda m: m.group(1) + REDACTED, text)
     text = _USERINFO.sub(lambda m: m.group(1) + REDACTED + "@", text)
     text = _JWT.sub(REDACTED, text)
-    return _KEY_SHAPES.sub(REDACTED, text)
+    text = mask_cards(_KEY_SHAPES.sub(REDACTED, text))
+    return needles.mask_short(text) if isinstance(needles, Needles) else text
 
 
 def _numeric_needles(wanted: set[str]) -> set[float]:
@@ -455,7 +530,8 @@ def _clean_json_value(
     if isinstance(value, (int, float)):
         # 4821.0 is the secret 4821 too: compare as numbers as well as text
         same = str(value) in wanted or json.dumps(value) in wanted or _float_in(value, numbers)
-        return REDACTED if same else value
+        card = isinstance(value, int) and 10**12 <= value < 10**19 and _is_card(str(value))
+        return REDACTED if same or card else value
     if isinstance(value, list):
         if len(value) == 2 and isinstance(value[0], str) and value[0].strip().lower() in SENSITIVE_HEADERS:
             # a header stored as a [name, value] pair
@@ -468,7 +544,8 @@ def _clean_json_value(
         # a header stored HAR-style as {"name": ..., "value": ...}, in any letter case
         har = isinstance(name, str) and name.strip().lower() in SENSITIVE_HEADERS and "value" in lowered
         for key, item in value.items():
-            clean_key = clean_text(key, needles)
+            # A short typed value equal to a field name ("x", "id") must not rename the field.
+            clean_key = key if key in getattr(needles, "short", ()) else clean_text(key, needles)
             sensitive = key.strip().lower() in SENSITIVE_HEADERS or key.strip().lower() in SENSITIVE_JSON_KEYS or (har and key.lower() == "value")
             if sensitive and item is not None and not isinstance(item, bool):
                 out[clean_key] = REDACTED
@@ -531,9 +608,40 @@ class Masker:
         self._local = threading.local()  # set while this thread is inside needles()
         self._key: object = None
         self._needles = Needles()
+        # What was typed into password and card fields in this process (KAN-553). Memory only: never written, never
+        # printed. Replaced, never changed in place, so a reader needs no lock (and ``_lock`` is held while the
+        # needles are built).
+        self._typed: frozenset[str] = frozenset()
+        self._typed_lock = threading.Lock()
+        self.typed_version = 0
 
     def __repr__(self) -> str:
         return "<Masker>"
+
+    def register_typed(self, value: str) -> None:
+        """Mask ``value`` from now on. Nothing to add for an empty text or a ``{{secret:NAME}}`` placeholder."""
+        stripped = value.strip()
+        if not stripped or "{{secret:" in value or value == REDACTED:
+            return
+        forms = {stripped, value.strip("\r\n\t")}
+        digits = stripped.replace(" ", "").replace("-", "")
+        if digits.isdigit() and _is_card(digits):
+            # The model may write the number elsewhere with or without its spaces.
+            forms.add(digits)
+            forms.add(" ".join(digits[i : i + 4] for i in range(0, len(digits), 4)))
+        with self._typed_lock:
+            if not forms <= self._typed:
+                self._typed = self._typed | forms
+                self.typed_version += 1
+
+    def typed_values(self) -> frozenset[str]:
+        return self._typed
+
+    def forget_typed(self) -> None:
+        """Drop the typed values, so one test's password does not mask the next test's text."""
+        with self._typed_lock:
+            self._typed = frozenset()
+            self.typed_version += 1
 
     def needles(self, stored: list[str] | None = None, *, strict: bool = True) -> Needles:
         """The current needles. A caller that already read the vault passes ``stored``: those are used as they are
@@ -560,7 +668,8 @@ class Masker:
         from operon.core import vault
 
         signature = vault.signature()
-        key = (signature, tuple(_env_secret_values()))  # taken before the read: a write during it rebuilds next time
+        # taken before the read: a write (or a typed value registered) during it rebuilds next time
+        key = (signature, tuple(_env_secret_values()), default_masker().typed_version)
         readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read
         with self._lock:
             if key == self._key:
@@ -595,6 +704,24 @@ _MASKER = Masker()
 def default_masker() -> Masker:
     """The shared masker (one cache for the whole process)."""
     return _MASKER
+
+
+def register_typed_secret(value: str) -> None:
+    """``value`` was typed into a password or card field: every record masks it from now on (KAN-553)."""
+    default_masker().register_typed(value)
+
+
+def typed_needles() -> Needles:
+    """The needles for the typed values alone, for rewriting records written before they were known."""
+    typed = default_masker().typed_values()
+    needles = build_needles(v for v in typed if not _is_short_typed(v))
+    needles.set_short(v for v in typed if _is_short_typed(v))
+    return needles
+
+
+def mask_typed(text: str, needles: Needles) -> str:
+    """``text`` with only the typed values masked (no other rule)."""
+    return needles.mask_short(needles.mask(text))
 
 
 _ERROR_NOT_SHOWN = "The request failed. The error text is not shown."

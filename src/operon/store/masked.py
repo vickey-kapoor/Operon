@@ -8,18 +8,30 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from enum import Enum
+from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
 from pydantic_core import to_json
 
 from operon.core import vault
-from operon.core.secret_text import WITHHELD, Needles, clean_text, default_masker
+from operon.core.secret_text import (
+    REDACTED,
+    WITHHELD,
+    Needles,
+    clean_text,
+    default_masker,
+    mask_typed,
+    typed_needles,
+)
+from operon.models.common import RunStatus
 from operon.models.logs import StepLog
 from operon.models.memory import MemoryRecord
 from operon.models.state import AgentState
+from operon.store.background_writer import _write_file
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +52,18 @@ _STATE_FIELDS = (
     "action_history", "observation_history", "verification_history", "progress_state", "current_subgoal",
     "failure_detail", "subtask_planner",
 )
+# The parts left raw while a run can be resumed. Once it has ended, what was typed into a password or card field is
+# masked in them too (KAN-553).
+_RESUME_FIELDS = ("intent", "start_url", "running_plan", "person_instructions")
+_ENDED = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
+# Keys whose values a saved file is loaded by: a typed value that happens to be one of their words stays there.
+_LOAD_KEYS = _STRUCTURAL | frozenset({
+    "action_type", "failure_category", "failure_stage", "stop_reason", "failure_cause", "strategy",
+    "recommended_strategy", "page_hint", "element_type", "source",
+})
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_APPENDED = frozenset({".jsonl", ".log"})
+_REWRITTEN = _APPENDED | {".json", ".txt", ".md"}
 
 
 class _Mask:
@@ -125,6 +149,10 @@ def state_json(state: AgentState, *, indent: int | None = None) -> str:
         data = state.model_dump()
         for name in _STATE_FIELDS:
             data[name] = mask.field(name, getattr(state, name), data[name])
+        if state.status in _ENDED and default_masker().typed_values():
+            needles = typed_needles()
+            for name in _RESUME_FIELDS:
+                data[name] = _scrubbed(data.get(name), needles)
         return data
 
     return _dump(_masked(build), indent)
@@ -160,3 +188,71 @@ def masked_row(row: dict[str, Any]) -> dict[str, Any]:
 def masked_to_compare(text: str) -> str:
     """``text`` masked the way the saved rows are; as it is when the secrets cannot be read."""
     return _Mask().text(text) if _readable() else text
+
+
+def _scrubbed(value: Any, needles: Needles) -> Any:
+    """Parsed JSON with the typed values masked in its strings. Field names and the values a file is loaded by stay."""
+    if isinstance(value, str):
+        return mask_typed(value, needles)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return REDACTED if len(str(value)) > 4 and str(value) in needles else value
+    if isinstance(value, list):
+        return [_scrubbed(item, needles) for item in value]
+    if isinstance(value, dict):
+        return {
+            (key if _FIELD_NAME.fullmatch(key) else mask_typed(key, needles)): (
+                item if key in _LOAD_KEYS or key.endswith(("_path", "_paths")) else _scrubbed(item, needles)
+            )
+            for key, item in value.items()
+        }
+    return value
+
+
+def _scrubbed_document(text: str, needles: Needles) -> str:
+    """One JSON document (or one JSON line) scrubbed; as plain text when it is not JSON."""
+    try:
+        parsed = json.loads(text)
+        cleaned = _scrubbed(parsed, needles)
+        if cleaned == parsed:
+            return text
+        return json.dumps(cleaned, ensure_ascii=False, indent=2 if "\n" in text.strip() else None)
+    except (ValueError, RecursionError):
+        return mask_typed(text, needles)
+
+
+def _scrub_file(path: Path, needles: Needles, *, keep_resume: bool) -> None:
+    text = path.read_bytes().decode("utf-8", errors="surrogateescape")
+    if path.suffix == ".jsonl":
+        cleaned = "\n".join(_scrubbed_document(line, needles) if line.strip() else line for line in text.split("\n"))
+    elif path.suffix == ".json":
+        cleaned = _scrubbed_document(text, needles)
+        if keep_resume and path.name == "state.json" and cleaned != text:
+            raw, masked = json.loads(text), json.loads(cleaned)
+            masked.update({name: raw[name] for name in _RESUME_FIELDS if name in raw})
+            cleaned = text if masked == raw else json.dumps(masked, ensure_ascii=False, indent=2)
+    else:
+        cleaned = mask_typed(text, needles)
+    if cleaned == text:
+        return
+    if path.suffix in _APPENDED:  # in place: a writer may hold the file open to append to it
+        with path.open("r+b") as fh:
+            fh.write(cleaned.encode("utf-8", errors="surrogateescape"))
+            fh.truncate()
+    else:  # written whole each time: swapped in, so a reader never sees half of it
+        _write_file(path, cleaned.encode("utf-8", errors="replace").decode("utf-8"))
+
+
+def scrub_typed_secrets(run_dir: Path | None, extra: tuple[Path, ...] = (), *, ended: bool) -> None:
+    """Rewrite the text files of ``run_dir``, and ``extra``, with what was typed into password and card fields masked
+    (KAN-553): a prompt, an answer or a log line is often written before the field is known. ``ended``: the run cannot
+    be resumed, so state.json keeps nothing raw."""
+    needles = typed_needles()
+    if not needles and not needles.short:
+        return
+    found = [p for p in run_dir.rglob("*") if p.suffix in _REWRITTEN] if run_dir is not None else []
+    for path in [*found, *extra]:
+        try:
+            if path.is_file() and not path.is_symlink():
+                _scrub_file(path, needles, keep_resume=not ended)
+        except OSError as exc:
+            logger.warning("could not mask a saved file: %s (%s)", path.name, type(exc).__name__)

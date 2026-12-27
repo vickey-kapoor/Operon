@@ -124,6 +124,21 @@ def collect_controls(
     return out, truncated
 
 
+def focused_is_password(root: Any) -> bool:
+    """Whether the focused node is a password field (KAN-553). Bounded, like the other walks."""
+    visited = 0
+    stack = [root]
+    while stack and visited < MAX_VISITED:
+        node = stack.pop()
+        visited += 1
+        st = node.states()
+        if "focused" in st and node.raw_role() == "password-text":
+            return True
+        # An application or desktop node has no SHOWING state, so walk on through it.
+        stack.extend(node.children())
+    return False
+
+
 def find_by_ident(root: Any, ident: str) -> Any | None:
     """The node whose object id is ``ident``, searching the whole tree (bounded), else None."""
     visited = 0
@@ -388,7 +403,9 @@ def main(argv: list[str]) -> int:
     try:
         Atspi.init()
         root = Node(Atspi.get_desktop(0))
-        if len(argv) >= 2 and argv[1] == "read":
+        if len(argv) >= 2 and argv[1] == "focused":
+            _print({"password": focused_is_password(root)})
+        elif len(argv) >= 2 and argv[1] == "read":
             _print(read_snapshot(root))
         elif len(argv) >= 4 and argv[1] == "act":
             _print(perform(root, argv[2], argv[3], argv[4] if len(argv) > 4 else None))

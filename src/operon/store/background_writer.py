@@ -13,6 +13,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,14 @@ class BackgroundWriter:
             fut.add_done_callback(lambda f: self._pending.remove(f) if f in self._pending else None)
         except RuntimeError:
             _append_line(path, line)
+
+    async def run(self, job: Callable[[], None]) -> None:
+        """Run ``job`` on the writer thread, after every write already queued and before any queued later, so a
+        rewrite of a file never overlaps an append to it."""
+        if self._sync:
+            job()
+            return
+        await asyncio.get_running_loop().run_in_executor(_thread_pool, job)
 
     async def flush(self) -> None:
         """Await all pending background writes.  Use in tests that check artifacts."""

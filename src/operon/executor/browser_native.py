@@ -53,7 +53,7 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
-from operon.core.secret_text import cut_without_fragment
+from operon.core.secret_text import cut_without_fragment, register_typed_secret
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
@@ -63,6 +63,7 @@ from operon.executor.batch_detail import (
     batch_stop_fields,
 )
 from operon.executor.browser import Executor
+from operon.executor.browser_structure import focused_field_is_secret
 from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
@@ -705,6 +706,8 @@ class NativeBrowserExecutor(Executor):
                 if action.clear_before_typing:
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
+                if await focused_field_is_secret(page):
+                    register_typed_secret(text)  # KAN-553: masks records only
                 await page.keyboard.type(text)
                 if action.press_enter:
                     try:

@@ -135,3 +135,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.skip(reason="Windows-only test"))
         if item.get_closest_marker("linux_only") and sys.platform != "linux":
             item.add_marker(pytest.mark.skip(reason="Linux-only test"))
+
+
+@pytest.fixture(autouse=True)
+def _forget_typed_values():
+    """KAN-553: what one test typed into a password field must not mask the next test's text."""
+    yield
+    from operon.core.secret_text import default_masker
+
+    forget = getattr(default_masker(), "forget_typed", None)  # absent on the red test check's base code
+    if forget is not None:
+        forget()

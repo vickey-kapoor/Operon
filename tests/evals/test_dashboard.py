@@ -1091,7 +1091,7 @@ def test_a_graded_mind2web_report_is_imported_as_mode_and_suite_mind2web(tmp_pat
 
 
 def test_an_ungraded_mind2web_report_keeps_its_cost_but_is_flagged_and_unscored() -> None:
-    # A grader outage after the agent spent must not drop that spend from the Cost tab (Codex on #521).
+    # A grader outage after the agent spent must not drop that spend from the database (Codex on #521).
     for flag in (False, "yes"):  # a truthy non-boolean graded flag is not trusted either
         report = _mind2web_report(graded=flag)
         report["summary"]["cost_usd"] = 1.23

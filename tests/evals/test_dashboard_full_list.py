@@ -259,24 +259,8 @@ def test_dates_are_shown_in_chicago_time() -> None:
     found = _run("""
     process.stdout.write(JSON.stringify([
       dateFmt.format(parseStamp("20261226T011154Z")),
-      cityTime(parseStamp("20261226T011154Z")), cityTime(parseStamp("20260715T040000Z")),
-      monthKey(parseStamp("20261201T030000Z")), monthKey(parseStamp("20261201T060000Z")),
-      new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(monthStart("2026-12")),
-      monthLongFmt.format(monthStart("2026-12")), billMonthName("2026-12")]));""")
-    assert found == ["Dec 25", "Dec 25, 7:11 PM Chicago", "Jul 14, 11:00 PM Chicago",
-                     "2026-11", "2026-12", "December", "December", "December 2026"]
-
-
-def test_months_and_the_month_pace_are_chicago_months() -> None:
-    found = _run("""
-    const e = (at, agent) => ({ at: new Date(at), agent, judge: 0, gpu: 0, run: {} });
-    const entries = [e("2026-11-01T04:30:00Z", 1), e("2026-12-01T03:00:00Z", 2)];
-    process.stdout.write(JSON.stringify([
-      monthTotals(entries, new Date("2026-12-01T05:00:00Z")).map((m) => [m.key, m.total]),
-      monthBurn(entries, new Date("2026-11-11T06:00:00Z")).projected]));""")
-    assert found[0] == [["2026-10", 1], ["2026-11", 2]]
-    # $2 since Chicago's November 1: ten days and the autumn hour.
-    assert found[1] == pytest.approx(2 / (10 + 1 / 24) * 30)
+      cityTime(parseStamp("20261226T011154Z")), cityTime(parseStamp("20260715T040000Z")), billMonthName("2026-12")]));""")
+    assert found == ["Dec 25", "Dec 25, 7:11 PM Chicago", "Jul 14, 11:00 PM Chicago", "December 2026"]
 
 
 def test_the_same_day_is_the_chicago_day() -> None:
@@ -285,32 +269,6 @@ def test_the_same_day_is_the_chicago_day() -> None:
     const hybrid = run("h", "20261226T010000Z", 18, 25, { harness_profile: "thin-hybrid" });
     process.stdout.write(JSON.stringify(pickRun([pixels, hybrid]).run.key));""")
     assert picked == "p"
-
-
-@pytest.mark.parametrize(("stamps", "days", "hours"), [
-    (["2026-03-07T12:00:00Z", "2026-03-10T12:00:00Z"], ["Mar 8", "Mar 9", "Mar 10"], [23, 24]),  # clocks go forward
-    (["2026-10-31T12:00:00Z", "2026-11-03T12:00:00Z"], ["Nov 1", "Nov 2", "Nov 3"], [25, 24]),  # clocks go back
-])
-def test_a_chart_day_starts_at_chicago_midnight_on_both_sides_of_a_clock_change(stamps: list, days: list, hours: list) -> None:
-    labels, xs = _run(f"""
-    const points = {stamps}.map((s) => ({{ x: new Date(s), y: 1, run: {{}} }}));
-    const host = new Node("div"); host.clientWidth = 900;
-    lineChart(host, new Node("div"), [{{ label: "a", color: "red", points }}], {{ fmt: String }});
-    const ticks = all(host, (n) => n.tag === "text" && n.attrs["text-anchor"] === "middle");
-    process.stdout.write(JSON.stringify([ticks.map(text), ticks.map((n) => +n.attrs.x)]));""")
-    assert labels == days
-    assert (xs[1] - xs[0]) / (xs[2] - xs[1]) == pytest.approx(hours[0] / hours[1])
-
-
-def test_spend_per_day_is_per_chicago_day() -> None:
-    found = _run("""
-    const e = (at) => ({ at: new Date(at), judge: 1, run: { summary: { judge_cost_usd: 1 } } });
-    const host = new Node("div"); host.clientWidth = 900;
-    document.getElementById = (id) => (id === "ch-models" ? host : new Node("div"));
-    renderByModel([e("2026-11-01T04:30:00Z"), e("2026-11-01T05:30:00Z"), e("2026-11-02T05:30:00Z"), e("2026-11-02T06:30:00Z")]);
-    const xs = all(host, (n) => n.tag === "text" && n.attrs["text-anchor"] === "middle");
-    process.stdout.write(JSON.stringify(xs.map(text)));""")
-    assert found == ["Oct 31", "Nov 1", "Nov 2"]
 
 
 def test_the_compare_section_has_one_table_per_benchmark_and_one_row_per_model() -> None:

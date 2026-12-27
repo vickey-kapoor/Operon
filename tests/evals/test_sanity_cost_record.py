@@ -19,7 +19,6 @@ from evals.dashboard import (
     to_rows,
 )
 from evals.run_costs import PAID_JOBS, SANITY_JOB, SANITY_MODEL_STEPS, run_cost_record
-from tests.evals.test_dashboard_brief import APP_JS
 from tests.evals.test_dashboard_pages import _run, needs_node
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -94,25 +93,10 @@ def test_the_sanity_job_names_are_the_workflows_own() -> None:
 
 
 @needs_node
-def test_a_sanity_run_is_a_cost_and_never_a_result() -> None:
+def test_a_sanity_run_is_never_a_result_and_takes_no_share_of_a_vm() -> None:
     found = _run(PAGE + """
-    out([state.runs.map((r) => r.mode), state.allRuns.map((r) => r.mode),
-      suiteLabel(suiteId(state.allRuns[1])), suiteColor(suiteId(state.allRuns[1])), runCost(state.allRuns[1]).vm]);""")
-    assert found == [["osworld"], ["osworld", "sanity"], "Sanity test", "var(--series-17)", 0]
-    style = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
-    assert style.count("--series-17:") == 3
-
-
-@needs_node
-def test_sanity_spend_is_wasted_only_on_failed_tasks_not_for_its_standing_flag() -> None:
-    wasted = _run(PAGE + """
-    const host = { replaceChildren: (...n) => { host.shown = n.map(text).join(" "); } };
-    document.getElementById = () => host;
-    state.tasks = [["s", "success", 1], ["s", "failure", 2]].map(([run_key, outcome, cost_usd], i) =>
-      ({ run_key, task: `t${i}`, outcome, cost_usd }));
-    renderWaste(state.allRuns);
-    out(host.shown);""")
-    assert "Flagged runs" not in wasted and "$2.00|50% of $4.00 spent" in wasted  # the failed task only
+    out([state.runs.map((r) => r.mode), state.vmRuns.map((r) => r.mode), runCost(state.vmRuns[1]).vm]);""")
+    assert found == [["osworld"], ["osworld", "sanity"], 0]
 
 
 def test_a_sanity_report_saved_before_its_first_task_ended_has_no_rate() -> None:

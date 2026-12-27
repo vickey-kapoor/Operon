@@ -20,7 +20,6 @@ beforeEach(() => {
   answer = () => ({ rows: [] });
   process.env.DASHBOARD_DATABASE_URL = READ_ONLY_URL;
   process.env.DATABASE_URL = OWNER_URL;
-  delete process.env.MONTHLY_BUDGET_USD;
   pg.Pool.prototype.query = async function fakeQuery(sql, params) {
     calls.push({ sql, params, connectionString: this.options.connectionString });
     return answer(sql, params);
@@ -50,13 +49,12 @@ function database(rowsFor) {
   answer = (sql, params) => (/to_regclass/.test(sql) ? { rows: [{ ok: true }] } : rowsFor(sql, params));
 }
 
-test("runs: lists every run with the budget and the newest import time", async () => {
-  process.env.MONTHLY_BUDGET_USD = "100";
+test("runs: lists every run with the newest import time", async () => {
   const runs = [{ key: "a", suite: "osworld" }, { key: "b", suite: "grounding" }];
   database((sql) => (/max\(imported_at\)/.test(sql) ? { rows: [{ at: "2026-12-01T00:00:00Z" }] } : { rows: runs }));
   const { status, body, headers } = await call("runs");
   assert.equal(status, 200);
-  assert.deepEqual(body, { generated_at: "2026-12-01T00:00:00Z", budget_usd: 100, runs });
+  assert.deepEqual(body, { generated_at: "2026-12-01T00:00:00Z", runs });
   assert.match(headers["Cache-Control"], /private/);
 });
 
@@ -64,7 +62,7 @@ test("runs: before the first import the list is empty and no data query runs", a
   answer = () => ({ rows: [{ ok: false }] });
   const { status, body } = await call("runs");
   assert.equal(status, 200);
-  assert.deepEqual(body, { generated_at: null, budget_usd: null, runs: [] });
+  assert.deepEqual(body, { generated_at: null, runs: [] });
   assert.equal(calls.length, 1);
 });
 

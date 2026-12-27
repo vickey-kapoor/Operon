@@ -1,5 +1,5 @@
-// GET /api/tasks: every task result of every run, slimmed to what the charts use
-// (task history and its likely cause, pass rate by category, wasted spend, priciest tasks).
+// GET /api/tasks: every task result of every run, slimmed to what the Results pages use
+// (the full list's passes, task results and their likely cause, pass counts by app).
 import { db, handle, tablesExist } from "../server/db.js";
 
 export default function handler(req, res) {

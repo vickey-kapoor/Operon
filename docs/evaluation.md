@@ -238,7 +238,7 @@ is then imported for its cost only; two site, crash, API or machine failures in 
 Claude, GPT and the first cross-model adapter were removed on 2026-11-11 and came back through the model
 adapter (KAN-168, KAN-361). To add a model, edit `src/operon/agent/backends/model_adapter/models.yaml` and
 run `python -m operon.models.catalog --write` (KAN-377). The dashboard's Results tab shows Gemini and the
-listed model profiles, and the Cost tab counts the spend of those benchmarks' runs.
+listed model profiles.
 
 ## Leaderboard machinery
 
@@ -390,9 +390,7 @@ for a `/bench` run, and posts a Slack alert only for critical problems: a run th
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
-month, typed into the bill storage (KAN-514), and below it what test runs used by month (Chicago time) by our own count:
-the runs of those benchmarks (flagged, incomplete and partial ones too), grounding evals included, with this month's pace
-against the `MONTHLY_BUDGET_USD` budget (Vercel env). See
+month, typed into the bill storage (KAN-514); it does not count test runs. See
 [dashboard/README.md](../dashboard/README.md).
 
 ## Azure desktop runner

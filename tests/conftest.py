@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from tests import ci_selection
+
 # Prevent any AgentLoop from calling reset_desktop() (Win+D) or other
 # real desktop side-effects during the test suite.
 os.environ.setdefault("OPERON_TEST_SAFE_MODE", "true")
@@ -128,8 +130,13 @@ def _sync_bg_writer():
     bg_writer._sync = False
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip tests marked for a different OS (@pytest.mark.windows_only / linux_only)."""
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip other-OS tests (windows_only / linux_only); on pull request CI, deselect tests/ci_selection.py's list."""
+    left = ci_selection.left_out_on_this_run()
+    deselected = [item for item in items if ci_selection.is_left_out(item.nodeid, left)]
+    if deselected:
+        items[:] = [item for item in items if item not in deselected]
+        config.hook.pytest_deselected(items=deselected)
     for item in items:
         if item.get_closest_marker("windows_only") and os.name != "nt":
             item.add_marker(pytest.mark.skip(reason="Windows-only test"))

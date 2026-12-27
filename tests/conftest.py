@@ -63,6 +63,12 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
 
 
 @pytest.fixture(autouse=True)
+def _no_phone_notices(monkeypatch):
+    """KAN-555: a machine's own topic must never get a test's notices. A test that wants one sets its own."""
+    monkeypatch.delenv("OPERON_PHONE_NOTIFY_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_key_state():
     from operon.core import paths
 

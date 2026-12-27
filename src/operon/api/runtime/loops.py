@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
+from operon.agent.hitl import wait_for_phone_notices
 from operon.agent.loop import AgentLoop
 from operon.agent.perception.capture import ScreenCaptureService
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
@@ -47,7 +48,8 @@ def iter_built_executors():
 
 async def close_built_runtime() -> None:
     """Release what the built loops hold: each executor's ``aclose()``, then the
-    desktop environment provider's ``stop()`` (KAN-80). Never raises.
+    desktop environment provider's ``stop()`` (KAN-80). Last, the phone notices still being sent are
+    awaited, also those started while closing (KAN-555). Never raises.
 
     The executors close side by side: each close has its own time limit, and one after another the
     (billed) machine would stay on for the sum of them (KAN-496)."""
@@ -80,6 +82,7 @@ async def close_built_runtime() -> None:
             runtime.desktop_starting = None
             if start_timed_out and getattr(provider, "billed", False):
                 _warn_start_still_running(provider)
+    await wait_for_phone_notices()  # after the closes, so a billed machine is not kept on for a slow send
 
 
 #: How long shutdown waits for a desktop start that is still running before it stops the machine anyway.

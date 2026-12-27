@@ -67,6 +67,19 @@ def test_old_screenshots_and_recordings_go_and_text_stays(tmp_path: Path) -> Non
     assert all(path.exists() for path in stays)
 
 
+@pytest.mark.parametrize("days", [7, -1], ids=["age", "private"])
+def test_only_what_operon_writes_in_a_run_folder_is_deleted(tmp_path: Path, days: int) -> None:
+    run_dir = _run(tmp_path / "runs", "succeeded")
+    _file(run_dir / "step_1" / "private_screen")
+    gone = [_file(run_dir / "run_recording.mp4"), _file(run_dir / "step_1" / "batch" / "before.png")]
+    stays = [_file(run_dir / "shell_out" / "song.mp3"), _file(run_dir / "shell_out" / "step_1" / "chart.png")]
+
+    _sweep(tmp_path, days)
+
+    assert not any(path.exists() for path in gone)
+    assert all(path.exists() for path in stays)
+
+
 def test_minus_one_keeps_every_ordinary_screenshot(tmp_path: Path) -> None:
     run_dir = _run(tmp_path / "runs", "succeeded")
     shot = _file(run_dir / "step_1" / "before.png")

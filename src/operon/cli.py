@@ -662,7 +662,8 @@ async def _run(args: argparse.Namespace) -> int:
             return 1
         from operon.store.cleanup import retention_sweep
 
-        retention_sweep(get_settings())  # KAN-552: without `operon serve` nothing else expires old screens
+        # KAN-552: without `operon serve` nothing else expires old screens.
+        retention_sweep(get_settings(), keep_run_folders=True)
         client = LocalClient()
     interrupts = _Interrupts()
     previous = signal.signal(signal.SIGINT, interrupts)

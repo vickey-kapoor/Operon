@@ -52,7 +52,8 @@ directories containing `state.json`, `operon.log` included. `OPERON_RUNS_RETAIN_
 sweep. Screenshots and recordings go sooner, after `OPERON_SCREENSHOTS_RETAIN_DAYS` (7), and those showing a
 password, card or saved-secret step are deleted when the run ends; see [architecture](architecture.md). The same setting covers expired browser videos in the separate browser
 artifact root. The video sweep keeps recordings with a recent run state or a
-live recorded owner. Run folders can contain screenshots, prompts, model replies,
+live recorded owner. A local `operon run` also sweeps before it starts: old screenshots and
+recordings, and the private screens of ended runs, but never a run folder. Run folders can contain screenshots, prompts, model replies,
 task text, actions, and URLs. Review artifacts before exporting or sharing them.
 
 ## Logging improvements

@@ -133,6 +133,15 @@ def own_files(folder: Path) -> Iterator[Path]:
         yield from (here / name for name in names if not is_link(here / name))
 
 
+def run_files(run_dir: Path) -> Iterator[Path]:
+    """The files of a run that Operon may have written: its top level and its ``step_N`` folders. Anything else,
+    such as what a shell command saved in the run folder, is not Operon's to delete."""
+    for path in own_files(run_dir):
+        parts = path.relative_to(run_dir).parts
+        if len(parts) == 1 or _STEP_DIR.fullmatch(parts[0]):
+            yield path
+
+
 def _stray_frames(step_dir: Path, roots: tuple[Path, ...]) -> list[Path]:
     """The screenshots noted for a step that are still in an artifact folder. The list is read from a run file, so
     only Operon's own frame names inside ``roots`` count, and no link."""
@@ -163,7 +172,7 @@ def delete_private_screens(run_dir: Path, browser_root: Path, desktop_root: Path
     targets: list[Path] = []
     for number in private:
         targets += _stray_frames(run_dir / f"step_{number}", (browser_root, desktop_root))
-    for path in own_files(run_dir):
+    for path in run_files(run_dir):
         suffix = path.suffix.lower()
         step = step_of(path.relative_to(run_dir))
         if suffix in MEDIA_SUFFIXES or (

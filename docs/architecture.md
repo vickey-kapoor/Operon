@@ -412,6 +412,8 @@ Browser session videos are written under `.var/browser-artifacts/` by default. D
 
 Retention (KAN-552). The server sweeps at startup and once a day: screenshots and recordings older than
 `OPERON_SCREENSHOTS_RETAIN_DAYS` (7) go, and run folders older than `OPERON_RUNS_RETAIN_DAYS` (14) go whole.
+A local `operon run` (not `--request`) sweeps before it starts, but never removes a run folder, and deletes private
+screens only of runs that ended. In a run folder only the top level and the `step_N` folders are swept.
 A step that typed a saved secret, typed into a password or card field (marked by an empty
 `step_N/private_screen` file) or typed a card number is hidden from every view and export. When its run ends,
 those screenshots (and the next step's non-after ones) and the run's recordings are deleted from disk.

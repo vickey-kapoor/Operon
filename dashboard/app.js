@@ -854,7 +854,11 @@ function benchRow(item) {
 }
 function costNote() {
   const corrected = Object.keys(state.lostCalls).length ? ", corrected with OpenAI's usage report" : "";
-  return `Cost is the model, the grader and the VM, by Operon's own count${corrected}. ` + "A plus sign means the real figure is higher: " +
+  const billed = [...(state.runCosts?.values() ?? [])].some((row) => row.billed_vm_usd != null);
+  const counted = billed
+    ? `Cost is the model and the grader, by Operon's own count${corrected}, and the VM: Google's billed cost where recorded, else an estimate`
+    : `Cost is the model, the grader and the VM, by Operon's own count${corrected}`;
+  return `${counted}. ` + "A plus sign means the real figure is higher: " +
     "part of the cost was not logged, or OpenAI's page showed more than Operon counted. Google's disk and stored images cost about " +
     `$${VM_DISK_USD_MONTH} a month on top, even when nothing runs.`;
 }
@@ -1540,7 +1544,8 @@ function estimatedTasks(run) {
 }
 
 // ---------- cost ----------
-// The Cost tab shows the month's bill as typed into the bill storage (server/bill.js). Nothing here counts test runs.
+// The Cost tab shows the month's bill: typed into the bill storage, with Google Cloud and Azure replaced by what they
+// billed once recorded (server/bill.js). Nothing here counts test runs.
 
 function monthStart(key) {
   const [y, m] = key.split("-").map(Number);

@@ -43,6 +43,17 @@ def test_the_billed_vm_cost_replaces_the_estimate_and_says_so() -> None:
     assert "Google's billed cost" in billed_line and "list price" in estimate_line
 
 
+def test_the_cost_note_does_not_claim_operons_count_for_a_billed_vm() -> None:
+    found = _run(SETUP + """
+    costs(vmRow(1, 3600, 0.5));
+    const before = costNote();
+    costs(vmRow(1, 3600, 0.5, { billed_vm_usd: 0.75 }));
+    out([before, costNote()]);""")
+    before, after = found
+    assert "the VM, by Operon's own count" in before
+    assert "the VM, by Operon's own count" not in after and "Google's billed cost" in after
+
+
 def test_an_unknown_part_is_never_zero() -> None:
     found = _run(SETUP + """
     costs(vmRow(1, null, null, { vm: "Azure VM", detail: "ran on an Azure VM whose size is not recorded" }),

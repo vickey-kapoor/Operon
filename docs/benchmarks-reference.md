@@ -121,7 +121,9 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # using them waits for Vickey's Approve, KAN-282; callers pass them by name, the values come from the environment).
 # `HF_TOKEN` is there too: a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by osworld-v2-tasks.yml, which costs $0 but also waits for Approve, and by the download step of an osworld-v2 run. Repo secrets: DATABASE_URL, BLOB_READ_WRITE_TOKEN, SLACK_WEBHOOK_URL, VERCEL_DEPLOY_HOOK_URL (daily site publish, KAN-382),
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
-# optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287). Keep Vercel Authentication (All Deployments) on for the dashboard.
+# optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287).
+# cloud-costs.yml (KAN-545) also reads DATABASE_URL, the secret GCP_BILLING_TABLE, variables GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_COST_SERVICE_ACCOUNT,
+# GCP_BILLING_PROJECTS and AZURE_COST_CLIENT_ID, and AZURE_COST_TENANT_ID, AZURE_COST_SUBSCRIPTION_ID (secrets or variables). Keep Vercel Authentication (All Deployments) on for the dashboard.
 
 # Eval dashboard (dashboard/, Vercel + Neon Postgres): write reports to the DB, then serve locally
 # (the import needs `pip install -e ".[dashboard]"` or `pip install "psycopg[binary]"`; the "Save run results to dashboard" workflow does it after each benchmark)

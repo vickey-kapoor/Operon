@@ -358,3 +358,16 @@ def test_the_run_error_is_not_repeated_on_the_failed_step(detail, failure, line)
     card = step_feed.finished_summary(
         ctx, [step], succeeded=False, done_checked=None, final_message=None, failure_detail=failure)
     assert card["could_not"] == [line]
+
+
+@pytest.mark.parametrize(("error", "reason", "kept"), [
+    ("x" * 450 + " button gone", "button gone", True),  # past the cut of the shown error
+    ("button gone " + "x" * 450, "button gone", False),
+    ("y" * 450, "y" * 450, False),  # the reason starts with the whole shown error
+])
+def test_a_step_reason_is_dropped_only_when_the_shown_error_holds_it(error, reason, kept) -> None:
+    ctx = step_feed.FeedContext("run-x", Path("."), "browser", [], set(), set())
+    step = {"step": 1, "action_type": "click", "label": "Clicked", "ok": False, "detail": reason, "text": None}
+    card = step_feed.finished_summary(
+        ctx, [step], succeeded=False, done_checked=None, final_message=None, failure_detail=error)
+    assert card["could_not"] == [f"Step 1: Clicked ({reason})" if kept else "Step 1: Clicked failed"]

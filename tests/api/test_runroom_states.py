@@ -135,6 +135,13 @@ function finish(state, card) {
   out.same = finish("couldnt_finish", { why: "Boom happened", final_answer: "  boom   happened " });
   out.stopped = finish("stopped", card);
 
+  // A long give-up explanation: the error is only its cut start, so the whole words are shown, once.
+  const long = "Model gave up: the page " + "kept loading ".repeat(40) + "THE END";
+  out.cut_words = finish("couldnt_finish", { why: long.slice(0, 80) + "\u2026", final_answer: long });
+  out.other_start = finish("couldnt_finish", { why: "Model gave up: the page kept\u2026",
+    final_answer: long.slice(15) });
+  out.inside = finish("couldnt_finish", { why: "Timeout", final_answer: "I saw a timeout on the second page" });
+
   // An abandoned run, then the same run working after all.
   ctx.clearFinish();
   ctx.stepLog.tail.appendChild(el("p", "answered-line", "You approved."));
@@ -217,6 +224,16 @@ function finish(state, card) {
   ctx.updateLiveView(run("finished"));
   await tick(); await tick();
   out.captions.push(caption());
+
+  // A step with no after-image: its picture is the screen before it, a live frame left over is not.
+  const beforeOnly = [{ step: 4, screenshot_url: "/shot/4", screen_before: true }];
+  ctx.updateLiveView(run("finished", { recent_steps: beforeOnly }));
+  await tick(); await tick();
+  out.before = [caption()];
+  ctx.showFrameUrl("blob:live", "On screen now");
+  ctx.lastRun = run("working", { recent_steps: beforeOnly });
+  ctx.closeLive();
+  out.before.push(caption());
 
   ctx.live.on = false;
   ctx.setLiveButton();
@@ -306,6 +323,11 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     assert out["tables"] == [1, 1]
     working = [["plan-item done", "\u2713"], ["plan-item now", "\u2192"]]
     assert out["plan"] == [working, [working[0], ["plan-item todo", "\u00b7"]], working]
+    assert out["before"] == ["The screen before step 4", "The screen after step 4"]
+    cut, other, inside = (out[k]["text"] for k in ("cut_words", "other_start", "inside"))
+    assert cut.count("Model gave up") == 1 and "THE END" in cut and out["cut_words"]["details"] == []
+    assert "THE END" in other and len(out["other_start"]["details"]) == 1  # the words do not hold all of the error
+    assert "What Operon said last\nI saw a timeout" in inside and len(out["inside"]["details"]) == 1
     assert out["captions"] == ["", "On screen now", "The screen after step 3", "The screen after step 3"]
     assert out["off"] == ["Show picture", "false", "The picture is hidden.", ""]
     assert out["on"] == "Hide picture"

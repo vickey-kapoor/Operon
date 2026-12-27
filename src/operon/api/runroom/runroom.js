@@ -1339,21 +1339,24 @@
     abandonedSig = sig;
   }
 
-  function sameText(a, b) {
-    function plain(text) { return String(text).replace(/\s+/g, " ").trim().replace(/\u2026$/, "").toLowerCase(); }
-    if (!a || !b) return false;
-    return plain(a).indexOf(plain(b)) >= 0 || plain(b).indexOf(plain(a)) >= 0;
+  function plainText(text) {
+    return String(text || "").replace(/\s+/g, " ").trim().replace(/\u2026$/, "").toLowerCase();
   }
 
-  // A run that did not finish: the raw error once, closed, and the model's last words if they differ.
+  // A run that did not finish: the raw error once, closed, and the model's last words if it does not hold them all.
   function unfinishedWords(sum, state, card) {
-    if (state === "couldnt_finish" && card.why) {
+    var why = state === "couldnt_finish" ? plainText(card.why) : "";
+    var said = plainText(card.final_answer);
+    var shown = !!why && why.indexOf(said) >= 0;
+    // The server cuts a long error: when it is only the start of the last words, show those, whole, instead.
+    var cutStart = !shown && !!why && /\u2026$/.test(card.why) && said.indexOf(why) === 0;
+    if (state === "couldnt_finish" && card.why && !cutStart) {
       var details = el("details", "raw-error");
       details.appendChild(el("summary", null, "The error, word for word"));
       details.appendChild(el("p", "raw-error-text", card.why));
       sum.appendChild(details);
     }
-    if (card.final_answer && !sameText(card.final_answer, card.why)) {
+    if (said && !shown) {
       sum.appendChild(el("h3", null, "What Operon said last"));
       sum.appendChild(el("p", "final-answer", card.final_answer));
     }
@@ -1453,9 +1456,11 @@
   // The caption says what the picture on screen is.
   function setCaption(text) { $("live-caption").textContent = text || ""; }
 
-  function stepCaption(run) {
+  // ``before``: the picture is the step's before-image. A live frame left on screen never is.
+  function stepCaption(run, before) {
     var steps = (run && run.recent_steps) || [];
-    return steps.length ? "The screen after step " + steps[steps.length - 1].step : "";
+    if (!steps.length) return "";
+    return "The screen " + (before ? "before" : "after") + " step " + steps[steps.length - 1].step;
   }
 
   // A live frame left on screen once nothing streams it is not "now" any more.
@@ -1560,7 +1565,7 @@
     if (!path || path === live.shotPath) return;
     live.shotPath = path;
     var mine = ++live.shotToken;
-    var caption = stepCaption(run);
+    var caption = stepCaption(run, run.recent_steps[run.recent_steps.length - 1].screen_before);
     fetch(path, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {

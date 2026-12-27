@@ -173,7 +173,7 @@ export function withCloud(bill, rows, others = []) {
       const at = items.findIndex(typed);
       // Records that start part-way through the month are only a part of it: a typed amount stays.
       const start = records.map((r) => r.first_day).sort()[0];
-      if (at >= 0 && !start.endsWith("-01")) {
+      if (at >= 0 && start > `${key}-01`) {
         const said = `${PROVIDERS[provider].records} start ${dayName(start)}, so the typed amount stays.`;
         items = items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
         continue;

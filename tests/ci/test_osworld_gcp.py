@@ -440,3 +440,15 @@ def test_the_cost_reader_can_only_read_the_export_from_that_one_workflow() -> No
     assert 'dataset_id = "billing_export"' in tf and 'account_id   = "operon-cost-reader"' in tf
     assert '"bigquery.googleapis.com"' in (INFRA / "main.tf").read_text(encoding="utf-8")
     assert 'output "cost_reader_email"' in tf
+
+
+def test_nothing_private_reaches_the_cost_workflow_as_a_variable() -> None:
+    """A repository variable is printed unmasked in this public repo's logs; a secret is masked."""
+    text = (WORKFLOWS / "cloud-costs.yml").read_text(encoding="utf-8")
+    # Where to sign in to Google: its project is already named in this repository.
+    assert set(re.findall(r"\bvars\.(\w+)", text)) == {"GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_COST_SERVICE_ACCOUNT"}
+    (job,) = _workflow("cloud-costs.yml")["jobs"].values()
+    env = next(s["env"] for s in job["steps"] if "evals.cloud_bill" in s.get("run", ""))
+    for name in ("DATABASE_URL", "GCP_BILLING_TABLE", "GCP_BILLING_PROJECTS", "AZURE_COST_CLIENT_ID",
+                 "AZURE_COST_TENANT_ID", "AZURE_COST_SUBSCRIPTION_ID"):
+        assert env[name] == f"${{{{ secrets.{name} }}}}", name

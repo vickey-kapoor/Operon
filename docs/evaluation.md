@@ -409,9 +409,9 @@ The three model keys, `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` are not repo secrets: 
 | `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Used by `osworld-v2-tasks.yml` ($0, still waits for Approve) and by the download step of a paid `osworld-v2` run (KAN-497) |
 | `DATABASE_URL` | secret | Save run results to dashboard import and `cloud-costs.yml` (also set in the Vercel project) |
 | `GCP_BILLING_TABLE` | secret | `cloud-costs.yml`: the billing export table (its name holds the billing account id; KAN-545) |
-| `GCP_COST_SERVICE_ACCOUNT`, `GCP_BILLING_PROJECTS` | variables | `cloud-costs.yml`: the read-only cost reader; optional projects to count (it also reads `GCP_WORKLOAD_IDENTITY_PROVIDER`) |
-| `AZURE_COST_CLIENT_ID` | variable | `cloud-costs.yml`: the app that reads Azure's costs over OIDC |
-| `AZURE_COST_TENANT_ID`, `AZURE_COST_SUBSCRIPTION_ID` | secrets (or variables) | `cloud-costs.yml`; as secrets they stay out of the public log |
+| `GCP_COST_SERVICE_ACCOUNT` | variable | `cloud-costs.yml`: the read-only cost reader (it also reads `GCP_WORKLOAD_IDENTITY_PROVIDER`) |
+| `GCP_BILLING_PROJECTS` | secret | `cloud-costs.yml`: optional projects to count |
+| `AZURE_COST_CLIENT_ID`, `AZURE_COST_TENANT_ID`, `AZURE_COST_SUBSCRIPTION_ID` | secrets | `cloud-costs.yml`: reading Azure's costs over OIDC (secrets, so the public log hides them) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |
 | `VERCEL_DEPLOY_HOOK_URL` | secret | Used by the "Publish the eval site (daily, midnight Chicago)" workflow (KAN-382) |

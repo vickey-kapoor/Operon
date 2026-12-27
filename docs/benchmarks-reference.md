@@ -123,7 +123,7 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # AZURE_CREDENTIALS (fallback); variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC),
 # optional AZURE_VM_RESOURCE_GROUP, AZURE_VM_NAME. The Azure secret and variables are no longer read by any workflow (KAN-287).
 # cloud-costs.yml (KAN-545) also reads DATABASE_URL, the secret GCP_BILLING_TABLE, variables GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_COST_SERVICE_ACCOUNT,
-# GCP_BILLING_PROJECTS and AZURE_COST_CLIENT_ID, and AZURE_COST_TENANT_ID, AZURE_COST_SUBSCRIPTION_ID (secrets or variables). Keep Vercel Authentication (All Deployments) on for the dashboard.
+# and the secrets GCP_BILLING_PROJECTS, AZURE_COST_CLIENT_ID, AZURE_COST_TENANT_ID, AZURE_COST_SUBSCRIPTION_ID. Keep Vercel Authentication (All Deployments) on for the dashboard.
 
 # Eval dashboard (dashboard/, Vercel + Neon Postgres): write reports to the DB, then serve locally
 # (the import needs `pip install -e ".[dashboard]"` or `pip install "psycopg[binary]"`; the "Save run results to dashboard" workflow does it after each benchmark)
@@ -325,7 +325,7 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 **Billed cloud cost (KAN-545).** `cloud-costs.yml` ("Record the billed Google and Azure cost (free)", daily, or by hand
 with `dry_run`) runs `python -m evals.cloud_bill`: it reads this and the two earlier usage months from Google's billing
 export and Azure's Cost Management, and saves them in `cloud_costs` (cost before credits; Google's credit beside it).
-A day it gets is replaced; a stored day it does not get is kept. Only projects in the variable `GCP_BILLING_PROJECTS`
+A day it gets is replaced; a stored day it does not get is kept. Only projects in the secret `GCP_BILLING_PROJECTS`
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
 in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
 when a month's records start after day 1, its typed items stay and their note gives the start date.
@@ -343,12 +343,12 @@ One-time setup (a cloud that is not set up is skipped):
   multi-region). The table appears within a day or so. Repo secret `GCP_BILLING_TABLE` =
   `project.billing_export.gcp_billing_export_resource_v1_...` (a secret: the name holds the billing account id). Repo
   variable `GCP_COST_SERVICE_ACCOUNT` = the Terraform output `cost_reader_email`; `GCP_WORKLOAD_IDENTITY_PROVIDER` is
-  already set. `GCP_BILLING_PROJECTS` only to count other projects (space or comma separated).
+  already set. Repo secret `GCP_BILLING_PROJECTS` only to count other projects (space or comma separated).
 - **Azure**: first check the subscription's offer: Cost Management does not support Azure Sponsorship or Azure for
   Students offers. Register an app in Entra ID, add a federated credential for GitHub (repository
   `vickey-kapoor/Operon`, entity **Branch** `main`), and give the app the role **Cost Management Reader** on the
-  subscription. Repo variable `AZURE_COST_CLIENT_ID`; repo secrets (or variables) `AZURE_COST_TENANT_ID` and
-  `AZURE_COST_SUBSCRIPTION_ID`.
+  subscription. Repo secrets (never variables: those show in the public log) `AZURE_COST_CLIENT_ID`,
+  `AZURE_COST_TENANT_ID` and `AZURE_COST_SUBSCRIPTION_ID`.
 
 
 The dashboard shows only paid runs of the five focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, ScreenSpot-Pro; KAN-543); it has no nightly check tab, and the rest stays in the database.

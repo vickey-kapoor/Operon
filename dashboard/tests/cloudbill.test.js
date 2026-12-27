@@ -195,3 +195,11 @@ test("records that start after day 1 still show in a month with no typed amount 
   const [month] = (await call(bill)).body.months;
   assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Example model", 3], ["Google Cloud", 1]]);
 });
+
+test("records that start before the month's first day are not a part of it", async () => {
+  typed = { "bill_2026-12": december() };
+  cloud = [row("google", "Compute Engine", 1, { first_day: "2026-11-30" })];
+  const [month] = (await call(bill)).body.months;
+  assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Google Cloud Gemini", 3], ["Google Cloud", 1],
+    ["Azure", 6], ["Example cloud", 7]]);
+});

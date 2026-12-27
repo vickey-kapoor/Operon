@@ -2,10 +2,11 @@ name: Record the billed Google and Azure cost (free)
 
 # Once a day, read what Google Cloud and Azure billed and save it in the eval site's database, where the Cost tab
 # reads it (KAN-545, evals/cloud_bill.py). It calls no model, starts no machine and costs nothing. A cloud that is not
-# set up is skipped with a notice (setup: docs/benchmarks-reference.md, "Cost records"). This repository and its logs
+# set up is skipped with a notice (setup: docs/benchmarks-reference.md, "Cost records").
 # Its one BigQuery query a day may bill at most 1 GiB (a bigger one fails and costs nothing): at most about 31 GiB a
 # month against the 1 TiB free.
-# This repository and its logs are public, so the script prints no account, table, token, other project's name or amount.
+# This repository and its logs are public: what names a private thing comes from secrets (a variable is printed
+# unmasked), and the script prints no account, table, token, other project's name or amount.
 
 on:
   schedule:
@@ -58,11 +59,10 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GCP_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           GCP_BILLING_TABLE: ${{ secrets.GCP_BILLING_TABLE }}  # a secret: its name holds the billing account id
-          GCP_BILLING_PROJECTS: ${{ vars.GCP_BILLING_PROJECTS }}
-          AZURE_COST_CLIENT_ID: ${{ vars.AZURE_COST_CLIENT_ID }}
-          # As secrets when set so, which keeps them out of the public log's list of this step's settings.
-          AZURE_COST_TENANT_ID: ${{ secrets.AZURE_COST_TENANT_ID || vars.AZURE_COST_TENANT_ID }}
-          AZURE_COST_SUBSCRIPTION_ID: ${{ secrets.AZURE_COST_SUBSCRIPTION_ID || vars.AZURE_COST_SUBSCRIPTION_ID }}
+          GCP_BILLING_PROJECTS: ${{ secrets.GCP_BILLING_PROJECTS }}
+          AZURE_COST_CLIENT_ID: ${{ secrets.AZURE_COST_CLIENT_ID }}
+          AZURE_COST_TENANT_ID: ${{ secrets.AZURE_COST_TENANT_ID }}
+          AZURE_COST_SUBSCRIPTION_ID: ${{ secrets.AZURE_COST_SUBSCRIPTION_ID }}
         run: |
           args=()
           if [ "$DRY_RUN" = "true" ]; then args=(--dry-run); fi

@@ -44,7 +44,7 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
             # 1. The run ends: the last screen stays, then the banner, the final answer and the summary card.
             banner = page.locator("#finish .banner")
             expect(banner).to_be_visible(timeout=60_000)
-            assert banner.inner_text().startswith(("Task completed", "Model says done")), banner.inner_text()
+            assert banner.inner_text().startswith("Finished"), banner.inner_text()
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
             expect(page.locator("#finish .final-answer")).to_have_text(ANSWER)
             card = page.locator("#finish .summary-card")

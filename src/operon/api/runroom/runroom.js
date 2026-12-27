@@ -159,17 +159,33 @@
     return "$" + cost.toFixed(2);
   }
 
+  // KAN-580: the server decides a run's state (run_state.py); the page only words it.
+  function stepsText(n) { return n + (n === 1 ? " step" : " steps"); }
+
+  function stateText(run) {
+    var n = run.step_count || 0;
+    if (run.state === "working") return "Working" + (n > 0 ? " \u00b7 step " + n : "");
+    if (run.state === "needs_you") return "Needs you";
+    var parts = [run.state_label, stepsText(n)];
+    if ("cost_usd" in run) parts.push(costText(run.cost_usd));
+    return parts.join(" \u00b7 ");
+  }
+
   function statusLine(run) {
-    if (run.done) {
-      var n = run.step_count;
-      var cost = costText(run.cost_usd);
-      return {
-        text: (run.outcome || "Done") + " \u00b7 " + n + (n === 1 ? " step" : " steps") + " \u00b7 " + cost,
-        cls: run.status === "succeeded" ? "ok" : (run.status === "failed" ? "bad" : "")
-      };
-    }
-    if (run.status === "waiting_for_user") return { text: "Waiting for you", cls: "wait" };
-    return { text: "In progress \u00b7 step " + run.step_count, cls: "" };
+    var classes = { finished: "ok", couldnt_finish: "bad", needs_you: "wait" };
+    return { text: stateText(run), cls: classes[run.state] || "" };
+  }
+
+  // The open run's row follows its own poll, so the list and the page never disagree.
+  function syncRow(run) {
+    var changed = false;
+    recentRuns.forEach(function (row) {
+      if (row.run_id !== run.run_id) return;
+      ["state", "state_label", "over", "step_count"].forEach(function (key) {
+        if (row[key] !== run[key]) { row[key] = run[key]; changed = true; }
+      });
+    });
+    return changed;
   }
 
   function renderSidebar() {
@@ -192,7 +208,7 @@
       box.appendChild(a);
     });
     renderSidebarCurrent();
-    var waiting = recentRuns.filter(function (r) { return r.status === "waiting_for_user"; });
+    var waiting = recentRuns.filter(function (r) { return r.state === "needs_you"; });
     var badge = $("bell-count");
     badge.hidden = waiting.length === 0;
     badge.textContent = String(waiting.length);
@@ -209,6 +225,7 @@
     if (!getKey()) return Promise.resolve();
     return api("/app/api/runs?limit=20").then(function (body) {
       recentRuns = (body && body.runs) || [];
+      if (lastRun && lastRun.run_id === currentRunId) syncRow(lastRun);
       renderSidebar();
     }).catch(function () { /* the next refresh tries again */ });
   }
@@ -540,9 +557,9 @@
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
     $("stop-run").hidden = true;
-    setPill("Starting run...");
+    setPill(""); // no state is known before the first answer
     setLiveButton();
-    showLiveNote("Starting run...");
+    showLiveNote("Loading...");
     var token = {};
     runPoll = token;
     poll(id, token);
@@ -571,11 +588,8 @@
   }
 
   function pillFor(run) {
-    if (run.done) return { text: run.outcome || "Done", kind: run.status === "succeeded" ? "progress" : "bad" };
-    if (run.in_takeover) return { text: "You have control", kind: "control" };
-    if (run.status === "waiting_for_user") return { text: "Waiting for you", kind: "waiting" };
-    if (run.status === "pending" && !run.step_count) return { text: "Starting run...", kind: "" };
-    return { text: "In progress", kind: "progress" };
+    var kinds = { working: "progress", needs_you: "waiting", finished: "progress", couldnt_finish: "bad" };
+    return { text: run.state_label || "", kind: kinds[run.state] || "" };
   }
 
   function renderRun(run) {
@@ -589,11 +603,13 @@
     setPill(p.text, p.kind);
     var counter = $("step-counter");
     counter.hidden = false;
-    counter.textContent = "Step " + run.step_count + " of " + run.max_steps;
-    $("stop-run").hidden = !!run.done;
+    counter.textContent = run.over ? stepsText(run.step_count) : "Step " + run.step_count + " of " + run.max_steps;
+    $("stop-run").hidden = !!(run.done || run.over);
+    if (syncRow(run)) renderSidebar();
     setComposer(run);
     renderRunFiles(run);
     renderSteps(run);
+    renderAbandoned(run);
     updateLiveView(run);
     updateControl(run);
   }
@@ -984,6 +1000,11 @@
 
   function renderTail(run, steps) {
     var tail = stepLog.tail;
+    if (run.over && !run.done) { // nothing runs it: nothing to answer and nothing to wait for
+      stepLog.approvalSig = "";
+      tail.textContent = "";
+      return;
+    }
     var w = run.waiting;
     var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan");
     // A plan card holds typed text, so only a new pause (a later step) may redraw it.
@@ -1031,7 +1052,7 @@
   }
 
   function setComposer(run) {
-    var off = !!run.done;
+    var off = !!(run.done || run.over);
     $("message-input").disabled = off;
     $("message-send").disabled = off;
     $("composer-stop").disabled = off;
@@ -1044,7 +1065,7 @@
 
   function stopRun() {
     if (!currentRunId || !window.confirm("Stop this run?")) return;
-    api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST" }).then(refreshNow).catch(function (e) {
+    api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/stop", { method: "POST", body: { by_person: true } }).then(refreshNow).catch(function (e) {
       if (e && e.status === 401) return;
       if (noGoodAnswer(e)) {
         refreshNow();
@@ -1074,11 +1095,14 @@
         ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
         : e.detail || "Could not send the message.";
       note.hidden = false;
-    }).then(function () { if (lastRun && !lastRun.done) $("message-send").disabled = false; });
+    }).then(function () { if (lastRun && !lastRun.done && !lastRun.over) $("message-send").disabled = false; });
   }
 
   // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----
+  var abandonedSig = ""; // the banner drawn for a run nothing runs any more (KAN-580)
+
   function clearFinish() {
+    abandonedSig = "";
     var box = $("finish");
     box.textContent = "";
     box.hidden = true;
@@ -1120,25 +1144,69 @@
       .then(function () { button.disabled = false; });
   }
 
+  function drawBanner(box, state, note, button) {
+    var tones = { finished: "ok", couldnt_finish: "bad" };
+    var banner = el("div", "banner " + (tones[state] || "stopped"));
+    banner.setAttribute("role", "status");
+    banner.appendChild(el("span", "banner-text", note.title));
+    if (button) banner.appendChild(button);
+    banner.appendChild(el("p", "banner-why", note.text));
+    box.appendChild(banner);
+  }
+
+  // An abandoned run has no finished report: only the banner, until a poll says it is working after all.
+  function renderAbandoned(run) {
+    if (!(run.over && !run.done && run.state_note)) {
+      if (abandonedSig && !run.done) clearFinish();
+      return;
+    }
+    var sig = JSON.stringify([run.state, run.state_note]);
+    if (sig === abandonedSig) return;
+    var box = $("finish");
+    box.textContent = "";
+    drawBanner(box, run.state, run.state_note);
+    box.hidden = false;
+    abandonedSig = sig;
+  }
+
+  function sameText(a, b) {
+    function plain(text) { return String(text).replace(/\s+/g, " ").trim().replace(/\u2026$/, "").toLowerCase(); }
+    if (!a || !b) return false;
+    return plain(a).indexOf(plain(b)) >= 0 || plain(b).indexOf(plain(a)) >= 0;
+  }
+
+  // A run that did not finish: the raw error once, closed, and the model's last words if they differ.
+  function unfinishedWords(sum, state, card) {
+    if (state === "couldnt_finish" && card.why) {
+      var details = el("details", "raw-error");
+      details.appendChild(el("summary", null, "The error, word for word"));
+      details.appendChild(el("p", "raw-error-text", card.why));
+      sum.appendChild(details);
+    }
+    if (card.final_answer && !sameText(card.final_answer, card.why)) {
+      sum.appendChild(el("h3", null, "What Operon said last"));
+      sum.appendChild(el("p", "final-answer", card.final_answer));
+    }
+  }
+
   function renderFinish(report) {
     var box = $("finish");
     var card = report && report.summary_card;
-    if (!card || !report.banner || currentRunId !== report.run_id) return;
+    if (!card || !report.state_note || currentRunId !== report.run_id) return;
     box.textContent = "";
-    var banner = el("div", "banner " + report.banner.tone);
-    banner.setAttribute("role", "status");
-    banner.appendChild(el("span", "banner-text", report.banner.text));
+    abandonedSig = "";
     var dl = el("button", "btn-text", "Download cleaned bundle");
     dl.type = "button";
     dl.addEventListener("click", function () { downloadBundle(report.run_id, dl); });
-    banner.appendChild(dl);
-    if (card.why && report.banner.tone !== "ok") banner.appendChild(el("p", "banner-why", card.why));
-    box.appendChild(banner);
+    drawBanner(box, report.state, report.state_note, dl);
 
-    var final = el("section", "final-card");
-    final.appendChild(el("p", "section-label", "FINAL ANSWER"));
-    final.appendChild(el("p", "final-answer", card.final_answer || "Operon gave no final answer."));
-    box.appendChild(final);
+    var finished = report.state === "finished";
+    if (finished) {
+      var final = el("section", "final-card");
+      final.appendChild(el("p", "section-label", "FINAL ANSWER"));
+      final.appendChild(el("p", "final-answer", card.final_answer || "Operon gave no final answer."));
+      box.appendChild(final);
+    }
 
     var sum = el("section", "summary-card");
     listCard(sum, "What it did", withMore(card.done || [], card.done_more), "Nothing was done.");
@@ -1147,6 +1215,7 @@
     }), card.values_more), "No typed values.");
     listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
     listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
+    if (!finished) unfinishedWords(sum, report.state, card);
     box.appendChild(sum);
     box.hidden = false;
     $("run").setAttribute("data-final", "1"); // the card holds the answer, so the stop row does not repeat it
@@ -1178,10 +1247,21 @@
 
   // ---- live view ----
   function setLiveButton() {
-    var btn = $("live-toggle");
-    btn.classList.toggle("on", live.on);
-    btn.setAttribute("aria-pressed", live.on ? "true" : "false");
-    $("live-text").textContent = "LIVE";
+    $("live-toggle").setAttribute("aria-pressed", live.on ? "true" : "false");
+    $("live-text").textContent = live.on ? "Hide picture" : "Show picture";
+  }
+
+  // The caption says what the picture on screen is.
+  function setCaption(text) { $("live-caption").textContent = text || ""; }
+
+  function stepCaption(run) {
+    var steps = (run && run.recent_steps) || [];
+    return steps.length ? "The screen after step " + steps[steps.length - 1].step : "";
+  }
+
+  // A live frame left on screen once nothing streams it is not "now" any more.
+  function staleFrame() {
+    if ($("live-caption").textContent === "On screen now") setCaption(stepCaption(lastRun));
   }
 
   function showLiveNote(text) {
@@ -1190,12 +1270,13 @@
     note.hidden = !text;
   }
 
-  function showFrameUrl(url) {
+  function showFrameUrl(url, caption) {
     var img = $("live-img");
     var old = live.objectUrl;
     live.objectUrl = url;
     img.src = url;
     img.hidden = false;
+    setCaption(caption);
     showLiveNote("");
     if (old) URL.revokeObjectURL(old);
   }
@@ -1208,9 +1289,11 @@
     live.shotPath = null;
     live.shotToken++;
     control.picture = null;
+    setCaption("");
   }
 
   function closeLive() {
+    staleFrame();
     if (live.retry) { clearTimeout(live.retry); live.retry = null; }
     if (live.ws) {
       var ws = live.ws;
@@ -1225,7 +1308,7 @@
     if (live.ws || !live.on || !currentRunId || live.taken === currentRunId) return;
     var runId = currentRunId;
     api("/app/api/stream-token", { method: "POST", body: { scope: "view" } }).then(function (t) {
-      if (live.ws || !live.on || currentRunId !== runId || (lastRun && lastRun.done)) return;
+      if (live.ws || !live.on || currentRunId !== runId || (lastRun && (lastRun.done || lastRun.over))) return;
       var scheme = window.location.protocol === "https:" ? "wss://" : "ws://";
       var ws = new WebSocket(scheme + window.location.host + "/ws/stream", ["x-stream-token", t.token]);
       ws.binaryType = "blob";
@@ -1249,12 +1332,14 @@
           return;
         }
         if (live.taken === runId) return; // another run owns the stream: never show its frames here
-        showFrameUrl(URL.createObjectURL(ev.data));
+        live.shotPath = null; // so the step's own screenshot loads again over this frame later
+        showFrameUrl(URL.createObjectURL(ev.data), "On screen now");
       };
       ws.onclose = function () {
         if (live.ws !== ws) return;
         live.ws = null;
-        if (live.on && currentRunId === runId && !(lastRun && lastRun.done)) {
+        staleFrame();
+        if (live.on && currentRunId === runId && !(lastRun && (lastRun.done || lastRun.over))) {
           live.retry = setTimeout(function () { live.retry = null; openLive(); }, 1500);
         }
       };
@@ -1276,11 +1361,12 @@
     if (!path || path === live.shotPath) return;
     live.shotPath = path;
     var mine = ++live.shotToken;
+    var caption = stepCaption(run);
     fetch(path, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {
         if (mine !== live.shotToken || currentRunId !== run.run_id) return;
-        showFrameUrl(URL.createObjectURL(blob));
+        showFrameUrl(URL.createObjectURL(blob), caption);
       })
       .catch(function () { live.shotPath = null; });
   }
@@ -1289,20 +1375,22 @@
     if (!live.on) {
       closeLive();
       clearImage();
-      showLiveNote("Live view is off. Turn LIVE on to watch.");
+      showLiveNote("The picture is hidden.");
       return;
     }
-    if (run.done || !run.live_view) {
+    var over = !!(run.done || run.over);
+    if (over || !run.live_view) {
       closeLive();
       if (lastShotUrl(run)) {
         loadShot(run);
-      } else if (run.done && run.recent_steps && run.recent_steps.length) {
+      } else if (over && run.recent_steps && run.recent_steps.length) {
         clearImage();
         showLiveNote("No picture for this step.");
-      } else if (!run.done) {
+      } else if (!over) {
         showLiveNote("Live view is not available for this run");
       } else {
-        showLiveNote("The run has finished.");
+        clearImage();
+        showLiveNote("There is no picture for this task.");
       }
       return;
     }
@@ -1320,15 +1408,15 @@
   var NAMED_KEYS = /^(Enter|Tab|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F([1-9]|1[0-2]))$/;
   var control = { queue: Promise.resolve(), wheelDy: 0, wheelAt: null, wheelTimer: null, wheelRunId: null, clickAt: null, clickTimer: null, clickRunId: null, picture: null, busy: false, was: false, inputErrors: 0 };
 
-  function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done); }
+  function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done && !lastRun.over); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
 
   function controlError(text) { $("control-error").textContent = text || ""; }
 
   function updateControl(run) {
     var btn = $("control-btn");
-    var on = !!run.in_takeover && !run.done;
-    btn.hidden = !!run.done;
+    var on = !!run.in_takeover && !run.done && !run.over;
+    btn.hidden = !!(run.done || run.over);
     btn.textContent = on ? "Hand back" : "Control";
     btn.classList.toggle("on", on);
     btn.disabled = control.busy;
@@ -1588,7 +1676,7 @@
     $("sidebar-toggle").addEventListener("click", function () { setSidebar($("sidebar").hidden, true); });
 
     $("bell").addEventListener("click", function () {
-      var first = recentRuns.filter(function (r) { return r.status === "waiting_for_user"; })[0];
+      var first = recentRuns.filter(function (r) { return r.state === "needs_you"; })[0];
       if (first) navigate("/app/runs/" + encodeURIComponent(first.run_id));
     });
 

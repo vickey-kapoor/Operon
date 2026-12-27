@@ -67,7 +67,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
                 page.wait_for_timeout(100)
             assert model.turns == 2
             expect(card).to_be_visible(timeout=30_000)
-            expect(page.locator("#status-pill")).to_have_text("Waiting for you", timeout=30_000)
+            expect(page.locator("#status-pill")).to_have_text("Needs you", timeout=30_000)
             img = page.locator("#live-img")
             expect(img).to_be_visible(timeout=30_000)
             control = page.locator("#control-btn")
@@ -82,7 +82,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             control.click()
             expect(control).to_have_text("Hand back", timeout=15_000)
             expect(page.locator("#control-banner")).to_contain_text("You have control")
-            expect(page.locator("#status-pill")).to_have_text("You have control", timeout=15_000)
+            expect(page.locator("#status-pill")).to_have_text("Needs you", timeout=15_000)
             expect(page.locator("#live-keys")).to_be_focused()
 
             # A click on the picture reaches the run's own browser: the fixture site saw button C.
@@ -114,11 +114,11 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             expect(page.locator("#control-banner")).to_be_hidden()
             sent_before = len(inputs)
             deadline = time.monotonic() + 40
-            while page.locator("#status-pill").inner_text() != "Model says done" and time.monotonic() < deadline:
+            while page.locator("#status-pill").inner_text() != "Finished" and time.monotonic() < deadline:
                 if page.locator(".approve-card").count():  # the run may ask again for its own click
                     page.locator(".approve-card").get_by_role("button", name="Approve").click()
                 page.wait_for_timeout(300)
-            expect(page.locator("#status-pill")).to_have_text("Model says done")
+            expect(page.locator("#status-pill")).to_have_text("Finished")
             expect(control).to_be_hidden()
             assert len(inputs) == sent_before
             assert problems == []
@@ -141,7 +141,7 @@ def _reach_the_second_pause(page, url: str, model) -> None:
     deadline = time.monotonic() + 30
     while model.turns < 2 and time.monotonic() < deadline:
         page.wait_for_timeout(100)
-    expect(page.locator("#status-pill")).to_have_text("Waiting for you", timeout=30_000)
+    expect(page.locator("#status-pill")).to_have_text("Needs you", timeout=30_000)
     expect(page.locator("#live-img")).to_be_visible(timeout=30_000)
 
 

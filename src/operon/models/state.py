@@ -123,6 +123,8 @@ class AgentState(StrictModel):
     approval_count: int = Field(default=0, ge=0)
     # Why the run is paused for the person (the gate's or the model's own words).
     pause_reason: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-580: the person pressed Stop on the Run room page (a CLI or API stop leaves it False).
+    stopped_by_person: bool = Field(default=False, json_schema_extra={"ending": True})
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 

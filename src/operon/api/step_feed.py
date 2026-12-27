@@ -541,6 +541,11 @@ def _mask_lines(ctx: FeedContext, text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _comparable(ctx: FeedContext, text: Any) -> str:
+    """An error's text, whole and masked, in the form two copies of it compare equal."""
+    return _mask(ctx, str(text or ""), 100_000).rstrip("\u2026. ").casefold()
+
+
 def batch_typed_values(executed: Any) -> list[str]:
     """Texts a batch actually typed, including a type that finished before a later child failed.
 
@@ -611,10 +616,14 @@ def finished_summary(
     if rows:
         checked.append(f"{ran_fine} of {len(rows)} steps ran without an error.")
     problems: list[str] = []
+    run_error = _comparable(ctx, failure_detail)
     for step in rows:
         if step.get("ok") or step.get("action_type") in _NOT_AN_ACTION:
             continue
         reason = _mask(ctx, str(step.get("detail") or ""), VALUE_LIMIT)
+        step_error = _comparable(ctx, step.get("detail"))
+        if run_error and step_error and (step_error in run_error or run_error in step_error):
+            reason = ""  # the run's own error is shown once, on its own (KAN-580)
         problems.append(f"Step {step.get('step')}: {step.get('label') or 'an action'}" + (f" ({reason})" if reason else " failed"))
     answer = _mask_lines(ctx, final_message or "", ANSWER_LIMIT)
     why = _mask(ctx, failure_detail or "", 400)

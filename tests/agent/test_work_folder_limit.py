@@ -75,10 +75,62 @@ def test_an_upload_from_the_work_folder_must_also_be_named(dirs, monkeypatch) ->
         assert _blocked(_text(kind, dirs.other / "cv.pdf"), dirs, f"upload {dirs.other / 'cv.pdf'}")
 
 
-def test_the_folder_picked_for_the_run_replaces_the_setting(dirs, monkeypatch) -> None:
+def test_a_picked_folder_narrows_the_setting_and_never_leaves_it(dirs, monkeypatch) -> None:
+    (dirs.work / "sub").mkdir()
     monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work))
-    assert not _blocked(_tool("read_file", dirs.other / "a"), dirs, work=dirs.other)
-    assert _blocked(_tool("read_file", dirs.work / "a"), dirs, work=dirs.other)
+    narrow = dirs.work / "sub"
+    assert not _blocked(_tool("read_file", narrow / "a"), dirs, work=narrow)
+    assert _blocked(_tool("read_file", dirs.work / "a"), dirs, work=narrow)
+    # A folder saved outside the ceiling (before the limit, or before it changed) opens nothing.
+    assert _blocked(_tool("read_file", dirs.other / "a"), dirs, work=dirs.other)
+    assert not _blocked(_tool("read_file", dirs.work / "a"), dirs, work=dirs.other)
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work / "missing"))
+    assert _blocked(_tool("read_file", narrow / "a"), dirs, work=narrow)
+
+
+def test_a_folder_cannot_be_uploaded(dirs, monkeypatch) -> None:
+    folders = (dirs.work / "sub", dirs.run / "files")
+    for folder in folders:
+        folder.mkdir()
+    intent = " ".join(f"upload {folder}" for folder in folders)
+    loop, _ = _stub_loop("x", _tool("read_file", "/"), monkeypatch)
+    for kind in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE):
+        for folder in folders:
+            assert not _blocked(_text(kind, folder), dirs, intent)  # off: as before
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work))
+    for kind in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE):
+        for folder in folders:
+            assert _blocked(_text(kind, folder), dirs, intent), (kind, folder)
+    assert "is a folder" in _pause(loop, _text(ActionType.UPLOAD_FILE, folders[0]), intent)
+
+
+@pytest.mark.parametrize("route", ["/app/api/runs", "/run-task", "/desktop/run-task"])
+def test_a_picked_folder_outside_the_setting_is_refused(dirs, monkeypatch, route) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work))
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")
+    started = AsyncMock(side_effect=AssertionError("something was started"))
+    with (
+        patch("operon.api.dependencies.ensure_cdp_ready", started),
+        patch("operon.api.routes.browser.ensure_cdp_ready", started),
+        patch("operon.api.runtime.loops.ensure_desktop_provider", started),
+    ):
+        response = TestClient(create_app()).post(route, json={"intent": "x", "work_folder": str(dirs.other)})
+    assert response.status_code == 400, response.text
+    assert "OPERON_WORK_FOLDER" in response.json()["detail"]
+    assert not list(dirs.runs.glob("*/state.json"))
+
+
+async def test_the_loop_keeps_a_picked_folder_inside_the_setting(dirs, monkeypatch) -> None:
+    (dirs.work / "sub").mkdir()
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work))
+    with pytest.raises(task_files.TaskFilesError, match="OPERON_WORK_FOLDER"):
+        await _real_loop(dirs.runs).start_run(RunTaskRequest(intent="x", work_folder=str(dirs.other)))
+    assert not list(dirs.runs.iterdir())
+    for picked in (dirs.work, dirs.work / "sub"):
+        response = await _real_loop(dirs.runs).start_run(RunTaskRequest(intent="x", work_folder=str(picked)))
+        saved = await FileBackedRunStore(dirs.runs).get_run(response.run_id)
+        assert saved is not None and saved.work_folder == str(picked)
 
 
 def test_read_text_and_uploads_are_judged_as_the_executor_opens_them(dirs, monkeypatch) -> None:

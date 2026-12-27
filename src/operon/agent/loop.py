@@ -1171,9 +1171,7 @@ class AgentLoop:
         given = None
         if request.files or request.work_folder:
             given = await asyncio.to_thread(task_files.read_request, request.files, request.work_folder)
-        # KAN-563: under OPERON_WORK_FOLDER a run that picked no folder works in that one.
-        if not request.work_folder and (limited := await asyncio.to_thread(task_files.limit_folder)):
-            given = task_files.TaskInputs(given.files if given else [], limited)
+        given = await asyncio.to_thread(task_files.under_limit, given)  # KAN-563
         record = self.run_store.create_run(
             intent=request.intent,
             start_url=request.start_url,

@@ -19,9 +19,11 @@ Always on (a security boundary, not an experiment). A path is allowed when it:
 Anything else pauses the run for a human instead of executing.
 
 With ``OPERON_WORK_FOLDER`` set (KAN-563; not on a benchmark task VM) the list above is replaced. A file
-action may use only the run's own folder and the run's work folder (the one picked for the run, else the
-setting). Naming a path and ``OPERON_ALLOWED_FILE_ROOTS`` open nothing outside them. ``upload_file*`` from
-the work folder must also be named in the task. A setting that cannot be used leaves only the run folder.
+action may use only the run's own folder and the run's work folder. The setting is a ceiling: the work folder
+is the one saved for the run when that is the setting's folder or inside it, else the setting's. Naming a path
+and ``OPERON_ALLOWED_FILE_ROOTS`` open nothing outside them. ``upload_file*`` from the work folder must also
+be named in the task, and may not be a folder (it could carry links that lead outside). A setting that cannot
+be used leaves only the run folder.
 It does not limit clicking on screen, ``run_shell`` or ``http_get``.
 
 One thing nothing above allows (KAN-481): ``write_file`` and ``read_text`` may not write over Operon's own
@@ -42,7 +44,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from operon.agent.task_files import TaskFilesError, limit_folder, same_path
+from operon.agent.task_files import TaskFilesError, inside, limit_folder, same_path
 from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
@@ -122,13 +124,15 @@ def writes_run_record(action: object, *, run_dir: Path) -> str | None:
 
 
 def _limit_root(work_folder: Path | None) -> Path | None:
-    """The work folder of a limited run: the run's own, else the setting's; None when that cannot be used."""
-    if work_folder is not None:
-        return work_folder  # saved resolved, and not resolved again (as below)
+    """The work folder of a limited run: the one saved for it when the setting's folder holds it, else the
+    setting's. None when the setting cannot be used."""
     try:
-        return limit_folder()
+        limit = limit_folder()
     except TaskFilesError:
         return None
+    if limit is not None and work_folder is not None and inside(work_folder, limit):
+        return work_folder  # saved resolved, and not resolved again (as below)
+    return limit
 
 
 def _readings(action_type: ActionType, path: str) -> list[Path]:
@@ -148,6 +152,8 @@ def _inside_limit(
     if action_type is ActionType.UPLOAD_FILE_NATIVE and (not Path(path).is_absolute() or '"' in path):
         return False
     targets = _readings(action_type, path)
+    if upload and any(os.path.isdir(target) for target in targets):
+        return False
     run_root = run_dir.resolve()
     if all(_under(target, run_root) for target in targets):
         return True
@@ -165,6 +171,8 @@ def limit_message(action: object, path: str, *, shown: str, work_folder: Path | 
     name = getattr(action, "tool", None) or action_type.value
     lead = f"Blocked {name}: the path {shown!r} is"
     upload = action_type in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE)
+    if upload and any(os.path.isdir(t) for t in _readings(action_type, path)):
+        return f"{lead} a folder, and only single files can be uploaded. Name one file in the task, or stop the run."
     folder = _limit_root(work_folder)
     if upload and folder is not None and all(_under(t, folder) for t in _readings(action_type, path)):
         return (

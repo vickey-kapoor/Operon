@@ -2,7 +2,8 @@
 
 Uploaded files are saved into the run's own ``files/`` folder, which the file guard already allows. A work
 folder is one local folder the run's file tools may also use. The model reads both with its file tools.
-``OPERON_WORK_FOLDER`` (KAN-563) instead keeps file actions to one folder (``limit_folder``).
+``OPERON_WORK_FOLDER`` (KAN-563) is a ceiling: file actions stay inside it, and a picked folder can only
+narrow it (``under_limit``).
 This module holds the rules; the API decides where a run may use them (``operon.api.frontdoor``).
 """
 
@@ -176,7 +177,7 @@ def same_path(first: Path, second: Path) -> bool:
         return False
 
 
-def _inside(path: Path, root: Path) -> bool:
+def inside(path: Path, root: Path) -> bool:
     return any(same_path(part, root) for part in (path, *path.parents))
 
 
@@ -200,7 +201,7 @@ def _holds_env_file(folder: Path) -> bool:
     if not found:
         return False
     env = Path(found).absolute()
-    return _inside(env.parent.resolve(), folder) or _inside(env.resolve(), folder)
+    return inside(env.parent.resolve(), folder) or inside(env.resolve(), folder)
 
 
 def _system_folders() -> list[Path]:
@@ -224,13 +225,13 @@ def _refusal(folder: Path) -> str | None:
     """Why ``folder`` (resolved) may not be a work folder, or None."""
     if folder.parent == folder:
         return "A whole drive cannot be used; pick a folder inside it."
-    if _inside(Path.home().resolve(), folder):
+    if inside(Path.home().resolve(), folder):
         return "The whole home folder, or a folder that holds it, cannot be used; pick a folder inside it."
-    if any(_inside(folder, own) or _inside(own, folder) for own in _operon_folders()):
+    if any(inside(folder, own) or inside(own, folder) for own in _operon_folders()):
         return "That folder holds Operon's own files (keys and past runs), so it cannot be used."
     if _holds_env_file(folder):
         return "That folder holds Operon's .env file (keys and settings), so it cannot be used."
-    if any(_inside(folder, system) or _inside(system, folder) for system in _system_folders()):
+    if any(inside(folder, system) or inside(system, folder) for system in _system_folders()):
         return "That is a system folder of this computer (it can show keys), so it cannot be used."
     return None
 
@@ -254,6 +255,20 @@ def limit_folder() -> Path | None:
         return resolve_work_folder(raw)
     except TaskFilesError as exc:
         raise TaskFilesError(f"OPERON_WORK_FOLDER: {exc}", exc.status) from exc
+
+
+def under_limit(given: TaskInputs | None) -> TaskInputs | None:
+    """``given`` as ``OPERON_WORK_FOLDER`` lets a run start (KAN-563): a run that picked no folder works in
+    that one, and a picked folder must be it or lie inside it, else ``TaskFilesError``. Unchanged with no
+    limit. Blocking."""
+    limit = limit_folder()
+    if limit is None:
+        return given
+    if given is None or given.work_folder is None:
+        return TaskInputs(given.files if given else [], limit)
+    if not inside(given.work_folder, limit):
+        raise TaskFilesError("Pick the folder OPERON_WORK_FOLDER names, or a folder inside it.")
+    return given
 
 
 def _listable(entry: os.DirEntry[str]) -> bool:

@@ -667,6 +667,7 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
         return AgentAction(
             action_type=ActionType.WAIT_FOR_USER,
             text=action_payload["text"],
+            tool=action_payload.get("tool"),
         )
 
     if action_type == "stop":

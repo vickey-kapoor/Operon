@@ -214,6 +214,7 @@ _EXPERIMENTAL_OFF = [
     ("done_proof", False),
     ("batch_hint", False),
     ("give_up_line", False),
+    ("ask_user", False),
     ("keep_screenshots", 0),
     ("short_context", False),
     ("model_profile", ""),

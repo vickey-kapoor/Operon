@@ -13,6 +13,12 @@ import uuid
 from typing import Any
 
 from operon.agent.app_catalog import launch_targets
+from operon.agent.ask_user import (
+    ASK_USER,
+    NEUTRAL_TOOL,
+    ask_user_instruction,
+    ask_user_on,
+)
 from operon.agent.backends.model_adapter.actions import TERMINAL_ACTIONS, NeutralAction
 from operon.agent.backends.model_adapter.formats.base import (
     ActionFormat,
@@ -106,16 +112,13 @@ def neutral_tools(environment: str) -> list[dict[str, Any]]:
         ),
         _fn("fail", "Give up: the task cannot be done. Say why.", {"reason": {"type": "string"}}, ["reason"]),
     ]
+    if ask_user_on():
+        tools.append(NEUTRAL_TOOL)
     return tools
 
 
-_TOOL_NAMES_CACHE: dict[str, frozenset[str]] = {}
-
-
 def _tool_names(environment: str) -> frozenset[str]:
-    if environment not in _TOOL_NAMES_CACHE:
-        _TOOL_NAMES_CACHE[environment] = frozenset(t["function"]["name"] for t in neutral_tools(environment))
-    return _TOOL_NAMES_CACHE[environment]
+    return frozenset(t["function"]["name"] for t in neutral_tools(environment))
 
 
 # Tool calls some servers leave in the text when their tool parser is off (Hermes style).
@@ -131,7 +134,7 @@ class NeutralToolsFormat(ActionFormat):
     done_has_proof_steps = True
 
     def system_prompt(self, ctx: PromptContext) -> str:
-        return "You operate a computer to complete a task.\n\n" + _FORMAT_RULES.format(coords=ctx.mapper.describe())
+        return "You operate a computer to complete a task.\n\n" + _FORMAT_RULES.format(coords=ctx.mapper.describe()) + ask_user_instruction()
 
     def tools(self, ctx: PromptContext) -> list[dict[str, Any]] | None:
         return neutral_tools(ctx.environment)
@@ -155,6 +158,17 @@ class NeutralToolsFormat(ActionFormat):
             return ParsedReply(thought=thought, invalid="the reply has no tool call", no_action=True)
 
         reply = ParsedReply(thought=thought)
+        if ask_user_on() and any(name == ASK_USER for _, name, _ in calls):
+            # KAN-575: nothing else in this reply runs, so the other calls are not read at all.
+            reply.call_ids = [call_id or f"call_{uuid.uuid4().hex[:12]}" for call_id, _, _ in calls]
+            said = next(arguments for _, name, arguments in calls if name == ASK_USER)
+            if isinstance(said, str):
+                try:
+                    said = json.loads(said or "{}")
+                except json.JSONDecodeError:
+                    said = None
+            reply.question = said if isinstance(said, dict) else {}
+            return reply
         allowed = _tool_names(ctx.environment)
         for call_id, name, arguments in calls:
             reply.call_ids.append(call_id or f"call_{uuid.uuid4().hex[:12]}")

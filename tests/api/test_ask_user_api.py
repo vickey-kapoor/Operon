@@ -1,0 +1,70 @@
+"""KAN-575: the status names the model's question, and ``/answer`` hands the person's words to the model."""
+
+from __future__ import annotations
+
+import pytest
+
+from operon.agent import control
+from operon.api.runtime import tasks
+from operon.models.common import RunStatus, StepRequest
+from operon.models.policy import ActionType, AgentAction
+from tests.api.test_frontdoor import _client, _start, _use
+from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
+
+ASK = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="Which account?", tool="ask_user")
+
+
+@pytest.fixture(autouse=True)
+def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+    monkeypatch.setattr(tasks, "schedule_auto_run", lambda loop, run_id, max_steps: calls.append(run_id))
+    return calls
+
+
+async def _asked(monkeypatch, tmp_path, client, action=ASK):
+    loop, executor = build_loop(monkeypatch, tmp_path, [action, CLICK_SAVE])
+    _use(monkeypatch, loop)
+    run_id = (await _start(client))["run_id"]
+    await loop.step_run(StepRequest(run_id=run_id))
+    return loop, executor, run_id
+
+
+async def test_the_answer_route(monkeypatch, tmp_path, scheduled) -> None:
+    async with _client() as client:
+        loop, executor, run_id = await _asked(monkeypatch, tmp_path, client)
+        waiting = (await client.get(f"/app/api/runs/{run_id}")).json()["waiting"]
+        record = await loop.run_store.get_run(run_id)
+        assert waiting == {"kind": "question", "gate": None, "reason": "Which account?", "question": record.question_id()}
+
+        stale = await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "work", "question": "0" * 16})
+        long = await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "x" * 1001})
+        blank = await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "  "})
+        assert (stale.status_code, long.status_code, blank.status_code) == (409, 422, 422)
+        assert control.peek_person_note(run_id) is None
+
+        ok = await client.post(
+            f"/app/api/runs/{run_id}/answer", json={"text": "the work one", "question": waiting["question"]}
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["status"] == RunStatus.RUNNING.value and ok.json()["waiting"] is None
+        assert control.peek_person_note(run_id) == "the work one"
+        record = await loop.run_store.get_run(run_id)
+        assert record.approval_count == 0 and record.model_question is None
+
+        again = await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "again"})
+        assert again.status_code == 409
+
+    assert executor.executed == []
+
+
+async def test_answer_is_refused_in_a_takeover_and_without_a_question(monkeypatch, tmp_path) -> None:
+    async with _client() as client:
+        _, _, run_id = await _asked(monkeypatch, tmp_path, client)
+        await client.post(f"/app/api/runs/{run_id}/takeover")
+        taken = await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "x"})
+        other = AgentAction(action_type=ActionType.WAIT_FOR_USER, text="I am stuck")
+        _, _, second = await _asked(monkeypatch, tmp_path / "b", client, other)
+        not_asked = await client.post(f"/app/api/runs/{second}/answer", json={"text": "x"})
+
+    assert taken.status_code == 409 and not_asked.status_code == 409
+    assert control.peek_person_note(run_id) is None and control.peek_person_note(second) is None

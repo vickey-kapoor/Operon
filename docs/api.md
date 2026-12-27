@@ -32,6 +32,10 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   once. `decline` refuses it, and an optional note tells the model what to do instead. While there is no
   question to answer yet (it is still being written, or an approved start page is opening), `waiting.kind` is
   `asking`: no yes and no note is taken.
+- **Questions (KAN-575, `OPERON_ASK_USER=on`).** The model may ask you something (a CAPTCHA, a sign-in, an unclear
+  choice). `waiting.kind` is `question` and `waiting.reason` is the question. `answer` with
+  `{"text": "...", "question": "<waiting.question>"}` (at most 1000 characters) gives the model your words as your
+  message; it approves no action. `approve` continues without an answer, and the model is told so.
 - **Follow-up (KAN-554).** After a run has ended (done, failed, stopped or at its step limit), start a task with
   `"follow_up_of": "<run_id>"` to say "now also do this". It is a new run with its own logs, limits and gates; the
   earlier run is only read, so it works after a restart. The model is given a short masked record of what the earlier
@@ -146,6 +150,7 @@ GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per st
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}
+POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER); approves nothing
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover

@@ -92,7 +92,12 @@ async def _schedule_or_fail(loop: AgentLoop, run_id: str) -> None:
 
 
 async def resume_and_schedule(
-    loop: AgentLoop, run_id: str, *, approve_gated_action: bool = True, question: str | None = None
+    loop: AgentLoop,
+    run_id: str,
+    *,
+    approve_gated_action: bool = True,
+    question: str | None = None,
+    answer: str | None = None,
 ) -> RunResponse:
     """Resume a HITL-paused run and restart its auto-run task.
 
@@ -100,10 +105,11 @@ async def resume_and_schedule(
     WebSocket) must reschedule it or the run sits in RUNNING with nothing stepping it.
     ``approve_gated_action`` is passed to ``AgentLoop.resume_run``: False when the
     user resumes with a correction rather than approving the paused action.
-    ``question`` names the question a yes answers (KAN-473).
+    ``question`` names the question a yes answers (KAN-473). ``answer`` replies to the model's question (KAN-575).
     Raises ValueError when the run is missing or not waiting for the user.
     """
-    response = await loop.resume_run(run_id, approve_gated_action=approve_gated_action, question=question)
+    said = {} if answer is None else {"answer": answer}
+    response = await loop.resume_run(run_id, approve_gated_action=approve_gated_action, question=question, **said)
     await _schedule_or_fail(loop, run_id)
     return response
 

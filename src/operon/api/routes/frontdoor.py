@@ -158,6 +158,18 @@ async def decline(run_id: str, body: DeclineRequest | None = None) -> dict[str, 
     return await _call(frontdoor.decline, run_id, body.note, body.question)
 
 
+class AnswerRequest(StrictModel):
+    text: str = Field(min_length=1, max_length=1000)
+    # KAN-473: ``waiting.question`` from the status; an answer to another question is refused.
+    question: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/runs/{run_id}/answer")
+async def answer(run_id: str, body: AnswerRequest) -> dict[str, Any]:
+    """KAN-575: reply to the model's own question. Never an approval."""
+    return await _call(frontdoor.answer, run_id, body.text, body.question)
+
+
 @router.get("/interrupted")
 async def interrupted() -> dict[str, Any]:
     """Runs a restart interrupted (OPERON_CHECKPOINTS); resume one with its resume-interrupted route."""

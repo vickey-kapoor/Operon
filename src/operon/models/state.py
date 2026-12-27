@@ -136,18 +136,22 @@ class AgentState(StrictModel):
     approval_count: int = Field(default=0, ge=0)
     # Why the run is paused for the person (the gate's or the model's own words).
     pause_reason: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-575: the model's own question (masked) while the run waits on the answer; None otherwise. Apart from
+    # ``pause_reason``, which a restart overwrites.
+    model_question: str | None = Field(default=None, json_schema_extra={"ending": True})
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 
     def cancel_ask(self) -> None:
         """Drop the question this pause was asking. A start page, if one was waiting, stays.
 
-        The question is ``hitl_message``, ``pause_reason`` and ``pending_approval.reason``.
+        The question is ``hitl_message``, ``pause_reason``, ``model_question`` and ``pending_approval.reason``.
         A takeover cancels the approval, so those three go together: a later yes must not
         answer a question this transition already dropped (KAN-236).
         """
         self.hitl_message = None
         self.pause_reason = None
+        self.model_question = None
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)

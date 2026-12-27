@@ -21,6 +21,8 @@ from uuid import uuid4
 from operon.agent import control as run_control
 from operon.agent import follow_up, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
+from operon.agent.ask_user import ASK_USER, answered_hint, unanswered_hint
+from operon.agent.ask_user import PAUSE_MESSAGE as ASK_PAUSE_MESSAGE
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
 from operon.agent.done_check import (
@@ -1670,7 +1672,7 @@ class AgentLoop:
 
     @_in_run_log_scope
     async def resume_run(
-        self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None
+        self, run_id: str, *, approve_gated_action: bool = True, question: str | None = None, answer: str | None = None
     ) -> RunResponse:
         """Resume a run that was paused waiting for user input.
 
@@ -1681,6 +1683,8 @@ class AgentLoop:
 
         ``question``: the ``question_id`` the person answered. A yes for another question, or one given
         while the question is being written, is refused with nothing changed (KAN-473).
+
+        ``answer``: the person's reply to the model's own question (KAN-575). It is never an approval.
         """
         record = await self.run_store.get_run(run_id)
         if record is None:
@@ -1694,7 +1698,12 @@ class AgentLoop:
         if self._peek(run_id).opening_start_url:
             # An approval is already opening the start page (KAN-197); that resume finishes the job.
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")
-        if approve_gated_action:
+        asked = record.model_question  # read before reopen() clears it
+        if answer is not None:
+            if not asked:
+                raise ValueError(f"Run {run_id!r} is not waiting on a question")
+            approve_gated_action = False
+        if approve_gated_action or answer is not None:
             check_question(self, record, question)
         self._set_person_driving(run_id, False)
         self.check_resume_environment(record)
@@ -1808,6 +1817,14 @@ class AgentLoop:
                 run_control.queue_decision(
                     run_id, "The person declined the action you asked to confirm; do not repeat it unless they ask."
                 )
+        if asked and (answer is not None or approve_gated_action):
+            add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+            if answer is not None:
+                # The person's own words go where their messages go, so they are kept and masked like one.
+                run_control.queue_note(run_id, answer)
+            if callable(add_hints):
+                hint_for = answered_hint if answer is not None else unanswered_hint
+                add_hints([hint_for(asked)], source=ASK_USER, run_id=run_id)
         self._peek(run_id).pause_requested = False
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         record.hitl_message = None  # KAN-473: answered; a later pause with no reason of its own must not show it
@@ -2065,7 +2082,10 @@ class AgentLoop:
         # words_only_streak and pause_reason too, which this path used to leave: a run that waited
         # resumes into resume_interrupted, which sets its own pause_reason next, and every other
         # origin goes on through resume_run, which cleared them both anyway.
+        asked = record.model_question
         record.reopen()
+        if origin is RunStatus.WAITING_FOR_USER:
+            record.model_question = asked  # KAN-575: still unanswered; the resume that answers it clears it
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
                 self.executor.set_current_run_id(run_id)
@@ -2097,7 +2117,9 @@ class AgentLoop:
         origin = await self._prepare_interrupted(run_id, record)
         if origin is RunStatus.WAITING_FOR_USER:
             record.stop_reason = StopReason.WAITING_FOR_USER
-            waiting_on = record.pending_approval.reason if record.pending_approval is not None else None
+            waiting_on = record.model_question or (
+                record.pending_approval.reason if record.pending_approval is not None else None
+            )
             record.pause_reason = (
                 f"Resumed after a restart. {waiting_on}"
                 if waiting_on
@@ -2945,6 +2967,8 @@ class AgentLoop:
             step_index=ctx.step_index,
             before_artifact_path=ctx.before_artifact_path,
             step_ctx=ctx,
+            # KAN-575: the question says it all, so no model call words the pause.
+            message=ASK_PAUSE_MESSAGE if pause_decision.action.tool == ASK_USER else None,
         )
 
     def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:
@@ -4829,6 +4853,8 @@ class AgentLoop:
                 reason = _masked_or_withheld(reason)
             # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
             state.pause_reason = _show_hidden(reason or hitl_message, keep="\n\t")
+        # KAN-575: every pause sets it, so only the pause that asks keeps a question.
+        state.model_question = state.pause_reason if decision.action.tool == ASK_USER else None
 
         if log_step:
             executed_action = ExecutedAction(

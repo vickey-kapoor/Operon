@@ -64,7 +64,7 @@ _STATE_FIELDS = (
 _RESUME_FIELDS = ("intent", "start_url", "running_plan", "person_instructions")
 _ENDED = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
 # The other texts of a state that can quote the task; an ended run's are cleaned with the resume fields.
-_PAUSE_FIELDS = ("pause_reason", "hitl_message", "pending_approval")
+_PAUSE_FIELDS = ("pause_reason", "hitl_message", "pending_approval", "model_question")
 # The keys of the loop's counters and records that are no model field. Every other dict key can be model or page text.
 _COUNTER_KEYS = frozenset({
     "checked", "accepted", "rejected", "error", "proof_notes", "fits", "does_not_fit", "too_long", "request_id",

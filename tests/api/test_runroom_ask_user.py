@@ -1,0 +1,94 @@
+"""KAN-575: the Run room's question card and the CLI's prompt send words to ``/answer`` and approve nothing."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from operon import cli
+
+JS = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom" / "runroom.js"
+
+DRIVER = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const a = src.indexOf("  var CATEGORY_WORDS"), b = src.indexOf("  function refreshNow()", a);
+function el(tag, cls, text) {
+  let own = text || "";
+  return {
+    tag, className: cls || "", children: [], on: {}, value: "",
+    appendChild(c) { this.children.push(c); return c; },
+    setAttribute() {}, focus() {},
+    addEventListener(name, fn) { this.on[name] = fn; },
+    get firstChild() { return this.children[0] || null; },
+    querySelector() { return null; },
+    get textContent() { return own; },
+    set textContent(v) { own = v; this.children = []; },
+  };
+}
+function all(n) { return n.children.flatMap((c) => [c, ...all(c)]); }
+const sent = [];
+const ctx = {
+  el, stepLog: { tail: el("div"), approvalSig: "" }, window: { alert() {} }, refreshNow() {},
+  noGoodAnswer: () => false, encodeURIComponent,
+  api: (path, opts) => { sent.push([path.split("/").pop(), opts.body]); return Promise.resolve({}); },
+};
+vm.createContext(ctx);
+vm.runInContext(src.slice(a, b), ctx);
+const run = { run_id: "r", status: "waiting_for_user", step_count: 1,
+  waiting: { kind: "question", reason: "<b>Which?</b>", question: "q1" } };
+const nodes = () => all(ctx.stepLog.tail);
+const find = (pred) => nodes().find(pred);
+ctx.renderTail(run, []);
+const form = find((n) => n.tag === "form"), box = find((n) => n.tag === "input");
+if (!find((n) => n.textContent === "<b>Which?</b>")) throw new Error("question not shown as text");
+if (!find((n) => n.textContent === "Operon has a question")) throw new Error("no title");
+box.value = "half typed";
+ctx.renderTail(run, []);
+if (find((n) => n.tag === "input") !== box) throw new Error("a poll redrew the card");
+box.value = "  ";
+form.on.submit({ preventDefault() {} });
+if (sent.length) throw new Error("sent a blank answer");
+box.value = " work ";
+form.on.submit({ preventDefault() {} });
+find((n) => n.textContent === "Continue without answering").on.click();
+const want = JSON.stringify([["answer", { text: "work", question: "q1" }], ["approve", { question: "q1" }]]);
+if (JSON.stringify(sent) !== want) throw new Error(JSON.stringify(sent));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+def test_the_question_card(tmp_path: Path) -> None:
+    driver = tmp_path / "driver.js"
+    driver.write_text(DRIVER, encoding="utf-8")
+    done = subprocess.run(["node", str(driver), str(JS)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    async def answer(self, run_id, text, question=None):
+        self.calls.append(("answer", text, question))
+        return {}
+
+    async def approve(self, run_id, plan=None, question=None):
+        self.calls.append(("approve", question))
+        return {}
+
+
+@pytest.mark.parametrize(
+    ("typed", "call"), [("the work one", ("answer", "the work one", "q1")), ("", ("approve", "q1"))]
+)
+async def test_the_terminal_answers_or_continues(typed, call) -> None:
+    client, printed = _Client(), []
+    waiting = {"kind": "question", "reason": "Which?", "question": "q1"}
+
+    await cli._answer(client, "r", waiting, lambda _: typed, printed.append)
+
+    assert client.calls == [call] and printed == ["Operon has a question: Which?"]

@@ -64,6 +64,9 @@ class LocalClient:
     async def decline(self, run_id: str, note: str | None, question: str | None = None) -> dict[str, Any]:
         return await self._fd.decline(run_id, note, question)
 
+    async def answer(self, run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
+        return await self._fd.answer(run_id, text, question)
+
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._fd.take_over(run_id)
 
@@ -271,6 +274,10 @@ class RemoteClient:
             body["question"] = question
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", body)
 
+    async def answer(self, run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
+        body = {"text": text} if question is None else {"text": text, "question": question}
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/answer", body)
+
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/takeover")
 
@@ -352,10 +359,11 @@ async def drive(
         waiting = status.get("waiting")
         if waiting is not None and waiting["kind"] == "asking":
             waiting = None  # KAN-473: the question is still being written, so follow the run until it is there
-        if (waiting is not None and waiting["kind"] == "needs_you" and auto_confirmed < _MAX_AUTO_CONFIRMS
+        if (waiting is not None and waiting["kind"] in {"needs_you", "question"} and auto_confirmed < _MAX_AUTO_CONFIRMS
                 and get_settings().auto_confirm):
             # OPERON_AUTO_CONFIRM (benchmark runs, nobody can click Resume): the model's own
-            # "require confirmation" pause is answered yes. Gates ("approval") are never answered here.
+            # "require confirmation" pause is answered yes, and its question gets no answer (KAN-575). Gates
+            # ("approval") are never answered here.
             auto_confirmed += 1
             out(f"Auto-confirming (OPERON_AUTO_CONFIRM): {waiting['reason']}")
             status = await _approve(client, run_id, waiting, out)
@@ -415,6 +423,7 @@ async def _answered(client, run_id: str, waiting: dict[str, Any], send, out) -> 
 
 
 _MAX_PLAN_STEPS = 8  # the server's limit (running_plan.MAX_STEPS)
+_MAX_ANSWER = 1000  # the server's limit (frontdoor.MESSAGE_MAX)
 
 
 async def _edit_plan(
@@ -481,6 +490,8 @@ async def _answer(
         if reply.lower() in {"s", "stop"}:
             return await client.stop(run_id)
         return await client.hand_back(run_id, reply or None)
+    if kind == "question":
+        return await _answer_question(client, run_id, waiting, ask, out)
     # A gate's reason already says what it wants ("Approval needed ...", "Blocked by policy ...").
     out(waiting["reason"] if kind == "approval" else f"Operon needs you: {waiting['reason']}")
     reply = (await asyncio.to_thread(
@@ -494,6 +505,26 @@ async def _answer(
     if low in {"t", "take over", "takeover"}:
         return await client.take_over(run_id)
     return await _decline(client, run_id, None if low in {"n", "no"} else reply, waiting, out)
+
+
+async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
+    """The model's own question (KAN-575): words answer it, and nothing is approved."""
+    out(f"Operon has a question: {waiting['reason']}")
+    reply = (await asyncio.to_thread(
+        ask, "Type your answer / Enter to continue without one / [t] take over / [s] stop: "
+    )).strip()
+    low = reply.lower()
+    if not reply:
+        return await _approve(client, run_id, waiting, out)
+    if low in {"s", "stop"}:
+        return await client.stop(run_id)
+    if low in {"t", "take over", "takeover"}:
+        return await client.take_over(run_id)
+    if len(reply) > _MAX_ANSWER:
+        out(f"An answer is at most {_MAX_ANSWER} characters.")
+        return await client.status(run_id)  # still waiting: it is asked again
+    send = client.answer(run_id, reply, question=waiting.get("question"))
+    return await _answered(client, run_id, waiting, send, out)
 
 
 # ── commands ─────────────────────────────────────────────────────────────────

@@ -674,11 +674,6 @@ class TestRegressionExistingFunctionality:
         assert resp.status_code == 200
         assert resp.json()["status"] == "ok"
 
-    def test_health_endpoint_still_returns_json(self):
-        resp = get("/health")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "ok"
-
     def test_observer_runs_route_still_works(self):
         resp = get("/observer/api/runs")
         assert resp.status_code == 200

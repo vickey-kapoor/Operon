@@ -275,6 +275,37 @@ async function loadReport(run) {
 
 // ---------- which run counts as a score ----------
 
+// Why a task ends that is not the model's doing (evals/failure_cause.py).
+const NOT_THE_MODELS = new Set(["api_error", "environment_error", "run_crashed", "cancelled", "interrupted"]);
+// A status that carries an evaluator's score (evals/osworld_full.py).
+const SCORED_STATUS = new Set(["passed", "failed", "timed_out"]);
+// Whether a row of the full list has a score: the importer's rule (osworld_full.is_score and failure_cause.broke_down),
+// read from the cause it saved as judged_cause. Every count of the full list asks this.
+function isScored(t) {
+  if (t.cut_off || t.outcome === "error") return false;
+  if (t.outcome === "success") return true;
+  if (t.status && !SCORED_STATUS.has(t.status)) return false;
+  const score = Number(t.score);
+  return (score > 0 && score < Infinity) || !NOT_THE_MODELS.has(t.judged_cause || t.failure_cause);
+}
+// Stored as a fail, though the importer gave it no score.
+const unscoredFail = (t) => !t.cut_off && t.outcome !== "error" && !isScored(t);
+// What a table says a task of a run came to.
+function rowOutcome(run, t) {
+  if (isUngraded(run)) return "not graded";
+  if (hasNoScore(run) || (run.mode === "osworldfull" && unscoredFail(t))) return t.cut_off ? "cut off" : "no score";
+  return taskOutcome(t);
+}
+
+// A run with the default setup: pixels, with no plan, planner or done check.
+const isDefaultSetup = (run) => !/-(hybrid|plan|donecheck)/.test((run.config || {}).harness_profile || "");
+// The scored run that stands for a model or a benchmark, of runs newest first: its newest day's default setup, else
+// its newest.
+function mainOf(scored) {
+  const day = chicagoDay(parseStamp(scored[0].started_at));
+  return scored.find((r) => isDefaultSetup(r) && chicagoDay(parseStamp(r.started_at)) === day) || scored[0];
+}
+
 // The samples per set of a normal grounding run (evals/grounding.py DEFAULT_PER_SET); zoom is off in the paid workflow.
 const GROUNDING_PER_SET = 100;
 
@@ -337,17 +368,14 @@ function passedText(run) {
   return isUngraded(run) ? "not graded" : hasNoScore(run) ? "no score" : `${run.summary.success}/${run.summary.tasks} passed`;
 }
 
-// The run a row shows: the newest with a score. On its newest day a run with the default setup (pixels) comes
-// before a hybrid one or one with a plan. Without any score, `why` says what is wrong with the newest run and
+// The run a row shows: the newest with a score, as mainOf picks it. Without any score, `why` says what is wrong with the newest run and
 // `sample` is the newest run that has one.
 function pickRun(runs) {
   // A run from notes is listed but never stands for its row.
   const newest = [...runs].sort(byNewest).filter((r) => !(r.config || {}).from_notes);
   const scored = newest.filter(counts);
   if (scored.length) {
-    const day = chicagoDay(parseStamp(scored[0].started_at));
-    const today = scored.filter((r) => chicagoDay(parseStamp(r.started_at)) === day);
-    const run = today.find((r) => !/-(hybrid|plan)/.test((r.config || {}).harness_profile || "")) || scored[0];
+    const run = mainOf(scored);
     return { run, score: scoreOf(run), why: null };
   }
   const last = newest.length ? scoreOf(newest[0]) : null;
@@ -373,8 +401,7 @@ function listCount(run) {
   return { scored: run.summary.tasks || 0, listed: run.summary.tasks || 0 };
 }
 // The passes through the list, newest first. Parts join only within the same setup and list; a part that holds a
-// task already scored in the pass starts a new one, so a task is never summed twice. Only an "error" row is surely
-// unscored: a task that broke down but is stored as a failure starts a new pass when it is run again.
+// task already scored in the pass starts a new one, so a task is never summed twice.
 function fullListPasses(runs, tasks) {
   const setups = new Map();
   for (const run of [...runs].sort(byNewest).reverse()) {
@@ -395,13 +422,14 @@ function fullListPasses(runs, tasks) {
       const own = tasks.filter((t) => t.run_key === run.key && !t.cut_off);
       const rows = unscored ? [] : own;
       if (!current || rows.some((t) => current.scored.has(t.task))) {
-        current = { parts: [], rows: [], scored: new Set(), brokeDown: [] };
+        current = { parts: [], rows: [], scored: new Set(), brokeDown: [], cut: [] };
         passes.push(current);
       }
       current.parts.push(run);
       current.rows.push(...rows);
       if (unscored) current.brokeDown.push(...own.map((t) => t.task));
-      for (const t of rows) if (t.outcome !== "error") current.scored.add(t.task);
+      for (const t of rows) if (isScored(t)) current.scored.add(t.task);
+      current.cut.push(...tasks.filter((t) => t.run_key === run.key && t.cut_off).map((t) => t.task));
     }
   }
   return passes.map(passRun).sort(byNewest);
@@ -421,18 +449,18 @@ function partFlag(run) {
   return null;
 }
 // A pass as one run, so that scoreOf, runRow and tasksToFix read it like any other. A task counts once: its
-// passed row, else its last scored row. A task that only broke down has no score yet.
-function passRun({ parts, rows, brokeDown }) {
+// passed row, else its last scored row. So passed, failed and no score add up to the listed tasks. `ran` counts the
+// tasks with a finished row, `broke` those of them with no score and `cut` those only ever stopped midway.
+function passRun({ parts, rows, brokeDown, cut }) {
   const first = parts[0], last = parts[parts.length - 1];
   const key = `pass:${first.key}`;
   const best = new Map();
   for (const t of rows) {
     const have = best.get(t.task);
-    if (t.outcome !== "error" && (!have || have.outcome !== "success")) best.set(t.task, t);
+    if (isScored(t) && (!have || have.outcome !== "success")) best.set(t.task, t);
   }
   const merged = [...best.values()].map((t) => ({ ...t, run_key: key }));
   const listed = parts.map((r) => listCount(r).listed).find((n) => n !== null) ?? null;
-  const scored = parts.reduce((n, r) => n + listCount(r).scored, 0);
   const summary = { tasks: listed, success: merged.filter((t) => t.outcome === "success").length };
   for (const field of ["cost_usd", "judge_cost_usd", "gpu_cost_usd"]) {
     const sum = parts.reduce((n, r) => n + (r.summary[field] || 0), 0);
@@ -445,9 +473,11 @@ function passRun({ parts, rows, brokeDown }) {
   const { flagged, part, ...config } = last.config || {};
   const flag = parts.map(partFlag).find(Boolean);
   if (flag) config.flagged = flag;
-  const broke = new Set([...rows.map((t) => t.task), ...brokeDown].filter((task) => !best.has(task))).size;
-  return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed, broke,
-    scored: listed === null ? scored : Math.min(listed, scored), parts: [...parts].reverse(), rows: merged };
+  const ran = new Set([...rows.map((t) => t.task), ...brokeDown]);
+  const broke = [...ran].filter((task) => !best.has(task)).length;
+  const scored = listed === null ? best.size : Math.min(listed, best.size);
+  return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed, broke, scored,
+    ran: ran.size, cut: new Set(cut.filter((task) => !ran.has(task))).size, parts: [...parts].reverse(), rows: merged };
 }
 function passQualifies(pass) {
   return !pass.config.flagged && pass.listed > 0 && pass.scored >= PASS_SCORED_SHARE * pass.listed;
@@ -626,6 +656,8 @@ function costRows(run) {
 
 // How a model is written on the page: "gpt-6.1-sol" reads "GPT-6.1 Sol", "gemini-3.5-flash" "Gemini 3.5 Flash".
 function prettyModel(id) {
+  // The older OpenAI profile runs GPT-6.1 Sol, so both read as one model.
+  if (id === "openai-computer-use") return "GPT-6.1 Sol";
   if (typeof PROFILE_NAMES === "object" && Object.hasOwn(PROFILE_NAMES, id)) return PROFILE_NAMES[id];
   const title = (words) => words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
   const gpt = /^gpt-([\d.]+)-?(.*)$/.exec(id);
@@ -633,16 +665,21 @@ function prettyModel(id) {
 }
 function modelName(run) {
   const c = run.config || {};
-  return c.model ? prettyModel(c.model) : familyName(run);
+  const id = c.model || [c.model_profile, c.profile].find((p) => p === "openai-computer-use");
+  return id ? prettyModel(id) : familyName(run);
 }
 // The models the compare tables list as "Not run yet" when they have no row.
 const COMPARE_MODELS = ["GPT-6.3 Astra", "GPT-6.1 Sol", "Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash"];
 
 // How a run was set up, in a few words: its model, and what differs from a default run.
 function setupText(run) {
+  return [modelName(run), ...setupExtras(run)].join(", ");
+}
+// What differs from a default run, in words.
+function setupExtras(run) {
   const c = run.config || {};
   const harness = c.harness_profile || "";
-  const parts = [modelName(run)];
+  const parts = [];
   if (harness.includes("hybrid")) parts.push("hybrid");
   if (/-plan(?=-|$)/.test(harness)) parts.push("running plan");
   const planner = /-planner-(.+?)(?=-donecheck|-\d+steps|$)/.exec(harness);
@@ -651,7 +688,7 @@ function setupText(run) {
   const limits = /-(\d+)steps-([\d.]+)usd$/.exec(harness);
   if (limits) parts.push(`${limits[1]} steps, $${limits[2]} a task`);
   if (c.zoom_mode && c.zoom_mode !== "off") parts.push("zoom");
-  return parts.join(", ");
+  return parts;
 }
 const dayText = (run) => dateFmt.format(parseStamp(run.started_at));
 const oldestFirst = (runs) => [...runs].sort((a, b) => a.started_at.localeCompare(b.started_at));
@@ -667,7 +704,7 @@ function dateRange(run) {
 // A score older than 45 days says so, in whole months.
 function ageText(run, now = new Date()) {
   const days = (now - parseStamp(run.started_at)) / 86400e3;
-  return days > 45 ? `${Math.round(days / 30.44)} months old` : "";
+  return days > 45 ? `${plural(Math.round(days / 30.44), "month")} old` : "";
 }
 
 // Money on the Results pages: cents, and a third decimal under two cents.
@@ -769,7 +806,13 @@ function brokeText(run) {
 }
 function listSub(item) {
   const run = mainRun(item);
-  if (item.loading || item.unsummed || !run) return [item.why];
+  if (item.unsummed) {
+    const shown = run || item.parts[0];
+    const why = item.runs.length && !item.score && !item.sample ? ` ${item.why}.` : "";
+    return [`${dayText(shown)}, ${setupText(shown)}.${why} Full list: task results could not be loaded.`,
+      ...(item.score ? ageMark(shown, " ") : [])];
+  }
+  if (item.loading || !run) return [item.why];
   if (item.pass) {
     const open = item.pass.listed - item.pass.scored;
     return [`Full list, ${dateRange(item.pass)}, ${setupText(item.pass)}.${open ? ` ${plural(open, "task")} not scored yet.` : ""}`,
@@ -817,7 +860,7 @@ function resultsView() {
 
 // ---------- compare models ----------
 
-// One row per model: its newest run that is a score, a default one first; the model's other runs are named under.
+// One row per model: the run mainOf picks of its scored ones; the model's other runs are named under.
 function perModel(runs) {
   const groups = new Map();
   for (const run of [...runs].sort(byNewest)) {
@@ -826,7 +869,7 @@ function perModel(runs) {
     groups.get(name).push(run);
   }
   return [...groups].map(([name, mine]) => {
-    const main = mine.find((r) => !/-(hybrid|plan)/.test((r.config || {}).harness_profile || "")) || mine[0];
+    const main = mainOf(mine);
     return { name, run: main, rest: mine.filter((r) => r !== main) };
   }).sort((a, b) => scoreOf(b.run).hit - scoreOf(a.run).hit || byNewest(a.run, b.run));
 }
@@ -834,27 +877,31 @@ function ranMore(model) {
   const times = model.rest.length;
   const count = times === 1 ? "once more" : times === 2 ? "twice more" : `${NUMBER_WORDS[times] || times} more times`;
   const each = [...model.rest].reverse().map((r) => {
-    const harness = (r.config || {}).harness_profile || "";
-    const extra = [isNotes(r) ? "from notes" : "", harness.includes("hybrid") ? "in hybrid mode" : /-plan/.test(harness) ? "with a running plan" : ""];
-    return `${scoreOf(r).hit} on ${dayText(r)}${extra.filter(Boolean).map((e) => (e.startsWith("in ") || e.startsWith("with ") ? ` ${e}` : `, ${e}`)).join("")}`;
+    const said = setupExtras(r).map((e) => (e === "hybrid" ? " in hybrid mode" : ` with ${e === "zoom" || /steps/.test(e) ? "" : "a "}${e}`));
+    return `${scoreOf(r).hit} on ${dayText(r)}${isNotes(r) ? ", from notes" : ""}${said.join("")}`;
   });
   return `${model.name} ran ${count}: ${each.length > 1 ? `${each.slice(0, -1).join(", ")}, and ${each[each.length - 1]}` : each[0]}.`;
 }
-function compareTable(title, label, models, per, unit) {
+function compareTable(title, label, models, per, unit, ran) {
   const rows = models.map(({ name, run }) => {
     const score = scoreOf(run);
     const loading = state.runCosts === null;
     const cost = loading ? null : runCost(run);
     const units = unit(run);
     const each = loading ? "…" : !units || cost.total === null ? NOT_LOGGED : plusDollars(cost.total / units, cost.missing.length > 0);
-    return [[name, under(`${dateRange(run)}${run.parts ? ", latest run" : ""}${isNotes(run) ? ", from notes" : ""}`)],
+    const about = [dateRange(run), run.parts ? "latest run" : "", isNotes(run) ? "from notes" : "", ...setupExtras(run)];
+    return [[name, under(about.filter(Boolean).join(", "))],
       `${score.hit} of ${score.total}`, totalText(run), each];
   });
   const missing = COMPARE_MODELS.filter((name) => !models.some((m) => m.name === name));
+  const names = new Set(ran.map(modelName));
+  const unscored = missing.filter((name) => names.has(name));
+  const never = missing.filter((name) => !names.has(name));
   return [
     el("h3", {}, title),
     table(label, ["Model", "Passed", "Run cost", per], rows, null, "compare"),
-    missing.length ? note(`Not run yet: ${missing.join(", ")}.`) : null,
+    unscored.length ? note(`No score yet: ${unscored.join(", ")}.`) : null,
+    never.length ? note(`Not run yet: ${never.join(", ")}.`) : null,
   ];
 }
 function compareModels(body) {
@@ -863,25 +910,31 @@ function compareModels(body) {
   const osworld = of("osworld/osworld");
   const groups = [
     ["OSWorld-Verified, full list", "OSWorld-Verified full list by model", (osworld.passes || []).filter(passQualifies), "Per pass",
-      (r) => r.summary.success],
+      (r) => r.summary.success, osworld.parts || []],
     ["OSWorld-Verified, smaller test of 25 tasks", "OSWorld-Verified by model",
-      osworld.runs.filter((r) => r.summary.tasks === 25 && counts(r)), "Per pass", (r) => r.summary.success],
-    ["ScreenSpot-Pro", "ScreenSpot-Pro by model", of("grounding/grounding").runs.filter(counts), "Per picture", (r) => r.summary.tasks],
-  ].map(([title, label, runs, per, unit]) => ({ title, label, models: perModel(runs), per, unit }))
+      osworld.runs.filter((r) => r.summary.tasks === 25 && counts(r)), "Per pass", (r) => r.summary.success, osworld.runs],
+    ["ScreenSpot-Pro", "ScreenSpot-Pro by model", of("grounding/grounding").runs.filter(counts), "Per picture", (r) => r.summary.tasks,
+      of("grounding/grounding").runs],
+  ].map(([title, label, runs, per, unit, ran]) => ({ title, label, models: perModel(runs), per, unit, ran }))
     .filter((g) => g.models.length);
-  if (!groups.length) { body.append(soft("No score to compare yet.")); return; }
+  const waiting = !osworld.parts ? "" : state.tasks === null ? "Loading the full list…"
+    : state.tasksFailed ? "Task results could not be loaded, so the full list is not compared." : "";
+  if (waiting) body.append(soft(waiting));
+  if (!groups.length) { if (!waiting) body.append(soft("No score to compare yet.")); return; }
   for (const g of groups) {
     const first = g.models[0].run;
+    // A grounding score leaves errors out; the pictures named are the listed ones.
+    const pictures = g.per === "Per picture" ? first.summary.grounding.by_set.pro.samples : 0;
     if (first.parts) g.title = `${g.title} of ${first.listed} tasks`;
-    else if (g.per === "Per picture") g.title = `${g.title}, ${scoreOf(first).total} pictures`;
-    body.append(...compareTable(g.title, g.label, g.models, g.per, g.unit).filter(Boolean));
+    else if (pictures) g.title = `${g.title}, ${pictures} pictures`;
+    body.append(...compareTable(g.title, g.label, g.models, g.per, g.unit, g.ran).filter(Boolean));
     const more = g.models.filter((m) => m.rest.length).map(ranMore).join(" ");
     const noted = g.models.some((m) => m.rest.some(isNotes) || isNotes(m.run));
     if (more || noted) body.append(note([more, noted ? "\"From notes\" means the score was typed in, because the run's own files are gone." : ""]
       .filter(Boolean).join(" ")));
-    if (g.per === "Per picture" && first.summary.tasks > scoreOf(first).total) {
-      body.append(note(`Each run cost covers ${first.summary.tasks} pictures: these ${scoreOf(first).total} and ` +
-        `${first.summary.tasks - scoreOf(first).total} easier ones.`));
+    if (pictures && first.summary.tasks > pictures) {
+      body.append(note(`Each run cost covers ${first.summary.tasks} pictures: these ${pictures} and ` +
+        `${first.summary.tasks - pictures} easier ones.`));
     }
   }
   const compared = new Set(["osworld/osworld", "grounding/grounding"]);
@@ -918,7 +971,7 @@ function failedWhy(t) {
   return likelyCause(t);
 }
 const RESULT_WORDS = { success: "Passed", failure: "Failed", false_success: "Failed", missed: "Failed", timeout: "Timed out",
-  error: "Broke down", compromised: "Failed", "not graded": "Not graded" };
+  error: "Broke down", compromised: "Failed", "not graded": "Not graded", "no score": "No score" };
 
 // The lines of "What this run cost" for a run or a pass of the full list: [name, what it is, amount].
 function costLines(run) {
@@ -927,11 +980,14 @@ function costLines(run) {
   const graded = (r) => r.mode === "mind2web" || graderPart(r).value !== 0;
   const used = !NO_VM_MODES.has(run.mode) && !(cost.vm === 0 && /no VM used/.test(cost.notes.vm));
   const google = used && cost.vmName === "Google VM";
-  const broke = scoreOf(run).broke && cost.model === 0;
+  // $0 with calls that had no price is a cost that was not logged, not proof that no model was called.
+  const unlogged = cost.model === 0 && cost.missing.includes("model");
+  const broke = scoreOf(run).broke && cost.model === 0 && !unlogged;
   const names = [...new Set(runs.map(modelName))].join(", ");
   const low = cost.notes.model ? ` ${cost.notes.model.charAt(0).toUpperCase()}${cost.notes.model.slice(1).replace(/\.$/, "")}.` : "";
-  const lines = [["Model (API)", broke ? "The task broke down before the first call." : `${names}, by Operon's own count.${low}`,
-    dollars(cost.model)]];
+  const all = run.summary.tasks === 1 ? "The task" : `All ${run.summary.tasks} tasks`;
+  const lines = [["Model (API)", broke ? `${all} broke down before the first call.` : `${names}, by Operon's own count.${low}`,
+    unlogged ? NOT_LOGGED : dollars(cost.model)]];
   if (runs.some(graded)) {
     const grader = (run.config.grader && run.config.grader.model) || run.judge_model;
     lines.push(["Grader (API)", grader ? `${prettyModel(grader)} checks each result.` : cost.notes.other, dollars(cost.other)]);
@@ -960,11 +1016,11 @@ function costSubline(run) {
   if (cost.total !== null && pictures) {
     const sets = (run.summary.grounding && run.summary.grounding.by_set) || {};
     const pro = sets.pro ? sets.pro.samples : 0;
-    said.push(`That is ${dollars(cost.total / pictures)} for each of ${pictures} pictures` +
+    said.push(`${plus ? "At least" : "That is"} ${dollars(cost.total / pictures)} for each of ${pictures} pictures` +
       (pro && pro < pictures ? `: ${pro} from ScreenSpot-Pro and ${pictures - pro} from the easier ScreenSpot-v2.` : "."));
   } else if (cost.total !== null && passed && !(plus && !cost.total)) {
     said.push(`${plus ? "At least" : "That is"} ${dollars(cost.total / passed)} for each task passed.`);
-  } else if (cost.model === 0 && cost.vm > 0) {
+  } else if (cost.model === 0 && cost.vm > 0 && !cost.missing.includes("model")) {
     said.push("The VM only, because no model was called.");
   }
   if (cost.other === null) said.push("The grader's cost was not logged.");
@@ -1039,8 +1095,9 @@ function appBars(pass) {
   let lead = `By app, of the tasks that have a result.`;
   if (listed) {
     const open = apps.map((a) => [a.of - a.scored, a.name]).filter(([n]) => n > 0).sort((a, b) => b[0] - a[0] || appName(a[1]).localeCompare(appName(b[1])));
-    lead = `By app, out of all ${pass.listed} tasks.` + (unscored ? ` The ${unscored} with no score count as not passed: ` +
-      `${joinAnd(open.map(([n, name]) => `${n} in ${name === "multi_apps" ? "several apps" : appName(name)}`))}.` : "");
+    const where = joinAnd(open.map(([n, name]) => `${n} in ${name === "multi_apps" ? "several apps" : appName(name)}`));
+    lead = `By app, out of all ${pass.listed} tasks.` +
+      (unscored ? ` The ${unscored} with no score count as not passed${where ? `: ${where}` : ""}.` : "");
   }
   return [note(lead), ...apps.sort((a, b) => b.hit / b.of - a.hit / a.of || appName(a.name).localeCompare(appName(b.name)))
     .map((a) => el("div", { class: "dom" }, el("span", {}, appName(a.name)), bar(a.of ? a.hit / a.of : 0),
@@ -1058,7 +1115,7 @@ function failedByApp(rows) {
 }
 function failedFold(run, rows) {
   const failed = rows.filter((t) => !t.cut_off && (!["success", "error"].includes(t.outcome) || (!run.parts && t.outcome === "error")));
-  if (!failed.length || scoreOf(run).broke) return null;
+  if (isUngraded(run) || hasNoScore(run) || !failed.length || scoreOf(run).broke) return null;
   return fold("failed", "Tasks that failed", (body) => {
     const review = run.parts && reviewFor(run);
     if (review) {
@@ -1072,9 +1129,11 @@ function unscoredFold(pass) {
   const open = pass.listed - pass.scored;
   if (!open) return null;
   const broke = Math.min(open, pass.broke);
+  const cut = Math.min(open - broke, pass.cut);
   const review = reviewFor(pass);
   const why = review && !review.partial && review.not_run_why;
-  const rows = [[why ? `Not run, because ${why}` : "Not run yet", open - broke], ["The task broke down before it was scored", broke]]
+  const rows = [[why ? `Not run, because ${why}` : "Not run yet", open - broke - cut], ["Stopped midway", cut],
+    ["The task broke down before it was scored", broke]]
     .filter(([, n]) => n > 0).map(([text, n]) => [text, String(n)]);
   return fold("unscored", "Tasks with no score yet", (body) => body.append(table("Tasks with no score", ["Why", "Tasks"], rows, null, "why")),
     String(open));
@@ -1094,17 +1153,20 @@ const costCell = (value, missing) => (state.runCosts === null ? "…" : missing 
 function costCells(run) {
   if (state.runCosts === null) return ["…", "…", "…"];
   const cost = runCost(run);
-  return [costCell(cost.model, cost.model === null), costCell(cost.vm, cost.vm === null), plusDollars(cost.total, cost.missing.length > 0)];
+  return [costCell(cost.model, cost.model === null || (!cost.model && cost.missing.includes("model"))), costCell(cost.vm, cost.vm === null), plusDollars(cost.total, cost.missing.length > 0)];
 }
 function partsTable(pass) {
   const rows = oldestFirst(pass.parts).map((r) => [opener(r, startFmt.format(parseStamp(r.started_at))),
     `${r.summary.success} of ${r.summary.tasks}`, ...costCells(r)]);
-  const ran = pass.parts.reduce((n, r) => n + r.summary.tasks, 0);
-  const foot = ["All parts", `${pass.summary.success} of ${ran}`, ...costCells(pass)];
-  const missed = pass.listed - ran;
+  const foot = ["All parts", `${pass.summary.success} of ${pass.ran}`, ...costCells(pass)];
+  const results = pass.parts.reduce((n, r) => n + r.summary.tasks, 0);
+  const again = results - pass.ran;
+  const missed = pass.listed - pass.ran - pass.cut;
   return [
     table("The parts", ["Started", "Passed", "Model", "VM", "Total"], rows, foot, "parts"),
-    note([missed > 0 ? `${missed} of the ${pass.listed} tasks did not run, so the parts add up to ${ran}.` : "",
+    note([missed > 0 ? `${missed} of the ${pass.listed} tasks did not run${again > 0 ? "" : `, so the parts add up to ${results}`}.` : "",
+      pass.cut ? `${plural(pass.cut, "task")} ${pass.cut === 1 ? "was" : "were"} stopped midway.` : "",
+      again > 0 ? `${plural(again, "task")} ran again in a later part and ${again === 1 ? "counts" : "count"} once in All parts.` : "",
       "Cents may differ by one because of rounding."].filter(Boolean).join(" ")),
     openPanel(pass.parts, pass.parts),
   ];
@@ -1159,8 +1221,8 @@ function everyTask(run) {
   const rows = runTasks(run);
   if (!rows.length) return soft("No task results for this run.");
   const costs = table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], rows.map((t) => {
-    const outcome = isUngraded(run) ? "not graded" : taskOutcome(t);
-    const about = [TASK_KINDS[t.category], ["success", "not graded", "cut off"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
+    const outcome = rowOutcome(run, t);
+    const about = [TASK_KINDS[t.category], ["success", "not graded", "no score", "cut off"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
     return [[`Task ${shortId(t.task)}`, about ? under(about) : null], outcome === "cut off" ? "Cut off" : RESULT_WORDS[outcome] || outcome,
       t.steps == null ? "–" : String(t.steps), t.seconds == null ? "–" : `${Math.round(t.seconds)} s`,
       t.cost_usd == null ? NOT_LOGGED : `${t.cost_estimated ? "about " : ""}$${t.cost_usd.toFixed(3)}`];
@@ -1184,10 +1246,17 @@ function scoreSaid(item, run) {
   }
   if (item.sample) return `A sample of ${item.sample.total}, too small to count as the benchmark's score.`;
   const broke = brokeText(run);
-  const only = broke && run.summary.tasks === 1 ? runTasks(run)[0] : null;
-  if (only) return `The one task tried, ${shortId(only.task)}, broke down after ${only.seconds} seconds, so nothing was tested.`;
+  const only = broke && run.summary.tasks === 1 ? runTasks(run).find((t) => !t.cut_off) : null;
+  if (only) {
+    const after = only.seconds == null ? "" : ` after ${only.seconds} seconds`;
+    return `The one task tried, ${shortId(only.task)}, broke down${after}, so nothing was tested.`;
+  }
   if (broke) return `${broke} Nothing was tested.`;
-  if (run && run.parts) return `${run.summary.success} passed, ${progressText(run)}. A score needs ${PASS_SCORED_SHARE * 100}% of the list.`;
+  if (run && run.parts) {
+    const flag = run.config.flagged;
+    const why = flag ? `The full list was flagged: ${flag}.` : `A score needs ${PASS_SCORED_SHARE * 100}% of the list.`;
+    return `${run.summary.success} passed, ${progressText(run)}. ${why}`;
+  }
   return `${item.why.replace(/…$/, "")}.`;
 }
 function scoreSection(item, run) {
@@ -1370,7 +1439,7 @@ function runPanel(run, runs) {
     return panel;
   }
   loadReport(run).then((report) => {
-    const results = report.results.map((r) => ({ ...r, outcome: ungraded ? "not graded" : taskOutcome(r) }));
+    const results = report.results.map((r) => ({ ...r, outcome: rowOutcome(run, r) }));
     const rows = sortedByOutcome(results);
     tasks.replaceChildren(...(rows.length ? rows.map(taskRow) : [soft("No task results in this report.")]));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
@@ -2001,7 +2070,10 @@ function renderWaste(runs) {
     const spend = taskSpend(t);
     const flag = t.run.config && t.run.config.flagged;
     if (flag && !String(flag).startsWith("part ")) add("Flagged runs", spend, "var(--series-6)");
-    else if (t.outcome !== "success") add(OUTCOME_LABELS[taskOutcome(t)] || taskOutcome(t), spend, OUTCOME_COLORS[taskOutcome(t)] || "var(--soft)");
+    else if (t.outcome !== "success") {
+      const why = t.run.mode === "osworldfull" && unscoredFail(t) ? "no score" : taskOutcome(t);
+      add(OUTCOME_LABELS[why] || why, spend, OUTCOME_COLORS[why] || "var(--soft)");
+    }
   }
   const rows = [...buckets.values()].sort((a, b) => b.value - a.value);
   const wasted = rows.reduce((sum, b) => sum + b.value, 0);

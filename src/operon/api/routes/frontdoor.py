@@ -7,6 +7,7 @@ benchmark runners and other clients start, follow and report runs through them.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
@@ -14,11 +15,18 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from operon.agent import task_files
-from operon.api import frontdoor, stream_tokens
+from operon.api import frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
-from operon.core.secret_text import error_for_api
+from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
-from operon.models.common import StrictModel
+from operon.core.urls import is_web_url, web_url_refusal
+from operon.models.common import MAX_INTENT_CHARS, StrictModel
+from operon.store.schedules import (
+    Schedule,
+    ScheduleError,
+    ScheduleFileError,
+    ScheduleStore,
+)
 
 router = APIRouter(prefix="/app/api")
 
@@ -219,6 +227,68 @@ async def stop(run_id: str, body: StopRequest | None = None) -> dict[str, Any]:
 @router.post("/runs/{run_id}/input")
 async def user_input(run_id: str, body: UserInputRequest) -> dict[str, Any]:
     return await _call(frontdoor.user_input, run_id, body.model_dump())
+
+
+class ScheduleRequest(StrictModel):
+    """KAN-556: a task to start later, or every week."""
+
+    intent: str = Field(min_length=1, max_length=MAX_INTENT_CHARS)
+    at: str = Field(min_length=1, max_length=40)  # local date and time; an offset is converted to local
+    repeat: str = Field(default="once", pattern=r"^(once|weekly)$")
+    environment: str = Field(default="browser", pattern=r"^(browser|desktop)$")
+    start_url: str | None = Field(default=None, min_length=1, max_length=4096)
+    permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
+    max_steps: int = Field(default=25, ge=1, le=200)
+    max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)  # None = OPERON_MAX_TASK_USD
+
+
+def _schedule_view(entry: Schedule) -> dict[str, Any]:
+    view = entry.model_dump()
+    for name in ("intent", "start_url", "last_error"):
+        view[name] = mask_for_api(view[name])
+    return view
+
+
+def _file_error(exc: ScheduleFileError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=error_for_api(exc))
+
+
+@router.get("/schedules")
+async def list_schedules() -> dict[str, Any]:
+    try:
+        entries = await asyncio.to_thread(ScheduleStore().list)
+    except ScheduleFileError as exc:
+        raise _file_error(exc) from exc
+    return {"schedules": await asyncio.to_thread(lambda: [_schedule_view(entry) for entry in entries])}
+
+
+@router.post("/schedules", status_code=status.HTTP_201_CREATED)
+async def add_schedule(body: ScheduleRequest) -> dict[str, Any]:
+    refused = scheduler.refusal(body.environment, body.max_cost_usd)
+    if refused is None and body.start_url and not is_web_url(body.start_url):
+        refused = web_url_refusal(body.start_url, "start_url")
+    if refused:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=mask_for_api(refused))
+    try:
+        entry = await asyncio.to_thread(
+            ScheduleStore().add, now=datetime.now(timezone.utc), **body.model_dump()
+        )
+    except ScheduleError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
+    except ScheduleFileError as exc:
+        raise _file_error(exc) from exc
+    return await asyncio.to_thread(_schedule_view, entry)
+
+
+@router.delete("/schedules/{schedule_id}")
+async def remove_schedule(schedule_id: str = Path(pattern=r"^[0-9a-f]{32}$")) -> dict[str, Any]:
+    try:
+        removed = await asyncio.to_thread(ScheduleStore().remove, schedule_id)
+    except ScheduleFileError as exc:
+        raise _file_error(exc) from exc
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such scheduled task")
+    return {"removed": schedule_id}
 
 
 @router.post("/stream-token")

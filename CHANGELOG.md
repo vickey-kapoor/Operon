@@ -17,6 +17,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   model's file tools cannot open the profile folder (KAN-573).
 
 ### Added
+- Schedule a task to run later or every week: `operon schedule add`, or tick **Schedule** in the Run room. It runs
+  while Operon is running, always with a dollar limit (KAN-556).
 - A notice on your phone when a task finishes, fails or needs you: set `OPERON_PHONE_NOTIFY_URL` to an ntfy
   topic address. Off by default (KAN-555).
 - CI runs the offline tests on macOS on every pull request, and the merge gate requires them.

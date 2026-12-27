@@ -55,6 +55,42 @@ _AFTER_LOGON_GRACE_S = 150.0
 _GUEST_RUNTIME = r"C:\Users\WDAGUtilityAccount\operon-guest"
 
 
+def host_memory_mb() -> int | None:
+    """This PC's total physical memory in MB; None off Windows or when it cannot be read."""
+    if sys.platform == "win32":
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatus()
+        status.dwLength = ctypes.sizeof(status)
+        try:
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(status.ullTotalPhys) // (1024 * 1024)
+        except (OSError, AttributeError):
+            logger.warning("windows-sandbox: could not read this PC's memory", exc_info=True)
+    return None
+
+
+def sandbox_memory_mb(setting: int) -> int:
+    """A positive setting wins; otherwise pick what this PC can give (Windows closes a sandbox it cannot)."""
+    if setting > 0:
+        return setting
+    total = host_memory_mb()
+    return 2048 if total is not None and total < 12 * 1024 else 4096
+
+
 class SandboxClosedEarly(RuntimeError):
     """The sandbox opened and then closed before the guest reported ready."""
 
@@ -136,7 +172,7 @@ class WindowsSandboxProvider(GuestProvider):
         self.exchange = self.work_dir / "exchange"
         self.port = DEFAULT_GUEST_PORT
         settings = get_settings()
-        self.memory_mb = settings.sandbox_memory_mb
+        self.memory_mb = sandbox_memory_mb(settings.sandbox_memory_mb)
         self.start_timeout_s = settings.sandbox_start_timeout
         self._guest_host: str | None = None
         self._started = False
@@ -314,7 +350,7 @@ class WindowsSandboxProvider(GuestProvider):
             # A launch while one runs is silently ignored; fail fast instead of waiting blind.
             raise RuntimeError("Another Windows Sandbox is still running. Close it and start again.")
         wsb = self.write_files()
-        logger.info("windows-sandbox: opening %s", wsb)
+        logger.info("windows-sandbox: opening %s with %s MB of memory", wsb, self.memory_mb)
         self._open(wsb)
         self._started = True
         try:

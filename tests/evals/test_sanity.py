@@ -516,7 +516,8 @@ def test_each_cut_off_task_is_charged_at_once_and_stops_the_same_model(tmp_path:
     assert len(calls) == 3
     report = json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
     assert report["complete"] is True
-    assert report["budget_stop"] == {"limit_usd": 1.0, "spent_usd": 0.81, "tasks_run": 3, "tasks_planned": 5}
+    assert report["budget_stop"] == {"limit_usd": 1.0, "spent_usd": 0.06, "reserve_usd": 0.75, "reserved_count": 3,
+                                     "tasks_run": 3, "tasks_planned": 5}
     assert s.spent_before(tmp_path / "out") == pytest.approx(0.81)
     capsys.readouterr()
     assert s.main(["table", str(tmp_path / "out"), "--models", "gemini"]) == 1

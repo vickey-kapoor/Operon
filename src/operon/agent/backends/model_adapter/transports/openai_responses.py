@@ -25,14 +25,20 @@ _DEFAULT_URL = "https://api.openai.com/v1/responses"
 # KAN-543: the most one answer may use, reasoning and visible text together. The longest of 3,498 saved answers was
 # 13,746 tokens. Without it a runaway answer outlasted the timeout, was asked again and was billed with no record.
 MAX_OUTPUT_TOKENS = 25_000
-# A failure that shows the request never reached OpenAI. Any other may have been served and billed.
-_TIMEOUT_STATUSES = frozenset({408, 504})  # the request may have been served and billed
+# A timeout answered by a status: the request may have been served and billed. Other error statuses were refused.
+_TIMEOUT_STATUSES = frozenset({408, 504})
 # For a lost call with no input count known: characters a token, and tokens allowed for each screenshot (well over
 # what one costs). The request's text and screenshots only: history the server holds is not in it.
 _CHARS_PER_TOKEN, _TOKENS_PER_IMAGE = 4, 5_000
+# A failure that shows the request never reached OpenAI. Any other may have been served and billed.
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol)
 
 logger = logging.getLogger(__name__)
+
+
+def _complete(usage: ModelUsage | None) -> bool:
+    """Whether a reply's usage holds both counts; without them what it cost is unknown (the call counts as lost)."""
+    return usage is not None and usage.input_tokens is not None and usage.output_tokens is not None
 
 
 def _estimated_input(payload: dict[str, Any]) -> int:
@@ -71,6 +77,7 @@ class OpenAIResponsesClient:
         self._attempts: list[dict[str, Any]] = []
         self._last_input_tokens: int | None = None
         self._estimated_input_tokens = 0
+        self._chained = False
 
     def latest_usage(self) -> ModelUsage | None:
         """Everything the last ``create`` is known to have spent, also when it failed."""
@@ -107,6 +114,7 @@ class OpenAIResponsesClient:
             )
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         self._estimated_input_tokens = _estimated_input(payload)
+        self._chained = previous_response_id is not None
         billed: list[ModelUsage] = []  # the usage of every reply that reported one
         try:
             return await self._send(payload, headers, billed)
@@ -162,7 +170,7 @@ class OpenAIResponsesClient:
                 # A cut-off answer is never acted on, whatever it holds: ask again, as after a timeout.
                 if usage is not None:
                     billed.append(usage)
-                note("max_output_tokens", "cut_off" if usage is not None else "lost")
+                note("max_output_tokens", "cut_off" if _complete(usage) else "lost" if usage is None else "no usage")
                 logger.warning("OpenAI's answer reached the limit of %d output tokens", MAX_OUTPUT_TOKENS)
                 delay = schedule.next_delay()
                 if delay is not None:
@@ -172,12 +180,11 @@ class OpenAIResponsesClient:
             if not isinstance(body, dict) or not isinstance(body.get("output"), list) or not body.get("id"):
                 if usage is not None:
                     billed.append(usage)
-                note("no output", "unusable" if usage is not None else "lost")
+                note("no output", "unusable" if _complete(usage) else "lost" if usage is None else "no usage")
                 raise ModelTransportError(f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}")
-            if usage is None:
+            if not _complete(usage):
                 note("no usage", "no usage")  # the answer is used; what it cost is unknown, so it counts as lost
-            else:
-                billed.append(usage)
+            billed.append(usage if usage is not None else self._usage({}))  # whatever counts it did report
             return body
 
     def _spent(self, billed: list[ModelUsage]) -> ModelUsage | None:
@@ -185,21 +192,28 @@ class OpenAIResponsesClient:
         total: ModelUsage | None = None
         for usage in billed:
             total = merge_usage(total, usage)
-        if billed and billed[-1].input_tokens is not None:
-            self._last_input_tokens = billed[-1].input_tokens
-        lost = sum(a["outcome"] in ("lost", "no usage") for a in self._attempts)
+        # A "lost" attempt has no record in ``billed``; a "no usage" one has, so its request is counted already.
+        unrecorded = sum(a["outcome"] == "lost" for a in self._attempts)
+        lost = unrecorded + sum(a["outcome"] == "no usage" for a in self._attempts)
+        own = next((u.input_tokens for u in reversed(billed) if u.input_tokens is not None), None)
+        known, estimate = self._last_input_tokens, self._estimated_input_tokens
+        if own is not None:
+            self._last_input_tokens = own
         if total is None and not lost:
             return None
         if total is None:
-            total = ModelUsage(provider="openai", model=self.profile.model, request_kind="image", request_count=lost)
+            total = ModelUsage(provider="openai", model=self.profile.model, request_kind="image",
+                               request_count=unrecorded)
         else:
-            total = total.model_copy(update={"request_count": total.request_count + lost})
+            total = total.model_copy(update={"request_count": total.request_count + unrecorded})
         pricing, most = self.profile.pricing, None
         if lost and pricing.input_per_mtok is not None and pricing.output_per_mtok is not None:
-            # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate.
+            # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate. A reply
+            # to this same request says its input exactly. Without one, a chained request sends the last known input
+            # plus its own new content, and the figure is never below the estimate of what this request sends.
+            input_tokens = own if own is not None else max(
+                estimate, (known or 0) + (estimate if self._chained and known is not None else 0))
             rate = max(pricing.input_per_mtok, pricing.cache_write_per_mtok or 0.0)
-            known = self._last_input_tokens
-            input_tokens = self._estimated_input_tokens if known is None else known
             each = MAX_OUTPUT_TOKENS * pricing.output_per_mtok + input_tokens * rate
             most = round(lost * each / 1_000_000, 8)
         return total.model_copy(update={"lost_calls": lost, "lost_call_max_usd": most})

@@ -239,3 +239,42 @@ async def test_odd_usage_details_are_unknown_not_an_error(monkeypatch, details) 
     await _create(client)
     usage = client.latest_usage()
     assert usage.input_tokens == 1000 and usage.cache_read_input_tokens is None and usage.thoughts_tokens is None
+
+
+@pytest.mark.parametrize("usage", [{"input_tokens": 1000}, {"output_tokens": 100}, {"input_tokens": "x"}])
+async def test_usage_without_both_counts_is_a_lost_call_that_keeps_what_it_reported(monkeypatch, usage) -> None:
+    client, _ = _client(monkeypatch, {**ANSWER, "usage": usage})
+    assert (await _create(client))["id"] == "r2"
+    got = client.latest_usage()
+    assert (got.lost_calls, got.request_count) == (1, 1) and got.lost_call_max_usd > 0
+    assert got.input_tokens == (1000 if usage.get("input_tokens") == 1000 else None)
+    assert [a["outcome"] for a in client.latest_attempts()] == ["no usage"]
+
+
+def _most_input(client) -> float:
+    return (client.latest_usage().lost_call_max_usd * 1e6 / client.latest_usage().lost_calls - 25_000 * 8) / 2.5
+
+
+async def test_the_most_a_lost_call_cost_is_never_below_what_the_request_sends(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, TIMEOUT)
+    client.max_retries = 0
+    image = [{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]
+
+    async def lost(previous: str | None) -> float:
+        with pytest.raises(ModelTransportError):
+            await client.create(input_items=image, tools=[], previous_response_id=previous)
+        return _most_input(client)
+
+    client._last_input_tokens = 100
+    estimate = await lost(None)
+    assert estimate >= 5000  # a smaller last count never pulls it under the request's own size
+    client._last_input_tokens = 20_000
+    assert await lost(None) == pytest.approx(20_000)
+    assert await lost("r0") == pytest.approx(20_000 + estimate, abs=20)  # a chain adds its new content
+
+
+async def test_a_lost_call_followed_by_a_good_one_takes_that_replys_input_count(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, TIMEOUT, ANSWER)
+    client._last_input_tokens = 90_000
+    await _create(client)
+    assert _most_input(client) == pytest.approx(1000)

@@ -435,11 +435,24 @@ def killed_runs(folder: Path) -> set[Path]:
             if (folder / name).is_dir() and not any((folder / name).glob("sanity-*.json"))}
 
 
+def reserved(count: int) -> dict[str, Any]:
+    """What a ``budget_stop`` adds for ``count`` cut-off tasks or runs that count ``RESERVE_USD`` each against the cap;
+    ``spent_usd`` beside it stays the known spend."""
+    return {"reserve_usd": round(RESERVE_USD * count, 6), "reserved_count": count} if count else {}
+
+
 def spent_before(folder: Path) -> float:
     """What the reports already in ``folder`` count against the cap. An unreadable one raises ValueError: it is not zero.
 
     ``RESERVE_USD`` is added for each task that was cut off, and once for each model folder that was killed
     (``killed_runs``) or has a report with ``uncounted_calls``."""
+    total, count = before(folder)
+    return total + RESERVE_USD * count
+
+
+def before(folder: Path) -> tuple[float, int]:
+    """``spent_before`` in its two parts: the cost in the reports with their lost calls' maximum, and the number of
+    reserves."""
     total = 0.0
     cut = 0
     unsure = killed_runs(folder)
@@ -457,7 +470,7 @@ def spent_before(folder: Path) -> float:
         cut += sum(cut_off(row) for row in rows)
         if uncounted_calls(report):
             unsure.add(path.parent)
-    return total + RESERVE_USD * (cut + len(unsure))
+    return total, cut + len(unsure)
 
 
 def lost_before(folder: Path) -> dict[str, Any]:
@@ -520,8 +533,10 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     args.out = str(folder / name)
     remaining = round(total - spent, 6)
     if remaining < RESERVE_USD:
+        total_before, count = before(folder)
         lost = lost_before(folder)
-        known = spent - lost.get("lost_call_max_usd", 0.0)
+        known = total_before - lost.get("lost_call_max_usd", 0.0)
+        lost.update(reserved(count))
         print(f"::warning::{name}: ${known:.3f}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
               "nothing started")
         write_stopped_report(folder / name, args, tasks, total, known, lost)
@@ -551,8 +566,8 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         counted = counted_spend(results)
         if round(counted + RESERVE_USD, 6) <= args.max_cost_usd:
             return False
-        lost = bench_runner.lost_stop(results)
-        known = counted - lost.get("lost_call_max_usd", 0.0)
+        known = sum(row["cost_usd"] for row in results)
+        lost = {**bench_runner.lost_stop(results), **reserved(sum(cut_off(row) for row in results))}
         print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{bench_runner.lost_words(lost)}; "
               f"stopping before {task['id']}")
         stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(known, 6), "tasks_run": len(results),

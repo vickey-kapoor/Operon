@@ -535,7 +535,7 @@ function modelPart(run) {
   const gaps = (row && row.model_cost_gaps) || [];
   const gap = LOW_MODEL_COST.some((field) => s[field]) ||
     gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes" && g !== "lost_calls");
-  const lost = s.lost_calls > 0 ? `${s.lost_calls} lost call${s.lost_calls === 1 ? "" : "s"} (timed out), cost not logged` : "";
+  const lost = s.lost_calls > 0 ? `${s.lost_calls} call${s.lost_calls === 1 ? "" : "s"} with no usage reported, cost not logged` : "";
   const c = run.config || {};
   const gpt = s.lost_calls === undefined &&
     [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));

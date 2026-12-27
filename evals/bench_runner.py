@@ -311,12 +311,18 @@ def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def lost_words(stop: dict[str, Any]) -> str:
-    """The words after a "spent $X" message for what ``lost_stop`` recorded; empty without it."""
-    most, count = _amount(stop.get("lost_call_max_usd")), _amount(stop.get("lost_calls"))
-    if not most:
-        return ""
-    calls = "lost calls" if count is None else f"{int(count)} lost call{'' if count == 1 else 's'}"
-    return f" plus up to ${most:.2f} for {calls}"
+    """The words after a "spent $X" message for what counted against the cap beside the known spend: the most the lost
+    calls can have cost (``lost_stop``) and a runner's reserve for cut-off tasks. Empty without either."""
+    total, parts = 0.0, []
+    for money, number, one in (("lost_call_max_usd", "lost_calls", "lost call"),
+                               ("reserve_usd", "reserved_count", "cut-off task or run")):
+        most, count = _amount(stop.get(money)), _amount(stop.get(number))
+        if not most:
+            continue
+        total += most
+        many = one.replace("call", "calls") if one == "lost call" else "cut-off tasks or runs"
+        parts.append(many if count is None else f"{int(count)} {one if count == 1 else many}")
+    return f" plus up to ${total:.2f} counted for {' and '.join(parts)}" if parts else ""
 
 
 def lost_summary(results: list[dict[str, Any]]) -> dict[str, int]:

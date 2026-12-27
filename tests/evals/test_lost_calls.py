@@ -97,8 +97,8 @@ def test_the_page_shows_a_lost_call_as_a_cost_that_is_too_low() -> None:
     process.stdout.write(JSON.stringify([of(r("gpt-6.1-sol", { lost_calls: 1 })), of(r("gemini-x", { lost_calls: 2 })),
       of(r("gpt-6.1-sol", { lost_calls: 0 })), of(r("gpt-6.1-sol", {}))]));""")
     one, two, none, old = found
-    assert one == ["1 lost call (timed out), cost not logged", True]
-    assert two == ["2 lost calls (timed out), cost not logged", True]
+    assert one == ["1 call with no usage reported, cost not logged", True]
+    assert two == ["2 calls with no usage reported, cost not logged", True]
     assert none == ["", False]
     assert "OpenAI's page" in old[0] and old[1] is True
 
@@ -163,7 +163,7 @@ def test_a_cap_stop_and_its_alert_keep_the_known_spend_apart(capsys) -> None:
                   "lost_call_max_usd": 2.0, "lost_calls": 1}}
     sent: list[str] = []
     check_alerts(None, prepare(report, {}), sent.append)
-    assert "(spent $0.10 plus up to $2.00 for 1 lost call)" in sent[0]
+    assert "(spent $0.10 plus up to $2.00 counted for 1 lost call)" in sent[0]
     assert br.lost_words({"lost_call_max_usd": "rm -rf", "lost_calls": "x"}) == ""
     # Mind2Web, WebArena and WebGames record a plain flag: the rows say what the lost calls may have cost.
     run = {"budget_stop": True}
@@ -187,3 +187,10 @@ def test_the_full_list_totals_carry_lost_calls(tmp_path) -> None:
     part = tmp_path / "part.json"
     part.write_text(json.dumps({**identity, "results": [{**_row("r1", lost_calls=2), "id": task["id"]}]}), "utf-8")
     assert osworld_full.merge([str(part)])["totals"]["lost_calls"] == 2
+
+
+def test_the_sanity_reserve_is_named_apart_from_the_known_spend() -> None:
+    stop = {"spent_usd": 0.06, "lost_call_max_usd": 2.0, "lost_calls": 1, **sanity.reserved(3)}
+    assert br.lost_words(stop) == " plus up to $2.75 counted for 1 lost call and 3 cut-off tasks or runs"
+    assert br.lost_words(sanity.reserved(1)) == " plus up to $0.25 counted for 1 cut-off task or run"
+    assert sanity.reserved(0) == {}

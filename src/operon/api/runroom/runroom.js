@@ -39,6 +39,8 @@
 
   function showConnect(message) {
     closePicker(); // a modal dialog would leave the panel behind it, out of reach
+    closeReplay();
+    closeLightbox(); // it lies over the panel
     $("connect").hidden = false;
     var err = $("connect-error");
     err.hidden = !message;
@@ -462,21 +464,23 @@
     $("folder-btn").focus();
   }
 
+  // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
+  function wrapTab(ev) {
+    if (ev.key !== "Tab") return;
+    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("input, button:not(:disabled)"));
+    var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (document.activeElement !== edge) return;
+    ev.preventDefault();
+    stops[ev.shiftKey ? stops.length - 1 : 0].focus();
+  }
+
   function initTaskFiles() {
     $("upload-btn").addEventListener("click", function () { $("file-input").click(); });
     $("file-input").addEventListener("change", addFiles);
     $("folder-btn").addEventListener("click", openPicker);
     $("folder-cancel").addEventListener("click", closePicker);
     $("folder-panel").addEventListener("cancel", function (ev) { ev.preventDefault(); closePicker(); }); // Escape
-    // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
-    $("folder-panel").addEventListener("keydown", function (ev) {
-      if (ev.key !== "Tab") return;
-      var stops = Array.prototype.slice.call(this.querySelectorAll("input, button:not(:disabled)"));
-      var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
-      if (document.activeElement !== edge) return;
-      ev.preventDefault();
-      stops[ev.shiftKey ? stops.length - 1 : 0].focus();
-    });
+    $("folder-panel").addEventListener("keydown", wrapTab);
     $("folder-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       openFolder($("folder-path").value.trim());
@@ -716,6 +720,8 @@
   }
 
   function freeStepLog() {
+    closeReplay();
+    $("replay-btn").hidden = true;
     if (!stepLog) return;
     Object.keys(stepLog.rows).forEach(function (k) {
       var row = stepLog.rows[k];
@@ -815,14 +821,31 @@
     return JSON.stringify([s.label, s.channel, s.thought, s.answer, s.tools, s.environment_block, s.ok]);
   }
 
+  // The server withholds a picture it served before: the thumbnail, the larger view of it and any
+  // answer still on its way all go.
+  function dropThumb(row) {
+    row.token = (row.token || 0) + 1;
+    row.inflight = false;
+    row.shotUrl = null;
+    row.tries = 0;
+    row.shot.textContent = "";
+    if (!row.blobUrl) return;
+    if (lightboxSrc === row.blobUrl) closeLightbox();
+    URL.revokeObjectURL(row.blobUrl);
+    row.blobUrl = null;
+  }
+
   function loadThumb(row, url) {
-    if (!url || row.inflight || row.shotUrl === url || row.tries >= 3) return;
+    if (!url) { dropThumb(row); return; }
+    if (row.inflight || row.shotUrl === url || row.tries >= 3) return;
     var log = stepLog;
+    var token = row.token;
     row.inflight = true;
     row.tries += 1;
     fetch(url, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
       .then(function (res) { if (!res.ok) throw new Error("no image"); return res.blob(); })
       .then(function (blob) {
+        if (row.token !== token) return;
         row.inflight = false;
         if (stepLog !== log) return;
         var old = row.blobUrl;
@@ -838,12 +861,14 @@
         row.shot.appendChild(img);
         if (old) URL.revokeObjectURL(old);
       })
-      .catch(function () { row.inflight = false; });
+      .catch(function () { if (row.token === token) row.inflight = false; });
   }
 
   var lightbox = null;
+  var lightboxSrc = null;
   function openLightbox(src) {
     closeLightbox();
+    lightboxSrc = src;
     var overlay = el("div", "overlay lightbox");
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-label", "Screenshot");
@@ -856,7 +881,7 @@
     lightbox = overlay;
   }
   function closeLightbox() {
-    if (lightbox) { lightbox.remove(); lightbox = null; }
+    if (lightbox) { lightbox.remove(); lightbox = null; lightboxSrc = null; }
   }
 
   function mergeSteps(steps) {
@@ -872,6 +897,7 @@
         log.order.push(key);
         added = true;
       }
+      row.data = s; // the newest the server said: the replay reads this, never the thumbnail
       var sig = rowSig(s);
       if (row.sig !== sig) {
         if (row.sig) {
@@ -890,6 +916,7 @@
       loadThumb(row, s.screenshot_url);
     });
     if (added) layoutSteps();
+    syncReplay();
   }
 
   function layoutSteps() {
@@ -926,6 +953,153 @@
       if (log.list.children[i] !== node) log.list.insertBefore(node, log.list.children[i] || null);
     });
     while (log.list.children.length > wanted.length) log.list.removeChild(log.list.lastChild);
+  }
+
+  // ---- replay (KAN-567) ----
+  var REPLAY_MS = 1500;
+  var NO_PICTURE = "No picture for this step. Private screens are never shown.";
+  var replay = { key: null, url: null, blobUrl: null, token: 0, timer: null, playing: false, settled: false };
+
+  // The steps the list shows, in its order; an action retried within a step is not replayed.
+  function replayKeys() {
+    if (!stepLog) return [];
+    return stepLog.order.filter(function (key) { return stepLog.rows[key].data.checked_by !== "retried"; });
+  }
+
+  // Also drops the answer of a fetch still in flight.
+  function forgetPicture() {
+    replay.token += 1;
+    replay.url = null;
+    $("replay-picture").textContent = "";
+    if (replay.blobUrl) URL.revokeObjectURL(replay.blobUrl);
+    replay.blobUrl = null;
+  }
+
+  function stopPlaying() {
+    if (replay.timer) clearTimeout(replay.timer);
+    replay.timer = null;
+    replay.playing = false;
+    $("replay-play").textContent = "Play";
+  }
+
+  function freeReplay() {
+    stopPlaying();
+    forgetPicture();
+    replay.key = null;
+  }
+
+  function closeReplay() {
+    freeReplay();
+    if ($("replay-panel").open) $("replay-panel").close();
+  }
+
+  function describeReplayStep(keys) {
+    var at = keys.indexOf(replay.key);
+    var s = stepLog.rows[replay.key].data;
+    $("replay-count").textContent = "Step " + (at + 1) + " of " + keys.length;
+    $("replay-label").textContent = s.label || "";
+    $("replay-answer").textContent = s.answer ? "Final answer: " + s.answer : "";
+    $("replay-answer").hidden = !s.answer;
+    $("replay-before").hidden = !(s.screenshot_url && s.screen_before);
+    var focused = document.activeElement;
+    $("replay-back").disabled = at <= 0;
+    $("replay-next").disabled = at >= keys.length - 1;
+    if (focused && focused.disabled) $("replay-play").focus();
+  }
+
+  function armReplay() {
+    if (replay.timer) clearTimeout(replay.timer);
+    replay.timer = null;
+    var keys = replayKeys();
+    if (keys.indexOf(replay.key) >= keys.length - 1) { stopPlaying(); return; }
+    replay.timer = setTimeout(function () {
+      var now = replayKeys();
+      showReplayStep(now[now.indexOf(replay.key) + 1]);
+    }, REPLAY_MS);
+  }
+
+  // Play waits for the picture (or its note) before it counts down to the next step.
+  function replayPictureDone(node) {
+    $("replay-picture").textContent = "";
+    $("replay-picture").appendChild(node);
+    replay.settled = true;
+    if (replay.playing) armReplay();
+  }
+
+  function replayNoPicture() {
+    $("replay-before").hidden = true;
+    replayPictureDone(el("p", "replay-note", NO_PICTURE));
+  }
+
+  function showReplayStep(key) {
+    forgetPicture(); // the previous step's picture never stays up
+    replay.key = key;
+    replay.settled = false;
+    describeReplayStep(replayKeys());
+    var url = stepLog.rows[key].data.screenshot_url || null;
+    replay.url = url;
+    if (!url) { replayNoPicture(); return; }
+    var token = replay.token;
+    fetch(url, { headers: { "X-API-Key": getKey() }, cache: "no-store" })
+      .then(function (res) {
+        if (res.status === 401) { showConnect("That key was not accepted."); throw new ApiError(401, ""); }
+        if (!res.ok) throw new Error("no image");
+        return res.blob();
+      })
+      .then(function (blob) {
+        if (replay.token !== token) return;
+        replay.blobUrl = URL.createObjectURL(blob);
+        var img = el("img", "replay-img");
+        img.alt = "Screenshot of this step";
+        img.src = replay.blobUrl;
+        replayPictureDone(img);
+      })
+      .catch(function () { if (replay.token === token) replayNoPicture(); });
+  }
+
+  // After every merge of steps: the button, and a player left open follows the newest data.
+  function syncReplay() {
+    var keys = replayKeys();
+    $("replay-btn").hidden = !keys.length;
+    if (!$("replay-panel").open || !replay.key) return;
+    if ((stepLog.rows[replay.key].data.screenshot_url || null) !== replay.url) showReplayStep(replay.key);
+    else describeReplayStep(keys);
+  }
+
+  function openReplay() {
+    var keys = replayKeys();
+    if (!keys.length) return;
+    closeLightbox();
+    $("replay-panel").showModal();
+    showReplayStep(keys[0]);
+    $("replay-play").focus();
+  }
+
+  function moveReplay(by) {
+    stopPlaying();
+    var keys = replayKeys();
+    var key = keys[keys.indexOf(replay.key) + by];
+    if (key) showReplayStep(key);
+  }
+
+  function togglePlay() {
+    if (replay.playing) { stopPlaying(); return; }
+    var keys = replayKeys();
+    replay.playing = true;
+    $("replay-play").textContent = "Pause";
+    if (keys.indexOf(replay.key) >= keys.length - 1 && keys.length > 1) showReplayStep(keys[0]);
+    else if (replay.settled) armReplay();
+  }
+
+  function initReplay() {
+    $("replay-btn").addEventListener("click", openReplay);
+    $("replay-back").addEventListener("click", function () { moveReplay(-1); });
+    $("replay-next").addEventListener("click", function () { moveReplay(1); });
+    $("replay-play").addEventListener("click", togglePlay);
+    $("replay-close").addEventListener("click", closeReplay);
+    $("replay-panel").addEventListener("keydown", wrapTab);
+    // Escape closes a dialog by itself. The event comes late, so a player opened again is left alone.
+    $("replay-panel").addEventListener("close", function () { if (!$("replay-panel").open) freeReplay(); });
   }
 
   // ---- approve, steer and stop (KAN-391) ----
@@ -1625,10 +1799,11 @@
       closeLive();
       if (lastShotUrl(run)) {
         loadShot(run);
-      } else if (over && run.recent_steps && run.recent_steps.length) {
+      } else if (run.recent_steps && run.recent_steps.length) {
         clearImage();
         showLiveNote("No picture for this step.");
       } else if (!over) {
+        clearImage();
         showLiveNote("Live view is not available for this run");
       } else {
         clearImage();
@@ -1910,6 +2085,7 @@
 
     $("task-form").addEventListener("submit", sendTask);
     initTaskFiles();
+    initReplay();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });
@@ -1968,6 +2144,11 @@
       showConnect("");
     });
     document.addEventListener("keydown", function (ev) {
+      if ($("replay-panel").open) { // on the document: a button that turns off loses the focus
+        if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); moveReplay(ev.key === "ArrowLeft" ? -1 : 1); }
+        else if (ev.key === "Escape") closeReplay();
+        return;
+      }
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }

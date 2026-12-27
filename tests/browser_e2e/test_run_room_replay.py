@@ -1,0 +1,139 @@
+"""The Run room's replay of a run (KAN-567), in a real Chromium against the real API and a scripted model ($0).
+
+The run types into a password field, so that step's screen is private and is never shown. One step's
+pictures are then deleted from disk, so its fetch answers 404. Both show a note and no picture.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from .harness import call, say
+from .run_room_server import KEY, serve_run_room
+from .site import grid_point
+
+INTENT = "Type the password and click the button labelled B"
+ANSWER = "The task is complete."
+NOTE = "No picture for this step. Private screens are never shown."
+
+
+def test_a_finished_run_replays_step_by_step(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    script = [
+        call("navigate", url=site.url("/t/login")),
+        call("type_text_at", text="love" + "lace", press_enter=False, **grid_point("login_pass")),
+        call("navigate", url=site.url("/t/buttons")),
+        call("click_at", **grid_point("btn_bravo")),
+        say(ANSWER),
+    ]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            problems: list[str] = []
+            page.on("console", lambda msg: problems.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda exc: problems.append(str(exc)))
+
+            page.goto(f"{url}/app#key={KEY}")
+            replay_button = page.locator("#replay-btn")
+            expect(replay_button).to_be_hidden()  # no step to replay yet
+            page.fill("#task-input", INTENT)
+            page.select_option("#mode-select", "auto")
+            page.get_by_role("button", name="Send").click()
+            page.wait_for_url("**/app/runs/*")
+            run_url = page.url
+            expect(page.locator("#finish .final-answer")).to_have_text(ANSWER, timeout=60_000)
+            expect(page.locator("#steps .step-row .step-label")).to_have_count(5, timeout=15_000)
+            labels = page.locator("#steps .step-row .step-label").all_inner_texts()
+
+            dialog = page.locator("#replay-panel")
+            img, note = dialog.locator("img"), dialog.locator(".replay-note")
+            count, label = page.locator("#replay-count"), page.locator("#replay-label")
+
+            def shows(number: int) -> None:
+                expect(count).to_have_text(f"Step {number} of 5")
+                expect(label).to_have_text(labels[number - 1])
+
+            def picture() -> str:
+                expect(img).to_be_visible()
+                page.wait_for_function("() => { const i = document.querySelector('#replay-panel img'); return i && i.naturalWidth > 0; }")
+                return img.screenshot().hex()
+
+            replay_button.click()
+            shows(1)
+            first = picture()
+            expect(page.locator("#replay-back")).to_be_disabled()
+            page.locator("#replay-next").click()  # the step that typed the password: private
+            shows(2)
+            expect(note).to_have_text(NOTE)
+            expect(img).to_have_count(0)
+            page.locator("#replay-next").click()
+            shows(3)
+            third = picture()
+            assert third != first
+            page.keyboard.press("ArrowLeft")
+            shows(2)
+            expect(img).to_have_count(0)
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("ArrowRight")
+            shows(5)  # the stop, with the final answer
+            expect(page.locator("#replay-answer")).to_have_text(f"Final answer: {ANSWER}")
+            expect(page.locator("#replay-next")).to_be_disabled()
+            picture()
+            page.locator("#replay-back").click()
+            shows(4)
+
+            # Play on the last step starts over, walks to the end by itself and stops there.
+            page.keyboard.press("ArrowRight")
+            shows(5)
+            play = page.locator("#replay-play")
+            play.click()
+            expect(play).to_have_text("Pause")
+            shows(1)
+            shows(2)
+            expect(img).to_have_count(0)
+            shows(3)
+            play.click()  # pause
+            expect(play).to_have_text("Play")
+            page.wait_for_timeout(2_000)
+            shows(3)
+            play.click()
+            shows(5)
+            expect(play).to_have_text("Play", timeout=5_000)
+
+            # It fits a phone, and Escape closes it.
+            page.set_viewport_size({"width": 390, "height": 700})
+            card = page.locator(".replay-card")
+            assert card.evaluate("c => c.scrollWidth <= c.clientWidth && c.getBoundingClientRect().right <= 390")
+            expect(page.locator("#replay-close")).to_be_in_viewport()
+            page.keyboard.press("Escape")
+            expect(dialog).to_be_hidden()
+            page.set_viewport_size({"width": 1280, "height": 800})
+            assert problems == []
+
+            # A picture deleted since the page read the steps: the note, never the last picture.
+            run_dir = tmp_path / "runs" / run_url.rsplit("/", 1)[1]
+            deleted = list((run_dir / "step_3").glob("*.png"))
+            assert deleted, sorted(run_dir.rglob("*.png"))
+            for path in deleted:
+                path.unlink()
+            replay_button.click()
+            shows(1)
+            picture()
+            page.locator("#replay-next").click()
+            page.locator("#replay-next").click()
+            shows(3)
+            expect(note).to_have_text(NOTE)
+            expect(img).to_have_count(0)
+
+            # Leaving the run closes the player.
+            page.go_back()
+            expect(dialog).to_be_hidden()
+            expect(replay_button).to_be_hidden()
+            assert all("404" in text for text in problems), problems
+        finally:
+            browser.close()

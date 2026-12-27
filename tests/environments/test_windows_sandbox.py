@@ -247,6 +247,15 @@ def test_timeout_says_whether_the_logon_command_ran(provider, monkeypatch):
         provider.start()
 
 
+@pytest.mark.parametrize("memory_mb, lower", [(2048, False), (4096, True)])
+def test_timeout_suggests_less_memory_only_when_there_is_less_to_ask_for(provider, memory_mb, lower):
+    provider.memory_mb = memory_mb
+    provider.exchange.mkdir(parents=True)
+    message = provider.timeout_message()
+    assert "close other programs" in message
+    assert ("lower OPERON_SANDBOX_MEMORY_MB" in message) is lower
+
+
 def test_start_refuses_while_another_sandbox_runs(provider, monkeypatch):
     monkeypatch.setattr(ws, "sandbox_running", lambda: True)
     monkeypatch.setattr(ws.time, "sleep", lambda s: None)

@@ -294,10 +294,11 @@ class WindowsSandboxProvider(GuestProvider):
         if (self.exchange / LOGON_MARKER).exists():
             seen = "The sandbox ran its logon command, so the guest process started but never reported ready."
         else:
+            lower = " or lower OPERON_SANDBOX_MEMORY_MB (for example 2048)" if self.memory_mb > 2048 else ""
             seen = (
                 "The sandbox never ran its logon command (no logon marker): it did not open, or it is still "
                 f"booting. Windows closes a sandbox that cannot get its {self.memory_mb} MB of memory: close "
-                "other programs or lower OPERON_SANDBOX_MEMORY_MB (for example 2048)."
+                f"other programs{lower}."
             )
         return (
             f"Windows Sandbox did not start Operon's guest within {self.start_timeout_s}s. {seen} "

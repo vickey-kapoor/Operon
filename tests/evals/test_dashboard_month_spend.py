@@ -77,7 +77,7 @@ def test_month_burn_without_a_budget_has_no_budget_figures() -> None:
 
 def test_a_healthy_part_of_the_osworld_full_list_is_not_wasted_as_a_flagged_run() -> None:
     source = APP_JS.read_text(encoding="utf-8")
-    script = _function_source(source, "renderWaste")
+    script = re.search(r"^const taskOutcome = .*$", source, re.M).group(0) + "\n" + _function_source(source, "renderWaste")
     script += """
 const el = (tag, attrs = {}, ...kids) => ({ tag, kids: kids.flat(9) });
 const text = (n) => typeof n === "object" ? n.kids.map(text).join("|") : String(n);

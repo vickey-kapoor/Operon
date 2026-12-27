@@ -33,6 +33,7 @@ def test_browser_native_app_activate_passes_no_console_window() -> None:
     assert kwargs["creationflags"] & subprocess.CREATE_NO_WINDOW, (
         "AppActivate PowerShell must include CREATE_NO_WINDOW"
     )
+    assert "AppActivate(1234)" in mock_run.call_args.args[0][-1], "a quoted pid is read as a window title (KAN-547)"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="creationflags is Windows-specific")

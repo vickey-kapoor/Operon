@@ -248,3 +248,30 @@ def test_shared_vm_time_is_said_to_be_split_only_when_it_was() -> None:
     assert said not in _show(OSWORLD, setup)
     assert said not in _show(OSWORLD, setup + VM + "state.runs[0].summary.mean_seconds = null;")
     assert said in _show(OSWORLD, setup + VM)
+
+
+@needs_node
+def test_the_row_the_page_and_compare_show_the_same_full_list_pass() -> None:
+    setup = PASS + """
+    const h = part("h", "20261202T180000Z", 1, 10, { harness_profile: "thin-hybrid", flagged: undefined,
+      github_run_url: gh(7) });
+    state.tasks.push({ run_key: "a", task: "t10", outcome: "failure", category: "vlc" });
+    a.summary.tasks = 6; a.config.flagged = "partial: 6 of 10 tasks"; use(a, b, h);"""
+    found = _run(setup + """
+    const row = benchmarkStates(state.runs, state.tasks)[0];
+    const compared = perModel(row.passes.filter(passQualifies))[0].run;
+    process.stdout.write(JSON.stringify([row.pass.key, compared.key, row.passes[0].key]));""")
+    assert found == ["pass:a", "pass:a", "pass:h"]
+    page = _show(OSWORLD, setup)
+    assert "Gemini 3.5 Flash, Dec 1 to 2, run in two parts." in page
+
+
+@needs_node
+def test_a_sample_and_a_compare_row_are_picked_like_a_score() -> None:
+    found = _run(SETUP + """
+    const sample = (key, at, harness) => ran(key, "mind2web", { harness_profile: harness, flagged: "partial: 5 of 25 tasks" }, {}, 4, 5, at);
+    const picked = pickRun([sample("p", "20261201T120000Z", "thin"), sample("h", "20261201T180000Z", "thin-hybrid")]);
+    const real = ran("r", "osworld", { harness_profile: "thin-hybrid" }, {}, 18, 25, "20261115T120000Z");
+    const noted = ran("n", "osworld", { from_notes: true, github_run_url: gh(9) }, {}, 21, 25, "20261201T120000Z");
+    process.stdout.write(JSON.stringify([picked.sample.run.key, perModel([real, noted])[0].run.key, pickRun([real, noted]).run.key]));""")
+    assert found == ["p", "r", "r"]

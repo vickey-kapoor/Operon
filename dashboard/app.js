@@ -382,7 +382,8 @@ function pickRun(runs) {
   const says = last && (last.why || (last.odd === "zoom" ? "had zoom on" : "was a small run"));
   const why = last ? `${dateFmt.format(parseStamp(newest[0].started_at))} run${last.broke ? ":" : ""} ${says}`
     : runs.length ? "Only a run from notes" : "No run yet";
-  const small = newest.find(sampleOf);
+  const samples = newest.filter(sampleOf);
+  const small = samples.length ? mainOf(samples) : null;
   return { run: null, score: null, why, sample: small ? { run: small, ...sampleOf(small) } : null };
 }
 
@@ -493,7 +494,7 @@ function passText(pass) {
 function progressText(pass) {
   return pass.listed ? `${pass.scored} of ${pass.listed} tasks have a score` : "no task has a score yet";
 }
-// OSWorld-Verified: the newest pass with a score for most of the list wins over any 25-task run. Without the task
+// OSWorld-Verified: a pass with a score for most of the list, picked by mainOf, wins over any 25-task run. Without the task
 // rows a repeat cannot be ruled out, so nothing is added up.
 function withFullList(item, runs, tasks, tasksFailed) {
   const parts = runs.filter((r) => r.mode === "osworldfull").sort(byNewest);
@@ -503,7 +504,8 @@ function withFullList(item, runs, tasks, tasksFailed) {
     return { ...item, parts, unsummed: true, why: item.runs.length ? item.why : "Full list: task results could not be loaded" };
   }
   const passes = fullListPasses(parts, tasks);
-  const pass = passes.find(passQualifies);
+  const scored = passes.filter(passQualifies);
+  const pass = scored.length ? mainOf(scored) : null;
   if (pass) return { ...item, parts, passes, pass, run: pass, score: scoreOf(pass), why: null, sample: null };
   const flag = passes[0].config.flagged;
   const why = item.runs.length ? item.why : `Full list: ${flag ? `flagged: ${flag}` : progressText(passes[0])}`;
@@ -872,7 +874,9 @@ function perModel(runs) {
     groups.get(name).push(run);
   }
   return [...groups].map(([name, mine]) => {
-    const main = mainOf(mine);
+    // As on a benchmark's row, a run from notes stands for a model only when it has no other.
+    const real = mine.filter((r) => !isNotes(r));
+    const main = mainOf(real.length ? real : mine);
     return { name, run: main, rest: mine.filter((r) => r !== main) };
   }).sort((a, b) => scoreOf(b.run).hit - scoreOf(a.run).hit || byNewest(a.run, b.run));
 }

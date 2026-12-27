@@ -1177,6 +1177,28 @@
       .then(function () { button.disabled = false; });
   }
 
+  // KAN-576: where the time and money went, closed until asked for.
+  function stepTimes(data) {
+    var details = el("details", "step-times");
+    details.appendChild(el("summary", null, "Time, cost and model per step"));
+    var table = el("table");
+    var head = el("tr");
+    ["Step", "What", "Time", "Cost", "Model"].forEach(function (name) { head.appendChild(el("th", null, name)); });
+    table.appendChild(el("thead")).appendChild(head);
+    var body = table.appendChild(el("tbody"));
+    function row(step, what, part) {
+      var tr = body.appendChild(el("tr"));
+      var models = part.models.length ? part.models.join(", ") : (part.cost_usd === 0 ? "none" : "not recorded");
+      [step, what, typeof part.seconds === "number" ? part.seconds.toFixed(1) + " s" : "not recorded",
+        costText(part.cost_usd), models].forEach(function (text) { tr.appendChild(el("td", null, text)); });
+    }
+    data.rows.forEach(function (part) { row(String(part.step), part.label, part); });
+    if (data.other) row("", "Other (planning, waiting, between steps)", data.other);
+    row("", "Total", data.total);
+    details.appendChild(table);
+    return details;
+  }
+
   function renderFinish(report) {
     var box = $("finish");
     var card = report && report.summary_card;
@@ -1205,6 +1227,7 @@
     listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
     listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
     box.appendChild(sum);
+    if (report.step_table) box.appendChild(stepTimes(report.step_table));
     box.hidden = false;
     $("run").setAttribute("data-final", "1"); // the card holds the answer, so the stop row does not repeat it
     if (stepLog) stepLog.finishId = report.run_id;

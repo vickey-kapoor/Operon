@@ -17,6 +17,7 @@ from operon.api.server import app
 from operon.core import vault
 from operon.models.common import StepRequest, StopReason
 from operon.models.policy import ActionType, AgentAction
+from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.background_writer import bg_writer
 from tests.fixtures.batches import untyped
@@ -252,6 +253,51 @@ async def test_the_run_list_carries_steps_and_cost_and_a_gap_is_not_zero(monkeyp
         known = (await client.get("/app/api/runs?limit=1")).json()["runs"][0]
     assert gap["cost_usd"] is None  # a step without usage: the cost is unknown, not $0 (KAN-177)
     assert known["cost_usd"] == 0.5
+
+
+async def test_the_report_has_time_cost_and_model_per_step(monkeypatch, tmp_path, scheduled) -> None:
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE, AgentAction(action_type=ActionType.STOP, text="Saved.")])
+    loop.verifier_service = OwnDoneVerifier()
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        for path, model, cost in (("planner_usage.json", "model-p", 0.004), ("step_1/intent_check_usage.json", "model-c", 0.001)):
+            usage = ModelUsage(provider="gemini", model=model, request_kind="x", estimated_cost_usd=cost)
+            (tmp_path / run_id / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / run_id / path).write_text(usage.model_dump_json(), encoding="utf-8")
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("no table")
+
+        monkeypatch.setattr("operon.api.run_usage.step_timing", broken)
+        without = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+
+    table = report["step_table"]
+    rows, other, total = table["rows"], table["other"], table["total"]
+    assert [row["step"] for row in rows] == [1, 2]
+    assert [row["label"] for row in rows] == [step["label"] for step in report["timeline"]]
+    assert rows[0]["cost_usd"] == 0.001 and rows[0]["models"] == ["model-c"] and rows[0]["seconds"] is not None
+    assert other["cost_usd"] == 0.004 and other["models"] == ["model-p"]
+    assert total["cost_usd"] == report["cost_usd"] == 0.005
+    assert total["seconds"] == report["duration_s"]
+    assert total["calls"] == 2 and total["models"] == ["model-c", "model-p"]
+    assert without["step_table"] is None and without["cost_usd"] == 0.005  # the table never breaks the report
+
+
+def test_the_step_table_puts_the_time_outside_any_step_under_other() -> None:
+    row = {"cost_usd": 0.0, "models": [], "calls": 0}
+    timing = {1: {**row, "seconds": 2.0}, 2: {**row, "seconds": 3.0}}
+    steps = [{"step": 1, "label": "Clicked"}, {"step": 2, "label": "Stopped"}]
+    table = frontdoor._step_table(timing, steps, 9.0, 0.0)
+    assert table["other"] == {**row, "seconds": 4.0}
+    assert sum(r["seconds"] for r in table["rows"]) + table["other"]["seconds"] == table["total"]["seconds"]
+    assert frontdoor._step_table(timing, steps, None, None)["other"] is None
+    assert frontdoor._step_table({**timing, 2: {**row, "seconds": None}}, steps, 9.0, 0.0)["other"] is None
 
 
 def test_format_report_says_cost_not_recorded_when_usage_has_a_gap() -> None:

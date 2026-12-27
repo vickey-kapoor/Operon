@@ -62,7 +62,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   intent check does not accept, KAN-407). Deny rules and the domain allowlist block in every mode, and so
   does a vendor safety confirmation. `ask` asks even when `OPERON_TRUST_GATE=off`.
 - **Report.** `GET /app/api/runs/{run_id}/report` gives the outcome, steps, approvals and
-  takeovers once the run ends. A finished run whose "done" nothing checked (the default thin
+  takeovers once the run ends, and in `step_table` the time, cost, models and calls per step,
+  `other` (calls and time that belong to no step) and the total (KAN-576). A finished run whose "done" nothing checked (the default thin
   harness takes the model's word) has the outcome "Model says done" and `done_checked: false`;
   a run whose done was checked (for example by `OPERON_DONE_CHECK`) says "Done". Its status is
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the
@@ -141,7 +142,7 @@ GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
-GET  /app/api/runs/{run_id}/report
+GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}

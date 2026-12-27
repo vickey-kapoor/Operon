@@ -5,6 +5,18 @@
 import { db, handle } from "../server/db.js";
 import { readLost } from "../server/lostcalls.js";
 
+// Read by itself: without it the estimates still show.
+async function withBilled(rows) {
+  try {
+    const found = await db().query("SELECT run_id::text AS run_id, vm_usd AS billed_vm_usd FROM cloud_run_costs");
+    const billed = new Map(found.rows.map((r) => [r.run_id, r.billed_vm_usd]));
+    return rows.map((r) => (billed.has(r.run_id) ? { ...r, billed_vm_usd: billed.get(r.run_id) } : r));
+  } catch (err) {
+    console.error("Could not read the billed VM costs:", err.code ?? err.name);
+    return rows;
+  }
+}
+
 async function readRuns() {
   // The table is made by the first import of a run's cost; before that the page shows the VM cost as unknown.
   const exists = await db().query(
@@ -14,10 +26,10 @@ async function readRuns() {
   const billed = exists.rows[0].billed;
   const { rows } = await db().query(
     `SELECT run_id::text AS run_id, run_url, created_at, conclusion, vm, vm_seconds, vm_usd_per_hour, vm_cost_usd,
-            model_cost_gaps, detail${billed ? ", cloud_run_costs.vm_usd AS billed_vm_usd" : ""}
-       FROM run_costs ${billed ? "LEFT JOIN cloud_run_costs USING (run_id) " : ""}ORDER BY created_at, run_id`,
+            model_cost_gaps, detail
+       FROM run_costs ORDER BY created_at, run_id`,
   );
-  return rows;
+  return billed ? withBilled(rows) : rows;
 }
 
 export default function handler(req, res) {

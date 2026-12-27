@@ -328,8 +328,8 @@ export and Azure's Cost Management, and saves them in `cloud_costs` (cost before
 A day it gets is replaced; a stored day it does not get is kept. Only projects in the variable `GCP_BILLING_PROJECTS`
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
 in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs).
-`cloud_run_costs` holds each run's billed share of the Google VM, saved once the export reaches a day past the run; until
-then the site shows the estimate.
+`cloud_run_costs` holds each run's billed share of the Google VM, saved once the export reaches a day past the run and
+has every hour it was on, for a run whose VM time `run_costs` knows; until then the site shows the estimate.
 
 The one BigQuery query of a run may bill at most 1 GiB (a bigger one fails and costs nothing), so the daily runs bill at
 most about 31 GiB a month against the 1 TiB free; each run started by hand can add 1 GiB.

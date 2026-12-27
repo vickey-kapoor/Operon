@@ -83,8 +83,8 @@ class Conn:
             rows = [(d,) for d in self.stored_days]
         elif "to_regclass" in sql:
             rows = [(True,)]
-        elif "FROM run_costs" in sql:
-            rows = self.runs
+        elif "FROM run_costs" in sql:  # (run_id, jobs) or (run_id, jobs, vm_seconds)
+            rows = [(r[0], r[1], r[2] if len(r) > 2 else _seconds(r[1]), "operon-osworld (n2-standard-4)") for r in self.runs]
         elif "min(usage_start)" in sql:
             starts = [start for start, *_ in self.kept] + [r["usage_start"] for r in self.inserted("cloud_costs")]
             times = [datetime.fromisoformat(s) for s in starts]
@@ -297,8 +297,17 @@ def _jobs(begin: str, end: str, caller: str = "", stop: str = "success") -> list
     ]
 
 
+def _seconds(jobs: list[dict]) -> int:
+    """What ``run_costs.vm_seconds`` holds for these jobs when every start has its stop."""
+    return round(sum((b - a).total_seconds() for a, b in cb.vm_spans(jobs) or []))
+
+
 def _hour(hour: str, usd: float, sku: str = "N2 Instance Core") -> dict:
     return {"usage_start": hour, "grain": "hour", "sku": sku, "usd": usd}
+
+
+def _spans(runs: list[tuple]) -> dict:
+    return {run_id: spans for run_id, jobs in runs if (spans := cb.vm_spans(jobs))}
 
 
 FIRST, LAST = datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2026, 12, 27, tzinfo=timezone.utc)
@@ -309,14 +318,14 @@ def test_an_hour_is_split_between_runs_by_the_minutes_they_overlap_it() -> None:
             (2, _jobs("2026-12-20T10:50:00+00:00", "2026-12-20T11:30:00+00:00"))]
     hours = [_hour("2026-12-20T10:00:00Z", 4.0), _hour("2026-12-20T11:00:00Z", 1.0),
              _hour("2026-12-20T10:00:00Z", 9.0, "Balanced PD Capacity"), _hour("2026-12-20T15:00:00Z", 7.0)]
-    assert cb.run_shares(runs, hours, FIRST, LAST) == {1: (3.0, "2026-12-27T00:00:00Z"), 2: (2.0, "2026-12-27T00:00:00Z")}
+    assert cb.run_shares(_spans(runs), hours, FIRST, LAST) == {1: (3.0, "2026-12-27T00:00:00Z"), 2: (2.0, "2026-12-27T00:00:00Z")}
 
 
 def test_a_run_waits_until_the_export_is_a_day_past_its_end() -> None:
     runs = [(1, _jobs("2026-12-26T00:10:00+00:00", "2026-12-26T01:00:00+00:00"))]
     hours = [_hour("2026-12-26T00:00:00Z", 1.0)]
-    assert cb.run_shares(runs, hours, FIRST, LAST) == {}
-    assert cb.run_shares(runs, hours, FIRST, LAST + timedelta(hours=1)) != {}
+    assert cb.run_shares(_spans(runs), hours, FIRST, LAST) == {}
+    assert cb.run_shares(_spans(runs), hours, FIRST, LAST + timedelta(hours=1)) != {}
 
 
 def test_a_run_with_no_stop_no_hours_or_from_before_the_export_is_left_alone() -> None:
@@ -324,14 +333,14 @@ def test_a_run_with_no_stop_no_hours_or_from_before_the_export_is_left_alone() -
     failed = [(1, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00", stop="failure"))]
     early = [(2, _jobs("2026-11-20T10:00:00+00:00", "2026-11-20T10:30:00+00:00"))]
     idle = [(3, _jobs("2026-12-21T10:00:00+00:00", "2026-12-21T10:30:00+00:00"))]
-    assert cb.run_shares(failed + early + idle, hours, FIRST, LAST) == {}
+    assert cb.run_shares(_spans(failed + early + idle), hours, FIRST, LAST) == {}
 
 
 def test_batch_cells_of_one_run_are_counted_once_where_they_overlap() -> None:
     one = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00", "cell A / ")
     two = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00", "cell B / ")
     other = _jobs("2026-12-20T10:30:00+00:00", "2026-12-20T11:00:00+00:00")
-    shares = cb.run_shares([(1, one + two), (2, other)], [_hour("2026-12-20T10:00:00Z", 2.0)], FIRST, LAST)
+    shares = cb.run_shares(_spans([(1, one + two), (2, other)]), [_hour("2026-12-20T10:00:00Z", 2.0)], FIRST, LAST)
     assert (shares[1][0], shares[2][0]) == (1.0, 1.0)
 
 
@@ -365,14 +374,62 @@ def test_the_query_may_bill_at_most_one_gib_and_says_when_it_is_over(capsys) -> 
     assert not any(secret in out.out + out.err for secret in SECRETS)
 
 
+def _deleted_runs(conn: Conn) -> list[int]:
+    return [run_id for sql, p, _ in conn.calls if "DELETE FROM cloud_run_costs" in sql for run_id in p[0]]
+
+
+def _billed(runs: list[tuple], *hours: str) -> Conn:
+    conn = Conn(runs=runs)
+    rows = [g("2026-12-01T00:00:00Z"), g("2026-12-25T00:00:00Z")]
+    rows += [g(hour, "hour", resource="operon-osworld", cost=0.5) for hour in hours]
+    assert run(GOOGLE_ENV, Http(google=[bq(rows)]), conn)[0] == 0
+    return conn
+
+
+def test_a_run_whose_vm_time_is_unknown_is_not_billed_and_loses_its_old_figure() -> None:
+    # A first attempt's start with only a later attempt's stop: run_costs leaves vm_seconds NULL.
+    conn = _billed([(77, _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"), None)], "2026-12-20T10:00:00Z")
+    assert not conn.inserted("cloud_run_costs") and _deleted_runs(conn) == [77]
+
+
+def test_a_span_that_disagrees_with_the_recorded_vm_time_is_not_billed() -> None:
+    # Attempt 1 failed before it started the VM; only the steps (not stored) say so. Its job would pair with
+    # attempt 2's stop and stretch over hours the VM was off.
+    failed = _jobs("2026-12-20T08:00:00+00:00", "2026-12-20T08:05:00+00:00")[:1]
+    failed[0]["conclusion"] = "failure"
+    again = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00")
+    conn = _billed([(77, failed + again, 1800)], "2026-12-20T08:00:00Z", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z")
+    assert not conn.inserted("cloud_run_costs") and _deleted_runs(conn) == [77]
+
+
+def test_a_run_extended_by_a_new_attempt_loses_the_old_figure_until_it_settles() -> None:
+    jobs = _jobs("2026-12-24T23:00:00+00:00", "2026-12-24T23:30:00+00:00")
+    conn = _billed([(77, jobs)], "2026-12-24T23:00:00Z")
+    assert not conn.inserted("cloud_run_costs") and _deleted_runs(conn) == [77]
+
+
+def test_a_run_with_an_hour_missing_from_the_records_is_not_billed() -> None:
+    jobs = _jobs("2026-12-20T10:00:00+00:00", "2026-12-20T12:30:00+00:00")
+    conn = _billed([(77, jobs)], "2026-12-20T10:00:00Z", "2026-12-20T12:00:00Z")
+    assert not conn.inserted("cloud_run_costs") and not _deleted_runs(conn)
+
+
+def test_a_query_that_never_finishes_does_not_use_up_the_job(capsys) -> None:
+    waiting = {"jobComplete": False, "jobReference": {"jobId": "job1", "location": "US"}}
+    http = Http(google=[waiting] * 300, azure_answers=[azure([[1, 20261201, "S", "r", "USD"]])])
+    code, conn = run({**GOOGLE_ENV, **AZURE_ENV}, http)
+    assert code == 1 and sum("bigquery" in c[1] for c in http.calls) <= 6
+    assert len(conn.inserted("cloud_costs")) == 1
+
+
 @pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
 def test_storing_twice_stores_nothing_twice_in_a_real_database() -> None:
     psycopg = pytest.importorskip("psycopg")
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         conn.execute("DROP TABLE IF EXISTS cloud_costs, cloud_other_projects, cloud_run_costs, run_costs")
-        conn.execute("CREATE TABLE run_costs (run_id bigint PRIMARY KEY, vm text, jobs jsonb)")
+        conn.execute("CREATE TABLE run_costs (run_id bigint PRIMARY KEY, vm text, jobs jsonb, vm_seconds integer)")
         jobs = json.dumps(_jobs("2026-12-20T10:00:00+00:00", "2026-12-20T10:30:00+00:00"))
-        conn.execute("INSERT INTO run_costs VALUES (77, 'operon-osworld (n2-standard-4)', %s::jsonb)", (jobs,))
+        conn.execute("INSERT INTO run_costs VALUES (77, 'operon-osworld (n2-standard-4)', %s::jsonb, 1800)", (jobs,))
         conn.commit()
     rows = [g("2026-12-01T00:00:00Z"), g("2026-12-20T10:00:00Z", "hour", resource="operon-osworld", cost=0.5),
             g("2026-12-25T00:00:00Z", project="other", cost=2)]
@@ -383,6 +440,14 @@ def test_storing_twice_stores_nothing_twice_in_a_real_database() -> None:
         assert conn.execute("SELECT count(*), sum(usd) FROM cloud_costs").fetchone() == (2, 1.5)
         assert conn.execute("SELECT usage_month, projects, usd FROM cloud_other_projects").fetchall() == [("2026-12", 1, 2.0)]
         assert conn.execute("SELECT run_id, vm_usd FROM cloud_run_costs").fetchall() == [(77, 0.5)]
+        conn.execute("UPDATE run_costs SET vm_seconds = NULL")
+        conn.commit()
+    assert cb.main([], env=env, http=Http(google=[bq(rows)]), now=NOW) == 0
+    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+        assert conn.execute("SELECT count(*) FROM cloud_run_costs").fetchone() == (0,)
+        conn.execute("UPDATE run_costs SET vm_seconds = 1800")
+        conn.commit()
+    assert cb.main([], env=env, http=Http(google=[bq(rows)]), now=NOW) == 0
     # A later answer without the run's day keeps the day, and the run's share with it.
     assert cb.main([], env=env, http=Http(google=[bq([rows[0], rows[2]])]), now=NOW) == 0
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:

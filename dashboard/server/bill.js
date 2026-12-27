@@ -166,7 +166,8 @@ export function withCloud(bill, rows, others = []) {
     let items = month.items;
     for (const provider of Object.keys(PROVIDERS)) {
       const records = mine.filter((r) => r.provider === provider);
-      if (!records.length) continue;
+      // Nothing but Gemini (listed under Model APIs) is no record of the cloud cost: what was typed stays.
+      if (!records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) continue;
       const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
       const at = items.findIndex(typed);
       const left = others.find((o) => o.month === key && o.provider === provider)?.projects;
@@ -174,6 +175,7 @@ export function withCloud(bill, rows, others = []) {
       kept.splice(at < 0 ? kept.length : at, 0, billedItem(provider, records, left));
       items = kept;
     }
+    if (items === month.items) continue;
     const newer = Date.parse(fetched) > Date.parse(month.updated_at) ? fetched : month.updated_at;
     months.set(key, { ...month, updated_at: newer, items });
   }

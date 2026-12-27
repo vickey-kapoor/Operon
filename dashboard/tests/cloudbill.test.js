@@ -13,6 +13,7 @@ let cloud; // rows of cloud_costs, grouped as the route asks
 let others;
 let logged;
 let fail;
+let failOn; // a pattern: only queries matching it fail
 
 beforeEach(() => {
   typed = {};
@@ -21,16 +22,18 @@ beforeEach(() => {
   others = [];
   logged = [];
   fail = false;
+  failOn = null;
   process.env.GLOBAL_CONFIG = "https://global-config.example.invalid/ecfg_example?token=made-up";
   process.env.DASHBOARD_DATABASE_URL = "postgres://dashboard_ro:pw@example.invalid/db";
   globalThis.fetch = async () => Response.json(typed);
   console.error = (...args) => logged.push(args.map(String).join(" "));
   pg.Pool.prototype.query = async (sql) => {
-    if (fail) throw Object.assign(new Error("password authentication failed for dashboard_ro"), { code: "28P01" });
+    if (fail || failOn?.test(sql)) throw Object.assign(new Error("password authentication failed for dashboard_ro"), { code: "28P01" });
     if (/to_regclass/.test(sql)) return { rows: [{ ok: tables, billed: tables }] };
     if (/FROM cloud_costs/.test(sql)) return { rows: cloud };
     if (/FROM cloud_other_projects/.test(sql)) return { rows: others };
-    return { rows: [{ run_id: "7", vm_cost_usd: 0.2, billed_vm_usd: 0.3 }] };
+    if (/FROM cloud_run_costs/.test(sql)) return { rows: [{ run_id: "7", billed_vm_usd: 0.3 }] };
+    return { rows: [{ run_id: "7", vm_cost_usd: 0.2 }] };
   };
 });
 afterEach(() => {
@@ -115,4 +118,63 @@ test("runcosts sends each run's billed VM cost, and works before that table exis
   };
   assert.equal((await call(runcosts)).status, 200);
   assert.ok(!/cloud_run_costs/.test(asked.at(-1)));
+});
+
+test("without the typed bill the billed cloud costs still show, and the answer says what is missing", async () => {
+  globalThis.fetch = async () => new Response("no", { status: 500 });
+  cloud = [row("google", "Compute Engine", 2)];
+  const { status, body } = await call(bill);
+  assert.equal(status, 200);
+  assert.equal(body.typed_error, true);
+  assert.deepEqual(body.months.map((m) => [m.month, m.items.map((i) => i.usd)]), [["2026-12", [2]]]);
+});
+
+test("without the typed bill and with no cloud records the old error stays", async () => {
+  globalThis.fetch = async () => new Response("no", { status: 500 });
+  for (const setUp of [() => {}, () => { tables = false; }, () => { fail = true; }]) {
+    setUp();
+    const { status, body } = await call(bill);
+    assert.equal(status, 502);
+    assert.deepEqual(body, { error: "Could not read the bill storage" });
+  }
+});
+
+test("the note about other projects failing does not hide the billed costs", async () => {
+  cloud = [row("google", "Compute Engine", 2)];
+  failOn = /cloud_other_projects/;
+  const { body } = await call(bill);
+  assert.equal(body.months[0].items[0].usd, 2);
+  assert.equal(body.cloud_error, undefined);
+});
+
+test("a database that never answers leaves the typed bill", async (t) => {
+  typed = { "bill_2026-12": december() };
+  pg.Pool.prototype.query = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = call(bill);
+  let done = false;
+  answer.then(() => { done = true; });
+  for (let i = 0; i < 20 && !done; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(10_000);
+  }
+  assert.ok(done, "the request never answered");
+  const { body } = await answer;
+  assert.deepEqual(body.months, [december()]);
+  assert.equal(body.cloud_error, true);
+});
+
+test("a month whose only Google records are Gemini keeps what was typed", async () => {
+  typed = { "bill_2026-12": december() };
+  cloud = [row("google", "Gemini API", 9)];
+  const { body } = await call(bill);
+  assert.deepEqual(body.months[0].items, december().items);
+});
+
+test("runcosts still sends the estimates when the billed table cannot be read", async () => {
+  delete process.env.GLOBAL_CONFIG;
+  failOn = /FROM cloud_run_costs/;
+  const { status, body } = await call(runcosts);
+  assert.equal(status, 200);
+  assert.equal(body.runs[0].vm_cost_usd, 0.2);
 });

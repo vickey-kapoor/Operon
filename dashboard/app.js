@@ -1620,6 +1620,7 @@ function monthPicker(month) {
     months.map((m) => el("option", { value: m.month, selected: m.month === month.month }, billMonthName(m.month))));
 }
 const skippedMonths = () => [
+  ...((state.bill && state.bill.typed_error) ? [el("p", { class: "warn" }, "The typed amounts could not be loaded, so only billed cloud costs show.")] : []),
   ...((state.bill && state.bill.cloud_error) ? [el("p", { class: "warn" }, "The billed cloud costs could not be loaded, so typed amounts show.")] : []),
   ...((state.bill && state.bill.skipped) || []).map((s) =>
     el("p", { class: "warn" }, `${billMonthName(s.month)} is left out: ${s.reason}.`)),

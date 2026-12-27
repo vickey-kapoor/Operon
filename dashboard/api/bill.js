@@ -17,21 +17,45 @@ async function readCloud() {
               to_char(max(fetched_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS fetched_at
          FROM cloud_costs GROUP BY usage_month, provider, service ORDER BY usage_month, provider, service`,
     ),
-    db().query("SELECT usage_month AS month, provider, projects FROM cloud_other_projects"),
+    // Only a note: without it the costs still show.
+    db().query("SELECT usage_month AS month, provider, projects FROM cloud_other_projects").catch(() => ({ rows: [] })),
   ]);
   return { rows: costs.rows, others: others.rows };
 }
 
+const CLOUD_WAIT_MS = 5000;
+
+// A database that never answers must not hold back the typed bill.
+function within(ms, promise) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(), { name: "TimeoutError" })), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 export default function handler(req, res) {
   return handle(res, async () => {
-    const bill = await readBill();
+    // Each source is read by itself: either one failing leaves the other showing.
+    let bill = null;
+    let typedError;
     try {
-      const cloud = await readCloud();
-      return cloud ? withCloud(bill, cloud.rows, cloud.others) : bill;
+      bill = await readBill();
     } catch (err) {
+      typedError = err; // readBill logged why
+    }
+    const typed = bill ?? { configured: true, months: [], skipped: [] };
+    try {
+      const cloud = await within(CLOUD_WAIT_MS, readCloud());
+      if (typedError && !cloud?.rows.length) throw typedError;
+      const merged = cloud ? withCloud(typed, cloud.rows, cloud.others) : typed;
+      return typedError ? { ...merged, typed_error: true } : merged;
+    } catch (err) {
+      if (err === typedError) throw err;
       // Only the code or the error's name: its message can name the database's user or host.
       console.error("Could not read the billed cloud costs:", err.code ?? err.name);
-      return { ...bill, cloud_error: true };
+      if (typedError) throw typedError;
+      return { ...typed, cloud_error: true };
     }
   });
 }

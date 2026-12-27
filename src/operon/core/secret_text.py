@@ -7,6 +7,7 @@ the machine too. It lives in ``core`` because the agent package may not import t
 from __future__ import annotations
 
 import base64
+import bisect
 import contextvars
 import html
 import json
@@ -247,6 +248,34 @@ def encoded_pattern(value: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
+# ``vault``'s placeholder (a test checks they are the same; this module loads without ``vault``). Its ``{{secret:`` and
+# ``}}`` are never masked, only its name: a saved step must still say that it typed a secret, also when a value typed
+# into a field is the word "secret".
+_PLACEHOLDER = re.compile(r"\{\{\s*secret:([^{}]*?)\s*\}\}")
+
+
+def _outside_markers(spans: list[tuple[int, int]], text: str) -> list[tuple[int, int]]:
+    """``spans`` without the parts that fall on a placeholder's ``{{secret:`` or ``}}``."""
+    marks: list[tuple[int, int]] = []
+    for match in _PLACEHOLDER.finditer(text):
+        marks += [(match.start(), match.start(1)), (match.end(1), match.end())]
+    if not marks:
+        return spans
+    ends = [end for _start, end in marks]
+    out: list[tuple[int, int]] = []
+    for start, end in spans:
+        for at in range(bisect.bisect_right(ends, start), len(marks)):
+            mark_start, mark_end = marks[at]
+            if mark_start >= end:
+                break
+            if mark_start > start:
+                out.append((start, mark_start))
+            start = mark_end
+        if start < end:
+            out.append((start, end))
+    return out
+
+
 class Needles(list[str]):
     """The literal needles, plus a pattern per stored value for its encoded forms."""
 
@@ -364,7 +393,7 @@ class Needles(list[str]):
                 while found is not None:
                     spans.append(found.span())
                     found = pattern.search(text, found.start() + 1)
-        return spans
+        return _outside_markers(spans, text)
 
     def mask(self, text: str) -> str:
         """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so

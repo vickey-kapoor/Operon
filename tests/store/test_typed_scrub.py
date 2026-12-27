@@ -292,3 +292,28 @@ def test_a_cut_leaves_no_part_of_a_short_value(text: str) -> None:
 def test_a_cut_inside_other_digits_is_not_moved_for_a_short_value() -> None:
     secret_text.register_typed_secret("1234")
     assert secret_text.mask_then_cut("id 912345", 7) == "id 9123"
+
+
+def test_a_typed_value_never_breaks_a_secret_placeholder(tmp_path: Path) -> None:
+    from operon.api.run_export import _saved_decision_typed_secret, secret_step_indexes
+    from operon.core import vault
+
+    secret_text.register_typed_secret("secret")
+    action = {"action_type": "type", "text": "{{secret:LOGIN}}"}
+    row = {"step_index": 1, "policy_decision": {"action": action}, "note": "the secret word"}
+    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    (tmp_path / "step_1").mkdir()
+    (tmp_path / "step_1" / "policy_decision.json").write_text(json.dumps({"action": action}), encoding="utf-8")
+
+    scrub_typed_secrets(tmp_path, ended=True)
+
+    assert "the [secret] word" in (tmp_path / "run.jsonl").read_text(encoding="utf-8")
+    assert secret_step_indexes(tmp_path) == {1}
+    assert _saved_decision_typed_secret(tmp_path / "step_1")
+    text = "type {{secret:LOGIN}} and {{ secret:secret }} now"
+    kept = "type {{secret:LOGIN}} and {{ secret:[secret] }} now"
+    assert secret_text.saved_text(text) == kept
+    assert secret_text.mask_typed(text, secret_text.typed_needles()) == kept
+    assert secret_text.safe_end(text, len("type {{sec")) == len("type {{sec")  # the marker is no secret to keep whole
+    assert "{{secret:LOGIN}}" in state_json(_state(status=RunStatus.SUCCEEDED, intent="use {{secret:LOGIN}}"))
+    assert secret_text._PLACEHOLDER.pattern == vault._PLACEHOLDER.pattern

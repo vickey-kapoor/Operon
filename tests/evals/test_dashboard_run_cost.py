@@ -24,10 +24,10 @@ const c = (r) => { const x = runCost(r); return [x.model, x.vm, x.other, x.total
 def test_a_run_costs_its_model_its_vm_and_its_grader() -> None:
     found = _run(SETUP + """
     costs(vmRow(1, 3600, 0.5));
-    const r = bare("a", "osworld", 1, { held_out_cost_usd: 0.5, gpu_cost_usd: 0.25 });
+    const r = bare("a", "osworld", 1, { gpu_cost_usd: 0.25 });
     state.vmRuns = [r];
     out(c(r));""")
-    assert found == [1.75, 0.5, 0, 2.25, [], 0.45]
+    assert found == [1.25, 0.5, 0, 1.75, [], 0.35]
 
 
 def test_an_unknown_part_is_never_zero() -> None:

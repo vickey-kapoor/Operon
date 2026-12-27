@@ -232,15 +232,12 @@ function pill(outcome) {
 
 // ---------- data selection ----------
 
-function suiteParts(run) {
-  return [run.mode, (run.suite || "").replace(/^(desktop|hybrid)-/, "")];
-}
 function suiteId(run) {
-  return suiteParts(run).join("|");
+  return `${run.mode}|${run.suite || ""}`;
 }
-// "desktop|core" is the address "#desktop/core".
+// "osworld|osworld" is the address "#osworld/osworld".
 function suitePath(run) {
-  return suiteParts(run).join("/");
+  return `${run.mode}/${run.suite || ""}`;
 }
 
 function byNewest(a, b) {
@@ -437,7 +434,7 @@ function passRun({ parts, rows, brokeDown }) {
   const listed = parts.map((r) => listCount(r).listed).find((n) => n !== null) ?? null;
   const scored = parts.reduce((n, r) => n + listCount(r).scored, 0);
   const summary = { tasks: listed, success: merged.filter((t) => t.outcome === "success").length };
-  for (const field of ["cost_usd", "judge_cost_usd", "gpu_cost_usd", "held_out_cost_usd"]) {
+  for (const field of ["cost_usd", "judge_cost_usd", "gpu_cost_usd"]) {
     const sum = parts.reduce((n, r) => n + (r.summary[field] || 0), 0);
     // A part with no recorded cost leaves the pass's cost unknown, not smaller.
     if (field !== "cost_usd" || parts.every(hasCost)) summary[field] = sum;
@@ -504,7 +501,7 @@ function routeFor(hash, stored) {
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
 const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames"]);
-const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "webgames", "grounding"]);
+const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
 
@@ -535,7 +532,7 @@ function modelPart(run) {
   const warning = gap ? "may be too low: some of it was not recorded" : "";
   const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning,
     gpt ? "OpenAI's page showed more than this count" : ""];
-  return { value: s.cost_usd + (s.held_out_cost_usd || 0) + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
+  return { value: s.cost_usd + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
 }
 // One workflow run can hold several benchmark runs on one VM: each takes its share by the time its tasks ran.
 function vmPart(run) {
@@ -1650,15 +1647,10 @@ const SUITE_SLOTS = { "grounding|grounding": 9, "osworld|osworld": 12, "mind2web
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
 }
-// What a run spent on its listed tasks: the agent's model calls, the judge, and a
+// What a run spent: the agent's model calls, the judge, and a
 // self-hosted model's GPU time. Per-task figures divide this by summary.tasks.
-function listedSpend(run) {
-  return (run.summary.cost_usd || 0) + (run.summary.judge_cost_usd || 0) + (run.summary.gpu_cost_usd || 0);
-}
-// Everything a run spent: its listed tasks plus a season run's held-out tasks
-// (summary.held_out_cost_usd, one total with no task rows). Run and suite totals use this.
 function runSpend(run) {
-  return listedSpend(run) + (run.summary.held_out_cost_usd || 0);
+  return (run.summary.cost_usd || 0) + (run.summary.judge_cost_usd || 0) + (run.summary.gpu_cost_usd || 0);
 }
 function suiteLabel(id) {
   const [mode, suite] = id.split("|");
@@ -1685,7 +1677,7 @@ function monthStart(key) {
 function spendEntries(runs) {
   return runs.map((run) => ({
     at: parseStamp(run.started_at),
-    agent: (run.summary.cost_usd || 0) + (run.summary.held_out_cost_usd || 0),
+    agent: run.summary.cost_usd || 0,
     judge: run.summary.judge_cost_usd || 0,
     gpu: run.summary.gpu_cost_usd || 0,
     run,
@@ -1921,7 +1913,6 @@ function renderByModel(entries) {
     add(day, "Unattributed", (run.summary.cost_usd || 0) - attributed > 0.0005 ? run.summary.cost_usd - attributed : 0);
     add(day, "Judge", run.summary.judge_cost_usd || 0);
     add(day, "GPU time", run.summary.gpu_cost_usd || 0);
-    add(day, "Held-out tasks", run.summary.held_out_cost_usd || 0);
   }
   const names = [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name);
   const color = (name) => `var(--series-${Math.min(names.indexOf(name) + 1, MAX_SLOTS)})`;
@@ -2060,8 +2051,7 @@ function everyRun(body) {
     const flagged = run.config && run.config.flagged;
     const sub = [
       `${timeFmt.format(parseStamp(run.started_at))} · ${configLabel(run)} · ${passedText(run)}`,
-      `agent ${fmtUsd(s.cost_usd)}, judge ${fmtUsd(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""}` +
-        `${s.held_out_cost_usd ? `, held-out ${fmtUsd(s.held_out_cost_usd)}` : ""} · running total ${fmtUsd(running)}`,
+      `agent ${fmtUsd(s.cost_usd)}, judge ${fmtUsd(s.judge_cost_usd)}${s.gpu_cost_usd ? `, GPU ${fmtUsd(s.gpu_cost_usd)}` : ""} · running total ${fmtUsd(running)}`,
       flagged ? `Flagged: ${flagged}` : "",
     ].filter(Boolean);
     const line = el("button", { type: "button", class: "miss", id: `cost-${run.key}`, "aria-expanded": String(open),

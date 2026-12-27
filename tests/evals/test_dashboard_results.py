@@ -11,7 +11,7 @@ import pytest
 
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
-FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteParts", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates",
+FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates",
              "routeFor", "isUngraded", "hasNoScore", "passedText")
 CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "dateFmt", "GROUNDING_PER_SET")
 

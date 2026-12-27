@@ -47,6 +47,7 @@ from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment, saved_json
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
+from operon.core.untrusted import mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -465,10 +466,10 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             executed = state.action_history[-1]
             ran = executed.action.action_type
             if conversation.proposed_action_types and ran not in conversation.proposed_action_types:
-                detail = f" ({executed.detail})" if executed.detail else ""
+                detail = f" ({mark_focus_titles(executed.detail)})" if executed.detail else ""
                 error = f"Not executed: the agent ran {ran.value}{detail} instead. Check the screen before going on."
             elif not executed.success:
-                error = executed.detail or "The action failed."
+                error = mark_focus_titles(executed.detail or "") or "The action failed."
                 if executed.batch_failed_index is not None and conversation.call_spans:
                     failed_at = executed.batch_failed_index
         conversation.acknowledged_actions = len(state.action_history)

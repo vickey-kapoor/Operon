@@ -12,6 +12,7 @@ from operon.agent.legacy_rationale import (
     shown_rationale,
 )
 from operon.agent.running_plan import saved_words
+from operon.core.untrusted import unmark
 
 __all__ = ["LEGACY_RATIONALES", "STAND_IN_SENTENCE", "legacy_rationales", "said_summary", "shown_rationale"]
 
@@ -19,10 +20,11 @@ __all__ = ["LEGACY_RATIONALES", "STAND_IN_SENTENCE", "legacy_rationales", "said_
 def said_summary(summary: object) -> str:
     """A saved perception summary as the model's own words: an old run's leading stand-in
     sentence ("Computer Use step evaluated. Tool call: x.") is dropped (KAN-359). Old run files hold raw JSON, so
-    anything that is not text (None, a number, a list, a dict) is not the model's words and gives ""."""
+    anything that is not text (None, a number, a list, a dict) is not the model's words and gives "".
+    The marks a page dialog's text carries for the model are taken out (KAN-570)."""
     if not isinstance(summary, str):
         return ""
-    text = saved_words(summary)  # KAN-388: a saved summary may hold the model's PLAN block, whatever the flag is now
+    text = unmark(saved_words(summary))  # KAN-388: a saved summary may hold the model's PLAN block, whatever the flag is now
     stripped = text.strip()
     if stripped.startswith(STAND_IN_SENTENCE):
         return stripped[len(STAND_IN_SENTENCE):].strip()

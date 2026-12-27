@@ -48,6 +48,7 @@ from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
+from operon.core.untrusted import mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -313,7 +314,7 @@ class ModelAdapterBackend(AgentBackend):
             executed = state.action_history[-1]
             ran = calls_run(last.parsed.action_ends, executed.batch_failed_index or 0)
             last.outcome = "OK" if executed.success else ran_first(
-                ran, f"Error: {executed.detail or 'the action failed'}"
+                ran, f"Error: {mark_focus_titles(executed.detail or '') or 'the action failed'}"
             )
         else:
             # A re-look before the action was recorded (a mid-step retry).

@@ -54,7 +54,7 @@ from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import mask_then_cut, saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
-from operon.core.untrusted import is_marked_fetch, mark
+from operon.core.untrusted import is_marked_fetch, mark, mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import ModelDebugArtifacts
@@ -171,7 +171,7 @@ def _failure_text(executed: ExecutedAction) -> str:
     detail = executed.detail or ""
     last = executed.tool_outputs[-1] if executed.tool_outputs else None
     if last is None or last.ok or last.tool not in _UNTRUSTED_TOOLS:
-        return detail
+        return mark_focus_titles(detail)
     return mark(detail)
 
 

@@ -17,6 +17,10 @@ _ANY_TAG = re.compile(rf"(</?)({_TAGS})", re.IGNORECASE)
 _OPENING = re.compile(rf'<({_TAGS}) id="([^"<>]*)">')
 # The whole of a successful http_get answer as ``ToolRunner`` writes it: the mark opens on the second line.
 _FETCHED = re.compile(rf'status: \d+\n<{WEB_TAG} id="([^"<>\n]*)">\n(.*)\n</{WEB_TAG} id="\1">', re.DOTALL)
+# The marks ``wrap`` writes, each with the line break it adds (a cut record's closing mark has a space instead).
+_MARK_LINE = re.compile(rf'<(?:{_TAGS}) id="[^"<>]*">\n?|[\n ]?</(?:{_TAGS}) id="[^"<>]*">')
+# The focus guard's refusal holds two window titles, which a web page can set.
+_STOLEN = re.compile(r"focus_stolen: (.*?) took focus from (.*)(?=; re-observing)", re.DOTALL)
 
 
 def _closing(tag: str, ident: str) -> str:
@@ -44,6 +48,21 @@ def is_marked_fetch(text: str) -> bool:
     running older code may send a page unmarked, so only this shape is taken as already marked."""
     found = _FETCHED.fullmatch(text)
     return found is not None and _ANY_TAG.search(found[2]) is None
+
+
+def unmark(text: str) -> str:
+    """``text`` as a person reads it: every mark taken out, what was inside kept."""
+    return _MARK_LINE.sub("", text)
+
+
+def mark_focus_titles(detail: str) -> str:
+    """A failed action's detail for the model, the two window titles of a ``focus_stolen`` refusal marked. The
+    saved detail stays as it is, for the person. A detail that lost its end is marked from the first title on."""
+    marked, found = _STOLEN.subn(lambda m: f"focus_stolen: {mark(m[1])} took focus from {mark(m[2])}", detail)
+    if found:
+        return marked
+    head, stolen, rest = detail.partition("focus_stolen: ")
+    return f"{head}{stolen}{mark(rest)}" if stolen else detail
 
 
 def close_open_marks(text: str) -> str:

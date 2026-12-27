@@ -398,8 +398,15 @@ class OpenAIComputerUseBackend(AgentBackend):
                 model_retries=retries,
             )
 
+        async def save_so_far() -> None:
+            # Before a call is asked again: a process killed at its deadline keeps what it lost until then.
+            record_call()
+            await bg_writer.flush()
+
+        tracked = {"before_retry": save_so_far} if hasattr(self.client, "latest_attempts") else {}
         try:
             response = await self.client.create(
+                **tracked,
                 input_items=input_items,
                 tools=tools,
                 previous_response_id=None if restart else conv.previous_response_id,

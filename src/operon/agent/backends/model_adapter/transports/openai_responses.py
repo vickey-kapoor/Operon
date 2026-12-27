@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,6 +31,7 @@ _TIMEOUT_STATUSES = frozenset({408, 504})
 # For a lost call with no input count known: characters a token, and tokens allowed for each screenshot (well over
 # what one costs). The request's text and screenshots only: history the server holds is not in it.
 _CHARS_PER_TOKEN, _TOKENS_PER_IMAGE = 4, 5_000
+_MAX_CHAIN_IDS = 256  # answers kept for the next turn's estimate; abandoned chains must not pile up
 # A failure that shows the request never reached OpenAI. Any other may have been served and billed.
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol)
 
@@ -75,9 +77,10 @@ class OpenAIResponsesClient:
         self._client: httpx.AsyncClient | None = None
         self._last_usage: ModelUsage | None = None
         self._attempts: list[dict[str, Any]] = []
-        self._last_input_tokens: int | None = None
-        self._estimated_input_tokens = 0
-        self._chained = False
+        # What each answer's chain holds, by its response id (one client serves every run of its backend):
+        # (input tokens, output tokens with reasoning; None when the reply did not say).
+        self._chain: dict[str, tuple[int, int | None]] = {}
+        self._sent_input_estimate = 0
 
     def latest_usage(self) -> ModelUsage | None:
         """Everything the last ``create`` is known to have spent, also when it failed."""
@@ -94,7 +97,10 @@ class OpenAIResponsesClient:
         tools: list[dict[str, Any]],
         previous_response_id: str | None,
         instructions: str | None = None,
+        before_retry: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
+        """``before_retry`` is awaited after every attempt that will be asked again, with ``latest_usage`` and
+        ``latest_attempts`` holding what is known so far, so a killed process keeps it."""
         self._last_usage = None
         self._attempts = []
         api_key = (get_settings().openai_api_key or "").strip()
@@ -113,15 +119,33 @@ class OpenAIResponsesClient:
                 timeout=httpx.Timeout(self.timeout_seconds, connect=10.0), transport=self._transport
             )
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        self._estimated_input_tokens = _estimated_input(payload)
-        self._chained = previous_response_id is not None
+        # A chained request also sends what the server holds: the last input and the whole last answer.
+        history = 0
+        if previous_response_id:
+            held, answered = self._chain.get(previous_response_id, (0, None))
+            history = held + (MAX_OUTPUT_TOKENS if answered is None else answered)
+        self._sent_input_estimate = history + _estimated_input(payload)
         billed: list[ModelUsage] = []  # the usage of every reply that reported one
+
+        async def save() -> None:
+            if before_retry is None:
+                return
+            self._last_usage = self._spent(billed)
+            try:
+                await before_retry()
+            except Exception:  # keeping the record must never break the model call
+                logger.warning("what the OpenAI call has spent so far could not be saved", exc_info=True)
+
         try:
-            return await self._send(payload, headers, billed)
+            body = await self._send(payload, headers, billed, save)
+            if previous_response_id:
+                self._chain.pop(previous_response_id, None)
+            return body
         finally:
             self._last_usage = self._spent(billed)
 
-    async def _send(self, payload: dict[str, Any], headers: dict[str, str], billed: list[ModelUsage]) -> dict[str, Any]:
+    async def _send(self, payload: dict[str, Any], headers: dict[str, str], billed: list[ModelUsage],
+                    save: Callable[[], Awaitable[None]]) -> dict[str, Any]:
         assert self._client is not None
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
         attempt = 0
@@ -143,6 +167,7 @@ class OpenAIResponsesClient:
                 note(type(exc).__name__, "refused" if isinstance(exc, _NEVER_SENT) else "lost")
                 delay = schedule.next_delay()
                 if delay is not None:
+                    await save()
                     await pause(delay)
                     continue
                 raise ModelTransportError(f"OpenAI request failed: {exc}") from exc
@@ -154,6 +179,7 @@ class OpenAIResponsesClient:
                         status=response.status_code, retry_after=response.headers.get("retry-after")
                     )
                     if delay is not None:
+                        await save()
                         await pause(delay)
                         continue
                 raise ModelTransportError(f"OpenAI HTTP {response.status_code}: {mask_then_cut(response.text, 300)}")
@@ -174,6 +200,7 @@ class OpenAIResponsesClient:
                 logger.warning("OpenAI's answer reached the limit of %d output tokens", MAX_OUTPUT_TOKENS)
                 delay = schedule.next_delay()
                 if delay is not None:
+                    await save()
                     await pause(delay)
                     continue
                 raise ModelTransportError(f"OpenAI's answer reached the limit of {MAX_OUTPUT_TOKENS} output tokens")
@@ -185,10 +212,18 @@ class OpenAIResponsesClient:
             if not _complete(usage):
                 note("no usage", "no usage")  # the answer is used; what it cost is unknown, so it counts as lost
             billed.append(usage if usage is not None else self._usage({}))  # whatever counts it did report
+            sent = usage.input_tokens if usage is not None and usage.input_tokens is not None else None
+            output = None
+            if usage is not None and usage.output_tokens is not None:
+                output = usage.output_tokens + (usage.thoughts_tokens or 0)  # the chain holds the reasoning too
+            self._chain[body["id"]] = (self._sent_input_estimate if sent is None else sent, output)
+            while len(self._chain) > _MAX_CHAIN_IDS:
+                del self._chain[next(iter(self._chain))]
             return body
 
     def _spent(self, billed: list[ModelUsage]) -> ModelUsage | None:
-        """One record of the reported usage and the lost calls; None when nothing was served."""
+        """One record of the reported usage and the lost calls; None when nothing was served. Changes nothing, so it
+        can be asked again as the call goes on."""
         total: ModelUsage | None = None
         for usage in billed:
             total = merge_usage(total, usage)
@@ -196,9 +231,6 @@ class OpenAIResponsesClient:
         unrecorded = sum(a["outcome"] == "lost" for a in self._attempts)
         lost = unrecorded + sum(a["outcome"] == "no usage" for a in self._attempts)
         own = next((u.input_tokens for u in reversed(billed) if u.input_tokens is not None), None)
-        known, estimate = self._last_input_tokens, self._estimated_input_tokens
-        if own is not None:
-            self._last_input_tokens = own
         if total is None and not lost:
             return None
         if total is None:
@@ -209,10 +241,8 @@ class OpenAIResponsesClient:
         pricing, most = self.profile.pricing, None
         if lost and pricing.input_per_mtok is not None and pricing.output_per_mtok is not None:
             # The most a lost call can have cost: a full-length answer, and its input at the dearer input rate. A reply
-            # to this same request says its input exactly. Without one, a chained request sends the last known input
-            # plus its own new content, and the figure is never below the estimate of what this request sends.
-            input_tokens = own if own is not None else max(
-                estimate, (known or 0) + (estimate if self._chained and known is not None else 0))
+            # to this same request says its input exactly; without one it is the estimate of what the request sends.
+            input_tokens = own if own is not None else self._sent_input_estimate
             rate = max(pricing.input_per_mtok, pricing.cache_write_per_mtok or 0.0)
             each = MAX_OUTPUT_TOKENS * pricing.output_per_mtok + input_tokens * rate
             most = round(lost * each / 1_000_000, 8)

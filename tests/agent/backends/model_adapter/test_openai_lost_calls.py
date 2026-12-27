@@ -49,6 +49,9 @@ def _client(monkeypatch, *replies) -> tuple[OpenAIResponsesClient, list]:
         reply = replies[min(len(seen), len(replies)) - 1]
         if reply == "hang":
             await asyncio.sleep(60)
+        if isinstance(reply, asyncio.Event):  # hangs until the test lets it answer
+            await reply.wait()
+            reply = ANSWER
         if isinstance(reply, Exception):
             raise reply
         return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
@@ -222,7 +225,6 @@ async def test_an_answer_without_usage_is_used_and_counted_lost(monkeypatch) -> 
 
 async def test_with_no_input_count_the_estimate_counts_the_requests_text_and_screenshots(monkeypatch) -> None:
     client, _ = _client(monkeypatch, TIMEOUT, ANSWER)
-    client._last_input_tokens = None
     client.max_retries = 0
     with pytest.raises(ModelTransportError):
         await client.create(input_items=[{"type": "input_text", "text": "a" * 4000},
@@ -255,26 +257,87 @@ def _most_input(client) -> float:
     return (client.latest_usage().lost_call_max_usd * 1e6 / client.latest_usage().lost_calls - 25_000 * 8) / 2.5
 
 
-async def test_the_most_a_lost_call_cost_is_never_below_what_the_request_sends(monkeypatch) -> None:
-    client, _ = _client(monkeypatch, TIMEOUT)
+def _reply(rid: str, input_tokens: int | None, output: int | None) -> dict:
+    usage = {"input_tokens": input_tokens, "output_tokens": output,
+             "output_tokens_details": {"reasoning_tokens": (output or 0) // 2}}
+    return {**ANSWER, "id": rid, "usage": {k: v for k, v in usage.items() if v is not None}}
+
+
+async def _ask(client, previous: str | None) -> None:
+    await client.create(input_items=[{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}], tools=[],
+                        previous_response_id=previous)
+
+
+async def _lost(client, previous: str | None) -> float:
+    with pytest.raises(ModelTransportError):
+        await _ask(client, previous)
+    return _most_input(client)
+
+
+async def test_a_chained_lost_call_counts_the_last_input_and_the_whole_last_answer(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, _reply("a", 20_000, 3000), _reply("b", 500, 40), TIMEOUT)
     client.max_retries = 0
-    image = [{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]
+    await _ask(client, None)
+    await _ask(client, None)  # another run on the same client
+    estimate = await _lost(client, None)
+    assert 5000 <= estimate < 5100  # a new chain holds nothing old
+    assert await _lost(client, "a") == pytest.approx(20_000 + 3000 + estimate, abs=20)
+    assert await _lost(client, "a") == pytest.approx(20_000 + 3000 + estimate, abs=20)  # lost calls add nothing
+    assert await _lost(client, "b") == pytest.approx(500 + 40 + estimate, abs=20)
 
-    async def lost(previous: str | None) -> float:
-        with pytest.raises(ModelTransportError):
-            await client.create(input_items=image, tools=[], previous_response_id=previous)
-        return _most_input(client)
 
-    client._last_input_tokens = 100
-    estimate = await lost(None)
-    assert estimate >= 5000  # a smaller last count never pulls it under the request's own size
-    client._last_input_tokens = 20_000
-    assert await lost(None) == pytest.approx(20_000)
-    assert await lost("r0") == pytest.approx(20_000 + estimate, abs=20)  # a chain adds its new content
+async def test_an_answer_with_no_output_count_counts_as_the_longest_one(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, _reply("a", 20_000, None), TIMEOUT)
+    client.max_retries = 0
+    await _ask(client, None)
+    estimate = await _lost(client, None)
+    assert await _lost(client, "a") == pytest.approx(20_000 + 25_000 + estimate, abs=20)
+
+
+async def test_only_the_returned_reply_is_in_the_chain(monkeypatch) -> None:
+    client, _ = _client(monkeypatch, CUT, _reply("a", 700, 30), _reply("b", 900, 10), TIMEOUT)
+    client.max_retries = 1
+    await _ask(client, None)  # the cut-off reply that was asked again is not in the chain
+    await _ask(client, "a")
+    client.max_retries = 0
+    estimate = await _lost(client, None)
+    assert await _lost(client, "b") == pytest.approx(900 + 10 + estimate, abs=20)
+    assert list(client._chain) == ["b"]  # an id used by a successful call is dropped
 
 
 async def test_a_lost_call_followed_by_a_good_one_takes_that_replys_input_count(monkeypatch) -> None:
     client, _ = _client(monkeypatch, TIMEOUT, ANSWER)
-    client._last_input_tokens = 90_000
     await _create(client)
     assert _most_input(client) == pytest.approx(1000)
+
+
+async def test_a_lost_call_is_on_disk_before_it_is_asked_again(monkeypatch, frame, tmp_path) -> None:
+    """A process killed at its deadline, in a pause or a retry, keeps the calls lost so far."""
+    answer = asyncio.Event()
+    client, seen = _client(monkeypatch, TIMEOUT, answer)
+    shot = frame("abc/step_1")
+    task = asyncio.create_task(_backend(client).perceive(shot, state()))
+    while len(seen) < 2:
+        await asyncio.sleep(0.01)
+    step = Path(shot.artifact_path).parent
+    assert _saved(step, "model_usage.json")["lost_calls"] == 1
+    found = br.run_lost(tmp_path, "abc")
+    assert found["lost_calls"] == 1 and found["lost_call_max_usd"] > 0.2
+    assert [r["reason"] for r in found["model_retries"]] == ["ReadTimeout"]
+    answer.set()
+    await task
+    await bg_writer.flush()
+    usage = _saved(step, "model_usage.json")
+    assert (usage["lost_calls"], usage["request_count"], usage["input_tokens"]) == (1, 2, 1000)
+    assert len(_saved(step, "model_retries.json")["retries"]) == 1
+
+
+async def test_a_failing_save_does_not_break_the_call(monkeypatch, caplog) -> None:
+    client, _ = _client(monkeypatch, TIMEOUT, ANSWER)
+
+    async def broken() -> None:
+        raise OSError("disk full")
+
+    reply = await client.create(input_items=[], tools=[], previous_response_id=None, before_retry=broken)
+    assert reply["id"] == "r2" and client.latest_usage().lost_calls == 1
+    assert "could not be saved" in caplog.text

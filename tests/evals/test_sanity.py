@@ -650,7 +650,8 @@ def test_a_run_with_no_score_exits_one_and_a_stuck_model_has_one(tmp_path: Path,
     def run(cmd, env=None, **kwargs):
         done = stub(cmd, env=env, **kwargs)
         if "-c" not in cmd:
-            run_dir = next(Path(env["OPERON_RUNS_ROOT"]).iterdir())
+            # The runs folder also holds now_running.json while a task runs, and the listing order varies by system.
+            run_dir = next(p for p in Path(env["OPERON_RUNS_ROOT"]).iterdir() if p.is_dir())
             (run_dir / "state.json").write_text(json.dumps(state_json), encoding="utf-8")
         return done
 

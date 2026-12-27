@@ -15,11 +15,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from operon.core import vault
-from operon.core.secret_text import PRIVATE_MARKER, WITHHELD
+from operon.core.secret_text import PRIVATE_MARKER, STEP_FRAMES, WITHHELD
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 MEDIA_SUFFIXES = frozenset({".webm", ".mp4", ".mkv", ".mov", ".avi", ".wav", ".mp3", ".m4a"})
 _STEP_DIR = re.compile(r"step_(\d+)")
+# The screenshots Operon writes into its artifact folders. Nothing else there is Operon's to delete.
+FRAME_NAME = re.compile(r"(?:desktop|region|browser|remote|osworld|osworld_after)_[0-9a-f]{8}\.png")
 # Where a step's decided action is saved before it runs: the Gemini and Claude backends, then the model adapter and
 # OpenAI backends. No backend writes the last name today; runs saved by older versions hold it.
 _DECISION_FILES = ("computer_use_parsed.json", "model_parsed.json", "policy_decision.json")
@@ -58,10 +60,13 @@ def secret_step_indexes(run_dir: Path) -> set[int]:
     return found
 
 
-def saved_decision_typed_secret(step_dir: Path) -> bool:
+def saved_decision_typed_secret(step_dir: Path, *, proven: bool = False) -> bool:
     """True when the step's saved decision types a ``{{secret:NAME}}`` placeholder, or when that cannot be ruled
     out: the file was withheld, or it holds a placeholder and its action cannot be read. A placeholder that is only
-    in the model's words (its reason, its goal) does not count, since logged steps are read here too."""
+    in the model's words (its reason, its goal) does not count, since logged steps are read here too.
+
+    ``proven`` asks for positive evidence, a readable action that types a placeholder: enough to hide is not
+    enough to delete."""
     for name in _DECISION_FILES:
         try:
             text = (step_dir / name).read_text(encoding="utf-8", errors="replace")
@@ -74,12 +79,17 @@ def saved_decision_typed_secret(step_dir: Path) -> bool:
         except ValueError:
             saved = None
         if saved == {"withheld": WITHHELD}:
+            if proven:
+                continue
             return True
         if not vault.has_placeholder(text):
             continue
         decision = saved.get("decision", saved) if isinstance(saved, dict) else None
         action = decision.get("action") if isinstance(decision, dict) else None
-        if not isinstance(action, dict) or vault.action_uses_secret(action):
+        if isinstance(action, dict):
+            if vault.action_uses_secret(action):
+                return True
+        elif not proven:
             return True
     return False
 
@@ -123,16 +133,36 @@ def own_files(folder: Path) -> Iterator[Path]:
         yield from (here / name for name in names if not is_link(here / name))
 
 
-def delete_private_screens(run_dir: Path, browser_root: Path) -> int:
+def _stray_frames(step_dir: Path, roots: tuple[Path, ...]) -> list[Path]:
+    """The screenshots noted for a step that are still in an artifact folder. The list is read from a run file, so
+    only Operon's own frame names inside ``roots`` count, and no link."""
+    try:
+        lines = (step_dir / STEP_FRAMES).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    allowed = [Path(os.path.realpath(root)) for root in roots]
+    found: list[Path] = []
+    for line in lines:
+        path = Path(line)
+        if FRAME_NAME.fullmatch(path.name) is None or is_link(path) or not path.is_file():
+            continue
+        if any(Path(os.path.realpath(path)).is_relative_to(root) for root in allowed):
+            found.append(path)
+    return found
+
+
+def delete_private_screens(run_dir: Path, browser_root: Path, desktop_root: Path) -> int:
     """Delete an ended run's private screenshots, and its recordings when it has a private step. Returns how many
     files went. Every file is tried; the first failure is raised afterwards."""
     if is_link(run_dir) or not run_dir.is_dir():
         return 0
     private = secret_step_indexes(run_dir)
-    private |= {n for n in step_folders(run_dir) if saved_decision_typed_secret(run_dir / f"step_{n}")}
+    private |= {n for n in step_folders(run_dir) if saved_decision_typed_secret(run_dir / f"step_{n}", proven=True)}
     if not private:
         return 0
     targets: list[Path] = []
+    for number in private:
+        targets += _stray_frames(run_dir / f"step_{number}", (browser_root, desktop_root))
     for path in own_files(run_dir):
         suffix = path.suffix.lower()
         step = step_of(path.relative_to(run_dir))

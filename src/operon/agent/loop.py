@@ -132,7 +132,7 @@ from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
-from operon.core.paths import browser_artifacts_dir, safe_run_dir
+from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.run_logging import (
     append_lock,
     run_dir_in,
@@ -5162,7 +5162,7 @@ class AgentLoop:
             if record is None or record.status not in ENDED_STATUSES:
                 return
             await bg_writer.flush()  # the step files that say which steps are private
-            await asyncio.to_thread(delete_private_screens, run_dir, browser_artifacts_dir())
+            await asyncio.to_thread(delete_private_screens, run_dir, browser_artifacts_dir(), desktop_artifacts_dir())
         except Exception as exc:
             self._recovered(run_id, "delete_private_screens", exc)
 

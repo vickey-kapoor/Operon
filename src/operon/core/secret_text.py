@@ -808,8 +808,42 @@ def step_folder_scope(folder: str) -> Iterator[None]:
         _STEP_FOLDER.reset(token)
 
 
+# A guest machine has no step folder: it watches its own call and reports a private screen in its reply.
+_PRIVATE_SEEN: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("operon_private_seen", default=None)
+# The screenshots a step's batch children left in the artifact folders, one path per line.
+STEP_FRAMES = "step_frames"
+
+
+@contextlib.contextmanager
+def private_screen_watch() -> Iterator[list[bool]]:
+    """The list is non-empty afterwards when something inside called ``mark_private_step``."""
+    seen: list[bool] = []
+    token = _PRIVATE_SEEN.set(seen)
+    try:
+        yield seen
+    finally:
+        _PRIVATE_SEEN.reset(token)
+
+
+def note_step_frame(path: str | None) -> None:
+    """Remember a batch child's screenshot, which the next child's replaces and nothing else names, so a private
+    step's can be deleted. Never raises."""
+    folder = _STEP_FOLDER.get()
+    if folder is None or not path:
+        return
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, STEP_FRAMES), "a", encoding="utf-8") as frames:
+            frames.write(path + "\n")
+    except OSError as exc:
+        logging.getLogger(__name__).warning("could not note a step screenshot: %s", type(exc).__name__)
+
+
 def mark_private_step() -> None:
     """Remember that the running step's screen is private. Never raises: it must not fail the type."""
+    seen = _PRIVATE_SEEN.get()
+    if seen is not None:
+        seen.append(True)
     folder = _STEP_FOLDER.get()
     if folder is None:
         return

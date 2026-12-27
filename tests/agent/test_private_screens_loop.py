@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from pathlib import Path
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
+import httpx
 import pytest
 
 from operon.api.run_export import effective_secret_steps, write_clean_zip
 from operon.core import secret_text
+from operon.environments.guest import create_guest_app
+from operon.environments.osworld_structure import parse_tree
+from operon.environments.remote import RemoteDesktopExecutor
 from operon.models.common import StepRequest
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.store.background_writer import bg_writer
 from tests.executor.test_browser_native_more_actions import _executor
@@ -110,3 +117,62 @@ async def test_a_registration_in_a_child_task_or_thread_marks_the_step(tmp_path:
     secret_text.register_typed_secret("outside any step")
 
     assert sorted(p.parent.name for p in tmp_path.rglob("private_screen")) == ["step_1", "step_2"]
+
+
+@pytest.mark.asyncio
+async def test_a_browser_batch_notes_each_childs_screenshot(tmp_path: Path) -> None:
+    executor = _executor(tmp_path, _focused_page(False))
+    click = AgentAction(action_type=ActionType.CLICK, x=1, y=1)
+    shots = ["browser_0000000a.png", "browser_0000000b.png"]
+    executor.execute = AsyncMock(
+        side_effect=[ExecutedAction(action=click, success=True, detail="ok", artifact_path=shot) for shot in shots]
+    )
+
+    with secret_text.step_folder_scope(str(tmp_path / "step_1")):
+        await executor._execute_batch(AgentAction(action_type=ActionType.BATCH, actions=[click, click]))
+
+    assert (tmp_path / "step_1" / "step_frames").read_text(encoding="utf-8").split() == shots
+
+
+class _GuestMachine:
+    """A guest executor that types into a password field, as its real executors report it."""
+
+    async def execute(self, action: AgentAction) -> ExecutedAction:
+        secret_text.register_typed_secret(action.text or "")
+        return ExecutedAction(action=action, success=True, detail="ok")
+
+
+class _OtherMachine(httpx.ASGITransport):
+    """The guest app in an empty context, as on its own machine: it cannot see the host's step folder."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        handle = super().handle_async_request(request)
+        return await asyncio.create_task(handle, context=contextvars.Context())
+
+
+@pytest.mark.asyncio
+async def test_a_password_typed_in_a_guest_marks_the_hosts_step(tmp_path: Path) -> None:
+    transport = _OtherMachine(app=create_guest_app(_GuestMachine(), "tok"))
+    host = RemoteDesktopExecutor("http://127.0.0.1:8765", "tok", artifact_dir=tmp_path, transport=transport)
+
+    with secret_text.step_folder_scope(str(tmp_path / "step_1")):
+        result = await host.execute(AgentAction(action_type=ActionType.TYPE, text=WORD, x=5, y=5))
+
+    assert result.success
+    assert (tmp_path / "step_1" / "private_screen").is_file()
+
+
+def test_an_osworld_password_box_hides_its_value() -> None:
+    from operon.agent.structure.runner import hides_value
+
+    st = "https://accessibility.ubuntu.example.org/ns/state"
+    co = "https://accessibility.ubuntu.example.org/ns/component"
+    tree = (
+        f'<desktop-frame xmlns:st="{st}" xmlns:cp="{co}"><application name="a"><password-text name="Password" '
+        'st:enabled="true" st:showing="true" st:visible="true" cp:screencoord="(1, 1)" cp:size="(50, 20)"/>'
+        "</application></desktop-frame>"
+    )
+
+    [control] = parse_tree(tree).controls
+
+    assert hides_value(control)

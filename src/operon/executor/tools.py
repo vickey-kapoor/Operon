@@ -15,7 +15,10 @@ from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
 from operon.agent.tools import summary
 from operon.agent.tools.runner import ToolRunner
-from operon.core.secret_text import cut_without_fragment
+from operon.core.secret_text import (
+    cut_without_fragment,
+    note_step_frame,
+)
 from operon.executor.batch_detail import (
     batch_blocked_fields,
     batch_failure_fields,
@@ -178,6 +181,7 @@ class ToolExecutor:
             result = await self.execute(child)
             if outermost:
                 self._mark_child(None)
+            note_step_frame(result.artifact_path)  # KAN-552
             outputs.extend(result.tool_outputs or [])
             artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")

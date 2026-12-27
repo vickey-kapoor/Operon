@@ -1182,3 +1182,20 @@ async def test_the_remote_decline_names_the_question_only_with_words(note, quest
     finally:
         await client.close()
     assert json.loads(sent[0]) == body
+
+
+def test_a_local_run_sweeps_old_screens_first(monkeypatch) -> None:
+    from operon.store import cleanup
+
+    order: list[str] = []
+
+    async def drive(*_args, **_kwargs):
+        order.append("run")
+        return 0, None
+
+    monkeypatch.setattr(cleanup, "retention_sweep", lambda _settings: order.append("sweep"))
+    monkeypatch.setattr(cli, "drive", drive)
+    monkeypatch.setattr(cli, "LocalClient", lambda: type("Client", (), {"close": lambda self: asyncio.sleep(0)})())
+
+    assert asyncio.run(cli._run(cli.build_parser().parse_args(["run", "x"]))) == 0
+    assert order == ["sweep", "run"]

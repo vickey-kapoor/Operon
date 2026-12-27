@@ -657,6 +657,9 @@ async def _run(args: argparse.Namespace) -> int:
         if errors:
             print("Invalid Operon configuration:\n  - " + "\n  - ".join(errors), file=sys.stderr)
             return 1
+        from operon.store.cleanup import retention_sweep
+
+        retention_sweep(get_settings())  # KAN-552: without `operon serve` nothing else expires old screens
         client = LocalClient()
     interrupts = _Interrupts()
     previous = signal.signal(signal.SIGINT, interrupts)

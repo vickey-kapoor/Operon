@@ -12,17 +12,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import re
+import os
 import shutil
 from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID
 
 from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, runs_dir
-from operon.core.settings import Settings
-from operon.models.common import RunStatus, StopReason
+from operon.core.settings import Settings, get_settings
+from operon.models.common import RunStatus
 from operon.store import owner
 from operon.store.private_screens import (
+    FRAME_NAME,
     IMAGE_SUFFIXES,
     MEDIA_SUFFIXES,
     delete_private_screens,
@@ -33,9 +34,6 @@ from operon.store.private_screens import (
 logger = logging.getLogger(__name__)
 
 ENDED_STATUSES = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
-# The screenshots Operon writes into its artifact folders. Nothing else there is Operon's to delete.
-_FRAME_NAME = re.compile(r"(?:desktop|region|browser)_[0-9a-f]{8}\.png")
-
 
 def _is_run_id(name: str) -> bool:
     try:
@@ -58,19 +56,19 @@ def _is_live(run_dir: Path) -> bool:
     return claim is not None and owner.owner_alive(claim) and _saved_state(run_dir).get("status") not in ENDED_STATUSES
 
 
-def _ended_or_dead(run_dir: Path) -> bool:
-    """Whether nothing will type in this run's screens any more, so its private ones can be deleted."""
-    state = _saved_state(run_dir)
-    status = state.get("status")
+def _can_delete_private(run_dir: Path, *, startup: bool) -> bool:
+    """Whether the run has ended, or died in a way nothing resumes. A paused or interrupted run can be resumed,
+    and with OPERON_CHECKPOINTS on a crashed one is flagged interrupted, before or after this looks."""
+    status = _saved_state(run_dir).get("status")
     if status in ENDED_STATUSES:
         return True
+    if get_settings().checkpoints or status not in {RunStatus.PENDING, RunStatus.RUNNING}:
+        return False
     claim = owner.read(run_dir)
     if claim is not None:
         return not owner.owner_alive(claim)
-    if state.get("stop_reason") == StopReason.INTERRUPTED:
-        return True
-    # No owner file (OPERON_CHECKPOINTS off): a step left unfinished for a day is a crash. A paused run stays.
-    return status in {RunStatus.PENDING, RunStatus.RUNNING} and _older(run_dir / "state.json", 0)
+    # No owner file: at startup, a step left unfinished since before today is a crash.
+    return startup and _older(run_dir / "state.json", 0)
 
 
 def _older(path: Path, keep_days: int) -> bool:
@@ -89,8 +87,10 @@ def _remove_old(paths: list[Path], keep_days: int) -> int:
     return removed
 
 
-def cleanup_screenshots(run_root: Path, browser_root: Path, desktop_root: Path, keep_days: int) -> int:
-    """Delete the private screens of ended or dead runs, and, unless ``keep_days`` is negative, every screenshot
+def cleanup_screenshots(
+    run_root: Path, browser_root: Path, desktop_root: Path, keep_days: int, *, startup: bool = True
+) -> int:
+    """Delete the private screens of ended runs and of dead ones nothing resumes, and, unless ``keep_days`` is negative, every screenshot
     and recording older than that (KAN-552). Text logs stay. Returns how many files went."""
     media = IMAGE_SUFFIXES | MEDIA_SUFFIXES
     removed = 0
@@ -102,8 +102,8 @@ def cleanup_screenshots(run_root: Path, browser_root: Path, desktop_root: Path, 
             if _is_live(run_dir):
                 live.add(run_dir.name)
                 continue
-            if _ended_or_dead(run_dir):
-                removed += delete_private_screens(run_dir, browser_root)
+            if _can_delete_private(run_dir, startup=startup):
+                removed += delete_private_screens(run_dir, browser_root, desktop_root)
         except Exception as exc:  # one broken run must not stop the sweep
             logger.warning("could not remove the private screens of run %s: %s", run_dir.name[:8], exc)
         if keep_days >= 0:
@@ -111,7 +111,8 @@ def cleanup_screenshots(run_root: Path, browser_root: Path, desktop_root: Path, 
     if keep_days < 0:
         return removed
     for root in (desktop_root, browser_root):
-        frames = [p for p in own_files(root) if _FRAME_NAME.fullmatch(p.name)] if root.is_dir() else []
+        real = Path(os.path.realpath(root))  # the root itself may be a link; nothing under it is followed
+        frames = [p for p in own_files(real) if FRAME_NAME.fullmatch(p.name)] if real.is_dir() else []
         removed += _remove_old(frames, keep_days)
     for folder in browser_root.iterdir() if browser_root.is_dir() else []:
         if not _is_run_id(folder.name) or folder.name in live or is_link(folder):
@@ -145,7 +146,8 @@ def retention_sweep(settings: Settings, *, ended_only: bool = False) -> None:
             logger.warning("retention_sweep skipped: %s", exc)
     try:
         removed = cleanup_screenshots(
-            runs_dir(), browser_artifacts_dir(), desktop_artifacts_dir(), settings.screenshots_retain_days
+            runs_dir(), browser_artifacts_dir(), desktop_artifacts_dir(), settings.screenshots_retain_days,
+            startup=not ended_only,
         )
         if removed:
             logger.info("retention_sweep: removed %d screenshot(s) and recording(s)", removed)

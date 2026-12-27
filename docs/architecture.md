@@ -415,6 +415,8 @@ Retention (KAN-552). The server sweeps at startup and once a day: screenshots an
 A step that typed a saved secret, typed into a password or card field (marked by an empty
 `step_N/private_screen` file) or typed a card number is hidden from every view and export. When its run ends,
 those screenshots (and the next step's non-after ones) and the run's recordings are deleted from disk.
+A paused or interrupted run can be resumed, so it keeps them (hidden) until they expire. A screen hidden only
+because a saved decision could not be masked is not deleted early.
 
 ## Observability
 

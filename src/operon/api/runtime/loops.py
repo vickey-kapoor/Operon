@@ -20,11 +20,13 @@ from operon.api import ws_stream as _ws_stream
 from operon.api.runtime.services import build_browser_services, build_desktop_services
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
+from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.environments import EnvironmentProvider, get_provider
 from operon.models.common import RunStatus
 from operon.store.memory import FileBackedMemoryStore
+from operon.store.private_screens import delete_private_screens
 from operon.store.run_store import FileBackedRunStore
 
 # The loops and the desktop provider live on the process runtime (KAN-156).
@@ -299,7 +301,13 @@ async def stop_saved_run(run_store: Any, record: Any) -> Any:
     record.cancel_ask()
     record.in_takeover = False
     await run_store.save_state(record)
-    return await run_store.set_status(record.run_id, RunStatus.CANCELLED)
+    stopped = await run_store.set_status(record.run_id, RunStatus.CANCELLED)
+    try:  # KAN-552: no loop cleanup runs for this one, so its private screens are deleted here
+        run_dir = safe_run_dir(run_store.root_dir, record.run_id)
+        await asyncio.to_thread(delete_private_screens, run_dir, browser_artifacts_dir(), desktop_artifacts_dir())
+    except Exception as exc:
+        logger.warning("could not delete the private screens of a stopped run: %s", type(exc).__name__)
+    return stopped
 
 
 def desktop_read_view():

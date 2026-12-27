@@ -1,5 +1,5 @@
 """The pages of dashboard/app.js (KAN-518), drawn in Node with a tiny stand-in for the browser: what a
-reader sees for unfair, ungraded and grounding runs, and on Cost. All data is made up."""
+reader sees for unfair, ungraded and grounding runs. All data is made up."""
 
 from __future__ import annotations
 
@@ -72,7 +72,6 @@ def test_every_css_variable_used_is_defined() -> None:
     files = {name: (APP_JS.parent / name).read_text(encoding="utf-8") for name in ("style.css", "app.js", "index.html")}
     defined = {name for body in files.values() for name in re.findall(r"(--[a-z0-9-]+)\s*:", body)}
     used = {name for body in files.values() for name in re.findall(r"var\(\s*(--[a-z0-9-]*)", body)}
-    used.discard("--series-")  # var(--series-${n}): the suite colour slots have their own test
     assert used - defined == set()
 
 
@@ -102,13 +101,11 @@ def test_an_ungraded_run_is_not_shown_as_zero_passed() -> None:
     setup = """
     const r = run("u", "20261224T000000Z", 0, 25, { flagged: "ungraded: no grader key; imported for its cost only" },
       { error: 25, cost_usd: 1 }, "mind2web");
-    state.tasks = []; state.allRuns = [r]; state.costSelected = null;
+    state.tasks = [];
     state.reports.u = { results: [{ task: "t1", outcome: "error" }] };"""
     panel = _show("runPanel(r, [r])", setup)
     assert "Not graded" in panel and "0 of 25" not in panel and "25 error" not in panel
     assert "t1|not graded" in panel
-    every = _run(f"{setup}\nconst body = new Node('div'); everyRun(body); process.stdout.write(JSON.stringify(text(body)));")
-    assert "not graded" in every and "0/25 passed" not in every
 
 
 @needs_node
@@ -181,65 +178,6 @@ def test_the_benchmarks_caveat_is_said_once_on_its_page_and_not_on_the_list() ->
 
 
 @needs_node
-def test_cost_opens_with_the_budget_only_when_over_or_on_pace_to_go_over() -> None:
-    warned = _run("""process.stdout.write(JSON.stringify([
-      budgetWarning({ spent: 70, budget: 60, projected: 90 }, "November"),
-      budgetWarning({ spent: 40, budget: 60, projected: 90 }, "November"),
-      budgetWarning({ spent: 4, budget: 60, projected: 15 }, "November"),
-      budgetWarning({ spent: 4, budget: null, projected: 15 }, "November")]));""")
-    assert warned[0].startswith("Test runs: $70.00 spent") and warned[1].endswith("over the budget.")
-    assert warned[2:] == [None, None]
-    setup = """
-    const now = new Date();
-    const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\\.\\d+/, "");
-    state.allRuns = [run("a", stamp, 1, 1, {}, { cost_usd: 500 })]; state.budget = 100;
-    state.bill = { months: [] };"""
-    assert _show("costView()", setup).startswith("Test runs: $500.00 spent: the $100.00 budget")
-    assert not _show("costView()", setup + "state.budget = 100000;").startswith("Test runs:")
-
-
-@needs_node
 def test_a_run_with_no_workflow_link_shows_no_stray_dash() -> None:
     setup = 'state.tasks = []; const g = grounding("g", "20261201T000000Z", 45);'
     assert "|–|" not in _show("runPanel(g, [g])", setup)
-
-
-@needs_node
-def test_a_suite_with_no_colour_slot_is_still_coloured() -> None:
-    assert _run('process.stdout.write(JSON.stringify(suiteColor("browser|dynamic")));') == "var(--soft)"
-
-
-@needs_node
-def test_the_priciest_tasks_leave_a_cut_off_attempt_out_of_passed_but_keep_its_cost() -> None:
-    body = _run("""
-    const a = run("a", "20261201T000000Z", 1, 1, { flagged: "incomplete" }, { cost_usd: 4 }, "webarena");
-    state.tasks = [{ ...task("a", "t1", "success"), cost_usd: 1 }, { ...task("a", "t1", "error"), cost_usd: 3, cut_off: true },
-      { ...task("a", "t2", "error"), cost_usd: 1, cut_off: true }];
-    const table = new Node("table"); document.getElementById = () => table;
-    renderTopTasks([a]);
-    process.stdout.write(JSON.stringify(text(table)));""")
-    assert "t1|WebArena|2|100%" in body and "$2.00|$4.00" in body
-    assert "t2|WebArena|1|–|–|" in body  # nothing finished: no pass rate and no step average
-
-
-@needs_node
-def test_the_priciest_tasks_average_steps_over_finished_attempts_only() -> None:
-    body = _run("""
-    const a = run("a", "20261201T000000Z", 1, 1, { flagged: "incomplete" }, { cost_usd: 4 }, "webarena");
-    state.tasks = [{ ...task("a", "t1", "success"), cost_usd: 1, steps: 6 },
-      { ...task("a", "t1", "error"), cost_usd: 3, steps: 30, cut_off: true }];
-    const table = new Node("table"); document.getElementById = () => table;
-    renderTopTasks([a]);
-    process.stdout.write(JSON.stringify(text(table)));""")
-    assert "t1|WebArena|2|100%|6.0|$2.00|$4.00" in body
-
-
-@needs_node
-def test_the_priciest_tasks_say_their_spend_includes_cut_off_attempts() -> None:
-    titles = _run("""
-    state.tasks = [];
-    const table = new Node("table"); document.getElementById = () => table;
-    renderTopTasks([]);
-    process.stdout.write(JSON.stringify(Object.fromEntries(
-      all(table, (n) => n.tag === "th" && n.attrs.title).map((n) => [text(n), n.attrs.title]))));""")
-    assert titles == dict.fromkeys(["Per attempt", "Total"], "Includes the spend of cut-off attempts")

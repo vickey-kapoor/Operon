@@ -1,4 +1,4 @@
-"""KAN-543 point 11 (dashboard/app.js): only the five focus benchmarks' runs are on the site, on both tabs. Run in
+"""KAN-543 point 11 (dashboard/app.js): only the five focus benchmarks' runs are on the site. Run in
 Node like test_dashboard_pages.py. All data is made up."""
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ FOCUS = ALL_MODES[:6]
 def test_only_the_focus_benchmarks_are_loaded_and_every_stored_run_still_shares_the_vm() -> None:
     found = _run(SETUP + f"""
     loadRuns({{ runs: {ALL_MODES}.map((m, i) => mk(m, m, "20261215T000000Z")) }});
-    out([state.runs.map((r) => r.mode), state.allRuns.map((r) => r.mode), state.vmRuns.length]);""")
-    assert found == [FOCUS, FOCUS, len(ALL_MODES)]
+    out([state.runs.map((r) => r.mode), state.vmRuns.length]);""")
+    assert found == [FOCUS, len(ALL_MODES)]
 
 
 def test_an_in_house_run_on_the_same_vm_still_takes_its_share() -> None:
@@ -31,7 +31,7 @@ def test_an_in_house_run_on_the_same_vm_still_takes_its_share() -> None:
     state.runCosts = new Map([vm(1, 2)]);
     loadRuns({ runs: ["osworld", "desktop"].map((m) => mk(m, m, "20261215T000000Z", { mean_seconds: 10 },
       { github_run_url: gh(1) })) });
-    out([state.allRuns.length, runCost(state.allRuns[0]).vm]);""")
+    out([state.runs.length, runCost(state.runs[0]).vm]);""")
     assert found == [1, 1]
 
 

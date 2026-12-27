@@ -11,9 +11,9 @@ import pytest
 
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
-FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "mainOf", "pickRun", "benchmarkStates",
-             "routeFor", "isUngraded", "hasNoScore", "passedText")
-CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "dateFmt", "GROUNDING_PER_SET", "isDefaultSetup")
+FUNCTIONS = ("chicagoDay", "sampleOf", "withFullList", "parseStamp", "suitePath", "byNewest", "scoreOf", "counts", "mainOf", "pickRun", "benchmarkStates",
+             "routeFor", "isUngraded", "hasNoScore", "passedCell")
+CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "COST_PAGES", "dateFmt", "GROUNDING_PER_SET", "isDefaultSetup")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
 
@@ -72,10 +72,10 @@ def test_a_flagged_partial_or_failed_run_is_never_a_score_and_says_why(expressio
 @pytest.mark.parametrize(("flagged", "text"), [
     ("no score: every task broke down before it could be scored", "no score"),
     ("ungraded: no grader key; imported for its cost only", "not graded"),
-    ("partial: 1 of 5 tasks", "0/1 passed"),
+    ("partial: 1 of 5 tasks", "0 of 1"),
 ])
 def test_kan_515_a_run_with_no_score_is_not_called_0_passed(flagged: str, text: str) -> None:
-    assert _run(f"passedText(run('osworld2', '20261224T000000Z', 0, 1, {{ flagged: '{flagged}' }}))") == text
+    assert _run(f"passedCell(run('osworld2', '20261224T000000Z', 0, 1, {{ flagged: '{flagged}' }}))") == text
 
 
 @needs_node

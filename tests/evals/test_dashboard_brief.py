@@ -1,7 +1,7 @@
-"""A run's comparison with the run before and the Cost tab's headline (dashboard/app.js), run in Node.
+"""A run's comparison with the run before (dashboard/app.js), run in Node.
 
-Like test_dashboard_month_spend.py, these take the functions out of app.js by name and run
-them with Node; they skip without Node."""
+The page is plain browser JavaScript with no build step, so these tests take the functions out of
+app.js by name and run them with Node; they skip without Node."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
 # PROFILE_NAMES and GEMINI_NAMES are generated from models.yaml into models.js (KAN-377).
 MODELS_JS = APP_JS.with_name("models.js")
 FUNCTIONS = ("profileOf", "isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
-             "scoreOf", "counts", "previousRun", "burnHeadline")
+             "scoreOf", "counts", "previousRun")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "GROUNDING_PER_SET", "fmtPct", "fmtSec")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
@@ -94,16 +94,6 @@ def test_previous_run_skips_flagged_runs_and_other_configurations() -> None:
         run('20261106T120000Z', 3, 10, { config: { backend: 'claude_computer_use', harness_profile: 'full' } }),
         run('20261107T000000Z', 9, 10)])""")
     assert prev["started_at"] == "20261103T000000Z"
-
-
-def test_burn_headline_with_and_without_a_budget() -> None:
-    assert _run("burnHeadline({ spent: 38.4, budget: 100, projected: 71 }, 'November')") == \
-        "$38.40 spent of the $100.00 budget. At this pace November ends near $71.00, inside the budget."
-    assert _run("burnHeadline({ spent: 50, budget: 60, projected: 90 }, 'November')").endswith("$30.00 over the budget.")
-    assert _run("burnHeadline({ spent: 61, budget: 60, projected: 90 }, 'November')") == \
-        "$61.00 spent: the $60.00 budget for November is used up."
-    assert _run("burnHeadline({ spent: 4, budget: null, projected: 15 }, 'November')") == \
-        "$4.00 spent in November so far. At this pace the month ends near $15.00."
 
 
 def test_previous_run_compares_like_models_when_one_backend_ran_several() -> None:

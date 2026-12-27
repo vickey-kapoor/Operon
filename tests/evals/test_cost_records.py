@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import shutil
 import subprocess
 import sys
 import types
@@ -545,23 +544,6 @@ def test_the_price_file_prices_cache_writes_where_the_provider_bills_them() -> N
         assert models[name]["cache_write"] == pytest.approx(models[name]["input"] * 1.25), name
     priced = br.run_prices([{"usage": {"by_model": {"claude-opus-5-5": {}}}}], "20261220T000000Z")
     assert br.clean_prices(priced)["claude-opus-5-5"]["cache_write"] == claude["cache_write"]
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-def test_the_cache_hit_rate_counts_each_providers_input_tokens_once() -> None:
-    app = (ROOT / "dashboard" / "app.js").read_text(encoding="utf-8")
-    start = app.index("function cacheHitRate(")
-    function = app[start:app.index("\n}\n", start) + 3]
-    gemini = {"input_tokens": 100, "cache_read_tokens": 40, "cache_write_tokens": 0}
-    claude = {"input_tokens": 50, "cache_read_tokens": 40, "cache_write_tokens": 10}
-    gpt = {"input_tokens": 100, "cache_read_tokens": 40, "cache_write_tokens": 30}  # input holds both
-    runs = [{"summary": {"by_model": {"gemini-x": gemini}}}, {"summary": {"by_model": {"claude-x": claude}}},
-            {"summary": {"by_model": {"gpt-x": gpt}}},
-            {"summary": {"by_model": {"gemini-x": {**gemini, "cache_read_tokens": None}}}},
-            {"model": "gemini-x", "summary": {"input_tokens": 10, "cache_read_tokens": None}}]
-    script = function + f"console.log(JSON.stringify({json.dumps(runs)}.map(cacheHitRate)))"
-    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-    assert json.loads(out.stdout) == [0.4, 0.4, 0.4, None, None]
 
 
 @pytest.mark.parametrize("benchmark", ["osworld", "mind2web"])

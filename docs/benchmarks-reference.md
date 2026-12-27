@@ -321,7 +321,8 @@ See docs/osworld-free.md. Recordings of OSWorld tasks come from paid Gemini OSWo
 ## Cost records (KAN-521)
 
 The dashboard shows only paid runs of the five focus benchmarks (OSWorld-Verified, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, ScreenSpot-Pro; KAN-543); it has no nightly check tab, and the rest stays in the database.
-The Cost tab's per-model spend and cache chart read a run's summary (`by_model`, the token sums, `unpriced_calls`);
+A run's summary holds its per-model spend and token sums (`by_model`, `unpriced_calls`), which no page charts (the Cost
+tab shows the monthly bill, not runs);
 a run opened on Results shows what it cost from its summary and `run_costs` (model, VM, grader, total; KAN-543);
 the tasks' `usage` is not shown yet. A number that is not known is null or flagged, never a silent 0.
 Known gap: a done check or start plan whose request failed after it was sent is not counted (KAN-443), nor is a
@@ -338,8 +339,7 @@ failed or blocked Gemini request that raises.
   - With a repriced or set cost, each task is priced from its own tokens (its row and `result.cost_usd`). A task
     without usable tokens is scaled with the run and marked `cost_estimated`, or left as stored when the run also paid
     another model; `summary.cost_corrected` counts the three kinds. An added amount leaves
-    task rows and `by_model` alone, and the four GPT reports have no `by_model`, so the Cost tab shows their whole cost
-    as "Unattributed". Judge costs are left as stored.
+    task rows and `by_model` alone (the four GPT reports have no `by_model`). Judge costs are left as stored.
 - **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test result has `usage` (`bench_runner.run_usage`:
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`

@@ -243,19 +243,16 @@ def test_a_run_from_notes_is_never_the_headline_score() -> None:
     assert "Nov 14, from notes|25" in page and "9 of 10" in page
 
 
-def test_an_estimated_task_cost_reads_about_and_is_counted_under_by_task() -> None:
+def test_a_corrected_run_says_which_task_costs_are_estimates() -> None:
     setup = """
     const r = run("a", "20261101T000000Z", 1, 3, {}, { cost_usd: 1,
-      cost_corrected: { from_usd: 2, tasks_repriced: 1, tasks_estimated: 1, tasks_unchanged: 0 } });
-    state.reports.a = { results: [{ task: "t1", cost_usd: 0.12, cost_estimated: true }, { task: "t2", cost_usd: 0.5 }] };"""
-    page = _show("costPanel(r)", setup)
-    assert "|about $0.120" in page and "about $0.500" not in page
-    assert "By task|1 task cost is an estimate, because its tokens were not saved.|" in page
-    assert "add up" not in page
-    left = _show("costPanel(r)", setup + "r.summary.cost_corrected.tasks_estimated = 2; r.summary.cost_corrected.tasks_unchanged = 1;")
-    assert ("2 task costs are estimates, because their tokens were not saved. 1 could not be repriced, so the tasks "
-            "may not add up to the run's cost exactly.") in left
-    assert "estimate" not in _show("costPanel(r)", setup + "delete r.summary.cost_corrected;").split("By task")[1].split("|")[1]
+      cost_corrected: { from_usd: 2, tasks_repriced: 1, tasks_estimated: 1, tasks_unchanged: 0 } });"""
+    said = _show("estimatedTasks(r)", setup)
+    assert said == "1 task cost is an estimate, because its tokens were not saved."
+    left = _show("estimatedTasks(r)", setup + "r.summary.cost_corrected.tasks_estimated = 2; r.summary.cost_corrected.tasks_unchanged = 1;")
+    assert left == ("2 task costs are estimates, because their tokens were not saved. 1 could not be repriced, so the tasks "
+                    "may not add up to the run's cost exactly.")
+    assert _show("estimatedTasks(r)", setup + "delete r.summary.cost_corrected;") == ""
 
 
 def test_every_task_table_marks_an_estimated_cost_and_says_how_many() -> None:

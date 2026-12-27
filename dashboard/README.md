@@ -67,14 +67,14 @@ grader did not score, or left any task without a label, is imported flagged, for
 WebArena-Verified runs (KAN-496: 25 fixed tasks on one site, the shop admin, graded by its official checker in the
 run's own job; a run with any task the checker gave no verdict for is imported flagged, for its spend only) can use
 the same model profiles. One site (shop admin) only: compares only roughly with published scores over all 812
-tasks. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
+tasks. Earlier runs of any other model still in the database are not shown.
 
-- `index.html`, `app.js`, `style.css`: the page. Plain JS and inline SVG charts, no build step.
+- `index.html`, `app.js`, `style.css`: the page. Plain JS, no build step.
 - `data-files/`: the OSWorld task counts and the run reviews the OSWorld page reads (see above).
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
-- `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task and cost views.
+- `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task views.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists.
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
@@ -83,20 +83,12 @@ tasks. Earlier runs of any other model still in the database count only toward s
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
 
-Set `MONTHLY_BUDGET_USD` in the Vercel project's environment variables to see how
-much of the monthly budget this month's test runs use (the first line under "More spend charts"). Without it
-that line shows spend and pace only.
-
-"What test runs used" counts what benchmark runs and grounding evals spent. It
-leaves out spend outside them: the benchmark VM's time (a run's page on Results shows it), local runs, the Azure
-desktop VM, and GPU VM hours while idle. The bill at the top of the Cost tab has what Operon is charged; each provider's billing page is the source.
-
 ## Monthly bill
 
-The **Cost** tab starts with what Operon is charged: one month at a time (newest first) with its total against
-the month's cap, the Model APIs, Cloud and Other totals and, under "Every bill", every cost with how sure the
-number is, month by month. It is not the same as "What test runs used", which is our own count. Monthly plans such
-as Claude or Grok are not included.
+The **Cost** tab shows what Operon is charged, one month at a time (newest first; a list picks another when two or
+more are stored): the total against the month's cap, then Model APIs, Cloud and Other. Model APIs and Cloud open a page
+of their own (`#cost/models`, `#cost/cloud`) with each item, what it is made of and a note. It does not count test
+runs: what one run cost is on its page under Results. Monthly plans such as Claude or Grok are not included.
 
 The numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
 50,000 reads a month). Create the store, connect it to the `operon-evals` project so the environment variable
@@ -111,8 +103,14 @@ Each month is one key, `bill_YYYY-MM` (other keys are ignored). The numbers belo
   "month": "2026-12",
   "updated_at": "2026-12-25T03:00:00Z",
   "cap_usd": 100,
+  "note": "Example sentence under the rows of the Cost page.",
+  "group_notes": {"Model APIs": "Example sentence under the total of the Model APIs page."},
   "items": [
-    {"group": "Model APIs", "item": "Example model", "usd": 12.34, "basis": "billed", "counted": true, "note": "From the example invoice"},
+    {"group": "Model APIs", "item": "Example model", "usd": 12.34, "basis": "billed", "counted": true, "note": "From the example invoice",
+     "title": "Example model, from Example Inc",
+     "lines": [{"name": "Example job", "note": "Example line note", "usd": 10.00}, {"name": "Example other job", "usd": 2.34}],
+     "detail": {"title": "What the Example model cost was for",
+                "lines": [{"name": "Example run", "usd": 12.00}, {"name": "Example rest", "usd": 0.34, "explained": false}]}},
     {"group": "Cloud", "item": "Example cloud", "usd": null, "basis": "unknown", "counted": true}
   ]
 }
@@ -126,8 +124,15 @@ A month is left out whole, and the page says why, when it breaks any of these ru
 - `usd` is a number (negative for a refund) or `null` when not known, never missing.
 - `basis` is `billed`, `estimated`, `from you`, `free plan` or `unknown`; `unknown` needs `usd` `null`.
 - `counted` is `true` or `false` (`false` is shown but left out of the totals); `note` is text or absent.
+- Optional: the month's `note` is text, and `group_notes` gives a text to a group (it replaces the sentence under
+  that page's total). An item's `title` is its heading on the group page (else `item`).
+- Optional: `lines` is a non-empty list of `{name, note?, usd}` with no name twice, `usd` a number or `null`. When the
+  item and every line have an amount, they must add up to it within 0.005 for each line plus one (rounding); the page
+  says how far the rounded lines are off.
+- Optional: `detail` is `{title, lines}`, a closed section under the item. Its lines are like `lines`, with an optional
+  `explained` (`false` leaves the line out of the "explained" sum; default `true`), and must add up within 0.01.
 
-A cost with `usd` `null` shows as "Unknown", is named under the total and is never counted as $0.
+A cost with `usd` `null` shows as "Not logged", is named under the total and is never counted as $0.
 
 ## Access
 
@@ -139,7 +144,6 @@ protection turned off everything is public, screenshots included, so keep it on.
 The local `npm run dev` server listens on 127.0.0.1 only.
 
 The page also reads the bill storage, and the bill amounts are behind the same Vercel login, so keep protection on.
-`MONTHLY_BUDGET_USD` (test run spend) and each month's `cap_usd` (the monthly bill) are separate settings.
 
 The page only reads the database, so give Vercel a read-only role rather than the
 owner connection string the importer uses. In the Neon SQL editor:
@@ -162,8 +166,8 @@ The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes
 
 ## Data
 
-Cost numbers (KAN-521): the Cost tab's per-model spend and cache chart read `bench_runs.summary` (`by_model`, token
-sums, `unpriced_calls`). A run's page on Results reads the table `run_costs` too (KAN-543), one row per paid workflow
+Cost numbers (KAN-521): a run's model cost is in `bench_runs.summary`, with `by_model`, token sums and
+`unpriced_calls`. A run's page on Results reads the table `run_costs` too (KAN-543), one row per paid workflow
 run, report or not, the sanity test too (mode `sanity`: a cost, never a result) (machine time, estimated VM
 cost, model cost of its reports and `model_cost_gaps`, why that cost may be too low). The importer grants `SELECT` on
 `run_costs` to `dashboard_ro` itself. Kept for later use and not shown yet: `bench_task_results.usage` (tokens, calls
@@ -179,8 +183,7 @@ are in two tables, created by the importer if missing:
   Deleting a run deletes its tasks.
 
 Grounding evals (`evals.grounding`) are stored as runs with mode and suite
-`grounding` and no task rows: the Cost tab counts them and Results shows their
-ScreenSpot-Pro set.
+`grounding` and no task rows: Results shows their ScreenSpot-Pro set.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",

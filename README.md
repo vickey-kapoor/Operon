@@ -113,15 +113,17 @@ machines a desktop run can use ([environments](docs/environments.md)). More in t
 [API guide](docs/api.md#operon-run-and-the-run-api).
 
 **Later or every week (KAN-556):** `operon schedule add "Read me the news" --at "2027-01-04 08:00" --weekly` (or tick
-**Schedule** in the Run room). It runs only while `operon serve` or `operon app` is running.
+**Run it later** under **Options** in the Run room). It runs only while `operon serve` or `operon app` is running.
 
 **The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task, pick
-browser or desktop and a permission mode, press Send, and watch the run with a live view. Each run has its own address
-(`/app/runs/<id>`) that reopens after a reload, and past runs sit in a sidebar. `operon open --run RUN_ID` opens one run.
+press Start, and watch the run with a live view. **Options** picks a hidden browser or the desktop, when Operon asks you
+first, the plan first, files or a folder, and a later time. Each run has its own address (`/app/runs/<id>`) that reopens
+after a reload, and your tasks are listed down the left (behind **Tasks** in a narrow window). `operon open --run RUN_ID`
+opens one run.
 The page is served from loopback only. The command passes your API key to the page in the address fragment (never printed,
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
 to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
-Tick **Show me the plan first** to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
+Tick **Show me the plan first** (under **Options**) to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
 a new one, or start with it. OKing the plan approves no action. `operon run --review-plan` asks the same in the terminal.
 The **Control** button above the live view takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the
 live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Hand back** resumes the run.

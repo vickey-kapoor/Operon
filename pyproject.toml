@@ -81,7 +81,7 @@ where = ["src"]
 include = ["operon*"]
 
 [tool.setuptools.package-data]
-operon = ["prompts/*.txt", "prompts/tools/*.md", "agent/backends/model_adapter/models.yaml", "api/runroom/*.html", "api/runroom/*.css", "api/runroom/*.js", "app_assets/*.ico", "app_assets/*.png"]
+operon = ["prompts/*.txt", "prompts/tools/*.md", "agent/backends/model_adapter/models.yaml", "api/runroom/*.html", "api/runroom/*.css", "api/runroom/*.js", "api/runroom/fonts/*", "app_assets/*.ico", "app_assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

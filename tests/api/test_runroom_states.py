@@ -314,7 +314,7 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     assert out["interrupted"] == ["Needs you", False, "", False]
     assert out["cut"] == [
         "Never started", "0 steps", False, "Cut\nPress Resume to start it.", False,
-        "There is no picture for this task.", ["Resume"], "Never started \u00b7 0 steps"]
+        "There is no picture for this task.", ["Resume"], "Never started \u00b7 you can resume it"]
     assert out["cut_back"] == ["", "Working"]
     assert "This task reached its dollar limit" in out["limits"]["cost"]
     assert "OPERON_MAX_TASK_USD" in out["limits"]["cost"] and "the limit is $1.00" in out["limits"]["cost"]

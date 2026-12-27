@@ -31,7 +31,7 @@ let reply, calls, seen, fields;
 const field = () => ({ value: "", textContent: "", hidden: true, disabled: false, checked: false });
 const ctx = {
   settings: { maxSteps: 5 },
-  given: { files: [], folder: null }, renderGiven: () => {},
+  given: { files: [], folder: null }, renderGiven: () => {}, renderOptions: () => {},
   currentRunId: "run-a",
   lastRun: { done: false },
   control: { queue: Promise.resolve(), busy: false },
@@ -97,7 +97,9 @@ const buttons = {
 """
 
 _MAY = {
-    "sendTask": "Operon gave no good answer; the run may have started. Check Past runs before you send it again.",
+    "sendTask": (
+        "Operon didn't answer, and the task may have started. Look for it in the list before you press Start again."
+    ),
     "answer": "Operon gave no good answer; your answer may have arrived. Check the run before you answer again.",
     "stopRun": "Operon gave no good answer; the run may have been stopped. Check it before you try again.",
     "sendMessage": "Operon gave no good answer; your message may have arrived. Check the run before you send it again.",

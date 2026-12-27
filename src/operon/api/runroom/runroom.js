@@ -6,12 +6,10 @@
 
   var KEY_NAME = "operon.apiKey";
   var SETTINGS_NAME = "operon.settings";
-  var SIDEBAR_NAME = "operon.sidebar";
   var SAMPLES = [
     "Search Wikipedia for the Eiffel Tower and tell me its height",
     "Find the latest Python release on python.org",
-    "Open example.com and read me the page title",
-    "Search DuckDuckGo for the weather in Chicago"
+    "Open example.com and read me the page title"
   ];
   var WIDE = "(min-width: 901px)";
 
@@ -133,7 +131,7 @@
     closePicker();
     if (id) showRun(id); else showHome();
     renderSidebarCurrent();
-    if (!window.matchMedia(WIDE).matches) setSidebar(false);
+    setSidebar(false); // closes the list where it lies over the page; on a wide screen it stays
   }
 
   // ---- header ----
@@ -145,14 +143,17 @@
   }
 
   function setHeaderForHome() {
+    $("app").classList.add("on-home");
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
     $("stop-run").hidden = true;
     setPill("");
   }
 
-  // ---- sidebar and bell ----
+  // ---- task list ----
   var recentRuns = [];
+  var listRead = false; // only a list that was read can be said to be empty
+  var listShown = "";
 
   // A real cost under half a cent must not read "$0.00" (a paid run would look free).
   function costText(cost) {
@@ -168,13 +169,14 @@
     var n = run.step_count || 0;
     if (run.state === "working") return "Working" + (n > 0 ? " \u00b7 step " + n : "");
     if (run.state === "needs_you") return "Needs you";
+    if (run.state === "never_started" && run.over === false) return run.state_label + " \u00b7 you can resume it";
     var parts = [run.state_label, stepsText(n)];
     if ("cost_usd" in run) parts.push(costText(run.cost_usd));
     return parts.join(" \u00b7 ");
   }
 
   function statusLine(run) {
-    var classes = { finished: "ok", couldnt_finish: "bad", needs_you: "wait" };
+    var classes = { working: "work-now", finished: "ok", couldnt_finish: "bad", needs_you: "wait" };
     return { text: stateText(run), cls: classes[run.state] || "" };
   }
 
@@ -190,36 +192,67 @@
     return changed;
   }
 
+  function waitingRuns() {
+    return recentRuns.filter(function (r) { return r.state === "needs_you"; });
+  }
+
+  // Said on Home, and on the "Tasks" button that stands for the list on a narrow screen.
+  function renderWaiting() {
+    var waiting = waitingRuns();
+    var n = waiting.length;
+    $("waiting").hidden = !n;
+    $("home").classList.toggle("has-waiting", !!n);
+    $("waiting-text").textContent = !n ? "" : n === 1 ? "1 task needs you: " + waiting[0].intent : n + " tasks need you";
+    $("waiting-count").hidden = !n;
+    $("waiting-count").textContent = !n ? "" : n + (n === 1 ? " needs you" : " need you");
+  }
+
+  // Redrawn only when something changed; keyboard focus stays on the same task.
   function renderSidebar() {
-    var box = $("recent");
-    box.textContent = "";
-    var list = recentRuns.slice(0, 20);
-    if (!list.length) box.appendChild(el("p", "empty", "No runs yet."));
-    list.forEach(function (run) {
-      var a = el("a");
-      a.href = "/app/runs/" + encodeURIComponent(run.run_id);
-      a.dataset.runId = run.run_id;
-      a.appendChild(el("span", "r-intent", run.intent));
+    renderWaiting();
+    var rows = recentRuns.slice(0, 20).map(function (run) {
       var line = statusLine(run);
-      a.appendChild(el("span", "r-status " + line.cls, line.text));
+      return { id: run.run_id, intent: run.intent, text: line.text, cls: line.cls };
+    });
+    var sig = JSON.stringify([listRead, rows]);
+    if (sig !== listShown) {
+      listShown = sig;
+      drawRows(rows);
+    }
+    renderSidebarCurrent();
+  }
+
+  function drawRows(rows) {
+    var box = $("recent");
+    var focused = document.activeElement;
+    var keep = focused && box.contains(focused) ? focused.dataset.runId : null;
+    var top = box.scrollTop;
+    var again = null;
+    box.textContent = "";
+    if (!rows.length && listRead) box.appendChild(el("p", "empty", "Your tasks will show up here."));
+    rows.forEach(function (row) {
+      var a = el("a");
+      a.href = "/app/runs/" + encodeURIComponent(row.id);
+      a.dataset.runId = row.id;
+      a.appendChild(el("span", "r-intent", row.intent));
+      a.appendChild(el("span", "r-status " + row.cls, row.text));
       a.addEventListener("click", function (ev) {
         if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
         ev.preventDefault();
         navigate(a.getAttribute("href"));
       });
       box.appendChild(a);
+      if (row.id === keep) again = a;
     });
-    renderSidebarCurrent();
-    var waiting = recentRuns.filter(function (r) { return r.state === "needs_you"; });
-    var badge = $("bell-count");
-    badge.hidden = waiting.length === 0;
-    badge.textContent = String(waiting.length);
+    box.scrollTop = top;
+    if (again) again.focus({ preventScroll: true });
   }
 
   function renderSidebarCurrent() {
     var links = document.querySelectorAll("#recent a");
     for (var i = 0; i < links.length; i++) {
-      links[i].classList.toggle("current", links[i].dataset.runId === currentRunId);
+      if (links[i].dataset.runId === currentRunId) links[i].setAttribute("aria-current", "page");
+      else links[i].removeAttribute("aria-current");
     }
   }
 
@@ -227,25 +260,34 @@
     if (!getKey()) return Promise.resolve();
     return api("/app/api/runs?limit=20").then(function (body) {
       recentRuns = (body && body.runs) || [];
+      if (body && body.runs) listRead = true;
       if (lastRun && lastRun.run_id === currentRunId) syncRow(lastRun);
       renderSidebar();
     }).catch(function () { /* the next refresh tries again */ });
   }
 
-  function setSidebar(open, remember) {
-    $("sidebar").hidden = !open;
-    $("sidebar-toggle").setAttribute("aria-expanded", open ? "true" : "false");
-    $("sidebar-toggle").setAttribute("aria-label", open ? "Hide past runs" : "Show past runs");
-    if (remember) {
-      try { localStorage.setItem(SIDEBAR_NAME, open ? "open" : "closed"); } catch (e) { /* ignore */ }
+  // The list is always there on a wide screen. On a narrow one it opens over the page.
+  function isWide() { return window.matchMedia(WIDE).matches; }
+
+  function setSidebar(open) {
+    var wide = isWide();
+    var side = $("sidebar");
+    var hide = !wide && !open;
+    if (hide && !side.hidden) {
+      if (!$("settings-panel").hidden) toggleSettings(false); // its button goes with the list
+      if (side.contains(document.activeElement)) $("sidebar-toggle").focus();
     }
+    side.hidden = hide;
+    $("sidebar-toggle").setAttribute("aria-expanded", !wide && open ? "true" : "false");
   }
 
-  function initialSidebar() {
-    var saved = null;
-    try { saved = localStorage.getItem(SIDEBAR_NAME); } catch (e) { /* ignore */ }
-    var wide = window.matchMedia(WIDE).matches;
-    setSidebar(wide && saved !== "closed");
+  function toggleSettings(open) {
+    var panel = $("settings-panel");
+    var inside = panel.contains(document.activeElement);
+    panel.hidden = !open;
+    $("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) $("set-mode").focus();
+    else if (inside) $("settings-btn").focus();
   }
 
   // ---- runs a restart interrupted (KAN-558): listed on the home page; one resumes only on a click ----
@@ -395,14 +437,15 @@
     });
   }
 
-  function sendLabel() { return $("schedule-on").checked ? "Schedule" : "Send"; }
+  function sendLabel() { return $("schedule-on").checked ? "Schedule" : "Start"; }
 
   function initSchedule() {
     $("schedule-on").addEventListener("change", function () {
-      $("schedule-fields").hidden = !$("schedule-on").checked;
       $("schedule-note").hidden = true;
-      if (!$("send").disabled) $("send").textContent = sendLabel();
+      renderOptions();
     });
+    $("schedule-at").addEventListener("input", renderOptions);
+    $("schedule-weekly").addEventListener("change", renderOptions);
   }
 
   // With "Schedule" ticked the form saves the task for later and starts nothing now.
@@ -420,35 +463,35 @@
     $("schedule-note").hidden = true;
     if (!intent) problem = "Type a task first.";
     else if (!$("schedule-at").value) problem = "Pick a date and time.";
-    else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Schedule.";
+    else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Run it later.";
     else if ($("review-plan").checked) problem = "A scheduled task cannot show its plan first. Untick one of the two.";
     if (problem) {
+      if (intent) setOptions(true); // what is wrong is put right in there
       err.textContent = problem;
       err.hidden = false;
       return;
     }
     var send = $("send");
     send.disabled = true;
-    send.textContent = "Sending";
+    send.textContent = "Scheduling";
     var body = {
       intent: intent, environment: document.querySelector('input[name="env"]:checked').value,
       max_steps: settings.maxSteps, at: $("schedule-at").value,
       repeat: $("schedule-weekly").checked ? "weekly" : "once"
     };
-    var mode = $("mode-select").value;
-    if (mode) body.permission_mode = mode;
+    if (settings.mode) body.permission_mode = settings.mode;
     api("/app/api/schedules", { method: "POST", body: body }).then(function (item) {
       send.disabled = false;
-      send.textContent = sendLabel();
+      renderOptions();
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
       $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
       $("schedule-note").hidden = false;
       refreshSchedules();
     }).catch(function (e) {
       send.disabled = false;
-      send.textContent = sendLabel();
+      renderOptions();
       err.textContent = noGoodAnswer(e)
-        ? "Operon gave no good answer; the task may be scheduled. Check the list before you try again."
+        ? "Operon didn't answer, and the task may be scheduled. Look under Scheduled before you press Schedule again."
         : e.detail || "Could not schedule the task.";
       err.hidden = false;
       refreshSchedules();
@@ -503,6 +546,7 @@
     list.hidden = !list.firstChild;
     $("upload-btn").disabled = !!given.folder;
     $("folder-btn").disabled = given.files.length > 0;
+    renderOptions();
   }
 
   function addFiles() {
@@ -651,6 +695,85 @@
     list.hidden = !list.firstChild;
   }
 
+  // ---- what the server does when a task says nothing (KAN-581) ----
+  var server = { mode: "", environment: null, token: 0 }; // "" and null: not known, never guessed
+
+  function loadDefaults() {
+    if (!getKey()) return;
+    var token = ++server.token;
+    function known(body) {
+      if (token !== server.token) return;
+      server.mode = (body && body.permission_mode) || "";
+      server.environment = (body && body.desktop) || null;
+      renderMode();
+    }
+    api("/app/api/defaults").then(known).catch(function () { known(null); });
+  }
+
+  // What the "Ask me" boxes show. Only a choice the person made is ever sent.
+  function renderMode() {
+    var shown = settings.mode || server.mode;
+    $("mode-select").value = shown;
+    $("set-mode").value = shown;
+    $("mode-hint").hidden = shown !== "auto";
+    $("set-mode-hint").hidden = shown !== "auto";
+    renderOptions();
+  }
+
+  // ---- options of a new task ----
+  var MODE_WORDS = { risky: "before risky steps", ask: "before every step", auto: "never" };
+
+  function desktopLabel() {
+    if (server.environment === null) return "A desktop";
+    return server.environment === "live" ? "This PC's desktop" : "A separate desktop, not this PC";
+  }
+
+  // What is not on its usual setting, so a closed Options button hides nothing. "Never" is always said.
+  function changedOptions() {
+    var parts = [];
+    function add(text, cls) { parts.push({ text: text, cls: cls || "" }); }
+    if (document.querySelector('input[name="env"]:checked').value === "desktop") add("Works in: " + desktopLabel());
+    var shown = settings.mode || server.mode;
+    if (!shown) add("Ask me: not known yet");
+    else if (shown === "auto") add("Ask me: never", "warn");
+    else if (shown !== server.mode) add("Ask me: " + MODE_WORDS[shown]);
+    if ($("review-plan").checked) add("Plan first");
+    if (given.folder) add("Folder: " + given.folder.path);
+    else if (given.files.length) add(given.files.length === 1 ? "1 file" : given.files.length + " files");
+    if ($("schedule-on").checked) {
+      var at = $("schedule-at").value;
+      add(at ? "Runs " + whenText(at) + ($("schedule-weekly").checked ? ", every week" : "") : "Runs later, no time picked");
+    }
+    return parts;
+  }
+
+  function renderOptions() {
+    var later = $("schedule-on").checked;
+    var at = $("schedule-at").value;
+    $("schedule-fields").hidden = !later;
+    if (!$("send").disabled) $("send").textContent = sendLabel();
+    $("schedule-line").hidden = !later;
+    $("schedule-line").textContent = !later ? "" : !at ? "Pick a date and time in Options."
+      : "This task will run on " + whenText(at) + ($("schedule-weekly").checked ? " and every week after that" : "")
+        + ". Operon must be running then.";
+    $("desktop-label").textContent = desktopLabel();
+    var button = $("options-btn");
+    if (!$("options").hidden) { button.textContent = "Hide options"; return; }
+    button.textContent = "";
+    button.appendChild(el("span", "", "Options"));
+    changedOptions().forEach(function (part) {
+      button.appendChild(el("span", "", " \u00b7 "));
+      button.appendChild(el("span", part.cls, part.text));
+    });
+  }
+
+  function setOptions(open) {
+    $("options").hidden = !open;
+    $("options-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    $("home").classList.toggle("options-open", open);
+    renderOptions();
+  }
+
   // ---- home ----
   function dropPendingPointer() {
     if (control.clickTimer) { clearTimeout(control.clickTimer); control.clickTimer = null; }
@@ -670,6 +793,7 @@
     $("home").hidden = false;
     $("run").hidden = true;
     $("task-input").focus();
+    loadDefaults();
     loadTaskFiles();
     cutOff.error = "";
     renderInterrupted();
@@ -693,17 +817,16 @@
     }
     var send = $("send");
     send.disabled = true;
-    send.textContent = "Sending";
+    send.textContent = "Starting";
     var env = document.querySelector('input[name="env"]:checked').value;
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
-    var mode = $("mode-select").value;
-    if (mode) body.permission_mode = mode;
+    if (settings.mode) body.permission_mode = settings.mode;
     if ($("review-plan").checked) body.review_plan = true;
     var sent = given.files.slice();
     var folder = given.folder;
     function done() {
       send.disabled = false;
-      send.textContent = "Send";
+      renderOptions(); // the button's words, and what the closed Options button says
     }
     function post(files) {
       if (files.length) body.files = files;
@@ -722,10 +845,10 @@
         done();
         if (e && e.status === 401) return;
         if (noGoodAnswer(e)) {
-          err.textContent = "Operon gave no good answer; the run may have started. Check Past runs before you send it again.";
+          err.textContent = "Operon didn't answer, and the task may have started. Look for it in the list before you press Start again.";
           refreshRuns();
         } else {
-          err.textContent = e.detail || "Could not start the run.";
+          err.textContent = e.detail || "Could not start the task.";
         }
         err.hidden = false;
       });
@@ -757,6 +880,7 @@
     if (currentRunId !== id) dropPendingPointer();
     currentRunId = id;
     lastRun = null;
+    $("app").classList.remove("on-home");
     $("control-btn").hidden = true;
     $("control-banner").hidden = true;
     control.was = false;
@@ -1592,8 +1716,7 @@
     var after = currentRunId;
     var note = $("message-note");
     var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
-    var mode = $("mode-select").value;
-    if (mode) body.permission_mode = mode;
+    if (settings.mode) body.permission_mode = settings.mode;
     followUpSending = true;
     $("message-send").disabled = true;
     note.hidden = true;
@@ -1607,7 +1730,7 @@
       $("message-send").disabled = false;
       if (e && e.status === 401) return;
       note.textContent = noGoodAnswer(e)
-        ? "Operon gave no good answer; the run may have started. Check Past runs before you send it again."
+        ? "Operon didn't answer, and the task may have started. Look for it in the list before you press Start follow-up again."
         : e.detail || "Could not start the follow-up.";
       note.hidden = false;
     });
@@ -2201,7 +2324,7 @@
   // ---- wiring ----
   function init() {
     readFragmentKey();
-    initialSidebar();
+    setSidebar(false);
 
     SAMPLES.forEach(function (text) {
       var b = el("button", "sample", text);
@@ -2213,9 +2336,8 @@
       $("samples").appendChild(b);
     });
 
-    $("mode-select").value = settings.mode;
-    $("set-mode").value = settings.mode;
     $("set-max").value = String(settings.maxSteps);
+    renderMode();
 
     $("task-form").addEventListener("submit", submitTask);
     initTaskFiles();
@@ -2224,13 +2346,27 @@
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });
-    $("new-run").addEventListener("click", function () { navigate("/app"); });
-    $("sidebar-new").addEventListener("click", function () { navigate("/app"); });
-    $("sidebar-toggle").addEventListener("click", function () { setSidebar($("sidebar").hidden, true); });
-
-    $("bell").addEventListener("click", function () {
-      var first = recentRuns.filter(function (r) { return r.state === "needs_you"; })[0];
+    $("new-run").addEventListener("click", function () {
+      if (currentRunId !== null) { navigate("/app"); return; }
+      setSidebar(false);
+      $("task-input").focus();
+    });
+    $("sidebar-toggle").addEventListener("click", function () {
+      var open = $("sidebar").hidden;
+      setSidebar(open);
+      if (open) $("new-run").focus();
+    });
+    $("sidebar-close").addEventListener("click", function () { setSidebar(false); });
+    window.matchMedia(WIDE).addEventListener("change", function () { setSidebar(false); });
+    $("waiting-open").addEventListener("click", function () {
+      var first = waitingRuns()[0];
       if (first) navigate("/app/runs/" + encodeURIComponent(first.run_id));
+    });
+
+    $("options-btn").addEventListener("click", function () { setOptions($("options").hidden); });
+    $("review-plan").addEventListener("change", renderOptions);
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="env"]'), function (radio) {
+      radio.addEventListener("change", renderOptions);
     });
 
     $("stop-run").addEventListener("click", stopRun);
@@ -2249,21 +2385,14 @@
     });
 
     // settings
-    function toggleSettings(open) {
-      $("settings-panel").hidden = !open;
-      $("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
-    }
     $("settings-btn").addEventListener("click", function () { toggleSettings($("settings-panel").hidden); });
     $("settings-close").addEventListener("click", function () { toggleSettings(false); });
-    $("set-mode").addEventListener("change", function () {
-      settings.mode = $("set-mode").value;
-      $("mode-select").value = settings.mode;
-      saveSettings(settings);
-    });
-    $("mode-select").addEventListener("change", function () {
-      settings.mode = $("mode-select").value;
-      $("set-mode").value = settings.mode;
-      saveSettings(settings);
+    ["set-mode", "mode-select"].forEach(function (id) {
+      $(id).addEventListener("change", function () {
+        settings.mode = $(id).value;
+        saveSettings(settings);
+        renderMode();
+      });
     });
     $("set-max").addEventListener("change", function () {
       var n = parseInt($("set-max").value, 10);
@@ -2286,7 +2415,8 @@
       }
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
-      if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); }
+      if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); return; }
+      if (ev.key === "Escape" && !isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); }
     });
 
     // connect panel
@@ -2298,6 +2428,7 @@
       $("connect-key").value = "";
       $("connect").hidden = true;
       refreshRuns();
+      loadDefaults();
       route();
     });
 
@@ -2307,10 +2438,12 @@
     if (!getKey()) showConnect("");
     route();
     refreshRuns();
+    if (currentRunId !== null) loadDefaults(); // Settings says it on a run page too
     setInterval(function () {
       refreshRuns();
       if (currentRunId === null) refreshInterrupted(); // a restart with the page open shows up
       if (currentRunId === null) refreshSchedules();
+      if (currentRunId === null) loadDefaults(); // the server may have been restarted
     }, 5000);
   }
 

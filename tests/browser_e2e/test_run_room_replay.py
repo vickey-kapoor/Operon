@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, say
-from .run_room_server import KEY, serve_run_room
+from .run_room_server import KEY, open_options, serve_run_room
 from .site import grid_point
 
 INTENT = "Type the password and click the button labelled B"
@@ -41,8 +41,9 @@ def test_a_finished_run_replays_step_by_step(tmp_path: Path, site, monkeypatch: 
             replay_button = page.locator("#replay-btn")
             expect(replay_button).to_be_hidden()  # no step to replay yet
             page.fill("#task-input", INTENT)
+            open_options(page)
             page.select_option("#mode-select", "auto")
-            page.get_by_role("button", name="Send").click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
             run_url = page.url
             expect(page.locator("#finish .final-answer")).to_have_text(ANSWER, timeout=60_000)

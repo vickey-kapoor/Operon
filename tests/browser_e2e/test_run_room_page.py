@@ -5,7 +5,7 @@ up by the test: the browser loop the API starts runs is the production-wired loo
 over a ``ScriptedClient`` (so no model call is made), and the front door starts the run in batch
 mode, which does not need the CDP port 9222 that an observable run owns. The page itself is driven
 by Playwright exactly as a person would: open it with the key in the URL fragment, type a task,
-press Send, watch the run, reload, find the run in the sidebar.
+press Start, watch the run, reload, find the run in the task list.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import pytest
 
 from .harness import call, say
 from .run_room_server import KEY as _KEY
-from .run_room_server import serve_run_room
+from .run_room_server import open_options, serve_run_room
 from .site import grid_point
 
 INTENT = "Click the button labelled B"
@@ -65,14 +65,15 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.get_by_role("heading", name="What should Operon do?")).to_be_visible()
             assert page.evaluate("window.location.hash") == ""  # the key left the address
             assert _KEY not in page.url
-            expect(page.get_by_placeholder("Type a task, or try a sample task")).to_be_visible()
+            expect(page.get_by_placeholder("For example: find the opening hours of the Field Museum")).to_be_visible()
 
             page.get_by_role("button", name="Open example.com and read me the page title").click()
             assert page.input_value("#task-input") == "Open example.com and read me the page title"
             page.fill("#task-input", INTENT)
+            open_options(page)
             page.select_option("#mode-select", "auto")
-            page.get_by_role("button", name="Send").click()
-            expect(page.locator("#send")).to_have_text("Sending")
+            page.get_by_role("button", name="Start", exact=True).click()
+            expect(page.locator("#send")).to_have_text("Starting")
             page.locator("#task-input").press("Control+Enter")  # a second start while the first is in flight
 
             page.wait_for_url("**/app/runs/*")
@@ -112,7 +113,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator(".lightbox")).to_have_count(0)
             assert "Step 1" not in page.locator("#steps").inner_text()  # the old "Step N: action" lines are gone
 
-            # a reload comes back to the same run, and the run is in the sidebar
+            # a reload comes back to the same run, and the run is in the task list
             page.reload()
             assert page.url == run_url
             expect(page.locator("#run-title")).to_have_text(INTENT)

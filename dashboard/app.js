@@ -1,5 +1,5 @@
 // Operon eval dashboard: renders /api/runs (one entry per benchmark run), /api/bill (what Operon is charged),
-// /api/runcosts (what each workflow run's VM cost),
+// /api/runcosts (what each workflow run's VM and lost model calls cost),
 // and /api/report?key=<key> (one run's tasks).
 // No build step; all text from the data goes into the DOM through textContent.
 "use strict";
@@ -41,6 +41,7 @@ const state = {
   runsError: null,
   runCosts: null, // /api/runcosts by workflow run id (KAN-543); null until it answers
   runCostsError: null,
+  lostCalls: {},  // what lost model calls cost, by workflow run id, from the provider's usage report (KAN-543)
   generated: null,
   route: { tab: "results", suite: null },
   open: new Set(), // the closed sections a reader has opened, so a redraw keeps them
@@ -524,6 +525,18 @@ const LOW_MODEL_COST = ["unpriced_calls", "steps_without_usage", "unreadable_usa
 // is not fully explained (KAN-543 point 9).
 // A run names its model by id or by registry profile, and the older OpenAI profile's name starts "openai-".
 const GPT_UNDERCOUNTED = /^(gpt|openai)-/;
+function isGpt(run) {
+  const c = run.config || {};
+  return [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));
+}
+// The provider's usage report compared with a workflow run: { usd, count, note? }, usd 0 when nothing was missing,
+// or null. The report cannot tell two GPT runs of one workflow run apart, so then neither takes it.
+function lostEntry(run) {
+  const id = workflowRunId(run);
+  if (!id || !isGpt(run) || !Object.hasOwn(state.lostCalls, id)) return null;
+  const sharers = (state.vmRuns || []).filter((r) => workflowRunId(r) === id && isGpt(r));
+  return sharers.length > 1 ? null : state.lostCalls[id];
+}
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
 }
@@ -536,10 +549,9 @@ function modelPart(run) {
   const gaps = (row && row.model_cost_gaps) || [];
   const gap = LOW_MODEL_COST.some((field) => s[field]) ||
     gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes" && g !== "lost_calls");
-  const lost = s.lost_calls > 0 ? `${s.lost_calls} call${s.lost_calls === 1 ? "" : "s"} with no usage reported, cost not logged` : "";
-  const c = run.config || {};
-  const gpt = s.lost_calls === undefined &&
-    [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));
+  const priced = lostEntry(run) !== null; // its lost calls then have their own cost, so they leave no gap here
+  const lost = !priced && s.lost_calls > 0 ? `${s.lost_calls} call${s.lost_calls === 1 ? "" : "s"} with no usage reported, cost not logged` : "";
+  const gpt = !priced && s.lost_calls === undefined && isGpt(run);
   const low = gap || gpt || !!lost;
   const warning = gap ? "may be too low: some of it was not recorded" : "";
   const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning, lost,
@@ -587,7 +599,10 @@ function graderPart(run) {
 function runCost(run) {
   const pieces = (run.parts || [run]).map((r) => [modelPart(r), vmPart(r), graderPart(r)]);
   const seconds = pieces.reduce((sum, p) => sum + (p[1].seconds || 0), 0);
-  const out = { notes: {}, missing: [], vmName: pieces[0][1].name, vmSeconds: seconds };
+  const found = (run.parts || [run]).map(lostEntry).filter((e) => e && e.usd > 0);
+  const lost = found.length ? { value: found.reduce((sum, e) => sum + e.usd, 0), count: found.reduce((sum, e) => sum + e.count, 0),
+    note: [...new Set(found.map((e) => e.note).filter(Boolean))].join(" ") } : null;
+  const out = { lost, notes: {}, missing: [], vmName: pieces[0][1].name, vmSeconds: seconds };
   ["model", "vm", "other"].forEach((field, i) => {
     const known = pieces.map((p) => p[i].value).filter((v) => v !== null);
     out[field] = known.length ? known.reduce((a, b) => a + b, 0) : null;
@@ -599,11 +614,18 @@ function runCost(run) {
     out.notes.vm = [seconds ? `${durationText(seconds)} over ${pieces.length} parts` : "", out.missing.includes("VM") ? "not known for every part" : "",
       out.vm !== null ? VM_ESTIMATE : ""].filter(Boolean).join(", ");
   }
-  const sums = [out.model, out.vm, out.other].filter((v) => v !== null);
+  const sums = [out.model, lost && lost.value, out.vm, out.other].filter((v) => v !== null);
   out.total = sums.length ? sums.reduce((a, b) => a + b, 0) : null;
   const passed = isUngraded(run) || hasNoScore(run) ? 0 : run.summary.success;
   out.perPass = passed && out.total !== null ? out.total / passed : null;
   return out;
+}
+// "three lost answers", as a row, a note and the parts table name them.
+const countWord = (n) => NUMBER_WORDS[n] || String(n);
+const lostAnswers = (count) => `${countWord(count)} lost answer${count === 1 ? "" : "s"}`;
+function lostName(count) {
+  const said = lostAnswers(count);
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)} (API)`;
 }
 // An incomplete sum is "at least"; nothing known is "Not logged", never $0.
 function money(value, incomplete) {
@@ -625,6 +647,7 @@ function costRows(run) {
   return [
     el("h3", {}, "What this run cost"),
     part("Model (API)", cost.model, cost.notes.model, "model"),
+    cost.lost ? line(lostName(cost.lost.count), cost.lost.note, money(cost.lost.value, false)) : null,
     part(cost.vmName, cost.vm, cost.notes.vm, "VM"),
     part("Grader", cost.other, cost.notes.other, "grader"),
     line("Total", incomplete ? `without ${left}` : "", money(cost.total, incomplete)),
@@ -822,7 +845,8 @@ function benchRow(item) {
     el("span", { class: "cost" }, totalText(mainRun(item))));
 }
 function costNote() {
-  return "Cost is the model, the grader and the VM, by Operon's own count. A plus sign means the real figure is higher: " +
+  const corrected = Object.keys(state.lostCalls).length ? ", corrected with OpenAI's usage report" : "";
+  return `Cost is the model, the grader and the VM, by Operon's own count${corrected}. ` + "A plus sign means the real figure is higher: " +
     "part of the cost was not logged, or OpenAI's page showed more than Operon counted. Google's disk and stored images cost about " +
     `$${VM_DISK_USD_MONTH} a month on top, even when nothing runs.`;
 }
@@ -923,7 +947,10 @@ function compareModels(body) {
   const compared = new Set(["osworld/osworld", "grounding/grounding"]);
   const others = states.filter((s) => !compared.has(s.id));
   const single = others.every((s) => new Set(s.runs.filter(counts).map(modelName)).size < 2);
-  body.append(note(["Costs are Operon's own count.", repriced(state.runs),
+  const lost = groups.flatMap((g) => g.models.map((m) => (m.run.parts ? runCost(m.run).lost : null))).filter(Boolean);
+  const answers = lost.reduce((sum, l) => sum + l.count, 0);
+  body.append(note(["Costs are Operon's own count.", !answers ? "" : `The full list includes ${dollars(lost.reduce((sum, l) => sum + l.value, 0))} ` +
+    `for ${lostAnswers(answers)}, found in OpenAI's usage report.`, repriced(state.runs),
     single ? `The other ${NUMBER_WORDS[others.length]} benchmarks have only been scored with one model or not at all.` : ""]
     .filter(Boolean).join(" ")));
 }
@@ -967,12 +994,13 @@ function costLines(run) {
   const google = used && cost.vmName === "Google VM";
   // $0 with calls that had no price is a cost that was not logged, not proof that no model was called.
   const unlogged = cost.model === 0 && cost.missing.includes("model");
-  const broke = scoreOf(run).broke && cost.model === 0 && !unlogged;
+  const broke = scoreOf(run).broke && cost.model === 0 && !unlogged && !cost.lost;
   const names = [...new Set(runs.map(modelName))].join(", ");
   const low = cost.notes.model ? ` ${cost.notes.model.charAt(0).toUpperCase()}${cost.notes.model.slice(1).replace(/\.$/, "")}.` : "";
   const all = run.summary.tasks === 1 ? "The task" : `All ${run.summary.tasks} tasks`;
   const lines = [["Model (API)", broke ? `${all} broke down before the first call.` : `${names}, by Operon's own count.${low}`,
     unlogged ? NOT_LOGGED : dollars(cost.model)]];
+  if (cost.lost) lines.push([lostName(cost.lost.count), cost.lost.note, dollars(cost.lost.value)]);
   if (runs.some(graded)) {
     const grader = (run.config.grader && run.config.grader.model) || run.judge_model;
     lines.push(["Grader (API)", grader ? `${prettyModel(grader)} checks each result.` : cost.notes.other, dollars(cost.other)]);
@@ -1005,7 +1033,7 @@ function costSubline(run) {
       (pro && pro < pictures ? `: ${pro} from ScreenSpot-Pro and ${pictures - pro} from the easier ScreenSpot-v2.` : "."));
   } else if (cost.total !== null && passed && !(plus && !cost.total)) {
     said.push(`${plus ? "At least" : "That is"} ${dollars(cost.total / passed)} for each task passed.`);
-  } else if (cost.model === 0 && cost.vm > 0 && !cost.missing.includes("model")) {
+  } else if (cost.model === 0 && !cost.lost && cost.vm > 0 && !cost.missing.includes("model")) {
     said.push("The VM only, because no model was called.");
   }
   if (cost.other === null) said.push("The grader's cost was not logged.");
@@ -1138,7 +1166,18 @@ const costCell = (value, missing) => (state.runCosts === null ? "…" : missing 
 function costCells(run) {
   if (state.runCosts === null) return ["…", "…", "…"];
   const cost = runCost(run);
-  return [costCell(cost.model, cost.model === null || (!cost.model && cost.missing.includes("model"))), costCell(cost.vm, cost.vm === null), plusDollars(cost.total, cost.missing.length > 0)];
+  const model = cost.model === null ? null : cost.model + (cost.lost ? cost.lost.value : 0); // lost answers are model cost
+  return [costCell(model, model === null || (!model && cost.missing.includes("model"))), costCell(cost.vm, cost.vm === null), plusDollars(cost.total, cost.missing.length > 0)];
+}
+const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+// Which parts' lost answers the Model column of the parts table holds, or "".
+function lostByPart(parts) {
+  const found = parts.map((r, i) => [runCost(r).lost, i]).filter(([lost]) => lost);
+  if (!found.length) return "";
+  const where = found.map(([lost, i], at) => `${countWord(lost.count)} in ` +
+    (ORDINALS[i] ? `the ${ORDINALS[i]}${at ? "" : " part"}` : `part ${i + 1}`));
+  const one = found.length === 1 && found[0][0].count === 1;
+  return `The model column includes the lost answer${one ? "" : "s"}: ${joinAnd(where)}.`;
 }
 function partsTable(pass) {
   const rows = oldestFirst(pass.parts).map((r) => [opener(r, startFmt.format(parseStamp(r.started_at))),
@@ -1151,6 +1190,7 @@ function partsTable(pass) {
     note([missed > 0 ? `${missed} of the ${pass.listed} tasks did not run${results > pass.ran ? "" : `, so the parts add up to ${results}`}.` : "",
       pass.cut ? `${plural(pass.cut, "task")} ${pass.cut === 1 ? "was" : "were"} stopped midway.` : "",
       pass.again ? `${plural(pass.again, "task")} ran again in a later part and ${pass.again === 1 ? "counts" : "count"} once in All parts.` : "",
+      lostByPart(oldestFirst(pass.parts)),
       "Cents may differ by one because of rounding."].filter(Boolean).join(" ")),
     openPanel(pass.parts, pass.parts),
   ];
@@ -1181,6 +1221,7 @@ function runsTable(runs, all) {
   }
   const said = [...shared.values()].map((day) => `The runs of ${day} shared one VM, so its time is split between them.`);
   said.push(...new Set(runs.map((r) => r.summary.cost_note).filter(Boolean)));
+  if (runs.some((r) => runCost(r).lost)) said.push("The model column includes lost answers.");
   if (runs.some(isNotes)) said.push("\"From notes\" means the score was typed in, because the run's own files are gone.");
   return [table("Runs", ["Run", "Passed", "Model", "VM", "Total"], rows, null, "runs"), said.length ? note(said.join(" ")) : null,
     openPanel(runs, all)];
@@ -1755,7 +1796,10 @@ async function main() {
       state.generated = index.generated_at ? new Date(index.generated_at) : null;
       loadRuns(index);
     }).catch((err) => { state.runsError = err.message; }).then(render),
-    getJson("api/runcosts").then((d) => { state.runCosts = new Map((d.runs || []).map((r) => [r.run_id, r])); })
+    getJson("api/runcosts").then((d) => {
+      state.lostCalls = d.lost || {};
+      state.runCosts = new Map((d.runs || []).map((r) => [r.run_id, r]));
+    })
       .catch((err) => { state.runCosts = new Map(); state.runCostsError = err.message; }).then(render),
     getJson("api/bill").catch((err) => ({ error: err.message })).then((d) => { state.bill = d; render(); }),
     getJson("data-files/osworld-list.json").then((d) => { state.osworldList = d; }).catch(() => {}).then(render),

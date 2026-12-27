@@ -13,12 +13,14 @@ from fastapi.testclient import TestClient
 from operon.agent import task_files
 from operon.agent.loop import AgentLoop
 from operon.agent.policy.file_guard import blocked_file_path
+from operon.agent.tools.runner import ToolRunner
 from operon.api.server import create_app
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.store.run_store import FileBackedRunStore
 from tests.agent.test_loop_file_guard import _loop as _stub_loop
+from tests.fixtures.pdfs import pdf_bytes
 
 
 @pytest.fixture
@@ -268,3 +270,10 @@ def test_the_model_and_the_checkers_are_told_the_folder(dirs, monkeypatch) -> No
     note, line = task_files.task_files_note(state), task_files.given_line(state)
     assert "data.csv" in note and quoted in note
     assert "data.csv" in line and quoted in line
+
+
+async def test_read_file_returns_a_pdfs_text_with_task_files_off(dirs, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work))
+    (dirs.work / "report.pdf").write_bytes(pdf_bytes("Total is 42"))
+    result = await ToolRunner(("read_file",)).run("read_file", {"path": str(dirs.work / "report.pdf")})
+    assert result.ok and "[page 1]\nTotal is 42" in result.output, result.output

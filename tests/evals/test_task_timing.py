@@ -25,18 +25,8 @@ from evals.dashboard import prepare, to_rows
 from tests.evals.test_dashboard import _osworld_v2_report, _report
 from tests.evals.test_mind2web import fake_operon as mind2web_operon
 from tests.evals.test_mind2web import tasks_file as mind2web_tasks
-from tests.evals.test_webarena import (  # noqa: F401  (pytest fixture)
-    FakeRun,
-    FakeSite,
-    private_tmp,
-    run_main,
-)
-from tests.evals.test_webgames import (  # noqa: F401  (pytest fixtures)
-    _run_cli,
-    fake_operon,
-    site_dir,
-    tasks_file,
-)
+from tests.evals.test_webarena import FakeRun, FakeSite, run_main
+from tests.evals.test_webgames import _run_cli, fake_operon
 
 STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 KEYS = {"started_at", "finished_at", "setup_s", "operon_s", "grade_s", "model_calls", "model_call_s", "retries",
@@ -188,7 +178,7 @@ def test_a_mind2web_task_has_timing(tmp_path: Path) -> None:
     assert timing["setup_s"] is None and timing["grade_s"] is None and _errors(timing) == NO_ERROR
 
 
-def test_webarena_rows_have_timing(tmp_path: Path, private_tmp: Path) -> None:  # noqa: F811
+def test_webarena_rows_have_timing(tmp_path: Path, private_tmp: Path) -> None:
     _, report, _ = run_main(tmp_path, FakeRun())
     timing = report["results"][0]["timing"]
     assert all(timing[k] is not None for k in ("setup_s", "operon_s", "grade_s")) and _errors(timing) == NO_ERROR
@@ -198,7 +188,7 @@ def test_webarena_rows_have_timing(tmp_path: Path, private_tmp: Path) -> None:  
     assert timing["setup_s"] is not None and timing["operon_s"] is None and timing["error_at"]
 
 
-def test_a_webgames_task_has_timing(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:  # noqa: F811
+def test_a_webgames_task_has_timing(site_dir: Path, tasks_file: Path, tmp_path: Path) -> None:
     report = _run_cli(site_dir, tasks_file, tmp_path / "out", fake_operon(["x"]), "--only", "one")
     timing = report["results"][0]["timing"]
     assert STAMP.fullmatch(report["finished_at"]) and timing["operon_s"] is not None and timing["grade_s"] is None
@@ -336,12 +326,12 @@ def test_a_mind2web_run_that_saved_an_api_failure_has_the_error_fields(tmp_path:
     assert _broke(report["results"][0]["timing"])
 
 
-def test_a_webarena_run_that_saved_an_api_failure_has_the_error_fields(tmp_path: Path, private_tmp: Path) -> None:  # noqa: F811
+def test_a_webarena_run_that_saved_an_api_failure_has_the_error_fields(tmp_path: Path, private_tmp: Path) -> None:
     _, report, _ = run_main(tmp_path, FakeRun(state=API_DIED))
     assert _broke(report["results"][0]["timing"])
 
 
-def test_a_webgames_run_that_saved_an_api_failure_has_the_error_fields(site_dir: Path, tasks_file: Path,  # noqa: F811
+def test_a_webgames_run_that_saved_an_api_failure_has_the_error_fields(site_dir: Path, tasks_file: Path,
                                                                        tmp_path: Path) -> None:
     run = fake_operon(["x"], status="failed", cause="api_error", detail=API_DIED["failure_detail"])
     report = _run_cli(site_dir, tasks_file, tmp_path / "out", run, "--only", "one", code=1)
@@ -369,3 +359,37 @@ async def test_a_live_bench_run_that_saved_an_api_failure_has_the_error_fields(t
     async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
         result = await live_bench.run_task(client, live_bench.TASKS[0], judge, timeout_s=60, approve_pauses=0)
     assert _broke(result.timing)
+
+
+def test_a_step_folder_with_a_digit_that_is_no_number_is_ignored(tmp_path: Path) -> None:
+    (_run_dir(tmp_path, "a") / "step_\u00b2").mkdir()
+    assert br.last_step(tmp_path, ["a"]) == 2
+
+
+def test_broken_run_files_never_cost_a_task_its_row_or_price(tmp_path: Path, monkeypatch) -> None:
+    runs = tmp_path / "runs"
+
+    def operon(cmd, **_):
+        step = _run_dir(runs, "abc12345", calls=["[" * 100_000, _call()]) / "step_1"
+        (step / "a_usage.json").write_text(json.dumps({"estimated_cost_usd": 0.25}), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "Run abc12345 started", "")
+
+    monkeypatch.setattr(br, "wait_for_desktop", lambda *a, **k: True)
+    env = types.SimpleNamespace(reset=lambda task_config: {}, evaluate=lambda: 0.0)
+    row = br.run_one(osworld.SPEC, env, {"domain": "d", "id": "i", "instruction": "x"}, {}, url=lambda: "u",
+                     task_env=lambda url: {}, max_steps=1, timeout_s=5, python=None, runs_root=str(runs), settle_s=0,
+                     logs_dir=None, run=operon, needs_state=False)
+    assert row["cost_usd"] == 0.25 and row["timing"]["model_calls"] == 1
+
+
+def test_the_timing_helpers_give_unknown_instead_of_raising(tmp_path: Path, monkeypatch) -> None:
+    def broken(*_a, **_k):
+        raise RuntimeError("a timing bug")
+
+    timing = br.task_timing(None, [], started=1e300)  # no calendar holds it
+    assert set(timing) == KEYS and set(timing.values()) == {None}
+    monkeypatch.setattr(br, "not_the_models_cause", broken)
+    assert br.run_error_at(None, 5.0, "a", tmp_path) is None
+    monkeypatch.setattr(br, "_amount", broken)
+    _run_dir(tmp_path, "a")
+    assert set(br.call_counts(tmp_path, ["a"]).values()) == {None}

@@ -372,3 +372,15 @@ async def test_kan_544_operon_warnings_still_reach_stderr_in_a_script_without_lo
 
     err = capsys.readouterr().err
     assert "made-up warning" in err and "made-up error" in err
+
+
+async def test_kan_544_the_call_file_is_in_no_sample_folder(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out"), "--keep"])
+    samples = [Sample("calls", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app")]  # an id from the dataset
+
+    await grounding.run(args, make_backend=lambda s: CallingBackend(s, None), dataset=FakeDataset(samples))
+
+    (kept,) = (tmp_path / ".var" / "grounding").iterdir()
+    assert [p.name for p in (kept / "calls").iterdir()] == ["screen.png"]
+    assert (kept / "model_calls.jsonl").is_file()

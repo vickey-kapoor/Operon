@@ -609,13 +609,13 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"grounding-{started_at}.json"
     # KAN-544: the model clients write model_calls.jsonl into the log scope's folder; without one they record nothing.
-    calls_dir = work_dir / "calls"
-    calls_dir.mkdir(parents=True, exist_ok=True)
+    # That folder is work_dir itself: a folder under it could be a sample's, whose id comes from the dataset.
+    work_dir.mkdir(parents=True, exist_ok=True)
     wall = time.time()
 
     def save(results: list[SampleResult], stopped: dict | None, *, complete: bool, crashed: bool = False) -> dict:
         summary = summarize(results)
-        timing = task_timing(work_dir, [calls_dir.name], started=wall, error_at=time.time() if crashed else None)
+        timing = task_timing(work_dir.parent, [work_dir.name], started=wall, error_at=time.time() if crashed else None)
         if not (complete or crashed):
             timing["finished_at"] = None
         # "samples", not "results": the dashboard importer takes any JSON with both
@@ -660,7 +660,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
 
     ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
     try:
-        with run_log_scope("grounding", calls_dir):
+        with run_log_scope("grounding", work_dir):
             results, stopped = await run_samples(
                 samples, dataset, make_backend, work_dir,
                 concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,

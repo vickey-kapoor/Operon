@@ -362,9 +362,7 @@ def clean_timing(value: Any) -> dict[str, Any] | None:
     return clean
 
 
-def call_counts(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
-    """The model calls of these runs, from their ``model_calls.jsonl``; every count is None when no run has the file
-    (not recorded, never 0). A broken line is skipped."""
+def _count_calls(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
     calls: list[dict[str, Any]] = []
     recorded = False
     for run_id in run_ids:
@@ -378,7 +376,7 @@ def call_counts(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> 
         for line in text.split("\n"):  # not splitlines(), as in read_steps
             try:
                 call = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):  # also a line nested too deep to read
                 continue
             if isinstance(call, dict) and isinstance(call.get("outcome"), str):
                 calls.append(call)
@@ -392,11 +390,29 @@ def call_counts(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> 
             "wait_s": round(float(sum(_amount(c.get("wait_s")) or 0.0 for c in calls)), 1)}
 
 
-def last_step(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> int | None:
-    """The highest ``step_N`` folder number of these runs; None when there is none."""
+def _last_step(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> int | None:
     numbers = [int(p.name[5:]) for run_id in run_ids if run_id and runs_root is not None
-               for p in (Path(runs_root) / run_id).glob("step_*") if p.name[5:].isdigit() and p.is_dir()]
+               for p in (Path(runs_root) / run_id).glob("step_*") if p.name[5:].isdecimal() and p.is_dir()]
     return max(numbers, default=None)
+
+
+def call_counts(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
+    """The model calls of these runs, from their ``model_calls.jsonl``; every count is None when no run has the file
+    (not recorded, never 0) or it cannot be counted. A broken line is skipped. Never raises."""
+    try:
+        return _count_calls(runs_root, run_ids)
+    except Exception as exc:  # a timing bug must never cost a task its row or its price
+        print(f"warning: the model calls could not be counted: {type(exc).__name__}", file=sys.stderr)
+        return dict.fromkeys(CALL_FIELDS)
+
+
+def last_step(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> int | None:
+    """The highest ``step_N`` folder number of these runs; None when there is none. Never raises."""
+    try:
+        return _last_step(runs_root, run_ids)
+    except Exception as exc:  # as in call_counts
+        print(f"warning: the last step could not be read: {type(exc).__name__}", file=sys.stderr)
+        return None
 
 
 def task_timing(runs_root: str | Path | None, run_ids: Iterable[str | None], *, started: float | None,
@@ -404,8 +420,17 @@ def task_timing(runs_root: str | Path | None, run_ids: Iterable[str | None], *, 
                 grade_s: float | None = None, error_at: float | None = None) -> dict[str, Any]:
     """A task row's ``timing``. ``started``, ``finished`` (now without it) and ``error_at`` are ``time.time()``
     values; ``error_at`` is when the runner saw a bench error or a timeout, None for a task with neither. A phase that
-    did not happen, or that the runner does not have, is None."""
-    ids = list(run_ids)
+    did not happen, or that the runner does not have, is None. Never raises: every field is None instead."""
+    try:
+        return _timing_of(runs_root, list(run_ids), started, finished, setup_s, operon_s, grade_s, error_at)
+    except Exception as exc:  # as in call_counts
+        print(f"warning: a task's timing could not be worked out: {type(exc).__name__}", file=sys.stderr)
+        return dict.fromkeys((*TIMING_TIMES, *TIMING_SECONDS, *TIMING_COUNTS))
+
+
+def _timing_of(runs_root: str | Path | None, ids: list[str | None], started: float | None, finished: float | None,
+               setup_s: float | None, operon_s: float | None, grade_s: float | None,
+               error_at: float | None) -> dict[str, Any]:
     seen = error_at is not None
     return {"started_at": None if started is None else utc_text(started),
             "finished_at": utc_text(finished),
@@ -748,8 +773,13 @@ def run_error_at(error_at: float | None, ended: float, run_id: str | None, runs_
     itself then, so nothing is raised. ``failure_cause.not_the_models_cause`` says which those are."""
     if error_at is not None or passed:
         return error_at
-    state_cause, detail = run_failure(run_id, runs_root)
-    return ended if not_the_models_cause(run_cause(*run_state(run_id, runs_root), state_cause), detail) else None
+    try:
+        state_cause, detail = run_failure(run_id, runs_root)
+        ours = not_the_models_cause(run_cause(*run_state(run_id, runs_root), state_cause), detail)
+    except Exception as exc:  # as in call_counts
+        print(f"warning: the run's failure could not be judged for its timing: {type(exc).__name__}", file=sys.stderr)
+        return None
+    return ended if ours else None
 
 
 def failure_cause(*, passed: bool, bench_error: bool, timed_out: bool, run_status: str | None,

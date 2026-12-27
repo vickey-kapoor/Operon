@@ -553,8 +553,9 @@ const durationText = (seconds) => (seconds >= 3600 ? `${(seconds / 3600).toFixed
 // What marks a run's model cost as less than what it spent; cost_may_be_low is said by the notes file.
 const LOW_MODEL_COST = ["unpriced_calls", "steps_without_usage", "unreadable_usage_files", "calls_without_tokens",
   "tasks_without_usage", "incomplete", "cost_may_be_low"];
-// A GPT run's model cost is always too low: OpenAI's page showed more than Operon counted, and the gap is not
-// fully explained (KAN-543 point 9).
+// Calls that may have been billed and returned no usage (KAN-543), counted as summary.lost_calls.
+// A GPT run that did not record them always reads too low: OpenAI's page showed more than Operon counted, and the gap
+// is not fully explained (KAN-543 point 9).
 // A run names its model by id or by registry profile, and the older OpenAI profile's name starts "openai-".
 const GPT_UNDERCOUNTED = /^(gpt|openai)-/;
 // { value: USD or null when unknown, note, low: the value is known to be too low }
@@ -564,12 +565,15 @@ function modelPart(run) {
   const id = workflowRunId(run);
   const row = id && state.runCosts ? state.runCosts.get(id) : null;
   const gaps = (row && row.model_cost_gaps) || [];
-  const gap = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
+  const gap = LOW_MODEL_COST.some((field) => s[field]) ||
+    gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes" && g !== "lost_calls");
+  const lost = s.lost_calls > 0 ? `${s.lost_calls} lost call${s.lost_calls === 1 ? "" : "s"} (timed out), cost not logged` : "";
   const c = run.config || {};
-  const gpt = [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));
-  const low = gap || gpt;
+  const gpt = s.lost_calls === undefined &&
+    [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));
+  const low = gap || gpt || !!lost;
   const warning = gap ? "may be too low: some of it was not recorded" : "";
-  const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning,
+  const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning, lost,
     gpt ? "OpenAI's page showed more than this count" : ""];
   return { value: s.cost_usd + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
 }

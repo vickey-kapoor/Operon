@@ -70,6 +70,7 @@ from evals import osworld_v2
 from evals import scorecard as free_scorecard
 from evals.bench_runner import (
     _amount,
+    clean_lost,
     clean_prices,
     clean_usage,
     merge_usage,
@@ -337,7 +338,7 @@ def run_key(report: dict) -> str:
 
 
 def grounding_as_run(report: dict) -> dict:
-    """A grounding report in the shape of a benchmark run, so its spend reaches the Cost tab.
+    """A grounding report in the shape of a benchmark run, so its spend is stored too.
 
     It is stored with mode and suite ``grounding``, which the Results tab
     leaves out; its samples are not stored as tasks (only the totals)."""
@@ -578,7 +579,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
 
     An ungraded report (the agent ran and spent, the grader failed or never ran) is imported for its cost only: it is
     flagged, so it stays out of pass rates and trends, and its tasks have no pass or fail (outcome ``error``), but the
-    spend still reaches the Cost tab. Only ``graded`` exactly true is a scored run.
+    spend is still stored. Only ``graded`` exactly true is a scored run.
     The Gemini run is backend ``computer_use`` so the Leaderboard counts it, a registry profile keeps its name.
     A run of fewer than the suite's tasks is flagged, so it never replaces the full run."""
     graded = report.get("graded") is True
@@ -766,7 +767,8 @@ def _usage_row(bucket: dict) -> dict:
     """A bucket in the shape of a summary's ``by_model`` entries (``requests``, as live_bench writes them)."""
     return {"requests": bucket["calls"], "output_tokens": _billed_output(bucket),
             **{k: bucket[k] for k in ("input_tokens", "thoughts_tokens", "cache_read_tokens", "cache_write_tokens",
-                                      "cost_usd", "unpriced_calls", "calls_without_tokens", "calls_without_count")}}
+                                      "cost_usd", "unpriced_calls", "calls_without_tokens", "calls_without_count")},
+            **({"lost_calls": bucket["lost_calls"]} if "lost_calls" in bucket else {})}
 
 
 def _usage_summary(total: dict | None, prices: object) -> dict:
@@ -777,6 +779,7 @@ def _usage_summary(total: dict | None, prices: object) -> dict:
                                    "cache_write_tokens", "unpriced_calls", "calls_without_tokens",
                                    "calls_without_count")},
         "calls": row.get("requests"),
+        **({"lost_calls": row["lost_calls"]} if "lost_calls" in row else {}),
         "unpriced_models": sorted(m for m, b in total["by_model"].items() if b["unpriced_calls"]) if total else None,
         **{group: {name: _usage_row(b) for name, b in total[group].items()} if total else None
            for group in ("by_model", "by_kind")},
@@ -914,8 +917,14 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
     report["config"] = config
     report["results"] = [
-        {k: v for k, v in result.items() if k not in DROPPED_RESULT_FIELDS} for result in report["results"]
+        {k: v for k, v in {**result, **clean_lost(result)}.items() if k not in DROPPED_RESULT_FIELDS}
+        for result in report["results"]
     ]
+    if "lost_calls" in (report.get("summary") or {}):  # KAN-543: a count or nothing, as the report is data
+        count = clean_lost(report["summary"]).get("lost_calls")
+        report["summary"] = {k: v for k, v in report["summary"].items() if k != "lost_calls"}
+        if count is not None:
+            report["summary"]["lost_calls"] = count
     return report
 
 
@@ -2121,6 +2130,7 @@ def _report_gaps(mode: str, summary: dict) -> set[str]:
         "tasks_without_usage": summary.get("tasks_without_usage"),
         "calls_without_price": summary.get("unpriced_calls"),
         "calls_without_tokens": summary.get("calls_without_tokens"),
+        "lost_calls": summary.get("lost_calls"),
         "steps_without_usage": summary.get("steps_without_usage") or summary.get("unreadable_usage_files"),
         "incomplete_report": summary.get("incomplete"),
         "from_notes": summary.get("from_notes"),

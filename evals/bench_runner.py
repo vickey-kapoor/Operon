@@ -224,6 +224,89 @@ def _model_key(name: Any) -> str:
     return name if isinstance(name, str) and _MODEL_ID_RE.fullmatch(name) else "other"
 
 
+# KAN-543: a model call that may have been billed and returned no usage. ``lost_calls`` is in a bucket or a row only
+# when its run recorded it, so a missing field means "not recorded", never 0.
+RETRY_OUTCOMES = ("lost", "refused", "cut_off", "unusable")
+MAX_RETRY_ROWS = 50
+_RETRY_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_RETRY_REASON_RE = re.compile(r"[A-Za-z0-9_ ]{1,60}")
+
+
+def clean_retries(value: Any) -> list[dict[str, Any]]:
+    """The attempts that gave no answer, rebuilt from known keys and plain values (at most ``MAX_RETRY_ROWS``)."""
+    rows: list[dict[str, Any]] = []
+    for item in value if isinstance(value, list) else []:
+        if len(rows) >= MAX_RETRY_ROWS:
+            break
+        if not isinstance(item, dict) or item.get("outcome") not in RETRY_OUTCOMES:
+            continue
+        at, reason, step = item.get("at"), item.get("reason"), _amount(item.get("step"))
+        rows.append({"step": None if step is None else int(step),
+                     "at": at if isinstance(at, str) and _RETRY_AT_RE.fullmatch(at) else None,
+                     "waited_s": _amount(item.get("waited_s")),
+                     "reason": reason if isinstance(reason, str) and _RETRY_REASON_RE.fullmatch(reason) else None,
+                     "outcome": item["outcome"]})
+    return rows
+
+
+def clean_lost(row: dict[str, Any]) -> dict[str, Any]:
+    """The lost-call fields a report's row has, cleaned; a field it lacks stays absent."""
+    clean: dict[str, Any] = {}
+    if (count := _amount(row.get("lost_calls"))) is not None:
+        clean["lost_calls"] = int(count)
+    if "lost_call_max_usd" in row:
+        clean["lost_call_max_usd"] = _amount(row["lost_call_max_usd"])
+    if "model_retries" in row:
+        clean["model_retries"] = clean_retries(row["model_retries"])
+    return clean
+
+
+def run_lost(runs_root: str | Path | None, *run_ids: str | None) -> dict[str, Any]:
+    """A task row's ``lost_calls``, ``lost_call_max_usd`` and ``model_retries``, from the usage and ``*_retries.json``
+    files of its runs; empty when nothing recorded them. Import-free, like ``run_cost``."""
+    count, most, retries, recorded = 0, None, [], False
+    for run_id in run_ids:
+        if not run_id or runs_root is None:
+            continue
+        run_dir = Path(runs_root) / run_id
+        for path in sorted(run_dir.glob("step_*/*_usage.json")) + [run_dir / "planner_usage.json"]:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                lost, cost = _amount(payload.get("lost_calls")), _amount(payload.get("lost_call_max_usd"))
+            except (OSError, ValueError, AttributeError):
+                continue
+            if lost is not None:
+                recorded, count = True, count + int(lost)
+            if cost is not None:
+                most = (most or 0.0) + cost
+        for path in sorted(run_dir.glob("step_*/*_retries.json"),
+                           key=lambda p: (len(p.parent.name), p.parent.name)):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                step = payload.get("step")
+                rows = [{**r, "step": step} for r in payload["retries"] if isinstance(r, dict)]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            recorded = True
+            retries.extend(rows)
+    if not recorded:
+        return {}
+    return {"lost_calls": count, "lost_call_max_usd": None if most is None else round(most, 6),
+            "model_retries": clean_retries(retries)}
+
+
+def capped_cost(row: dict[str, Any]) -> float:
+    """What a task counts against a spending cap: its known cost and the most its lost calls can have cost. Never
+    a report's ``cost_usd``, which holds only what is known."""
+    return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
+
+
+def lost_summary(results: list[dict[str, Any]]) -> dict[str, int]:
+    """``{"lost_calls": n}`` over the rows that recorded it; empty when none did."""
+    counts = [n for r in results if (n := _amount(r.get("lost_calls"))) is not None]
+    return {"lost_calls": int(sum(counts))} if counts else {}
+
+
 def _empty_bucket() -> dict[str, Any]:
     return {"calls": 0, **dict.fromkeys(USAGE_TOKEN_SOURCES), "cost_usd": None, "unpriced_calls": 0,
             "calls_without_tokens": 0, "calls_without_count": 0}
@@ -233,7 +316,9 @@ def _add_bucket(into: dict[str, Any], bucket: dict[str, Any]) -> None:
     for field, value in bucket.items():
         if field == "cost_usd" and not bucket.get("calls"):
             continue  # the $0 of no calls must not turn unknown costs into $0
-        if field in into and value is not None:
+        if field == "lost_calls":  # in a bucket only once it was recorded
+            into[field] = into.get(field, 0) + value
+        elif field in into and value is not None:
             into[field] = value if into[field] is None else into[field] + value
 
 
@@ -247,6 +332,8 @@ def _clean_bucket(value: Any) -> dict[str, Any] | None:
         bucket[field] = None if number is None else int(number)
     cost = _amount(value.get("cost_usd"))
     bucket["cost_usd"] = None if cost is None else round(float(cost), 8)
+    if (lost := _amount(value.get("lost_calls"))) is not None:
+        bucket["lost_calls"] = int(lost)
     return bucket
 
 
@@ -327,6 +414,8 @@ def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
               "unpriced_calls": calls if raw_cost is None and any(tokens.values()) else 0,
               "calls_without_tokens": calls if all(v is None for v in tokens.values()) else 0,
               "calls_without_count": int(requests is None)}
+    if (lost := _amount(payload.get("lost_calls"))) is not None:
+        bucket["lost_calls"] = int(lost)
     return _model_key(payload.get("model")), bucket
 
 
@@ -343,7 +432,7 @@ def call_usage(record: Any) -> dict[str, Any]:
     """The ``usage`` of one acting step from its usage record, for a runner with no run folder (grounding).
     A step with no record counts as one call, with its tokens, cost and request count unknown."""
     usage = _new_usage()
-    fields = ("model", "estimated_cost_usd", "request_count", *USAGE_TOKEN_SOURCES.values())
+    fields = ("model", "estimated_cost_usd", "request_count", "lost_calls", *USAGE_TOKEN_SOURCES.values())
     _add_call(usage, "acting", {k: getattr(record, k, None) for k in fields})
     return _rounded(usage)
 
@@ -578,6 +667,7 @@ def stopped_row(runs_root: str, new: list[str], row: dict[str, Any], seconds: in
     return {**row, "run_id": new[-1], "error": "stopped", "cut_off": True, "seconds": seconds,
             "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
             "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
+            **run_lost(runs_root, *new),
             "steps": sum(p.is_dir() for run_id in new for p in (Path(runs_root) / run_id).glob("step_*")),
             **{k: sum(g[k] for g in gaps) for k in gaps[0]}}
 
@@ -630,6 +720,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files", 0) for r in results),
+            **lost_summary(results),
             "by_domain": {d: f"{p}/{t}" for d, (p, t) in sorted(by_domain.items())}}
 
 
@@ -792,7 +883,7 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             "note": note, "log": log, "status": status, "stop_reason": stop_reason, "run_status": run_status,
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
-            "loop_flag": run_loop_flag(run_id, runs_root)}
+            "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id)}
 
 
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:
@@ -988,7 +1079,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                                           seconds=round(time.monotonic() - started))
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
-            spent += result["cost_usd"]
+            spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished scores
             label = ("ERROR" if result.get("status") == "error" else "TIMEOUT" if result.get("status") == "timed_out"

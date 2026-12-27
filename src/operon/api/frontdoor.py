@@ -965,7 +965,7 @@ def _usage_cost(run_id: str) -> float | None:
         from operon.api.run_usage import summarize_run_usage
 
         usage = summarize_run_usage(run_id)
-        if usage.steps_without_usage or usage.unreadable_usage_files:
+        if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls:
             return None  # a step's cost is missing: the total would read as less than it was (KAN-177)
         return round(usage.estimated_cost_usd, 4)
     except Exception:  # a report without cost beats no report

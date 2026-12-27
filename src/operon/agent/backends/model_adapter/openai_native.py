@@ -15,6 +15,7 @@ Experimental: used only through a registry profile with ``adapter: openai_native
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -354,6 +355,27 @@ class OpenAIComputerUseBackend(AgentBackend):
         # Instructions do not carry over through previous_response_id, so send them every turn.
         instructions = f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
         bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
+        def record_call() -> ModelDebugArtifacts:
+            """Save what the call spent and every attempt that gave no answer, also when it failed (KAN-543)."""
+            usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+            usage = usage if isinstance(usage, ModelUsage) else None
+            retries = self.client.latest_attempts() if hasattr(self.client, "latest_attempts") else []
+            if usage is not None:
+                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+            if retries:
+                number = step_dir.name.removeprefix("step_")
+                bg_writer.enqueue(step_dir / "model_retries.json", json.dumps(
+                    {"run_id": state.run_id, "step": int(number) if number.isdigit() else None, "retries": retries},
+                    indent=2))
+            return ModelDebugArtifacts(
+                prompt_artifact_path=str(prompt_path),
+                raw_response_artifact_path=str(raw_path),
+                parsed_artifact_path=str(parsed_path),
+                usage_artifact_path=str(usage_path),
+                usage=usage,
+                model_retries=retries,
+            )
+
         try:
             response = await self.client.create(
                 input_items=input_items,
@@ -364,7 +386,14 @@ class OpenAIComputerUseBackend(AgentBackend):
         except ModelTransportError as exc:
             # The conversation is left as it was, so a later step answers the same calls.
             restore_hints(self._hints, saved_hints)
+            failed = record_call()
+            if failed.usage is not None or failed.model_retries:
+                self._last_debug = failed
             raise BackendCompatibilityError(str(exc)) from exc
+        except asyncio.CancelledError:
+            record_call()
+            raise
+        called = record_call()
         conv.held_checks, conv.not_executed_reason = [], None
         conv.not_executed_ran, conv.not_executed_part_ran = 0, False
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
@@ -473,16 +502,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             "screen": [screenshot.width, screenshot.height],
             "decision": decision.model_dump(mode="json"),
         }))
-        usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
-        if isinstance(usage, ModelUsage):
-            bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        self._last_debug = ModelDebugArtifacts(
-            prompt_artifact_path=str(prompt_path),
-            raw_response_artifact_path=str(raw_path),
-            parsed_artifact_path=str(parsed_path),
-            usage_artifact_path=str(usage_path),
-            usage=usage if isinstance(usage, ModelUsage) else None,
-        )
+        self._last_debug = called
         return perception
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:

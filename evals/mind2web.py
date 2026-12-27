@@ -45,17 +45,20 @@ from evals.bench_runner import (
     GEMINI_MODELS,
     MODEL_LABELS,
     benchmark_env,
+    capped_cost,
     checkout_commit,
     checkout_version,
     cost_cap,
     current_gemini_model,
     find_run_since,
+    lost_summary,
     new_run_folder,
     parse_run_id,
     read_steps,
     record_stopped_task,
     run_cost,
     run_failure,
+    run_lost,
     run_prices,
     run_state,
     run_usage,
@@ -391,7 +394,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps,
-            "usage": run_usage(run_id, runs_root)}
+            "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id)}
 
 
 def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -451,7 +454,7 @@ def summarize(results: list[dict[str, Any]], graded: bool = False) -> dict[str, 
         "cost_usd": round(sum(_num(r.get("cost_usd")) for r in results), 4),
         "mean_seconds": round(sum(_num(r.get("seconds")) for r in finished) / n, 2) if n else None if results else 0.0,
         "steps_without_usage": sum(_num(r.get("steps_without_usage")) for r in results),
-        "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results)}
+        "unreadable_usage_files": sum(_num(r.get("unreadable_usage_files")) for r in results), **lost_summary(results)}
     if graded:
         passed = sum(bool(r.get("passed")) for r in finished)
         by_level = {lv: {"tasks": sum(r.get("level") == lv for r in finished),
@@ -526,7 +529,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                 result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
                                  gemini_base_url=args.gemini_base_url, run=run)
-            spent += result["cost_usd"]
+            spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
             print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")

@@ -79,6 +79,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -99,7 +100,12 @@ from evals import (
     hybrid_tasks,
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
-from evals.bench_runner import current_gemini_model
+from evals.bench_runner import (
+    clean_lost,
+    clean_retries,
+    current_gemini_model,
+    lost_summary,
+)
 from evals.categories import (
     CATEGORY_NAMES,
     category_of,
@@ -177,6 +183,11 @@ class TaskResult:
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
     unreadable_usage_files: int = 0
+    # KAN-543: calls that may have been billed with no usage (None: not recorded), the most they can have cost (for the
+    # cap, never part of cost_usd) and the attempts that gave no answer.
+    lost_calls: int | None = None
+    lost_call_max_usd: float | None = None
+    model_retries: list = field(default_factory=list)
     # Which pass of a --repeat run this result is from (1 when not repeated).
     attempt: int = 1
     # The task's length ("short" / "long") and "safety" if it is one (evals/categories.py).
@@ -294,6 +305,7 @@ def _backends_used(run_id: str) -> tuple[int, int]:
 # Operon's model (operon.api.runtime_config), which also judges the browser suites.
 DEFAULT_MODEL = "gemini-3.6-flash"
 
+LOST_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd")
 
 
@@ -311,6 +323,7 @@ def run_usage(run_id: str) -> dict:
     unpriced_models: set[str] = set()
     unreadable = 0
     steps_without_usage = 0
+    lost: list[dict] = []
     for step in sorted(_run_dir(run_id).glob("step_*")):
         if step_missing_usage(step):
             steps_without_usage += 1
@@ -327,6 +340,7 @@ def run_usage(run_id: str) -> dict:
         if not isinstance(usage, dict):
             unreadable += 1
             continue
+        lost.append(clean_lost({k: usage[k] for k in ("lost_calls", "lost_call_max_usd") if k in usage}))
         row = {
             "input_tokens": usage.get("input_tokens") or 0,
             "output_tokens": (usage.get("output_tokens") or 0) + (usage.get("thoughts_tokens") or 0),
@@ -347,7 +361,16 @@ def run_usage(run_id: str) -> dict:
             bucket[key] += value
     for bucket in (total, *by_model.values()):
         bucket["cost_usd"] = round(bucket["cost_usd"], 6)
-    return {**total, "by_model": by_model, "unpriced_calls": unpriced, "unpriced_models": sorted(unpriced_models),
+    extra: dict = lost_summary(lost)
+    if extra:
+        most = [x["lost_call_max_usd"] for x in lost if x.get("lost_call_max_usd") is not None]
+        retries = []
+        for path in sorted(_run_dir(run_id).glob("step_*/*_retries.json")):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                retries += [{**r, "step": saved["step"]} for r in saved["retries"]]
+        extra.update(lost_call_max_usd=round(sum(most), 6) if most else None, model_retries=clean_retries(retries))
+    return {**total, **extra, "by_model": by_model, "unpriced_calls": unpriced, "unpriced_models": sorted(unpriced_models),
             "steps_without_usage": steps_without_usage, "unreadable_usage_files": unreadable}
 
 
@@ -672,6 +695,7 @@ async def run_task(
         unpriced_models=sorted({*usage.get("unpriced_models", []), *judge_unpriced}),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
+        **{k: usage[k] for k in LOST_FIELDS if k in usage},
         tags=tags_of(task),
         recovered_errors=_recovered_errors(run_id) if run_id else {},
         **_efficiency(run_id),
@@ -711,6 +735,7 @@ def interrupted_result(active: dict) -> TaskResult:
         unpriced_models=usage.get("unpriced_models", []),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
+        **{k: usage[k] for k in LOST_FIELDS if k in usage},
         attempt=active["attempt"],
         tags=tags_of(task),
         failure_cause="interrupted",
@@ -825,12 +850,14 @@ def cost_summary(results: list[TaskResult], successes: int) -> dict:
         "unpriced_models": sorted({m for r in results for m in r.unpriced_models}),
         "steps_without_usage": sum(r.steps_without_usage for r in results),
         "unreadable_usage_files": sum(r.unreadable_usage_files for r in results),
+        **lost_summary([{"lost_calls": r.lost_calls} for r in results]),
     }
 
 
 def spent_usd(results: list[TaskResult]) -> float:
     """What the run has cost so far: the agent's model calls plus the judge's."""
-    return round(sum(r.cost_usd + r.judge_cost_usd for r in results), 6)
+    # KAN-543: the cap also counts the most the lost calls can have cost.
+    return round(sum(r.cost_usd + r.judge_cost_usd + (r.lost_call_max_usd or 0.0) for r in results), 6)
 
 
 def budget_stop(results: list[TaskResult], planned: int, max_cost_usd: float) -> dict | None:
@@ -1107,7 +1134,7 @@ def build_report(
     summary = summarize(results)
     if held:
         # Held-out spend stays in the summary as one total (no names), so the dashboard's
-        # Cost tab and monthly budget still count it.
+        # database still holds it.
         summary["held_out_cost_usd"] = round(sum(r.cost_usd + r.judge_cost_usd for r in held), 6)
     suite_name = mode_suite(args.mode, args.suite)
     model_key = f"{args.mode}_model"

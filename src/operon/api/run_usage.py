@@ -164,6 +164,7 @@ def _usage_from_path(path: Path) -> ModelUsage | None:
 def _merge_usage(aggregate: UsageAggregate, usage: ModelUsage) -> None:
     for bucket in (aggregate, aggregate.by_model.setdefault(usage.model, UsageAggregate())):
         bucket.request_count += usage.request_count
+        bucket.lost_calls += usage.lost_calls
         bucket.input_tokens += usage.input_tokens or 0
         bucket.output_tokens += usage.output_tokens or 0
         bucket.total_tokens += usage.total_tokens or 0
@@ -178,6 +179,7 @@ def _merge_aggregate(target: UsageAggregate, source: UsageAggregate) -> None:
     ]
     for into, src in pairs:
         into.request_count += src.request_count
+        into.lost_calls += src.lost_calls
         into.input_tokens += src.input_tokens
         into.output_tokens += src.output_tokens
         into.total_tokens += src.total_tokens

@@ -41,6 +41,7 @@ from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,
     MODEL_LABELS,
+    capped_cost,
     check_model_flags,
     checkout_commit,
     checkout_version,
@@ -52,6 +53,7 @@ from evals.bench_runner import (
     record_stopped_task,
     run_cost,
     run_failure,
+    run_lost,
     run_prices,
     run_state,
     run_usage,
@@ -546,7 +548,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
-                **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root)}
+                **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
+                **run_lost(runs_root, run_id)}
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)
@@ -638,7 +641,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                                  checker_python=args.checker_python, python=args.operon_python,
                                  model=args.model, gemini_model=args.gemini_model,
                                  gemini_base_url=args.gemini_base_url, site=site, run=run)
-            spent += result["cost_usd"]
+            spent += capped_cost(result)
             state["graded"] = state["graded"] or result["passed"] is not None
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work

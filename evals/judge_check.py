@@ -166,7 +166,7 @@ CREATE TABLE IF NOT EXISTS judge_checks (
     false_fails   integer NOT NULL,
     disagreements jsonb NOT NULL
 );
--- What the check's judge calls cost; the Cost tab adds it to the month's spend.
+-- What the check's judge calls cost.
 ALTER TABLE judge_checks ADD COLUMN IF NOT EXISTS cost_usd double precision;
 """
 

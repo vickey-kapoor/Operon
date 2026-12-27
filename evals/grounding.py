@@ -121,6 +121,7 @@ class SampleResult:
     unpriced_model: str | None = None
     thoughts_tokens: int | None = None
     usage: dict | None = None  # the call as the task benchmarks save it (KAN-521)
+    lost_call_max_usd: float = 0.0  # KAN-543: the most its lost calls can have cost; for the cap only
 
 
 # ---------- dataset ----------
@@ -359,7 +360,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         intent=INTENT.format(instruction=sample.instruction),
         status=RunStatus.RUNNING,
     )
-    point, detail, usage = None, "", None
+    point, detail, usage, backend = None, "", None, None
     try:
         backend = make_backend(sample)
         frame = CaptureFrame(artifact_path=str(screen), width=width, height=height)
@@ -372,6 +373,9 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         outcome, distance = score(point, sample.bbox)
     except Exception as exc:  # one broken sample must not end the run
         outcome, distance, detail = "error", None, f"{type(exc).__name__}: {exc}"[:300]
+        if usage is None and backend is not None:  # a failed call may still have spent (KAN-543)
+            failed = getattr(backend.latest_debug_artifacts(), "usage", None)
+            usage = failed if getattr(failed, "lost_calls", None) is not None else None
     return SampleResult(
         id=sample.id,
         set=sample.set,
@@ -395,6 +399,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         usage=call_usage(usage),
         detail=detail,
         unpriced_model=_unpriced_model(usage),
+        lost_call_max_usd=getattr(usage, "lost_call_max_usd", None) or 0.0,
     )
 
 
@@ -427,7 +432,8 @@ async def run_samples(
     stopped: dict | None = None
 
     def spent() -> float:
-        return round(sum(r.cost_usd for r in results), 6)
+        # KAN-543: the cap also counts the most the lost calls can have cost.
+        return round(sum(r.cost_usd + r.lost_call_max_usd for r in results), 6)
 
     async def worker() -> None:
         nonlocal stopped

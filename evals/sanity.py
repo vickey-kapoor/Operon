@@ -421,12 +421,13 @@ def uncounted_calls(report: dict[str, Any]) -> bool:
 
 def may_cost_more(report: dict[str, Any]) -> bool:
     """Whether a report may miss model calls."""
-    return uncounted_calls(report) or any(cut_off(row) for row in report.get("results") or [])
+    return uncounted_calls(report) or any(cut_off(row) or row.get("lost_calls")
+                                          for row in report.get("results") or [])
 
 
 def counted_spend(results: list[dict[str, Any]]) -> float:
     """What these tasks count against the cap: the recorded cost, and ``RESERVE_USD`` for each one cut off."""
-    return sum(row["cost_usd"] for row in results) + RESERVE_USD * sum(cut_off(row) for row in results)
+    return sum(bench_runner.capped_cost(row) for row in results) + RESERVE_USD * sum(cut_off(row) for row in results)
 
 
 def killed_runs(folder: Path) -> set[Path]:
@@ -452,8 +453,9 @@ def spent_before(folder: Path) -> float:
             raise ValueError(f"cannot read the cost in {path.name}: {type(exc).__name__}") from exc
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
             raise ValueError(f"the cost in {path.name} is not a number")
-        total += cost
-        cut += sum(cut_off(row) for row in report.get("results") or [])
+        rows = report.get("results") or []
+        total += cost + sum(bench_runner.clean_lost(row).get("lost_call_max_usd") or 0.0 for row in rows)
+        cut += sum(cut_off(row) for row in rows)
         if uncounted_calls(report):
             unsure.add(path.parent)
     return total + RESERVE_USD * (cut + len(unsure))

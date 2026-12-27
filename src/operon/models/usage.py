@@ -30,12 +30,17 @@ class ModelUsage(StrictModel):
     estimated_cost_usd: float | None = Field(default=None, ge=0)
     # The billed requests summed into this record (zoom turns, retries). Whatever merges records adds it (KAN-521).
     request_count: int = Field(default=1, ge=1)
+    # KAN-543: requests that may have reached the provider and returned no usage, and the most they can have cost.
+    # ``request_count`` counts them too; ``lost_call_max_usd`` is for spending caps only, never part of the cost.
+    lost_calls: int = Field(default=0, ge=0)
+    lost_call_max_usd: float | None = Field(default=None, ge=0)
 
 
 class UsageAggregate(StrictModel):
     """Aggregated usage across one run or many runs."""
 
     request_count: int = Field(default=0, ge=0)
+    lost_calls: int = Field(default=0, ge=0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     total_tokens: int = Field(default=0, ge=0)
@@ -47,6 +52,24 @@ class UsageAggregate(StrictModel):
     steps_without_usage: int = Field(default=0, ge=0)
     unreadable_usage_files: int = Field(default=0, ge=0)
     by_model: dict[str, "UsageAggregate"] = Field(default_factory=dict)
+
+
+_SUMMED_FIELDS = (
+    "input_tokens", "output_tokens", "total_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+    "thoughts_tokens", "input_cost_usd", "output_cost_usd", "estimated_cost_usd", "request_count", "lost_calls",
+    "lost_call_max_usd",
+)
+
+
+def merge_usage(first: ModelUsage | None, second: ModelUsage | None) -> ModelUsage | None:
+    """Two records' tokens, cost, requests and lost calls as one, so a step's cost counts every request."""
+    if first is None or second is None:
+        return first or second
+
+    def add(a, b):
+        return None if a is None and b is None else (a or 0) + (b or 0)
+
+    return first.model_copy(update={f: add(getattr(first, f), getattr(second, f)) for f in _SUMMED_FIELDS})
 
 
 # The first words of a step's prompt file when the backend made no model call (it ran calls the

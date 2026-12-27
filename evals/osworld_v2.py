@@ -60,11 +60,13 @@ from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
     check_model_flags,
+    clean_lost,
     clean_usage,
     desktop_env,
     merge_usage,
     read_model_id,
     run_cost,
+    run_lost,
     run_prices,
     run_suite,
     run_usage,
@@ -401,7 +403,7 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
                         proc.wait(min(poll_s, left))
                         break
                     except subprocess.TimeoutExpired:
-                        if task_spend(runs_root) >= cap_usd:
+                        if task_spend(runs_root) + (task_lost(runs_root).get("lost_call_max_usd") or 0.0) >= cap_usd:
                             capped.append(True)
                             break
             finally:
@@ -416,6 +418,13 @@ def capped_run(runs_root: Path, cap_usd: float, poll_s: float, capped: list[bool
             return subprocess.CompletedProcess(cmd, proc.returncode, text(out), text(err))
 
     return run
+
+
+def task_lost(runs_root: Path) -> dict[str, Any]:
+    """The lost calls of every run folder of one task (``bench_runner.run_lost``)."""
+    if not runs_root.is_dir():
+        return {}
+    return run_lost(runs_root, *sorted(p.name for p in runs_root.iterdir() if p.is_dir()))
 
 
 def task_usage(runs_root: Path) -> dict[str, Any] | None:
@@ -456,6 +465,7 @@ def run_task(env: TaskEnv, task: dict[str, str], cfg: dict[str, Any], keys: dict
         we_stopped=lambda: bool(capped))
     result["cost_usd"] = round(task_spend(task_runs), 4)
     result["usage"] = task_usage(task_runs)
+    result.update(task_lost(task_runs))
     result["steps"] = count_steps(task_runs) or _replayed_steps(replayed)
     for folder in task_runs.iterdir():
         if folder.is_dir() and folder.name != result["run_id"]:
@@ -846,6 +856,7 @@ def public_row(row: Any, numbers: list[str]) -> dict[str, Any] | None:
         safe["cut_off"] = True
     if "usage" in row:  # KAN-521: known keys, numbers, plain model ids and fixed kinds only
         safe["usage"] = clean_usage(row["usage"])
+    safe.update(clean_lost(row))
     return safe
 
 
@@ -869,7 +880,7 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
             continue
         gaps = [run_usage_gaps(p.name, root) for p in root.iterdir() if p.is_dir()]
         row = public_row({"id": number, "status": "error", "score": 0.0, "cost_usd": task_spend(root),
-                          "usage": task_usage(root),
+                          "usage": task_usage(root), **task_lost(root),
                           "steps": count_steps(root), "failure_cause": "bench_error", "cut_off": True,
                           **{k: sum(g[k] for g in gaps) for k in (gaps[0] if gaps else {})}}, numbers)
         assert row is not None

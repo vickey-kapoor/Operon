@@ -326,6 +326,10 @@ a run opened on Results shows what it cost from its summary and `run_costs` (mod
 the tasks' `usage` is not shown yet. A number that is not known is null or flagged, never a silent 0.
 Known gap: a done check or start plan whose request failed after it was sent is not counted (KAN-443), nor is a
 failed or blocked Gemini request that raises.
+GPT computer use (KAN-543): each answer is capped at 25,000 output tokens, and every attempt that gave no answer is saved
+(`step_N/model_retries.json`, `model_retries` per task). A call that may have been billed with no usage counts in
+`lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
+process killed while a call is in flight still leaves no record of that call's attempts.
 
 - **Corrections to past runs** (KAN-543): every `evals.dashboard import` ends by correcting stored costs, once per run
   (`apply_cost_corrections`; the old and new figure are kept in `summary.cost_corrected`, and

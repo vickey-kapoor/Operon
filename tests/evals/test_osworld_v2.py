@@ -159,7 +159,7 @@ if mode.get("crash"):  # dies at start: no run folder, no state
 run_id = str(uuid.uuid4())
 run = Path(os.environ["OPERON_RUNS_ROOT"]) / run_id
 (run / "step_1").mkdir(parents=True)
-(run / "step_1" / "decide_usage.json").write_text(json.dumps({{"estimated_cost_usd": mode["cost"]}}))
+(run / "step_1" / "decide_usage.json").write_text(json.dumps({{"estimated_cost_usd": mode["cost"], **mode.get("usage", {{}})}}))
 state = {{"status": mode.get("status", "succeeded"), "failure_detail": "{MARKER}", **mode.get("state", {{}})}}
 (run / "state.json").write_text(json.dumps(state))
 print("Run", run_id, "started", flush=True)
@@ -468,6 +468,28 @@ def test_a_task_does_not_start_when_the_run_cap_cannot_cover_it(world: World,
     assert [r["id"] for r in report["results"]] == ["001"]
     assert report["budget_stop"] == {"limit_usd": 3, "spent_usd": 1.5, "tasks_run": 1, "tasks_planned": 2}
     assert not (world.repo / "probe" / "task_env_002").exists()
+
+
+LOST = {"lost_calls": 1, "lost_call_max_usd": 2.0}
+
+
+@posix
+def test_a_lost_call_counts_against_the_task_cap(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.5, hang=True, usage=LOST)  # KAN-543: 0.5 known, under the $2 cap; 2.5 counted
+    assert world.run("--limit", "1", "--task-timeout", "30") == 0
+    world.said(capfd)
+    (row,) = world.report()[0]["results"]
+    assert (row["status"], row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == ("cost_capped", 0.5, 1, 2.0)
+    assert world.report()[0]["summary"]["lost_calls"] == 1
+    all_gone(world)
+
+
+@posix
+def test_a_lost_call_counts_against_the_run_cap(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.5, usage={**LOST, "lost_call_max_usd": 1.0})
+    assert world.run("--max-cost-usd", "3") == 0
+    world.said(capfd)
+    assert [r["id"] for r in world.report()[0]["results"]] == ["001"]
 
 
 @posix

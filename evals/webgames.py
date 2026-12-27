@@ -41,15 +41,18 @@ from evals.bench_runner import (
     MODEL_LABELS,
     add_list_flag,
     benchmark_env,
+    capped_cost,
     check_model_flags,
     checkout_commit,
     checkout_version,
     current_gemini_model,
     find_run_since,
+    lost_summary,
     parse_run_id,
     record_stopped_task,
     run_cost,
     run_failure,
+    run_lost,
     run_prices,
     run_state,
     run_usage,
@@ -473,7 +476,8 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             "answered": answer is not None, "page_solved": page_solved, "stop_reason": stop_reason,
             "run_status": run_status, "failure_cause": cause, "error": why,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
-            "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root)}
+            "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
+            **run_lost(runs_root, run_id)}
 
 
 def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -502,7 +506,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             "mean_seconds": round(sum(r["seconds"] for r in finished) / n, 2) if n else None if results else 0.0,
             "steps_without_usage": sum(r["steps_without_usage"] for r in results),
-            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results)}
+            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results), **lost_summary(results)}
 
 
 def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dict[str, Any]]:
@@ -583,7 +587,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                                  max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
                                  gemini_base_url=args.gemini_base_url, run=run)
-            spent += result["cost_usd"]
+            spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
             print(f"{result['status'].upper()} {task['task_id']} ${result['cost_usd']:.3f} {result['seconds']}s", flush=True)

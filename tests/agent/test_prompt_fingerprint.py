@@ -10,6 +10,18 @@ from pathlib import Path
 
 import pytest
 
+from operon.agent import (
+    done_check,
+    done_proof,
+    follow_up,
+    intent_check,
+    loop_flag,
+    planner,
+    running_plan,
+    short_context,
+    subtask_planner,
+    task_files,
+)
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
@@ -23,6 +35,7 @@ from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseB
 from operon.agent.backends.model_adapter.registry import load_registry
 from operon.agent.prompt_version import helper_texts, prompt_fingerprint
 from operon.clients.anthropic_computer_use import NAVIGATE_TOOL
+from operon.core import vault
 from operon.core.paths import prompts_dir
 from operon.models.common import RunTaskRequest
 
@@ -44,9 +57,12 @@ def _claude(prompt_path: Path, cls: type = BrowserClaudeComputerUseBackend):
     return cls(client=client, prompt_path=prompt_path)
 
 
-async def _run_fingerprint(tmp_path: Path, backend, intent: str = "Open the Products page") -> str | None:
+async def _run_fingerprint(
+    tmp_path: Path, backend, intent: str = "Open the Products page", review_plan: bool = False
+) -> str | None:
     loop, store = _loop_with_backend(tmp_path, backend)
-    run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=5))
+    loop.subtask_planner_client = object()  # only read with OPERON_SUBTASK_PLANNER on; never called at start
+    run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=5, review_plan=review_plan))
     path = store.root_dir / run.run_id / "settings.json"
     return json.loads(path.read_text(encoding="utf-8"))["prompt_fingerprint"]
 
@@ -156,3 +172,77 @@ def test_every_prompt_constant_is_part_of_the_fingerprint() -> None:
                         missing.append(f"{module}.{target.id}")
 
     assert not missing
+
+
+async def test_a_review_plan_run_hashes_the_plan_note_it_will_be_sent(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "off")
+    plain = await _run_fingerprint(tmp_path / "a", _claude(prompts_dir() / TEMPLATE))
+    reviewed = await _run_fingerprint(tmp_path / "b", _claude(prompts_dir() / TEMPLATE), review_plan=True)
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    flag_on = await _run_fingerprint(tmp_path / "c", _claude(prompts_dir() / TEMPLATE))
+
+    assert reviewed == flag_on != plain
+
+
+async def test_under_the_subtask_planner_the_plan_note_is_not_hashed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_SUBTASK_PLANNER", "on")
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "off")
+    off = await _run_fingerprint(tmp_path / "a", _claude(prompts_dir() / TEMPLATE))
+    monkeypatch.setenv("OPERON_RUNNING_PLAN", "on")
+    on = await _run_fingerprint(tmp_path / "b", _claude(prompts_dir() / TEMPLATE))
+
+    assert off is not None and on == off
+
+
+@pytest.mark.parametrize(
+    "owner, name",
+    [
+        (subtask_planner, "_FINISH"),
+        (subtask_planner, "_GIVE_UP"),
+        (subtask_planner, "_FILES_LINE"),
+        (subtask_planner, "subtask_note"),
+        (subtask_planner, "done_note"),
+        (subtask_planner, "impossible_note"),
+        (subtask_planner, "solo_note"),
+        (task_files, "task_files_note"),
+        (task_files, "given_line"),
+        (follow_up, "earlier_task_note"),
+        (follow_up, "earlier_requests_line"),
+        (running_plan, "plan_reminder"),
+        (vault, "secrets_hint"),
+        (planner, "plan_hint"),
+        (loop_flag, "loop_note"),
+        (done_check, "rejection_note"),
+        (done_proof, "unproven_note"),
+        (done_proof, "steps_hint"),
+        (short_context, "NOTES_HEADING"),
+        (short_context, "kept_advice"),
+        (short_context, "render_summary"),
+        (intent_check, "_later_block"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else value.__name__.rsplit(".", 1)[-1],
+)
+def test_changed_wording_changes_the_fingerprint(monkeypatch, owner, name: str) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    backend = _claude(prompts_dir() / TEMPLATE)
+    before = prompt_fingerprint(backend)
+    old = getattr(owner, name)
+    monkeypatch.setattr(owner, name, "Reworded." if isinstance(old, str) else lambda *a, **k: "Reworded.")
+
+    assert prompt_fingerprint(backend) != before
+
+
+@pytest.mark.parametrize("name", ["gemini-browser", "claude-browser", "neutral_tools-browser", "openai_native-browser"])
+def test_every_backend_hashes_its_heading_over_the_notes(name: str) -> None:
+    texts = _all_backends()[name].prompt_texts()
+
+    assert any(text in texts["hints_heading"] for text in ("Advisory hints:\n", "Notes from Operon for this step:\n"))
+
+
+@pytest.mark.parametrize("name", ["neutral_tools-browser", "openai_native-browser"])
+async def test_the_notes_are_headed_as_before(name: str) -> None:
+    backend = _all_backends()[name]
+    backend.add_advisory_hints(["Try the menu."], run_id="run")
+    notes = backend._note if name.startswith("neutral") else backend._notes
+
+    assert (await notes("run"))[0] == "Advisory hints:\n- Try the menu."

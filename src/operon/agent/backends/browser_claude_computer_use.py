@@ -162,6 +162,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             "template": self._prompt_template,
             "system": self.system_prompt + batch_instruction() + give_up_instruction(),
             "continue": _CONTINUE,
+            "hints_heading": _hint_text(["{note}"]),
             "not_executed": _NOT_EXECUTED,
             "zoom_not_run": _ZOOM_NOT_RUN,
             "task_suffix": task_suffix(get_settings()),

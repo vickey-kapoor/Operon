@@ -1162,17 +1162,20 @@ class AgentLoop:
                 raise  # KAN-158: a bug in Operon surfaces as itself in the test suite
             raise RunStartFailed(record.run_id) from exc
 
-    def _record_prompt_fingerprint(self, run_id: str) -> None:
+    def _record_prompt_fingerprint(self, record) -> None:
         """Save which prompts this run uses (KAN-578); a failure never stops the run."""
         record_fingerprint = getattr(self.run_store, "record_prompt_fingerprint", None)
         if record_fingerprint is None:
             return
         try:
             backend = self.perception_service
-            fingerprint = prompt_fingerprint(backend) if isinstance(backend, AgentBackend) else None
-            record_fingerprint(run_id, fingerprint)
+            # The same plan scopes a step has (``step_run`` and the planner stage).
+            review = getattr(record, "plan_review", None) is not None
+            with running_plan_scope(review), planner_owns_plan_scope(_planner_active(record)):
+                fingerprint = prompt_fingerprint(backend) if isinstance(backend, AgentBackend) else None
+            record_fingerprint(record.run_id, fingerprint)
         except Exception as exc:
-            self._recovered(run_id, "prompt_fingerprint", exc)
+            self._recovered(record.run_id, "prompt_fingerprint", exc)
 
     async def _cancel_unfinished_start(self, run_id: str) -> None:
         """Mark a run whose start was cancelled CANCELLED and close what the start opened (KAN-358)."""
@@ -1203,7 +1206,6 @@ class AgentLoop:
         record_profile = getattr(self.run_store, "record_harness_profile", None)
         if record_profile is not None:
             record_profile(record.run_id, "thin")
-        self._record_prompt_fingerprint(record.run_id)
         # KAN-550: resolved once and kept on the run, so it keeps its limits across restarts. None = no limit.
         settings = get_settings()
         for name, asked, default in (
@@ -1234,6 +1236,8 @@ class AgentLoop:
         if request.review_plan:
             record.plan_review = "wanted"
             await self.run_store.save_state(record)
+        # After what decides the plan is known, so it hashes what the first step will send.
+        self._record_prompt_fingerprint(record)
         _trace("START_RUN", f"run_id={record.run_id}")
         # Selecting this run on the executor must wait for any other run's step in
         # flight, or that step's next capture or batch child would land in this run's

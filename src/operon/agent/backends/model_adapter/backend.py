@@ -65,6 +65,10 @@ GAVE_UP_PREFIX = "Model gave up: "
 INVALID_PREFIX = "Invalid model reply: "
 
 
+# Heads the advisory notes of a turn, here and in the native GPT backend.
+ADVISORY_HEADING = "Advisory hints:\n"
+
+
 @dataclass(slots=True)
 class _Run:
     turns: list[Turn] = field(default_factory=list)
@@ -125,6 +129,7 @@ class ModelAdapterBackend(AgentBackend):
         ctx = PromptContext(intent="{intent}", environment=self.environment, mapper=mapper, task_prompt=task_prompt)
         return {
             "task": task_prompt,
+            "hints_heading": ADVISORY_HEADING,
             "system": self.format.system_prompt(ctx),
             "tools": tool_text(self.format.tools(ctx)),
         }
@@ -354,7 +359,7 @@ class ModelAdapterBackend(AgentBackend):
                 pass
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
-            parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
+            parts.append(ADVISORY_HEADING + "\n".join(f"- {h}" for h, _ in hints))
         return "\n".join(parts), kept_advice(hints)
 
     def _decide(self, parsed: ParsedReply, ctx: PromptContext) -> PolicyDecision:

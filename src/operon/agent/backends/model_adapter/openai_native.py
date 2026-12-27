@@ -41,6 +41,7 @@ from operon.agent.backends.model_adapter.actions import (
     to_payload,
 )
 from operon.agent.backends.model_adapter.backend import (
+    ADVISORY_HEADING,
     INVALID_PREFIX,
     _stop,
     _without_images,
@@ -304,6 +305,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             "environment_rules": PromptContext.environment_rules(self.environment),
             "instructions": _instructions(),
             "continue": _CONTINUE,
+            "hints_heading": ADVISORY_HEADING,
             "task_suffix": task_suffix(get_settings()),
             "plan": plan_prompt_text(running_plan_on(), None),
             "tools": tool_text([{"type": "computer"}, *_custom_tools(self.environment)]),
@@ -683,7 +685,7 @@ class OpenAIComputerUseBackend(AgentBackend):
                 pass
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
-            parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
+            parts.append(ADVISORY_HEADING + "\n".join(f"- {h}" for h, _ in hints))
         return "\n".join(parts), kept_advice(hints)
 
 

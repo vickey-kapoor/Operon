@@ -247,6 +247,7 @@ class BrowserComputerUseBackend(AgentBackend):
             "template": self._prompt_template,
             "skills": self._skill_text,
             "retry": self._retry_suffix,
+            "hints_heading": self._hint_text([("{note}", "")]),
             "task_suffix": task_suffix(get_settings()),
             "batch": batch_instruction(),
             "plan": plan_prompt_text(running_plan_on(), None),

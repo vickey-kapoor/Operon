@@ -341,3 +341,9 @@ def test_the_cost_note_says_it_was_corrected_only_when_there_is_an_entry() -> No
     found = _run(LOST + "const a = costNote(); state.lostCalls = { 1: entry(0, 0) }; out([a, costNote()]);")
     assert said not in found[0] and "by Operon's own count. A plus sign" in found[0]
     assert said in found[1]
+
+
+def test_the_runs_table_says_when_its_model_column_includes_lost_answers() -> None:
+    setup = LOST + 'const r = gpt("a", 1); setup([r], { 1: entry(0.25, 1) });'
+    assert "The model column includes lost answers." in _show("runsTable([r], [r])", setup)
+    assert "lost answers" not in _show("runsTable([r], [r])", setup + "state.lostCalls = { 1: entry(0, 0) };")

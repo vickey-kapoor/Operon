@@ -1,5 +1,5 @@
 // Operon eval dashboard: renders /api/runs (one entry per benchmark run), /api/bill (what Operon is charged),
-// /api/runcosts (what each workflow run's VM cost),
+// /api/runcosts (what each workflow run's VM and lost model calls cost),
 // and /api/report?key=<key> (one run's tasks).
 // No build step; all text from the data goes into the DOM through textContent.
 "use strict";
@@ -1219,6 +1219,7 @@ function runsTable(runs, all) {
   }
   const said = [...shared.values()].map((day) => `The runs of ${day} shared one VM, so its time is split between them.`);
   said.push(...new Set(runs.map((r) => r.summary.cost_note).filter(Boolean)));
+  if (runs.some((r) => runCost(r).lost)) said.push("The model column includes lost answers.");
   if (runs.some(isNotes)) said.push("\"From notes\" means the score was typed in, because the run's own files are gone.");
   return [table("Runs", ["Run", "Passed", "Model", "VM", "Total"], rows, null, "runs"), said.length ? note(said.join(" ")) : null,
     openPanel(runs, all)];

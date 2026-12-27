@@ -21,6 +21,7 @@ import httpx
 
 from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
+from operon.core.secret_text import mark_private_step, note_step_frame
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
 from operon.environments.base import EnvironmentUnavailableError, request_may_have_run
 from operon.environments.guest import FILE_FIELDS
@@ -253,6 +254,7 @@ class RemoteDesktopExecutor:
                         outputs, artifact_path,
                     )
             result = await self._execute_one(child)
+            note_step_frame(result.artifact_path)  # KAN-552
             outputs.extend(result.tool_outputs or [])
             artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
@@ -321,6 +323,8 @@ class RemoteDesktopExecutor:
         try:
             data = response.json()
             result = dict(data["result"])
+            if data.get("private_screen") is True:  # KAN-552: an older guest sends none
+                mark_private_step()
             if "cuts" in data:  # an older guest cuts itself and sends none
                 result = resolve_cuts(result, data["cuts"], cut_token, lambda text: redact(text, known))
             if known:

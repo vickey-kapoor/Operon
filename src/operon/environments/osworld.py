@@ -54,7 +54,10 @@ from operon.core.key_names import (
     unknown_keys,
 )
 from operon.core.paths import desktop_artifacts_dir
-from operon.core.secret_text import mask_then_cut
+from operon.core.secret_text import (
+    mask_then_cut,
+    note_step_frame,
+)
 from operon.core.settings import get_settings
 from operon.core.vault import (
     SecretError,
@@ -718,6 +721,7 @@ class OSWorldExecutor:
                     result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
                 except _StoppedBeforeLaunch as stop:  # a stop seen after the launch's own screenshot
                     return _batch_stopped(action, child, index, stop.reason), any_input
+                note_step_frame(result.artifact_path)  # KAN-552
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:

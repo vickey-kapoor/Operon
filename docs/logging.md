@@ -47,11 +47,13 @@ In a source checkout, generated data defaults to `.var/`; installed runs use
 desktop artifact root settings can change these locations. `.var/` and the
 legacy artifact directories are ignored by Git.
 
-The server's startup retention sweep defaults to 14 days and deletes old run
+The server's retention sweep (at startup and once a day) defaults to 14 days and deletes old run
 directories containing `state.json`, `operon.log` included. `OPERON_RUNS_RETAIN_DAYS=-1` disables this
-sweep. The same setting covers expired browser videos in the separate browser
+sweep. Screenshots and recordings go sooner, after `OPERON_SCREENSHOTS_RETAIN_DAYS` (7), and those showing a
+password, card or saved-secret step are deleted when the run ends; see [architecture](architecture.md). The same setting covers expired browser videos in the separate browser
 artifact root. The video sweep keeps recordings with a recent run state or a
-live recorded owner. Run folders can contain screenshots, prompts, model replies,
+live recorded owner. A local `operon run` also sweeps before it starts: old screenshots and
+recordings, and the private screens of ended runs, but never a run folder. Run folders can contain screenshots, prompts, model replies,
 task text, actions, and URLs. Review artifacts before exporting or sharing them.
 
 ## Logging improvements

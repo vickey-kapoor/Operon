@@ -134,7 +134,7 @@ from operon.clients.gemini import GeminiClient, sent_image_size
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
 from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
-from operon.core.paths import safe_run_dir
+from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.run_logging import (
     append_lock,
     run_dir_in,
@@ -154,10 +154,13 @@ from operon.core.secret_text import (
     default_masker,
     intent_for_api,
     loop_text,
+    mark_private_step,
+    mask_cards,
     mask_then_cut,
     safe_end,
     saved_json,
     saved_text,
+    step_folder_scope,
 )
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, site_of, web_url_refusal
@@ -202,8 +205,10 @@ from operon.models.verification import (
 )
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
+from operon.store.cleanup import ENDED_STATUSES
 from operon.store.masked import masked_row, masked_to_compare, scrub_typed_secrets
 from operon.store.memory import MemoryStore
+from operon.store.private_screens import delete_private_screens
 from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
 from operon.store.run_store import RunStore
@@ -244,6 +249,13 @@ _WARMUP_DELAY_S = 2.5
 # recovery site re-raises them instead of carrying on, so a bug fails a test
 # rather than looking like an ordinary recovery.
 _BUG_EXCEPTIONS: tuple[type[BaseException], ...] = (AssertionError, AttributeError, ImportError, NameError)
+
+
+def _types_card_number(action: AgentAction) -> bool:
+    """Whether ``action``, or a child of a batch, types a text that holds a payment card number."""
+    if action.action_type is ActionType.TYPE and action.text and mask_cards(action.text) != action.text:
+        return True
+    return any(_types_card_number(child) for child in action.actions or ())
 
 
 def _strict_errors() -> bool:
@@ -2122,6 +2134,7 @@ class AgentLoop:
                 try:
                     return await self._step_run_locked(request, on_begin)
                 finally:
+                    await self._delete_private_screens(request.run_id)
                     await self._flush_recovered_errors(request.run_id)
                     await self._scrub_typed_secrets(request.run_id)
 
@@ -2173,7 +2186,7 @@ class AgentLoop:
             return
         try:
             record = await self.run_store.get_run(run_id)
-            ended = record is not None and record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+            ended = record is not None and record.status in ENDED_STATUSES
             if self._peek(run_id).typed_scrubbed == version and not ended:
                 return
             run_dir = self._run_dir(run_id)
@@ -2202,7 +2215,8 @@ class AgentLoop:
         ctx.active_started = _task_clock()
         try:
             # KAN-393: a run that asked to check the plan has the running plan on for its own steps.
-            with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None):
+            step_folder = str(Path(ctx.before_artifact_path).parent)  # KAN-552: where a private screen is marked
+            with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None), step_folder_scope(step_folder):
                 return await self._run_within_time(ctx)
         finally:
             await self._add_active_seconds(ctx)
@@ -3031,6 +3045,8 @@ class AgentLoop:
         self._install_batch_child_check(
             ctx.run_id, decision.action, getattr(ctx.state, "permission_mode", None)
         )
+        if _types_card_number(decision.action):
+            mark_private_step()  # KAN-552: before it runs; a desktop card field is not detected
         try:
             stale = ctx.fresh_look_stale
             if stale is not None:
@@ -5169,14 +5185,31 @@ class AgentLoop:
                 await self.executor.stop_run_recording(run_id)
             except Exception as exc:
                 self._recovered(run_id, "stop_run_recording", exc)
-        if not hasattr(self.executor, "aclose_run"):
-            await self._persist_cleanup_artifacts(run_id)
-            return
-        try:
-            await self.executor.aclose_run(run_id)
-        except Exception as exc:
-            self._recovered(run_id, "aclose_run", exc)
+        if hasattr(self.executor, "aclose_run"):
+            try:
+                await self.executor.aclose_run(run_id)
+            except Exception as exc:
+                self._recovered(run_id, "aclose_run", exc)
         await self._persist_cleanup_artifacts(run_id)
+        # A step still running may write more screens: it deletes them when it ends.
+        lock = self._run_locks.get(run_id)
+        if lock is None or not lock.locked():
+            await self._delete_private_screens(run_id)
+
+    async def _delete_private_screens(self, run_id: str) -> None:
+        """Delete an ended run's private screenshots and recordings from disk (KAN-552). A run that can still be
+        resumed keeps them; its export and views hide them meanwhile."""
+        try:
+            run_dir = self._run_dir(run_id)
+            if run_dir is None:
+                return  # nothing on disk
+            record = await self.run_store.get_run(run_id)
+            if record is None or record.status not in ENDED_STATUSES:
+                return
+            await bg_writer.flush()  # the step files that say which steps are private
+            await asyncio.to_thread(delete_private_screens, run_dir, browser_artifacts_dir(), desktop_artifacts_dir())
+        except Exception as exc:
+            self._recovered(run_id, "delete_private_screens", exc)
 
     def _release_backend_run_state(self, run_id: str) -> None:
         """Drop the finished run's conversation and last screenshot from the backends,

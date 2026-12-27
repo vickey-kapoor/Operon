@@ -53,7 +53,11 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
-from operon.core.secret_text import cut_without_fragment, register_typed_secret
+from operon.core.secret_text import (
+    cut_without_fragment,
+    note_step_frame,
+    register_typed_secret,
+)
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
@@ -1213,6 +1217,7 @@ class NativeBrowserExecutor(Executor):
             finally:
                 if outermost:
                     self._executing_child = None
+            note_step_frame(result.artifact_path)  # KAN-552
             completed.append(f"{child_action.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return ExecutedAction(

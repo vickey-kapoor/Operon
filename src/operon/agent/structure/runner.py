@@ -32,6 +32,8 @@ from operon.core.secret_text import (
     cut_without_fragment,
     deferred_cut,
     longest_secret,
+    mark_private_step,
+    mask_cards,
     masked_for_model,
     register_typed_secret,
     safe_end,
@@ -306,6 +308,8 @@ class StructureRunner:
                 if problem is None and control is not None:
                     if op == "type" and isinstance(value, str) and hides_value(control):
                         register_typed_secret(value)  # KAN-553: a password field, so no record keeps it
+                    elif op == "type" and isinstance(value, str) and mask_cards(value) != value:
+                        mark_private_step()  # KAN-552: a card number is on screen
                     try:
                         result = await asyncio.wait_for(backend.act(control, op, value), ACT_TIMEOUT_S)
                     except TimeoutError:

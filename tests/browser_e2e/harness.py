@@ -231,6 +231,7 @@ async def run_script(
     on_pause: str | None = None,
     api: list[httpx.Response] | None = None,
     planner: Any = None,
+    mode: str = "batch",
 ) -> Result:
     """Run ``intent`` through the real loop on headless Chromium.
 
@@ -240,7 +241,7 @@ async def run_script(
     ``tools``: True enables the "on" tool set, "all" adds run_shell. ``api``: instead of
     ``script``, serve these raw generateContent replies to the real Gemini HTTP client
     (``Result.api`` records each request). ``planner``: a scripted planner model (KAN-396), used when
-    ``OPERON_SUBTASK_PLANNER`` is on."""
+    ``OPERON_SUBTASK_PLANNER`` is on. ``mode="observable"`` runs as the chat page and app window do (KAN-573)."""
     executor = NativeBrowserExecutor(
         artifact_dir=tmp_path / "artifacts",
         viewport_width=VIEWPORT[0],
@@ -275,7 +276,7 @@ async def run_script(
     try:
         run = await loop.start_run(
             RunTaskRequest(intent=intent, start_url=start_url, headless=True, max_steps=max_steps,
-                           permission_mode=permission_mode)
+                           permission_mode=permission_mode, mode=mode)
         )
         status, steps = run.status, 0
         pauses: list[str] = []

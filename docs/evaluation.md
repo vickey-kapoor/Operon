@@ -80,6 +80,9 @@ Grounding (ScreenSpot) stays outside the grid as a component score.
 
 Every live suite spends real model credits, so none of them run on pushes or merges.
 
+Start the server for the browser suites (and `evals.live_view_check`) with `OPERON_BROWSER_PROFILE=off`, so no task
+starts with the sign-ins another one left. They stop unless the server reports it off (KAN-573).
+
 | Suite | Command | What it checks |
 |---|---|---|
 | Offline eval | `python -m evals` | Scripted scenarios through the real loop, no network |

@@ -1,7 +1,7 @@
 """Operon's own persistent browser profile (KAN-406).
 
-One folder, ``<runtime root>/browser-profile``, kept between batch-mode browser runs when
-``OPERON_BROWSER_PROFILE`` is on, so a site the person signed in to stays signed in. It is owner-only
+One folder, ``<runtime root>/browser-profile``, kept between browser runs unless
+``OPERON_BROWSER_PROFILE`` is off, so a site the person signed in to stays signed in. It is owner-only
 and never a system browser's user-data folder. A profile can be open in one Chromium at a time, so
 the person's sign-in window and each run take :class:`ProfileLock` first: whoever cannot take it does
 not touch the profile.

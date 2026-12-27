@@ -87,6 +87,7 @@ from operon.agent.policy.file_guard import (
     FILE_PATH_ACTIONS,
     blocked_file_path,
     limit_message,
+    reaches_browser_profile,
     writes_run_record,
 )
 from operon.agent.policy.progress_tracker import (
@@ -4307,6 +4308,13 @@ class AgentLoop:
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
                         "is Operon's own record of this run, which a run may not change. "
                         "Correct it to write to another folder, or stop the run."
+                    )
+                if reaches_browser_profile(leaf) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is in Operon's browser profile, or is a folder holding it. The profile has your saved "
+                        "sign-ins, which a run may not open or upload as files. Stop the run, or correct it to "
+                        "use another path."
                     )
                 shown = _masked_or_withheld(blocked_path)
                 limited = limit_message(leaf, blocked_path, shown=shown, work_folder=folder)

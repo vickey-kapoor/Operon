@@ -97,6 +97,7 @@ def test_the_linux_suite_keeps_its_coverage_gate() -> None:
 def test_browser_scenarios_run_in_pairs_with_the_full_marker_selection() -> None:
     line = _pytest_line("browser-e2e", "pytest tests/browser_e2e")
     assert 'pytest tests/browser_e2e tests/browser -m browser_e2e -o addopts="" -n 2 ' in line
+    assert " --dist loadfile " in line  # one file's tests share the fixed live view port, 9222
     assert all(flag not in line for flag in ("--ignore", "--deselect", " -k "))
     assert " -n " not in _pytest_line("browser-e2e", "pytest tests/executor/test_browser_structure.py")
 

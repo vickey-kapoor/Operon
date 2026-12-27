@@ -468,7 +468,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207) |
 | `OPERON_CHANGE_NOTE` | off | One text line about what changed while the screen settled |
 | `OPERON_RUNNING_PLAN` | off | The model keeps a short plan in its own words; Operon only saves and shows it (KAN-388) |
-| `OPERON_BROWSER_PROFILE` | off | Batch browser runs share one persistent profile of Operon's own (KAN-406) |
+| `OPERON_BROWSER_PROFILE` | on | Browser runs share one persistent profile of Operon's own (KAN-406, KAN-573) |
 | `OPERON_LOOP_FLAG` | off | Record a loop the progress tracker finds (run state, `efficiency.json`, report, observer) and give the model one advisory note; never stops or changes its action (KAN-85) |
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |
@@ -497,7 +497,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
 Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
-`OPERON_ZOOM=dense`. `OPERON_STRUCTURE` stays off.
+`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` stays off.
 
 ## Invariants
 

@@ -190,7 +190,6 @@ _EXPERIMENTAL_OFF = [
     ("claude_zoom", False),
     ("progress_revisit", False),
     ("settle_detect", False),
-    ("browser_profile", False),
     ("browser_har_dir", None),
     ("browser_extra_headers", {}),
     ("fresh_look", False),
@@ -237,6 +236,7 @@ _GRADUATED_ON = [
     ("trust_gate", True), ("zoom", "dense"),
     ("max_task_usd", 1.0), ("max_task_minutes", 30.0), ("max_step_seconds", 300.0),
     ("checkpoints", True),  # KAN-558
+    ("browser_profile", True),  # KAN-573
 ]
 _GRADUATED_RESOLVED = ["tools"]
 # Plain configuration: models, paths, hosts, keys, timeouts and sizes; no feature to turn on.

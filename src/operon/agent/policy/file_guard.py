@@ -31,6 +31,10 @@ One thing nothing above allows (KAN-481): ``write_file`` and ``read_text`` may n
 record of the run. Inside the run folder that is anything directly in it, under a folder with a "." in its
 name, or under a ``step_*`` folder.
 
+Another (KAN-573): no file action reaches into Operon's browser profile, which holds the person's saved
+sign-ins, and ``upload_file*`` may not take a folder that holds it (a folder chooser sends everything inside).
+Naming the path or allowing its folder does not lift that either.
+
 Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
 them to a page without their path being named: attaching a file is naming it. Other gates still apply.
 
@@ -47,6 +51,7 @@ from pathlib import Path
 
 from operon.agent.task_files import TaskFilesError, inside, limit_folder, same_path
 from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
+from operon.core.paths import browser_profile_dir
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 
@@ -124,6 +129,32 @@ def writes_run_record(action: object, *, run_dir: Path) -> str | None:
     return path if any(_is_record(target, root) for target in targets) else None
 
 
+def reaches_browser_profile(action: object) -> str | None:
+    """Return the path if ``action`` reads, writes or uploads inside Operon's browser profile, or uploads a
+    folder that holds it, else None."""
+    action_type = getattr(action, "action_type", None)
+    if action_type not in FILE_PATH_ACTIONS:
+        return None
+    if action_type is ActionType.TOOL:
+        if getattr(action, "tool", None) not in FILE_TOOLS:
+            return None
+        path = (getattr(action, "tool_args", None) or {}).get("path")
+        if not isinstance(path, str) or not path.strip():
+            return None
+        targets = [tool_path(path)]
+    else:
+        path = getattr(action, "text", None)
+        if not path:
+            return None
+        targets = [Path(path).expanduser().resolve(), Path(path).resolve()]  # the executor may not expand "~"
+    profile = browser_profile_dir().resolve()
+    reached = any(same_path(part, profile) for target in targets for part in (target, *target.parents))
+    if action_type in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE):
+        # A folder upload sends every file inside it, so a folder above the profile reaches it too.
+        reached = reached or any(same_path(part, target) for target in targets for part in profile.parents)
+    return path if reached else None
+
+
 def _limit_root(work_folder: Path | None) -> Path | None:
     """The work folder of a limited run: the one saved for it, else the setting's. None when the setting cannot
     be used, or no longer holds the saved folder (falling back would open a folder the run never had)."""
@@ -196,9 +227,9 @@ def blocked_file_path(
     action: object, *, intent: str, run_dir: Path, work_folder: Path | None = None
 ) -> str | None:
     """Return the offending path if ``action`` uses a file path it may not, else None."""
-    record = writes_run_record(action, run_dir=run_dir)
-    if record is not None:
-        return record  # before the intent and the allowed folders: neither lifts it
+    refused = writes_run_record(action, run_dir=run_dir) or reaches_browser_profile(action)
+    if refused is not None:
+        return refused  # before the intent and the allowed folders: neither lifts it
     action_type = getattr(action, "action_type", None)
     if action_type not in FILE_PATH_ACTIONS:
         return None

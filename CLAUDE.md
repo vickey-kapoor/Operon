@@ -15,7 +15,7 @@ it whole.
 | Opening, reviewing or merging a PR | `docs/merging.md` (the full merge rule) |
 | Jira, Confluence, planning, paid runs, infrastructure, talking to Vickey | `docs/CLAUDE-CODE-REFERENCE.md` (master copy of Vickey's standing rules) |
 | A command that is not below | `docs/commands.md` |
-| Benchmarks, `/bench`, the eval dashboard | `docs/benchmarks-reference.md` |
+| Benchmarks, the eval dashboard | `docs/benchmarks-reference.md` |
 | Long-form design; contributor conventions | `docs/architecture.md`; `AGENTS.md` |
 
 ## Rules that always apply
@@ -136,7 +136,7 @@ These are load-bearing — violating them silently breaks the agent.
   replaced, retried or reset by the loop, and its own "done" ends the run. Fix failures by
   improving what the model sees or the executor, not by adding rules or guards around the model.
   The safety gates (trust gate, OCR trust gate, file guard, permission modes, confidence gate,
-  coordinate-thrash pause, max steps, word-only stop, secret-type gate, visual servo, intent check) are not part of the harness and stay.
+  coordinate-thrash pause, max steps, dollar and time limits, word-only stop, secret-type gate, visual servo, intent check) are not part of the harness and stay.
 - **No scenario hardcoding.** Never branch on a specific site, task, or benchmark
   in core policy.
 - **Atomic TYPE.** The executor merges focus+type into one call. Policy must never

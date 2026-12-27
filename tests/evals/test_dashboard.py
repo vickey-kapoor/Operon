@@ -16,7 +16,6 @@ from evals.dashboard import (
     add_change,
     attach_traces,
     check_alerts,
-    comment_row,
     find_reports,
     import_reports,
     main,
@@ -27,9 +26,7 @@ from evals.dashboard import (
 )
 from evals.leaderboard.changes import (
     DROP_POINTS,
-    cell_name,
     change_line,
-    change_markdown,
 )
 
 
@@ -214,7 +211,7 @@ def test_osworld_import_reads_the_stamp_from_the_file_name(tmp_path) -> None:
     path.write_text(json.dumps(_osworld_report(started_at=None)))
     [found] = find_reports([tmp_path])
     report = prepare(json.loads(found.read_text()), {}, found.stem.removeprefix("osworld-"))
-    assert comment_row(report)["summary"]["success"] == 1
+    assert report["summary"]["success"] == 1
 
 
 def _full_osworld_report(**top) -> dict:
@@ -561,8 +558,7 @@ def test_add_change_compares_with_the_previous_run_of_the_same_cell() -> None:
     assert report["summary"]["score_range"]["score"] == 0.5
     # The cell: same mode, suite, backend, harness, model, registry profile and season.
     assert conn.queries[0][1][:7] == ("desktop", "desktop-core", "computer_use", "full", "gemini-x", None, "1")
-    row = comment_row(report)
-    assert row["cell"] == "gemini-x · Desktop · Full (desktop-core)" and row["run_url"] == "https://gh/run/2"
+    assert report["config"]["github_run_url"] == "https://gh/run/2"
 
 
 def test_add_change_marks_a_cells_first_run_and_skips_flagged_runs() -> None:
@@ -597,8 +593,7 @@ def test_import_compares_each_run_with_the_cells_previous_run_and_fills_older_ru
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         conn.execute("DROP TABLE IF EXISTS bench_task_results, bench_runs")
         conn.commit()
-        rows: list[dict] = []
-        import_reports([first, second], conn, {}, comment_rows=rows)
+        import_reports([first, second], conn, {})
         changes = dict(conn.execute("SELECT key, summary->'change' FROM bench_runs").fetchall())
         # A run stored before KAN-60 (no change in its summary) gets one on the next import.
         conn.execute("UPDATE bench_runs SET summary = summary - 'change' - 'score_range' WHERE started_at > '2026-11-08T12:00:00Z'")
@@ -610,7 +605,6 @@ def test_import_compares_each_run_with_the_cells_previous_run_and_fills_older_ru
     first_key, second_key = sorted(changes)
     assert changes[first_key]["label"] == "First run"
     assert changes[second_key]["broke"] == ["t3"] and changes[second_key]["previous"]["key"] == first_key
-    assert [r["summary"]["success"] for r in rows] == [10, 9]
     assert filled[0]["broke"] == ["t3"] and filled[1]["score"] == 0.9
 
 
@@ -1298,11 +1292,10 @@ def test_webgames_partial_budget_stop_profile_and_keys() -> None:
 
 
 def test_a_webgames_drop_is_flagged_and_named_webgames() -> None:
-    from evals.leaderboard.changes import DROP_POINTS, cell_name
+    from evals.leaderboard.changes import DROP_POINTS
 
     assert DROP_POINTS["webgames"] == 8.0
     report = prepare(_webgames_report(), {})
-    assert " · WebGames · " in cell_name(report)
     old = [(f"game-{i}", "success") for i in range(52)]
     previous = ("old-key", {"success": 52, "tasks": 52}, "https://gh/run/1", datetime(2026, 12, 1, tzinfo=timezone.utc))
     add_change(_CellConn(previous, {"old-key": old}), report)
@@ -1423,7 +1416,6 @@ def test_an_osworld_2_report_is_a_run_of_its_own_with_partial_scores(tmp_path) -
         ("osworld_v2/001", "success", 1.0), ("osworld_v2/002", "failure", 0.6)]
     # It never shares a cell with OSWorld-Verified.
     assert run["key"] != to_rows(prepare(_full_osworld_report(), {}))[0]["key"]
-    assert cell_name(prepare(_osworld_v2_report(), {})) == "gemini-3.6-flash · OSWorld 2.0 · Thin (osworld2)"
     assert DROP_POINTS["osworld2"] == DROP_POINTS["osworld"]
 
 
@@ -1477,8 +1469,6 @@ def test_kan_515_an_all_broken_run_has_no_pass_rate_and_keeps_its_spend(make) ->
     sent: list[str] = []
     assert check_alerts(None, report, sent.append) and len(sent) == 1  # the cost cap stop still alerts
     assert to_rows(report)[0]["flagged"] == NO_SCORE
-    comment = change_markdown([comment_row(report)])
-    assert f"| no score ⚠️ {NO_SCORE} |" in comment
 
 
 def test_kan_515_one_real_result_among_broken_tasks_keeps_the_score() -> None:

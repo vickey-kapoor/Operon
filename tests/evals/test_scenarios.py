@@ -121,3 +121,20 @@ async def test_an_offline_scenario_with_no_scripted_checker_never_builds_a_real_
 
     assert built == []
     assert scenario.accepts(result.outcome), result.summary()
+
+
+async def test_an_offline_scenario_has_no_task_limits(monkeypatch) -> None:
+    """KAN-550: the offline evals relied on having no dollar or time limit, so they ask for none."""
+    from operon.agent.loop import AgentLoop
+
+    seen = []
+    start = AgentLoop.start_run
+
+    async def spy(self, request):
+        seen.append((request.max_cost_usd, request.max_minutes, request.max_step_seconds))
+        return await start(self, request)
+
+    monkeypatch.setattr(AgentLoop, "start_run", spy)
+    await run_scenario(cu_click_then_done())
+
+    assert seen == [(0, 0, 0)]

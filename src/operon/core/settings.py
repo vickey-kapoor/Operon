@@ -28,6 +28,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable, Mapping
@@ -145,6 +146,10 @@ class Settings(BaseModel):
     # Benchmark runs only (KAN-169): answer the model's own "require confirmation" pauses yes.
     auto_confirm: bool = _env_field("OPERON_AUTO_CONFIRM", False)
     settle_max_s: float = _env_field("OPERON_SETTLE_MAX_S", 3.0)
+    # KAN-550: a normal task stops by itself at these limits; 0 turns one off. Benchmarks set 0.
+    max_task_usd: float = _env_field("OPERON_MAX_TASK_USD", 1.0)
+    max_task_minutes: float = _env_field("OPERON_MAX_TASK_MINUTES", 30.0)
+    max_step_seconds: float = _env_field("OPERON_MAX_STEP_SECONDS", 300.0)
     # One line of text about what flashed past while the screen settled (KAN-111).
     change_note: bool = _env_field("OPERON_CHANGE_NOTE", False)
     # The model keeps a short running plan in its own words; Operon only saves it (KAN-388).
@@ -415,6 +420,14 @@ class _Parser:
                 self.warnings.append(f"{message}; using {default}")
             return convert(default)
 
+    def limit(self, name: str, default: str) -> float:
+        """A limit where 0 means off: a negative, ``nan`` or ``inf`` value keeps the default, never "no limit"."""
+        value = float(self.number(name, default, float, fatal=False))
+        if not math.isfinite(value) or value < 0:
+            self.warnings.append(f"{name}={self.env.get(name)!r} is not 0 or a positive number; using {default}")
+            return float(default)
+        return value
+
     def headers(self, name: str) -> dict[str, str]:
         """A JSON object of header name to text value. The errors never show a value: it may be a sign-in."""
         raw = self.stripped(name)
@@ -535,6 +548,9 @@ class _Parser:
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),
             settle_max_s=min(15.0, max(0.5, self.number("OPERON_SETTLE_MAX_S", "3.0", float, fatal=False))),
             change_note=self.flag("OPERON_CHANGE_NOTE", "off"),
+            max_task_usd=self.limit("OPERON_MAX_TASK_USD", "1.0"),
+            max_task_minutes=self.limit("OPERON_MAX_TASK_MINUTES", "30"),
+            max_step_seconds=self.limit("OPERON_MAX_STEP_SECONDS", "300"),
             running_plan=self.flag("OPERON_RUNNING_PLAN", "off"),
             loop_flag=self.flag("OPERON_LOOP_FLAG", "off"),
             focus_guard=self.flag("OPERON_FOCUS_GUARD", "off"),

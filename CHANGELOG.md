@@ -38,6 +38,10 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 - Stored secrets are masked in more places: run answers, run lists and artifacts, the saved run history, the
   model-call files and model service errors (KAN-422, KAN-424, KAN-426, KAN-433, KAN-450).
 
+### Removed
+- The `/bench` PR comment and the OSWorld 2.0 task-list workflow (`osworld-v2-tasks.yml`). Run the task check
+  by hand with `python -m evals.osworld_v2_tasks`.
+
 ## [0.2.0] - 2026-12-17
 
 The first versioned entry. Version 0.1.0 never had a changelog, so this one covers everything merged so far.

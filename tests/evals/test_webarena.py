@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -299,14 +298,6 @@ class FakeRun:
         result = verdict_file(task_id, self.status, score, actual={"headers": w.DEMO_LOGIN})
         (folder / "eval_result.json").write_text(json.dumps(result), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 1, "", "")  # the exit code is not the grade
-
-
-@pytest.fixture
-def private_tmp(tmp_path: Path, monkeypatch) -> Path:
-    private = tmp_path / "private-tmp"
-    private.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(private))
-    return private
 
 
 def run_main(tmp_path: Path, fake: FakeRun, site: FakeSite | None = None, *extra: str) -> tuple[int, dict, FakeSite]:

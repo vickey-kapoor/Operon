@@ -38,7 +38,7 @@ total then ends in "+" ("$0.12+"), as does a run with lost calls and a GPT run t
 (its cost count was too low), unless the run is in `run_lost_calls` (see [Lost model calls](#lost-model-calls)). What
 its lost calls cost then shows as its own row ("Three lost answers (API)") and is part of the run's total, its cost per
 passed task and the Model column of the parts and runs tables. The VM's cost is its time
-at list price, without credits; the network line is $0.00 from Google's last report and the disk ($15 a month, one
+at list price, without credits, until `cloud_run_costs` has what Google billed for it (KAN-545); the network line is $0.00 from Google's last report and the disk ($15 a month, one
 constant in `app.js`) is not in any run's total. The older OSWorld runs' Azure Linux VM is priced the same way ($0.096 an hour list price), and
 its page shows no Google network or disk lines; an Azure machine of unknown size stays "Not logged". Modes that never
 use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is shared among its
@@ -79,7 +79,7 @@ tasks. Earlier runs of any other model still in the database are not shown.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
-- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config, not the database. `server/bill.js` reads and checks it.
+- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud and Azure items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays when that month's billed records start after day 1.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
@@ -91,7 +91,8 @@ more are stored): the total against the month's cap, then Model APIs, Cloud and 
 of their own (`#cost/models`, `#cost/cloud`) with each item, what it is made of and a note. It does not count test
 runs: what one run cost is on its page under Results. Monthly plans such as Claude or Grok are not included.
 
-The numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
+Google Cloud and Azure amounts come from their billed records when the database has them (KAN-545, `cloud_costs`);
+the other numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
 50,000 reads a month). Create the store, connect it to the `operon-evals` project so the environment variable
 `GLOBAL_CONFIG` holds its connection string (`https://global-config.vercel.com/<id>?token=<token>`), and redeploy.
 The token is a secret. **This repository is public: real amounts, item names and notes never go in it**, only in
@@ -187,7 +188,7 @@ The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes
 Cost numbers (KAN-521): a run's model cost is in `bench_runs.summary`, with `by_model`, token sums and
 `unpriced_calls`. A run's page on Results reads the table `run_costs` too (KAN-543), one row per paid workflow
 run, report or not, the sanity test too (mode `sanity`: a cost, never a result) (machine time, estimated VM
-cost, model cost of its reports and `model_cost_gaps`, why that cost may be too low). The importer grants `SELECT` on
+cost (Google's billed one is in `cloud_run_costs`, KAN-545), model cost of its reports and `model_cost_gaps`, why that cost may be too low). The importer grants `SELECT` on
 `run_costs` to `dashboard_ro` itself. Kept for later use and not shown yet: `bench_task_results.usage` (tokens, calls
 and USD of a task by model and kind of call; the page's routes do not send it).
 
@@ -204,7 +205,7 @@ Grounding evals (`evals.grounding`) are stored as runs with mode and suite
 `grounding` and no task rows: Results shows their ScreenSpot-Pro set.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
-every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
+every "Run Operon on test tasks (paid)" run (a batch started by hand), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
 "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs

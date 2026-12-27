@@ -30,6 +30,30 @@ def test_a_run_costs_its_model_its_vm_and_its_grader() -> None:
     assert found == [1.25, 0.5, 0, 1.75, [], 0.35]
 
 
+def test_the_billed_vm_cost_replaces_the_estimate_and_says_so() -> None:
+    found = _run(SETUP + """
+    costs(vmRow(1, 3600, 0.5, { billed_vm_usd: 0.75 }), vmRow(2, 3600, 0.5));
+    const billed = bare("a", "osworld", 1), estimate = bare("b", "osworld", 2);
+    state.vmRuns = [billed, estimate];
+    const both = [billed, estimate].map((r) => [runCost(r).vm, runCost(r).notes.vm]);
+    out([...both, costLines(billed)[1][1], costLines(estimate)[1][1]]);""")
+    (billed, billed_note), (estimate, estimate_note), billed_line, estimate_line = found
+    assert billed == 0.75 and "Google's billed cost" in billed_note and "list price" not in billed_note
+    assert estimate == 0.5 and "list price" in estimate_note
+    assert "Google's billed cost" in billed_line and "list price" in estimate_line
+
+
+def test_the_cost_note_does_not_claim_operons_count_for_a_billed_vm() -> None:
+    found = _run(SETUP + """
+    costs(vmRow(1, 3600, 0.5));
+    const before = costNote();
+    costs(vmRow(1, 3600, 0.5, { billed_vm_usd: 0.75 }));
+    out([before, costNote()]);""")
+    before, after = found
+    assert "the VM, by Operon's own count" in before
+    assert "the VM, by Operon's own count" not in after and "Google's billed cost" in after
+
+
 def test_an_unknown_part_is_never_zero() -> None:
     found = _run(SETUP + """
     costs(vmRow(1, null, null, { vm: "Azure VM", detail: "ran on an Azure VM whose size is not recorded" }),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,12 @@ def _restart(monkeypatch: pytest.MonkeyPatch, root: Path, actions=(CLICK_SAVE,),
     """A fresh loop and run store over the same directory: the restarted process."""
     loop, executor = build_loop(monkeypatch, root, list(actions), gate=gate)
     return loop, executor, _hints(loop)
+
+
+def _process_died(root: Path, run_id: str) -> None:
+    """The owner file still names a process, and there is no such process."""
+    owner = {"pid": 2_000_000_000, "created": 1, "host": socket.gethostname()}
+    (root / run_id / "owner.json").write_text(json.dumps(owner), encoding="utf-8")
 
 
 def _on_disk(root: Path, run_id: str) -> AgentState:
@@ -91,6 +98,7 @@ async def test_an_interrupted_waiting_run_keeps_what_it_waits_for(
 ) -> None:
     run_id = await _paused_on_start_url(monkeypatch, tmp_path)
     monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    _process_died(tmp_path, run_id)
     assert mark_interrupted_runs(tmp_path) == [run_id]
     loop, executor, _ = _restart(monkeypatch, tmp_path)
 
@@ -210,6 +218,7 @@ async def test_a_takeover_forgets_the_old_question_across_a_restart(
     assert saved.pending_approval.reason is None and saved.hitl_message is None and saved.pause_reason is None
 
     monkeypatch.setenv("OPERON_CHECKPOINTS", "on")
+    _process_died(tmp_path, run_id)
     assert mark_interrupted_runs(tmp_path) == [run_id]
     again, executor, _ = _restart(monkeypatch, tmp_path)
 

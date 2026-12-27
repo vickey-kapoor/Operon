@@ -20,6 +20,7 @@ from operon.core.secret_text import (
     clean_text,
     default_masker,
 )
+from operon.store.owner import OWNER_FILE
 from operon.store.private_screens import (
     IMAGE_SUFFIXES as _IMAGE_SUFFIXES,
 )
@@ -77,6 +78,11 @@ def run_holds_secret(run_dir: Path) -> bool:
         return bool(effective_secret_steps(run_dir, None, stored)) or bool(stored)
     except (OSError, vault.SecretError):
         return True
+
+
+def stays_on_this_computer(relative: Path | None) -> bool:
+    """A run file no export carries, raw or cleaned (KAN-558): owner.json names this computer and a process."""
+    return relative is not None and len(relative.parts) == 1 and relative.name.casefold() == OWNER_FILE
 
 
 def _is_task_file(relative: Path | None) -> bool:
@@ -153,6 +159,9 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
     kept: list[tuple[str, bytes]] = []
     dropped: list[dict[str, str]] = []
     for arcname, source, relative in entries:
+        if stays_on_this_computer(relative):
+            dropped.append({"file": arcname, "reason": "it names this computer and the process that ran the run"})
+            continue
         if _is_task_file(relative):
             dropped.append({"file": arcname, "reason": "a file you gave this task; it may hold private data"})
             continue

@@ -229,6 +229,82 @@
     setSidebar(wide && saved !== "closed");
   }
 
+  // ---- runs a restart interrupted (KAN-558): listed on the home page; one resumes only on a click ----
+  var cutOff = { runs: [], resuming: {}, error: "", shown: "", token: 0 };
+
+  // One POST per click, never repeated here: a lost answer may still have resumed the run.
+  function postResume(runId) {
+    return api("/app/api/runs/" + encodeURIComponent(runId) + "/resume-interrupted", { method: "POST" });
+  }
+
+  function resumeProblem(e) {
+    return noGoodAnswer(e)
+      ? "Operon gave no good answer; the run may have resumed. Check the run before you try again."
+      : e.detail || "Could not resume the run.";
+  }
+
+  function refreshInterrupted() {
+    if (!getKey()) return Promise.resolve();
+    var token = ++cutOff.token;
+    return api("/app/api/interrupted").then(function (body) {
+      if (token !== cutOff.token) return;
+      cutOff.runs = ((body && body.runs) || []).slice(0, 20);
+      renderInterrupted();
+    }).catch(function () { /* the next refresh tries again */ });
+  }
+
+  // Redrawn only when something changed, so a refresh never moves focus or re-enables a button in flight.
+  function renderInterrupted() {
+    var sig = JSON.stringify([cutOff.runs, Object.keys(cutOff.resuming), cutOff.error]);
+    if (sig === cutOff.shown) return;
+    cutOff.shown = sig;
+    $("interrupted").hidden = !cutOff.runs.length && !cutOff.error;
+    $("interrupted-error").textContent = cutOff.error;
+    $("interrupted-error").hidden = !cutOff.error;
+    var list = $("interrupted-list");
+    list.textContent = "";
+    cutOff.runs.forEach(function (run) {
+      var li = el("li", "cut-off-item");
+      var a = el("a", "cut-off-intent", run.intent);
+      a.href = "/app/runs/" + encodeURIComponent(run.run_id);
+      a.addEventListener("click", function (ev) {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
+        ev.preventDefault();
+        navigate(a.getAttribute("href"));
+      });
+      var n = run.step_count;
+      var button = el("button", "btn-approve", "Resume");
+      button.type = "button";
+      button.disabled = !!cutOff.resuming[run.run_id];
+      button.addEventListener("click", function () { resumeFromList(run.run_id, button); });
+      li.appendChild(a);
+      li.appendChild(el("span", "cut-off-meta", n + (n === 1 ? " step" : " steps") + " done \u00b7 " + run.environment));
+      li.appendChild(button);
+      list.appendChild(li);
+    });
+  }
+
+  function resumeFromList(runId, button) {
+    if (cutOff.resuming[runId]) return;
+    cutOff.resuming[runId] = true;
+    button.disabled = true;
+    cutOff.error = "";
+    renderInterrupted();
+    postResume(runId).then(function () {
+      delete cutOff.resuming[runId];
+      cutOff.token += 1; // a list read before the resume would bring the run back
+      cutOff.runs = cutOff.runs.filter(function (r) { return r.run_id !== runId; });
+      renderInterrupted();
+      refreshRuns();
+      if (currentRunId === null) navigate("/app/runs/" + encodeURIComponent(runId));
+    }).catch(function (e) {
+      delete cutOff.resuming[runId];
+      if (!(e && e.status === 401)) cutOff.error = resumeProblem(e);
+      renderInterrupted();
+      refreshInterrupted();
+    });
+  }
+
   // ---- files or a folder for a task (KAN-397, shown only when the server has the setting on) ----
   var given = { on: false, maxFiles: 10, maxBytes: 0, files: [], folder: null };
   var picker = { listing: null, token: 0 };
@@ -443,6 +519,9 @@
     $("run").hidden = true;
     $("task-input").focus();
     loadTaskFiles();
+    cutOff.error = "";
+    renderInterrupted();
+    refreshInterrupted();
   }
 
   function sendTask(ev) {
@@ -575,6 +654,7 @@
   function pillFor(run) {
     if (run.done) return { text: run.outcome || "Done", kind: run.status === "succeeded" ? "progress" : "bad" };
     if (run.in_takeover) return { text: "You have control", kind: "control" };
+    if (run.waiting && run.waiting.kind === "interrupted") return { text: "Interrupted", kind: "waiting" };
     if (run.status === "waiting_for_user") return { text: "Waiting for you", kind: "waiting" };
     if (run.status === "pending" && !run.step_count) return { text: "Starting run...", kind: "" };
     return { text: "In progress", kind: "progress" };
@@ -1021,23 +1101,51 @@
     return card;
   }
 
+  // KAN-558: not answer(): after a resume a run that had been waiting asks again at the same step, and
+  // that card must be drawn, not taken for one already answered.
+  function buildInterrupted(run) {
+    var card = el("section", "approve-card");
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", "Interrupted run");
+    card.appendChild(el("h3", "approve-title", "This run was cut off by a restart"));
+    card.appendChild(el("p", "approve-why", run.waiting.reason || "Interrupted by a restart."));
+    var actions = el("div", "approve-actions");
+    var button = el("button", "btn-approve", "Resume");
+    button.type = "button";
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      postResume(run.run_id).then(function () {
+        if (stepLog) stepLog.approvalSig = "";
+        refreshNow();
+      }).catch(function (e) {
+        button.disabled = false;
+        if (e && e.status === 401) return;
+        refreshNow();
+        window.alert(resumeProblem(e));
+      });
+    });
+    actions.appendChild(button);
+    card.appendChild(actions);
+    return card;
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
     var w = run.waiting;
-    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question");
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "interrupted");
     // A plan or question card holds typed text, so only a new pause (a later step) may redraw it.
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
     var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
       : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
     // A poll that was already in flight when the person answered still reports the old pause. Until the run
     // moves past that step, that is the card they just answered, not a new one: never draw it again.
-    var stale = asks && answered && answered.runId === run.run_id && run.step_count <= answered.step
+    var stale = asks && w.kind !== "interrupted" && answered && answered.runId === run.run_id && run.step_count <= answered.step
       && (!answered.question || w.question === answered.question);
     if (asks && !stale) {
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
-        var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion : buildApproval;
+        var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion : w.kind === "interrupted" ? buildInterrupted : buildApproval;
         tail.appendChild(build(run));
         stepLog.approvalSig = sig;
       }
@@ -1785,7 +1893,10 @@
     if (!getKey()) showConnect("");
     route();
     refreshRuns();
-    setInterval(refreshRuns, 5000);
+    setInterval(function () {
+      refreshRuns();
+      if (currentRunId === null) refreshInterrupted(); // a restart with the page open shows up
+    }, 5000);
   }
 
   init();

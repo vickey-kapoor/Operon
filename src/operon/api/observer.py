@@ -23,6 +23,7 @@ from operon.api.run_export import (
     manifest_bytes,
     run_holds_secret,
     screenshot_is_secret,
+    stays_on_this_computer,
 )
 from operon.api.run_outcome import done_fields
 from operon.api.run_usage import (
@@ -285,7 +286,8 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     """Package a run's artifacts into an in-memory zip bundle.
 
     The default is cleaned (KAN-103): secrets are masked, risky screenshots and recordings are
-    dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything.
+    dropped, and ``export_manifest.json`` lists what was dropped. ``raw=True`` zips everything except the
+    owner file (KAN-558).
     """
     run_dir = safe_run_dir(runs_root(), run_id)
     if not run_dir.exists():
@@ -315,8 +317,9 @@ def build_run_bundle(run_id: str, *, raw: bool = False) -> bytes:
     buffer = BytesIO()
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as bundle:
         if raw:
-            for arcname, source, _relative in entries:
-                bundle.write(source, arcname=arcname)
+            for arcname, source, inside in entries:
+                if not stays_on_this_computer(inside):
+                    bundle.write(source, arcname=arcname)
         else:
             kept, dropped = clean_entries(run_dir, entries)
             for arcname, data in kept:

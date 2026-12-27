@@ -205,7 +205,6 @@ _EXPERIMENTAL_OFF = [
     ("dpi_aware", False),
     ("planner", False),
     ("task_note", False),
-    ("checkpoints", False),
     ("click_text", False),
     ("expect_check", False),
     ("done_check", False),
@@ -237,6 +236,7 @@ _PLAIN_SWITCHES_OFF = [
 _GRADUATED_ON = [
     ("trust_gate", True), ("zoom", "dense"),
     ("max_task_usd", 1.0), ("max_task_minutes", 30.0), ("max_step_seconds", 300.0),
+    ("checkpoints", True),  # KAN-558
 ]
 _GRADUATED_RESOLVED = ["tools"]
 # Plain configuration: models, paths, hosts, keys, timeouts and sizes; no feature to turn on.

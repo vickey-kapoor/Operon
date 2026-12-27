@@ -97,3 +97,19 @@ async def test_unnamed_path_inside_a_batch_pauses_without_executing(monkeypatch:
 
     assert response.status is RunStatus.WAITING_FOR_USER
     executor.execute.assert_not_called()
+
+
+async def test_reading_the_browser_profile_pauses_and_says_why_even_when_named(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """KAN-573: saved sign-ins are never read into the model, whatever the task says."""
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path))
+    path = str(tmp_path / "browser-profile" / "Cookies")
+    action = AgentAction(action_type=ActionType.TOOL, tool="read_file", tool_args={"path": path})
+    loop, executor = _loop(f"Read {path}", action, monkeypatch)
+
+    response = await loop.step_run(StepRequest(run_id="run-1"))
+
+    assert response.status is RunStatus.WAITING_FOR_USER
+    executor.execute.assert_not_called()
+    state = await loop.run_store.get_run("run-1")
+    pause = loop.run_store.save_state.await_args_list
+    assert "saved sign-ins" in str(pause) + str(response) + str(state)

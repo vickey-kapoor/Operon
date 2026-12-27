@@ -797,10 +797,14 @@ def test_observer_settings_reports_the_trust_gate(monkeypatch) -> None:
     client = TestClient(app)
     monkeypatch.delenv("OPERON_TRUST_GATE", raising=False)
     monkeypatch.delenv("OPERON_TOOLS", raising=False)
-    assert client.get("/observer/api/settings").json() == {"trust_gate": "on", "tools": "read_file,list_dir,write_file,http_get"}
+    monkeypatch.delenv("OPERON_BROWSER_PROFILE", raising=False)
+    assert client.get("/observer/api/settings").json() == {
+        "trust_gate": "on", "tools": "read_file,list_dir,write_file,http_get", "browser_profile": "on"}
     monkeypatch.setenv("OPERON_TRUST_GATE", "off")
     monkeypatch.setenv("OPERON_TOOLS", "read_file,list_dir")
-    assert client.get("/observer/api/settings").json() == {"trust_gate": "off", "tools": "read_file,list_dir"}
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
+    assert client.get("/observer/api/settings").json() == {
+        "trust_gate": "off", "tools": "read_file,list_dir", "browser_profile": "off"}
 
 
 def _finished_state(run_id: str, *, unchecked: bool) -> AgentState:

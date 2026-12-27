@@ -134,8 +134,8 @@ class Settings(BaseModel):
     parallel_runs: int = _env_field("OPERON_PARALLEL_RUNS", 1)
     # Wait for the screen to stop changing after an action, not a fixed time (KAN-110).
     settle_detect: bool = _env_field("OPERON_SETTLE_DETECT", False)
-    # Batch browser runs share one persistent profile of Operon's own, so sign-ins last between runs (KAN-406).
-    browser_profile: bool = _env_field("OPERON_BROWSER_PROFILE", False)
+    # Browser runs share one persistent profile of Operon's own, so sign-ins last between runs (KAN-406, KAN-573).
+    browser_profile: bool = _env_field("OPERON_BROWSER_PROFILE", True)
     # Folder where each run's browser traffic is saved as <run_id>.har; empty is off (KAN-496).
     browser_har_dir: Path | None = _env_field("OPERON_BROWSER_HAR_DIR")
     # Headers added to every request to every site; empty is off (KAN-496). The values are secrets.
@@ -546,7 +546,7 @@ class _Parser:
             progress_revisit=self.flag("OPERON_PROGRESS_REVISIT", "off"),
             parallel_runs=max(1, self.number("OPERON_PARALLEL_RUNS", "1", int, fatal=False)),
             settle_detect=self.flag("OPERON_SETTLE_DETECT", "off"),
-            browser_profile=self.flag("OPERON_BROWSER_PROFILE", "off"),
+            browser_profile=self.flag_or_default("OPERON_BROWSER_PROFILE", True),
             browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
             browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
             fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),

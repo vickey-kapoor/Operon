@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import socket
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +19,7 @@ from operon.core.runtime import current_runtime
 from operon.models.common import RunFailureCause, RunStatus, StopReason
 from operon.models.state import AgentState
 from operon.store.background_writer import bg_writer
+from operon.store.checkpoints import mark_interrupted_runs
 from operon.store.owner import claim
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
@@ -54,15 +57,47 @@ def test_a_saved_ending_or_pause_decides_the_state(tmp_path: Path, status, state
     assert (got["state"], got["state_label"], got["over"]) == (state, label, over)
 
 
-def test_an_interrupted_run_that_can_be_resumed_needs_you(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("interrupted_from", "steps", "state", "over"), [
+    (RunStatus.RUNNING, 2, "needs_you", False),
+    (RunStatus.WAITING_FOR_USER, 0, "needs_you", False),
+    (RunStatus.RUNNING, 0, "never_started", False),
+    (RunStatus.PENDING, 0, "never_started", False),
+])
+def test_an_interrupted_run_needs_you_unless_it_never_started(tmp_path, interrupted_from, steps, state, over) -> None:
     record = _record(RunStatus.WAITING_FOR_USER, stop_reason=StopReason.INTERRUPTED,
-                     interrupted_from=RunStatus.RUNNING)
+                     interrupted_from=interrupted_from, step_count=steps)
     _saved(tmp_path, record, age_s=10_000)
-    assert _fields(record, tmp_path)["state"] == "needs_you"
+    got = _fields(record, tmp_path)
+    assert (got["state"], got["over"]) == (state, over)
+    if state == "never_started":
+        assert got["state_note"] == {
+            "title": "This task never started",
+            "text": "Operon closed before the first step was finished. Press Resume to start it."}
+
+
+def _checkpoints(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+    monkeypatch.setenv("OPERON_CHECKPOINTS", "on" if on else "off")
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_dead_run_names_the_way_on_that_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on) -> None:
+    _checkpoints(monkeypatch, on)
+    record = _record(step_count=2)
+    _saved(tmp_path, record, age_s=10_000, server_up_s=100)
+    assert _fields(record, tmp_path)["state_note"]["text"] == (
+        "Restart Operon to resume it, or start it again." if on else "Start it again to finish it.")
+    record.step_count = 0
+    text = _fields(record, tmp_path)["state_note"]["text"]
+    assert text.endswith("Restart Operon to resume it, or start it again." if on else "Nothing was done.")
+    if on:  # the promise: the next start's scan flags exactly this run, and a resume is then offered
+        assert mark_interrupted_runs(tmp_path, min_age_s=120.0) == ["r1"]
 
 
 @pytest.mark.parametrize("status", [RunStatus.PENDING, RunStatus.RUNNING])
-def test_without_an_owner_file_only_an_old_run_from_before_this_server_is_abandoned(tmp_path: Path, status) -> None:
+def test_without_an_owner_file_only_an_old_run_from_before_this_server_is_abandoned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status,
+) -> None:
+    _checkpoints(monkeypatch, False)
     record = _record(status)
     _saved(tmp_path, record, age_s=10_000, server_up_s=100)
     assert _fields(record, tmp_path)["state"] == "never_started"
@@ -120,7 +155,8 @@ def _never_started(tmp_path: Path, *, environment: str, cost: float | None) -> s
     return run_state.state_fields(record, evidence)["state_note"]["text"]
 
 
-def test_never_started_claims_only_what_the_run_folder_shows(tmp_path: Path) -> None:
+def test_never_started_claims_only_what_the_run_folder_shows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _checkpoints(monkeypatch, False)
     nothing = "Operon closed before the first step. Nothing was done."
     assert _never_started(tmp_path, environment="browser", cost=0.0) == (
         "Operon closed before the first step. Nothing was done and it cost nothing.")
@@ -258,8 +294,19 @@ async def test_stopping_an_ended_run_does_not_claim_the_person_did_it(server, tm
     assert again["state_note"]["title"] == "This task was stopped"
 
 
-async def test_an_abandoned_run_reads_the_same_everywhere_and_is_not_called_done(server, tmp_path) -> None:
+def _kill_owner(run_dir: Path) -> None:
+    owner = {"pid": 2_000_000_000, "created": 1, "host": socket.gethostname()}  # no such process
+    (run_dir / "owner.json").write_text(json.dumps(owner), encoding="utf-8")
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_an_abandoned_run_reads_the_same_everywhere_and_is_not_called_done(
+    server, tmp_path, monkeypatch: pytest.MonkeyPatch, on,
+) -> None:
+    _checkpoints(monkeypatch, on)
     run_id = server.run_store.create_run("Save the form").run_id
+    if on:
+        _kill_owner(tmp_path / run_id)
     then = time.time() - 10_000
     os.utime(tmp_path / run_id / "state.json", (then, then))
     current_runtime().started_at = time.time() - 100
@@ -270,6 +317,33 @@ async def test_an_abandoned_run_reads_the_same_everywhere_and_is_not_called_done
         assert view.get("done", False) is False
     assert status["state_note"] == report["state_note"]
     assert status["state_note"]["title"] == "This task never started"
+
+
+@pytest.mark.parametrize(("steps", "state", "label"), [
+    (0, "never_started", "Never started"), (1, "needs_you", "Needs you"),
+])
+async def test_a_resumed_run_is_working_in_status_and_list(
+    server, tmp_path, monkeypatch: pytest.MonkeyPatch, steps, state, label,
+) -> None:
+    _checkpoints(monkeypatch, True)
+    record = server.run_store.create_run("Save the form")
+    run_id = record.run_id
+    record.status, record.step_count = RunStatus.RUNNING, steps
+    await server.run_store.save_state(record)
+    await bg_writer.flush()
+    _kill_owner(tmp_path / run_id)
+    assert mark_interrupted_runs(tmp_path) == [run_id]
+    server.run_store._runs.clear()  # as after the restart: read from the flagged file
+    async with _client() as client:
+        status, _report, row = await _views(client, run_id)
+        for view in (status, row):
+            assert (view["state"], view["state_label"], view["over"]) == (state, label, False)
+        resumed = await client.post(f"/app/api/runs/{run_id}/resume-interrupted")
+        assert resumed.status_code == 200, resumed.text
+        await bg_writer.flush()
+        status, _report, row = await _views(client, run_id)
+    for view in (status, row):
+        assert (view["state"], view["state_label"], view["over"]) == ("working", "Working", False)
 
 
 @pytest.mark.parametrize(("detail", "failure", "line"), [

@@ -117,6 +117,7 @@ const entry = (i) => ({ run_id: "r" + i, intent: "task " + i, environment: i ===
   calls.length = 0;
   ctx.currentRunId = "r1";
   const interrupted = { run_id: "r1", status: "waiting_for_user", step_count: 3,
+    state: "needs_you", state_label: "Needs you",
     waiting: { kind: "interrupted", gate: null, reason: "Operon restarted" } };
   const tail = () => ctx.stepLog.tail;
   const buttons = () => all(tail()).filter((n) => n.tag === "button");
@@ -173,7 +174,7 @@ def test_interrupted_runs_are_listed_and_resumed_only_on_a_click(tmp_path: Path)
     assert "may have resumed" in out["lost"][0] and out["lost"][1] is False
     assert out["lost_posts"] == 2
     assert out["capped"] == 20
-    assert out["pill"] == {"text": "Interrupted", "kind": "waiting"}
+    assert out["pill"] == {"text": "Needs you", "kind": "waiting"}
     assert out["card"] == ["Resume"] and out["card_disabled"] is True and out["card_kept"] is True
     assert out["card_posts"] == ["/app/api/runs/r1/resume-interrupted"]
     assert out["repaused"] == ["Approve", "Decline", "Send decline"]

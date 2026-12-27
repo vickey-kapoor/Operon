@@ -17,8 +17,10 @@ from typing import Any
 from operon.agent.failure_cause import cause_from_state
 from operon.core.paths import safe_run_dir
 from operon.core.runtime import current_runtime
+from operon.core.settings import get_settings
 from operon.models.common import RunFailureCause, RunStatus
 from operon.store import owner as run_owner
+from operon.store.checkpoints import is_interrupted
 
 # A run with no owner file, saved more recently than this, may still be running.
 ABANDONED_AFTER_S = 120.0
@@ -45,6 +47,8 @@ OVER = frozenset({RunState.FINISHED, RunState.COULDNT_FINISH, RunState.STOPPED, 
 _IN_FLIGHT = frozenset({RunStatus.PENDING, RunStatus.RUNNING})
 
 _CLOSED_EARLY = ("Operon closed before this task was done", "Start it again to finish it.")
+# A dead run is flagged for a resume only when the server next starts (OPERON_CHECKPOINTS).
+_RESTART_TO_RESUME = "Restart Operon to resume it, or start it again."
 _OTHER = ("Operon couldn't finish this task", "Try again, or word the task differently.")
 _OTHER_DETAILS = "Details are in the summary below."
 # What went wrong and what to try, by failure cause. A cause not listed claims nothing: ``_OTHER``.
@@ -144,6 +148,12 @@ def gather(
     return Evidence(running=False, nothing_done=nothing, free=free)
 
 
+def _cut_off_before_a_step(record: Any) -> bool:
+    """Flagged by a restart, with no step taken and not waiting for the person: a resume starts it."""
+    return (is_interrupted(record) and record.step_count == 0
+            and getattr(record, "interrupted_from", None) in _IN_FLIGHT)
+
+
 def state_of(record: Any, evidence: Evidence) -> RunState:
     if record.status is RunStatus.SUCCEEDED:
         return RunState.FINISHED
@@ -152,7 +162,7 @@ def state_of(record: Any, evidence: Evidence) -> RunState:
     if record.status is RunStatus.CANCELLED:
         return RunState.STOPPED
     if record.status is RunStatus.WAITING_FOR_USER:
-        return RunState.NEEDS_YOU
+        return RunState.NEVER_STARTED if _cut_off_before_a_step(record) else RunState.NEEDS_YOU
     if evidence.running:
         return RunState.WORKING
     return RunState.NEVER_STARTED if record.step_count == 0 else RunState.COULDNT_FINISH
@@ -177,16 +187,24 @@ def _note(
             else "Operon had not taken a step yet.",
         }
     if state is RunState.NEVER_STARTED:
+        if record.status is RunStatus.WAITING_FOR_USER:  # flagged, so its disk was not read
+            way = "Press Resume to start it." if get_settings().checkpoints else "Start it again as a new task."
+            return {"title": "This task never started",
+                    "text": f"Operon closed before the first step was finished. {way}"}
         if not evidence.nothing_done:
             text = "Operon closed before the first step was finished."
         elif evidence.free:
             text = "Operon closed before the first step. Nothing was done and it cost nothing."
         else:
             text = "Operon closed before the first step. Nothing was done."
+        if get_settings().checkpoints:
+            text = f"{text} {_RESTART_TO_RESUME}"
         return {"title": "This task never started", "text": text}
     if state is RunState.COULDNT_FINISH:
         if record.status in _IN_FLIGHT:
             title, text = _CLOSED_EARLY
+            if get_settings().checkpoints:
+                text = _RESTART_TO_RESUME
         else:
             cause = cause_from_state(record.status, record.stop_reason, getattr(record, "failure_cause", None))
             title, text = _FAILURES.get(cause or "", _OTHER)
@@ -212,5 +230,6 @@ def state_fields(
         "state": state.value,
         "state_label": LABELS[state],
         "state_note": _note(state, record, evidence, done_checked, has_picture),
-        "over": state in OVER,
+        # A flagged run that never started can still be resumed or stopped, so it is not over.
+        "over": state in OVER and record.status is not RunStatus.WAITING_FOR_USER,
     }

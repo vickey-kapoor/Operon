@@ -28,6 +28,7 @@ const code = between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")
   + between("  function pillFor(", "  // ---- step log")
   + between("  function renderPlan(", "  function toolCard(")
+  + between("  // KAN-558: not answer()", "  function renderTail(")
   + between("  function renderTail(", "  function refreshNow()")
   + between("  function setComposer(", "  function stopRun()")
   + between("  // A new run that is told what the ended one did", "  // The open run may not be the one followed")
@@ -166,6 +167,18 @@ function finish(state, card) {
   out.interrupted = [$("status-pill").textContent, $("stop-run").hidden, $("finish").textContent,
     $("message-input").disabled];
 
+  // Cut off before its first step: the server's "not over", so Stop and Resume stay beside the note.
+  const cut = run("never_started", { over: false, done: false, status: "waiting_for_user", step_count: 0,
+    recent_steps: [], state_note: { title: "Cut", text: "Press Resume to start it." },
+    waiting: { kind: "interrupted", reason: "Operon restarted" } });
+  ctx.renderRun(cut);
+  ctx.renderTail(cut, []);
+  out.cut = [$("status-pill").textContent, $("step-counter").textContent, $("stop-run").hidden,
+    $("finish").hidden ? "" : $("finish").textContent, $("message-input").disabled, $("live-note").textContent,
+    all(ctx.stepLog.tail).filter((n) => n.tag === "button").map((n) => n.textContent), ctx.statusLine(cut).text];
+  ctx.renderRun(run("working"));
+  out.cut_back = [$("finish").textContent, $("status-pill").textContent];
+
   // The limits, worded by the server, and the step table of a finished and an unfinished run.
   const table = { rows: [{ step: 1, label: "Clicked", seconds: 2, cost_usd: 0.5, models: ["m"] }], other: null,
     total: { seconds: 2, cost_usd: 0.5, models: ["m"] } };
@@ -282,6 +295,10 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
         assert back[:4] == ["Working", "Step 3 of 25", False, True] and back[4] == ""
         assert back[5] == "Type a message, or press Stop" and back_note_hidden
     assert out["interrupted"] == ["Needs you", False, "", False]
+    assert out["cut"] == [
+        "Never started", "0 steps", False, "Cut\nPress Resume to start it.", False,
+        "There is no picture for this task.", ["Resume"], "Never started \u00b7 0 steps"]
+    assert out["cut_back"] == ["", "Working"]
     assert "This task reached its dollar limit" in out["limits"]["cost"]
     assert "OPERON_MAX_TASK_USD" in out["limits"]["cost"] and "the limit is $1.00" in out["limits"]["cost"]
     assert "This task reached a time limit" in out["limits"]["time"]

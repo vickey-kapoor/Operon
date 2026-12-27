@@ -684,7 +684,7 @@
     setPill(p.text, p.kind);
     var counter = $("step-counter");
     counter.hidden = false;
-    counter.textContent = run.over ? stepsText(run.step_count) : "Step " + run.step_count + " of " + run.max_steps;
+    counter.textContent = run.over || run.state === "never_started" ? stepsText(run.step_count) : "Step " + run.step_count + " of " + run.max_steps;
     $("stop-run").hidden = !!(run.done || run.over);
     if (syncRow(run)) renderSidebar();
     setComposer(run);
@@ -1325,7 +1325,8 @@
 
   // An abandoned run has no finished report: only the banner, until a poll says it is working after all.
   function renderAbandoned(run) {
-    if (!(run.over && !run.done && run.state_note)) {
+    // The server gives a note to a run that is not done only when nothing is running it.
+    if (!(!run.done && run.state_note)) {
       if (abandonedSig && !run.done) clearFinish();
       return;
     }
@@ -1576,7 +1577,7 @@
       showLiveNote("The picture is hidden.");
       return;
     }
-    var over = !!(run.done || run.over);
+    var over = !!(run.done || run.over) || run.state === "never_started"; // or cut off before its first step
     if (over || !run.live_view) {
       closeLive();
       if (lastShotUrl(run)) {

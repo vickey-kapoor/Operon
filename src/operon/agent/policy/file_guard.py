@@ -20,7 +20,8 @@ Anything else pauses the run for a human instead of executing.
 
 With ``OPERON_WORK_FOLDER`` set (KAN-563; not on a benchmark task VM) the list above is replaced. A file
 action may use only the run's own folder and the run's work folder. The setting is a ceiling: the work folder
-is the one saved for the run when that is the setting's folder or inside it, else the setting's. Naming a path
+is the one saved for the run, else (none saved) the setting's. A saved folder that is no longer the setting's
+folder or inside it (say a link was retargeted) opens nothing, leaving only the run folder. Naming a path
 and ``OPERON_ALLOWED_FILE_ROOTS`` open nothing outside them. ``upload_file*`` from the work folder must also
 be named in the task, and may not be a folder (it could carry links that lead outside). A setting that cannot
 be used leaves only the run folder.
@@ -124,15 +125,15 @@ def writes_run_record(action: object, *, run_dir: Path) -> str | None:
 
 
 def _limit_root(work_folder: Path | None) -> Path | None:
-    """The work folder of a limited run: the one saved for it when the setting's folder holds it, else the
-    setting's. None when the setting cannot be used."""
+    """The work folder of a limited run: the one saved for it, else the setting's. None when the setting cannot
+    be used, or no longer holds the saved folder (falling back would open a folder the run never had)."""
     try:
         limit = limit_folder()
     except TaskFilesError:
         return None
-    if limit is not None and work_folder is not None and inside(work_folder, limit):
-        return work_folder  # saved resolved, and not resolved again (as below)
-    return limit
+    if limit is None or work_folder is None:
+        return limit
+    return work_folder if inside(work_folder, limit) else None  # saved resolved, and not resolved again (as below)
 
 
 def _readings(action_type: ActionType, path: str) -> list[Path]:
@@ -178,6 +179,12 @@ def limit_message(action: object, path: str, *, shown: str, work_folder: Path | 
         return (
             f"{lead} inside the work folder but not named in the task, or not written as a full path. "
             "Restart with the file's full path in the task, or stop the run."
+        )
+    if folder is None and work_folder is not None:
+        return (
+            f"{lead} outside the run's own folder, and the run's saved work folder is no longer inside "
+            "OPERON_WORK_FOLDER or that setting cannot be used, so no work folder is open. "
+            "Stop the run and start a new one."
         )
     return (
         f"{lead} outside the work folder and the run's own folder. "

@@ -84,9 +84,30 @@ def test_a_picked_folder_narrows_the_setting_and_never_leaves_it(dirs, monkeypat
     assert _blocked(_tool("read_file", dirs.work / "a"), dirs, work=narrow)
     # A folder saved outside the ceiling (before the limit, or before it changed) opens nothing.
     assert _blocked(_tool("read_file", dirs.other / "a"), dirs, work=dirs.other)
-    assert not _blocked(_tool("read_file", dirs.work / "a"), dirs, work=dirs.other)
+    assert _blocked(_tool("read_file", dirs.work / "a"), dirs, work=dirs.other)
+    assert not _blocked(_tool("read_file", dirs.run / "a"), dirs, work=dirs.other)
     monkeypatch.setenv("OPERON_WORK_FOLDER", str(dirs.work / "missing"))
     assert _blocked(_tool("read_file", narrow / "a"), dirs, work=narrow)
+
+
+def test_a_retargeted_link_opens_nothing_the_run_never_had(dirs, monkeypatch) -> None:
+    link = dirs.work.parent / "link"
+    try:
+        link.symlink_to(dirs.work, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks cannot be created here")
+    monkeypatch.setenv("OPERON_WORK_FOLDER", str(link))
+    assert not _blocked(_tool("read_file", dirs.work / "a"), dirs, work=dirs.work)
+    link.unlink()
+    link.symlink_to(dirs.other, target_is_directory=True)
+    for path in (dirs.other / "a", dirs.work / "a", link / "a"):
+        assert _blocked(_tool("read_file", path), dirs, work=dirs.work), path
+    assert not _blocked(_tool("read_file", dirs.run / "a"), dirs, work=dirs.work)
+    assert not _blocked(_tool("read_file", link / "a"), dirs)  # no saved folder: the setting's
+    loop, _ = _stub_loop("x", _tool("read_file", "/"), monkeypatch)
+    message = _pause(loop, _tool("read_file", link / "a"), "x", work=dirs.work)
+    assert "no longer inside OPERON_WORK_FOLDER" in message
+    assert "Put the file in the work folder" not in message
 
 
 def test_a_folder_cannot_be_uploaded(dirs, monkeypatch) -> None:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from operon.api import observer, run_usage
@@ -281,3 +283,55 @@ def test_run_usage_adds_every_request_a_step_record_holds(monkeypatch, tmp_path)
 
     assert aggregate.request_count == 3 and aggregate.by_model["gemini-test"].request_count == 3
     assert aggregate.estimated_cost_usd == 0.01
+
+
+def _log_step(run_dir: Path, index: int, usage: ModelUsage | None, **times) -> None:
+    step_dir = run_dir / f"step_{index}"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    wait = AgentAction(action_type=ActionType.WAIT, wait_ms=1000)
+    append_step_log(
+        run_dir / "run.jsonl",
+        StepLog(
+            run_id=run_dir.name,
+            step_id=f"step_{index}",
+            step_index=index,
+            before_artifact_path=str(step_dir / "before.png"),
+            perception_debug=_debug("perception", step_dir),
+            policy_debug=_debug("policy", step_dir).model_copy(update={"usage": usage}),
+            perception=ScreenPerception(summary="s", page_hint="unknown", capture_artifact_path="f.png", visible_elements=[]),
+            policy_decision=PolicyDecision(action=wait, rationale="Wait.", confidence=0.5, active_subgoal="wait"),
+            executed_action=ExecutedAction(action=wait, success=True, detail="waited"),
+            verification_result=VerificationResult(status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"),
+            recovery_decision=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="continue"),
+            **times,
+        ),
+    )
+
+
+def test_step_parts_add_up_to_the_run_totals(monkeypatch, tmp_path) -> None:
+    """KAN-576: each step's time, cost and model, and the calls that belong to no step."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    run = tmp_path / "run-1"
+    _log_step(run, 1, _usage("gemini", "model-a", "policy", total_tokens=200, estimated_cost_usd=0.01), step_latency_ms=1500)
+    started = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    _log_step(run, 2, _usage("anthropic", "model-b", "policy", total_tokens=300, estimated_cost_usd=0.02), started_at=started, finished_at=started + timedelta(seconds=4))
+    _log_step(run, 3, None)
+    (run / "step_3" / "policy_raw.json").write_text("{}", encoding="utf-8")  # a call whose usage was never saved
+    planner = _usage("gemini", "model-p", "planner", total_tokens=150, estimated_cost_usd=0.004)
+    (run / "planner_usage.json").write_text(planner.model_dump_json(), encoding="utf-8")
+    check = _usage("gemini", "model-c", "intent_check", total_tokens=110, estimated_cost_usd=0.001)
+    (run / "step_2" / "intent_check_usage.json").write_text(check.model_dump_json(), encoding="utf-8")
+
+    parts = run_usage.usage_by_step("run-1")
+    timing = run_usage.step_timing("run-1")
+    total = run_usage.summarize_run_usage("run-1")
+
+    assert timing[1] == {"seconds": 1.5, "cost_usd": 0.01, "models": ["model-a"], "calls": 1}
+    assert timing[2] == {"seconds": 4.0, "cost_usd": 0.021, "models": ["model-b", "model-c"], "calls": 2}
+    assert timing[3] == {"seconds": None, "cost_usd": None, "models": [], "calls": 0}  # a gap is not $0
+    assert timing[None] == {"seconds": None, "cost_usd": 0.004, "models": ["model-p"], "calls": 1}
+    assert total.estimated_cost_usd == pytest.approx(0.035)
+    assert sum(part.estimated_cost_usd for part in parts.values()) == pytest.approx(total.estimated_cost_usd)
+    assert sum(part.total_tokens for part in parts.values()) == total.total_tokens == 760
+    assert sum(part.request_count for part in parts.values()) == total.request_count == 4
+    assert total.steps_without_usage == parts[3].steps_without_usage == 1

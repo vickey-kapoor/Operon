@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
-from operon.agent import task_files
+from operon.agent import follow_up, task_files
 from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import (
     AgentLoop,
@@ -34,6 +34,7 @@ from operon.agent.running_plan import (
     MAX_STEPS,
     clip_plan_text,
     render_plan,
+    with_plan_answer,
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
@@ -41,7 +42,7 @@ from operon.api import step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.plan_view import plan_field, with_plan_answer
+from operon.api.plan_view import plan_field
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
@@ -97,6 +98,8 @@ class FrontDoorTask(StrictModel):
     # KAN-397 (OPERON_TASK_FILES): uploaded files, or one folder on this computer the run may use.
     files: list[TaskFile] = Field(default_factory=list, max_length=task_files.MAX_FILES)
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    # KAN-554: an ended run this task follows up on ("now also do this").
+    follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class FrontDoorError(Exception):
@@ -196,6 +199,7 @@ async def start_task(
         review_plan=task.review_plan,
         files=task.files,
         work_folder=task.work_folder,
+        follow_up_of=task.follow_up_of,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -229,6 +233,19 @@ async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: st
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
 
 
+async def check_follow_up(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
+    """Refuse a follow-up of a run that is unknown, has not ended or ran elsewhere (KAN-554), before anything is
+    started. ``begin_run`` calls it; a route that brings up a browser first calls it itself too."""
+    run_id = task.follow_up_of
+    if not run_id:
+        return
+    await bg_writer.flush()
+    try:
+        await asyncio.to_thread(follow_up.load_ended, run_id, environment, runs_root())
+    except follow_up.FollowUpError as exc:
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
+
+
 async def begin_run(
     request: RunTaskRequest,
     environment: str,
@@ -250,6 +267,7 @@ async def begin_run(
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
     if not files_checked:
         await check_task_files(request, environment)
+    await check_follow_up(request, environment)
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):
@@ -264,6 +282,8 @@ async def begin_run(
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
+    except follow_up.FollowUpError as exc:  # changed since the check above; no run was created
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except task_files.TaskFilesError as exc:  # changed since the check above; no run was created
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except RunStartFailed as exc:
@@ -962,15 +982,57 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
 
 def _usage_cost(run_id: str) -> float | None:
     try:
-        from operon.api.run_usage import summarize_run_usage
+        from operon.api.run_usage import known_cost, summarize_run_usage
 
-        usage = summarize_run_usage(run_id)
-        if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls:
-            return None  # a step's cost is missing: the total would read as less than it was (KAN-177)
-        return round(usage.estimated_cost_usd, 4)
+        return known_cost(summarize_run_usage(run_id), 4)
     except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None
+
+
+def _cost_and_step_table(run_id: str, final_rows: list[dict[str, Any]], duration: float | None) -> tuple[float | None, dict[str, Any] | None]:
+    """The report's total cost and its per-step table (KAN-576), from one reading of the usage files
+    and one of run.jsonl."""
+    try:
+        from operon.api import run_usage
+
+        entries = run_usage.load_entries(run_id)
+        parts = run_usage.usage_by_step(run_id, entries)
+        cost = run_usage.known_cost(run_usage.total_usage(parts), 4)
+    except Exception:  # a report without cost beats no report
+        logger.debug("usage summary failed for %s", run_id, exc_info=True)
+        return None, None
+    try:
+        return cost, _step_table(run_usage.step_timing(run_id, parts, entries), final_rows, duration, cost)
+    except Exception:
+        logger.debug("step table failed for %s", run_id, exc_info=True)
+        return cost, None
+
+
+def _step_table(timing: dict[int | None, dict[str, Any]], final_rows: list[dict[str, Any]], duration: float | None, cost: float | None) -> dict[str, Any]:
+    """One row per step, ``other`` for what no step holds, and the total. ``other``'s seconds are the
+    run's time outside any step: planning, waiting for the person, the gaps between steps."""
+    labels = {row["step"]: row.get("label") or "" for row in final_rows}
+    empty: dict[str, Any] = {"seconds": None, "cost_usd": 0.0, "models": [], "calls": 0}
+    numbers = sorted(set(labels) | {step for step in timing if step is not None})
+    unread = {**empty, "cost_usd": None}  # a row nothing was read for: its cost is unknown, not $0
+    rows = [{"step": step, "label": labels.get(step, ""), **timing.get(step, unread)} for step in numbers]
+    spent = [row["seconds"] for row in rows]
+    outside = None
+    if duration is not None and None not in spent:
+        left = round(duration - sum(spent), 3)
+        outside = left if left > 0 else None
+    other = timing.get(None)
+    if other is not None or outside is not None:
+        other = {**(other or empty), "seconds": outside}
+    parts = rows + ([other] if other is not None else [])
+    total = {
+        "seconds": duration,
+        "cost_usd": cost,
+        "models": sorted({model for part in parts for model in part["models"]}),
+        "calls": sum(part["calls"] for part in parts),
+    }
+    return {"rows": rows, "other": other, "total": total}
 
 
 # How long a report waits for a finished run's task and background writes (seconds).
@@ -1008,7 +1070,6 @@ async def build_report(run_id: str) -> dict[str, Any]:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
-    cost = await asyncio.to_thread(_usage_cost, run_id)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1024,6 +1085,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     # Rows for actions retried within a step are extras: a step counts once, by its final action.
     final_rows = [step for step in steps if step["checked_by"] != "retried"]
     retries = len(steps) - len(final_rows)
+    cost, step_table = await asyncio.to_thread(_cost_and_step_table, run_id, final_rows, duration)  # KAN-192
     failed_steps = sum(1 for step in final_rows if not step["ok"])
     outcome = outcome_label(record)
     approvals = getattr(record, "approval_count", 0)
@@ -1069,6 +1131,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "max_steps": record.max_steps,
         "duration_s": duration,
         "cost_usd": cost,
+        "step_table": step_table,
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),

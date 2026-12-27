@@ -65,7 +65,7 @@ DIRECT_READS: dict[str, str] = {
 
 # Values never written to a run's settings.json or a log.
 SECRET_VARIABLES = frozenset(
-    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
+    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "OPERON_PHONE_NOTIFY_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
      "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN", "OPERON_BROWSER_EXTRA_HEADERS"}
 )
 
@@ -89,6 +89,7 @@ class Settings(BaseModel):
     screenshots_retain_days: int = _env_field("OPERON_SCREENSHOTS_RETAIN_DAYS", 7)
     stream_token_ttl_s: int = _env_field("OPERON_STREAM_TOKEN_TTL_S", 600)
     hitl_webhook_url: str = _env_field("HITL_WEBHOOK_URL", "")
+    phone_notify_url: str = _env_field("OPERON_PHONE_NOTIFY_URL", "")  # KAN-555: an ntfy topic address; secret
 
     # --- Folders (None: the default under runtime_dir()) -----------------------------
     config_dir: Path | None = _env_field("OPERON_CONFIG_DIR")
@@ -512,6 +513,7 @@ class _Parser:
             screenshots_retain_days=self.number("OPERON_SCREENSHOTS_RETAIN_DAYS", "7", int, fatal=True),
             stream_token_ttl_s=max(10, min(self.number("OPERON_STREAM_TOKEN_TTL_S", "600", int, fatal=False), 86400)),
             hitl_webhook_url=self.text("HITL_WEBHOOK_URL").strip(),
+            phone_notify_url=self.text("OPERON_PHONE_NOTIFY_URL").strip(),
             config_dir=self.path("OPERON_CONFIG_DIR"),
             runtime_root=self.path("OPERON_RUNTIME_ROOT"),
             runs_root=self.path("OPERON_RUNS_ROOT"),

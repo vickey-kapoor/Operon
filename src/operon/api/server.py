@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from operon import __version__
+from operon.core.code_version import code_version
 from operon.core.paths import dotenv_file, runs_dir
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
@@ -39,6 +40,8 @@ async def _lifespan(app: FastAPI):
     # back to their default are logged as warnings.
     settings = check_startup_settings()
     current_runtime().shutting_down = False  # a new start in a process that already shut one down
+    # KAN-566: run stores are built on the first request, so read the running code's commit now.
+    await asyncio.to_thread(code_version)
 
     # 2. Retention sweep — runs/ would otherwise grow forever. OPERON_RUNS_RETAIN_DAYS (14) for run
     # folders, OPERON_SCREENSHOTS_RETAIN_DAYS (7) for screenshots and recordings; -1 disables each.

@@ -105,6 +105,8 @@ class OperonRuntime:
     # The agent loops, built on first use (``api/runtime/loops.py``).
     browser_loop: Any = None
     desktop_loop: Any = None
+    # Phone notices still being sent (KAN-555): held so they are not collected, and awaited at shutdown.
+    notice_tasks: set[asyncio.Task] = field(default_factory=set)
     # OPERON_PARALLEL_RUNS > 1 (KAN-81): each batch browser run's own loop (own executor),
     # by run id, and the semaphore capping how many hold a slot.
     run_loops: dict[str, Any] = field(default_factory=dict)

@@ -2,6 +2,7 @@
 
     operon run "task"               run a task here, in this process, and print a report
     operon run --request "task"     send the task to a running API and follow it
+    operon run --after RUN_ID "now also do this"   follow up on a run that has ended
     operon serve                    start the API
 
 Both ``run`` forms start the task through the front door (``operon.api.frontdoor.begin_run``,
@@ -523,6 +524,8 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
         payload["headless"] = True
     if getattr(args, "review_plan", False):
         payload["review_plan"] = True
+    if getattr(args, "after", None):
+        payload["follow_up_of"] = args.after
     return payload
 
 
@@ -664,9 +667,13 @@ async def _run(args: argparse.Namespace) -> int:
     interrupts = _Interrupts()
     previous = signal.signal(signal.SIGINT, interrupts)
     try:
+        payload = _payload(args)
+        if getattr(args, "after", None) and not args.desktop:
+            # A follow-up runs where the earlier run did.
+            payload["environment"] = (await client.status(args.after))["environment"]
         code, _ = await drive(
             client,
-            _payload(args),
+            payload,
             ask=input,
             interactive=sys.stdin.isatty(),
             interrupts=interrupts,
@@ -826,6 +833,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api", default=None, help=f"API address for --request (default $OPERON_API_URL or {_DEFAULT_API})")
     run.add_argument("--api-key", default=None, help="API key for --request (default: API_KEYS, else .var/api-key)")
     run.add_argument("--api-key-file", default=None, help="file holding the API key for --request (used when --api-key is not given)")
+    run.add_argument("--after", metavar="RUN_ID", default=None,
+                     help="follow up on this ended run: Operon is told what it did, then does the new task")
     run.add_argument("--desktop", action="store_true", help="run on the desktop instead of in the browser")
     run.add_argument("--env", default=None, help="desktop run environment (default $OPERON_ENVIRONMENT, else live; see `operon envs`)")
     run.add_argument("--url", default=None, help="page to open first (browser)")

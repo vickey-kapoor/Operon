@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Dict
 from uuid import uuid4
 
+from operon.core.code_version import code_version
 from operon.core.paths import runs_dir, safe_run_dir
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus
@@ -20,11 +23,15 @@ from operon.store.background_writer import bg_writer
 from operon.store.masked import state_json
 from operon.store.run_lifecycle import outcome_of, record_run_end, write_run_start
 
+logger = logging.getLogger(__name__)
+
 
 class RunStore(ABC):
     """Typed interface for local run state persistence."""
 
     root_dir: Path
+    # Called once when a run goes from not ended to succeeded or failed (not on a cancel).
+    on_ended: Callable[[AgentState], None] | None = None
 
     @abstractmethod
     def create_run(
@@ -66,6 +73,7 @@ class FileBackedRunStore(RunStore):
         self.environment = environment
         self.root_dir.mkdir(parents=True, exist_ok=True)
         self._runs: Dict[str, AgentState] = {}
+        code_version()  # KAN-566: read at startup, before the checkout can be updated under this process
 
     def create_run(
         self,
@@ -155,6 +163,9 @@ class FileBackedRunStore(RunStore):
             # A stop is final: a step that was in flight when it landed (a recovery
             # reset, a perception failure) must not write RUNNING or FAILED over it.
             return record
+        just_ended = record.status not in (RunStatus.SUCCEEDED, RunStatus.FAILED) and status in (
+            RunStatus.SUCCEEDED, RunStatus.FAILED,
+        )
         record.status = status
         outcome = outcome_of(status)
         if outcome is not None:
@@ -167,6 +178,11 @@ class FileBackedRunStore(RunStore):
         self._write_state(record)
         if get_settings().checkpoints and status in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED):
             run_owner.release(self._ensure_run_dir(run_id))
+        if just_ended and self.on_ended is not None:
+            try:
+                self.on_ended(record)
+            except Exception as exc:  # a listener must never break the run's ending
+                logger.warning("run-ended callback failed for %s: %s", run_id, type(exc).__name__)
         return record
 
     def claim_run(self, run_id: str) -> None:
@@ -223,13 +239,25 @@ class FileBackedRunStore(RunStore):
         data["harness_profile_resolved"] = profile
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    def record_prompt_fingerprint(self, run_id: str, fingerprint: str | None) -> None:
+        """Add the fingerprint of the run's prompts (KAN-578) to its settings.json; null when unknown."""
+        path = self._ensure_run_dir(run_id) / "settings.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        data["prompt_fingerprint"] = fingerprint
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
     def _write_settings(self, run_id: str) -> None:
         """Record the settings this run started with (KAN-157), secrets left out."""
         path = self._ensure_run_dir(run_id) / "settings.json"
         # KAN-259: the Operon version, as the commit is recorded elsewhere; read from package metadata.
         from operon import __version__
 
-        data = {**get_settings().effective(), "operon_version": __version__}
+        commit, modified = code_version()  # KAN-566
+        data = {**get_settings().effective(), "operon_version": __version__,
+                "code_commit": commit, "code_modified": modified}
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         # The machine's path rules, so a replay elsewhere judges file paths as this
         # run did (evals/replay.py, KAN-167).

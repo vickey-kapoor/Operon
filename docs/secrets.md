@@ -118,7 +118,7 @@ With the trust gate off (`OPERON_TRUST_GATE=off`, as in the benchmarks) a secret
 
 `GET /observer/api/export/{run_id}` returns a cleaned zip by default. In every text file, each stored vault value
 (read even when `OPERON_SECRETS` is off), the values of the secret settings (model keys, `API_KEYS`, the webhook
-URL, and each header value in `OPERON_BROWSER_EXTRA_HEADERS`; a header value under 6 characters is not masked),
+URL and the phone topic URL, and each header value in `OPERON_BROWSER_EXTRA_HEADERS`; a header value under 6 characters is not masked),
 `Authorization` and `Bearer` values, `user:pass@host` URLs and common key shapes become `[secret]`.
 Screenshots of a step that typed a `{{secret:NAME}}` placeholder, and the before screenshot of the step after it,
 are left out, and so are every recording, files you gave the task and other binary files. A step that typed into a password or

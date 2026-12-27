@@ -29,6 +29,8 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.follow_up import earlier_task_note
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     plan_prompt_text,
     plan_reminder,
@@ -239,6 +241,22 @@ class BrowserComputerUseBackend(AgentBackend):
         self._blocked_usage: dict[str, ModelUsage] = {}
         # Zoom before clicking on dense screens (KAN-82, OPERON_ZOOM; off by default).
         self.zoom = _zoom.zoom_settings()
+
+    def prompt_texts(self) -> dict[str, str]:
+        return {
+            "template": self._prompt_template,
+            "skills": self._skill_text,
+            "retry": self._retry_suffix,
+            "hints_heading": self._hint_text([("{note}", "")]),
+            "task_suffix": task_suffix(get_settings()),
+            "batch": batch_instruction(),
+            "plan": plan_prompt_text(running_plan_on(), None),
+            "tools": tool_text({
+                "functions": getattr(self.client, "function_declarations", None),
+                "environment": getattr(self.client, "environment", None),
+                "excluded": getattr(self.client, "excluded_predefined_functions", None),
+            }),
+        }
 
     @property
     def model_label(self) -> str | None:
@@ -811,7 +829,7 @@ class BrowserComputerUseBackend(AgentBackend):
             advisory_hints=hint_block,
         ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
             running_plan_on(), state
-        ) + task_files_note(state)
+        ) + task_files_note(state) + earlier_task_note(state)
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:

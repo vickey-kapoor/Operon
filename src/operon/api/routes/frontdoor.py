@@ -63,6 +63,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     """Start a task in the browser or on the desktop and step it in the background."""
     try:
         await frontdoor.check_task_files(task, task.environment)
+        await frontdoor.check_follow_up(task, task.environment)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     if task.environment == "browser" and not test_safe_mode_enabled():

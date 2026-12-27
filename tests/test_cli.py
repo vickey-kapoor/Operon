@@ -46,6 +46,33 @@ def test_parser_builds_the_task_payload() -> None:
     assert args.request is False
 
 
+def test_after_names_the_run_to_follow_up() -> None:
+    args = cli.build_parser().parse_args(["run", "now also do this", "--after", "run-1"])
+    assert cli._payload(args)["follow_up_of"] == "run-1"
+
+
+async def test_a_follow_up_runs_where_the_earlier_run_did(monkeypatch) -> None:
+    sent: list[dict] = []
+
+    class Client:
+        async def status(self, run_id: str) -> dict:
+            return {"environment": "desktop"}
+
+        async def close(self) -> None:
+            pass
+
+    async def drive(client, payload, **kwargs):
+        sent.append(payload)
+        return 0, None
+
+    monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: Client())
+    monkeypatch.setattr(cli, "drive", drive)
+    args = cli.build_parser().parse_args(["run", "also this", "--after", "run-1", "--request", "--api-key", "k"])
+
+    assert await cli._run(args) == 0
+    assert sent[0]["environment"] == "desktop" and sent[0]["follow_up_of"] == "run-1"
+
+
 def test_parser_rejects_an_unknown_mode() -> None:
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["run", "x", "--mode", "yolo"])

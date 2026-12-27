@@ -262,7 +262,8 @@ def recordable_settings(settings: dict) -> dict[str, str]:
         if (
             value is None
             or value == "<set>"
-            or name in ("harness_profile_resolved", "operon_version")
+            or name in ("harness_profile_resolved", "operon_version", "code_commit", "code_modified",
+                        "prompt_fingerprint")
             or _SETTINGS_SKIPPED.search(name)
         ):
             continue
@@ -1084,6 +1085,7 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
             stack.enter_context(patch("operon.agent.perception.settle._clock", clock.time))
         stack.enter_context(patch("operon.agent.hitl.notify_desktop", lambda **_: None))
         stack.enter_context(patch("operon.agent.hitl.post_hitl_webhook", _no_sleep))
+        stack.enter_context(patch("operon.agent.hitl.send_phone_notice", lambda *_a, **_k: None))
         stack.enter_context(patch("operon.agent.hitl.start_escalation_timer", _no_sleep))
         yield
 

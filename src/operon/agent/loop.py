@@ -19,7 +19,7 @@ from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
-from operon.agent import task_files
+from operon.agent import follow_up, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -48,6 +48,7 @@ from operon.agent.failure_cause import (
     error_text,
     note_failure,
 )
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
@@ -101,6 +102,7 @@ from operon.agent.policy.trust_gate import (
     resolve_permission_mode,
 )
 from operon.agent.policy.verifier import VerifierService
+from operon.agent.prompt_version import prompt_fingerprint
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.short_context import ran_first
@@ -1039,6 +1041,11 @@ class AgentLoop:
         self.capture_service = capture_service
         self.perception_service = perception_service
         self.run_store = run_store
+        # KAN-555: the store says when a run ends, whichever path ended it. A module function, so the store that
+        # parallel loops share does not hold on to one of them.
+        from operon.agent.hitl import notify_run_ended
+
+        run_store.on_ended = notify_run_ended
         self.policy_service = policy_service
         self.executor = executor
         self.verifier_service = verifier_service
@@ -1106,6 +1113,17 @@ class AgentLoop:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
         if get_settings().subtask_planner and self.subtask_planner_client is None:
             check_planner_config(get_settings())  # KAN-396: refused before anything is made or opened
+        # KAN-554: a follow-up reads the ended run first, so a run that cannot be followed changes nothing.
+        earlier = None
+        if request.follow_up_of:
+            environment = "browser" if self.environment is UnifiedEnvironment.BROWSER else "desktop"
+            await bg_writer.flush()
+            earlier = await asyncio.to_thread(
+                follow_up.read_follow_up, request.follow_up_of, environment, self.run_store.root_dir
+            )
+            if environment == "browser" and not request.start_url:
+                # It goes through the start-page checks below like any other start_url.
+                request = request.model_copy(update={"start_url": earlier.start_url})
         start_check: TrustResult | None = None
         if request.start_url:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
@@ -1145,7 +1163,7 @@ class AgentLoop:
             max_steps=request.max_steps,
         )
         try:
-            return await self._start_saved_run(record, request, start_check, given)
+            return await self._start_saved_run(record, request, start_check, given, earlier)
         except asyncio.CancelledError:
             # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
             # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
@@ -1155,6 +1173,21 @@ class AgentLoop:
             if _strict_errors() and isinstance(exc, _BUG_EXCEPTIONS):
                 raise  # KAN-158: a bug in Operon surfaces as itself in the test suite
             raise RunStartFailed(record.run_id) from exc
+
+    def _record_prompt_fingerprint(self, record) -> None:
+        """Save which prompts this run uses (KAN-578); a failure never stops the run."""
+        record_fingerprint = getattr(self.run_store, "record_prompt_fingerprint", None)
+        if record_fingerprint is None:
+            return
+        try:
+            backend = self.perception_service
+            # The same plan scopes a step has (``step_run`` and the planner stage).
+            review = getattr(record, "plan_review", None) is not None
+            with running_plan_scope(review), planner_owns_plan_scope(_planner_active(record)):
+                fingerprint = prompt_fingerprint(backend) if isinstance(backend, AgentBackend) else None
+            record_fingerprint(record.run_id, fingerprint)
+        except Exception as exc:
+            self._recovered(record.run_id, "prompt_fingerprint", exc)
 
     async def _cancel_unfinished_start(self, run_id: str) -> None:
         """Mark a run whose start was cancelled CANCELLED and close what the start opened (KAN-358)."""
@@ -1169,17 +1202,17 @@ class AgentLoop:
 
     async def _start_saved_run(
         self, record, request: RunTaskRequest, start_check: TrustResult | None,
-        given: task_files.TaskInputs | None = None,
+        given: task_files.TaskInputs | None = None, earlier: follow_up.FollowUp | None = None,
     ) -> RunResponse:
         """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
 
         Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
         with run_log_scope(record.run_id, self._run_dir(record.run_id)):
-            return await self._start_saved_run_in_scope(record, request, start_check, given)
+            return await self._start_saved_run_in_scope(record, request, start_check, given, earlier)
 
     async def _start_saved_run_in_scope(
         self, record, request: RunTaskRequest, start_check: TrustResult | None,
-        given: task_files.TaskInputs | None = None,
+        given: task_files.TaskInputs | None = None, earlier: follow_up.FollowUp | None = None,
     ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
@@ -1205,9 +1238,18 @@ class AgentLoop:
                 record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
             record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
+        if earlier is not None:
+            # KAN-554: saved before the planner or any step, so both see it.
+            record.follow_up_of = earlier.run_id
+            record.earlier_task = earlier.account
+            record.earlier_requests = earlier.requests
+            record.earlier_given_files = earlier.given_files
+            await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"
             await self.run_store.save_state(record)
+        # After what decides the plan is known, so it hashes what the first step will send.
+        self._record_prompt_fingerprint(record)
         _trace("START_RUN", f"run_id={record.run_id}")
         # Selecting this run on the executor must wait for any other run's step in
         # flight, or that step's next capture or batch child would land in this run's
@@ -1394,7 +1436,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record) + earlier_task_note(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -2561,7 +2603,7 @@ class AgentLoop:
         prompt = ""
         try:
             prompt = build_prompt(
-                task_files.task_as_read(state),
+                task_files.task_as_read(state) + earlier_task_note(state),
                 plan=state.running_plan,
                 reports=planner.reports,
                 progress=build_task_note(
@@ -4868,17 +4910,20 @@ class AgentLoop:
         )
 
     def _notify_person(self, run_id: str, *, intent: str, page_hint: str, message: str, url: str | None) -> None:
-        """Tell the person a run waits on them: desktop notice, the HITL webhook, and the
+        """Tell the person a run waits on them: desktop notice, phone notice, the HITL webhook, and the
         escalating re-notification while it stays paused."""
         from operon.agent.hitl import (
             notify_desktop,
             post_hitl_webhook,
+            send_phone_notice,
             start_escalation_timer,
         )
 
         # Fire desktop notification (best-effort). It stays in the OS notification history, so secrets are
         # masked before the cut, and the text is withheld when they cannot be read, like the webhook (KAN-421).
         notify_desktop(title="Operon needs you", message=_masked_or_withheld(message)[:120])
+
+        send_phone_notice("Operon needs you", intent, message)  # once per pause; reminders stay on the desktop
 
         # POST webhook (reliable channel — always attempted, always logged).
         asyncio.create_task(

@@ -224,15 +224,21 @@ def test_the_catalog_default_gemini_is_the_settings_default() -> None:
 
 
 def test_dashboard_families_named_in_app_js_are_model_labels() -> None:
-    """KAN-377: app.js keys FIXED_SLOTS by display name; renaming a label in models.yaml must fail here."""
+    """KAN-377: app.js names the models it lists as not run yet; each must be a model models.yaml knows, under the
+    same label, or a model that did run would also be listed as not run."""
     app = (REPO / "dashboard" / "app.js").read_text(encoding="utf-8")
-    slots = re.search(r"^const FIXED_SLOTS = \{(.*?)\};", app, re.M | re.S)
-    assert slots
-    families = {key.split(" · ")[0] for key in re.findall(r'"([^"]+)":\s*\d', slots.group(1))}
-    others = {name for name in families if name != "Gemini"}
-    assert others, "expected the non-Gemini families to be found in app.js"
-    shown = set(catalog().dashboard_profiles.values())
-    assert others <= shown, f"app.js names {sorted(others - shown)}, which no label in models.yaml gives; update app.js"
+    listed = re.search(r"^const COMPARE_MODELS = \[(.*?)\];", app, re.M | re.S)
+    assert listed
+    names = re.findall(r'"([^"]+)"', listed.group(1))
+    assert names
+    models = (REPO / "src" / "operon" / "agent" / "backends" / "model_adapter" / "models.yaml").read_text(encoding="utf-8")
+    labels = catalog().dashboard_profiles
+    for name in names:
+        model = name.lower().replace(" ", "-")
+        if model.startswith("claude-"):
+            model = model.replace(".", "-")
+        assert re.search(rf"(?<![\w.-]){re.escape(model)}(?![\w.-])", models), f"app.js lists {name}: no {model} in models.yaml"
+        assert labels.get(model, name) == name, f"app.js lists {name}, models.yaml labels {model} {labels[model]}"
 
 
 @pytest.mark.parametrize("module", ["operon.models.usage", "operon.models.logs", "operon.models.catalog", "evals.live_bench"])

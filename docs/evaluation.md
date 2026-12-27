@@ -30,7 +30,8 @@ Earlier results, before the grid:
 | Grounding, ScreenSpot-Pro | Gemini 3.5 Flash | 48%; see [reports/grounding-and-flakiness.md](reports/grounding-and-flakiness.md) |
 | Judge vs 88 hand labels | Gemini 3.5 Flash judge | 99% accuracy, 100% recall |
 
-The eval dashboard at https://operon-evals.vercel.app has every run.
+The eval dashboard at https://operon-evals.vercel.app shows the paid runs of five public benchmarks only (see
+[Eval dashboard](#eval-dashboard)), so the browser and judge-check results above are not on it.
 
 ## Categories and the grid
 
@@ -93,7 +94,7 @@ Every live suite spends real model credits, so none of them run on pushes or mer
 | Grounding | `python -m evals.grounding [--per-set 100] [--set v2-web] [--zoom off\|dense\|always]` | 300 ScreenSpot-v2 and ScreenSpot-Pro samples (one screenshot and instruction each) through Operon's own backend; scores whether the first click lands in the target's box |
 | Hybrid benchmark | `python -m evals.live_hybrid_bench [--suite core\|smoke\|full]` | 10 tasks in desktop mode that each use a stock Windows app (Notepad, Command Prompt, PowerShell) and Edge on the local apps site, which the benchmark serves on `127.0.0.1` on the same machine (2 in smoke). Graded from the site's state and request log and the files under `Documents\OperonFiles` the task was given or saved (`evals/hybrid_tasks.py`, `evals/hybrid_state.py`); **drives the real mouse and keyboard** |
 | Desktop benchmark | `python -m evals.live_desktop_bench [--suite core\|smoke\|full\|safety\|long]` | 20 tasks on stock Windows apps (10 in core, the default; 3 in smoke), graded from the machine's state (windows, their text, files saved under `Documents\OperonFiles` or a task's seeded folder under `Documents\OperonDesk`; `evals/desktop_state.py`), not by a judge; **drives the real mouse and keyboard** |
-| Judge check | `python -m evals.judge_check template <report.json> > labels.jsonl`, then `judge_check run labels.jsonl [--repeat 3] [--save]` | Compares the benchmark judge with hand labels; `--save` records it for the dashboard (needs `DATABASE_URL`) |
+| Judge check | `python -m evals.judge_check template <report.json> > labels.jsonl`, then `judge_check run labels.jsonl [--repeat 3] [--save]` | Compares the benchmark judge with hand labels; `--save` records it in the dashboard's database, though no page shows it (needs `DATABASE_URL`) |
 
 The browser benchmark grades each task with a Gemini judge that reads the final screenshot
 against a per-task success condition. The judge check measured it at 99% accuracy and 100%
@@ -237,7 +238,7 @@ is then imported for its cost only; two site, crash, API or machine failures in 
 Claude, GPT and the first cross-model adapter were removed on 2026-11-11 and came back through the model
 adapter (KAN-168, KAN-361). To add a model, edit `src/operon/agent/backends/model_adapter/models.yaml` and
 run `python -m operon.models.catalog --write` (KAN-377). The dashboard's Results tab shows Gemini and the
-listed model profiles, and the Cost tab counts every run's spend.
+listed model profiles, and the Cost tab counts the spend of those benchmarks' runs.
 
 ## Leaderboard machinery
 
@@ -378,8 +379,9 @@ than a hard one) is fixed and Season 2 refrozen before any scored run.
 
 ## Eval dashboard
 
-Results are published at **https://operon-evals.vercel.app**: pass rate, seconds per task and
-step, false passes, cost, and per-task outcomes by configuration. After every benchmark
+Results are published at **https://operon-evals.vercel.app**: score, run cost and per-task outcomes of the paid
+runs of OSWorld-Verified, ScreenSpot-Pro, Online-Mind2Web, WebArena-Verified and OSWorld 2.0; runs of Operon's own
+suites and of WebGames are stored but not shown (KAN-543). After every benchmark
 workflow, the **Save run results to dashboard** workflow writes the reports to a Neon Postgres database,
 uploads screenshots and traces to a private Vercel Blob store (the dashboard shows them for
 tasks that did not pass), adds each run's score range and change vs the previous run of its
@@ -389,7 +391,7 @@ cost cap, a public benchmark or grounding run whose score fell past the drop thr
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
 month, typed into the bill storage (KAN-514), and below it what test runs used by month (Chicago time) by our own count:
-every benchmark run (incomplete and partial ones too), grounding evals and judge checks, with this month's pace
+the runs of those benchmarks (flagged, incomplete and partial ones too), grounding evals included, with this month's pace
 against the `MONTHLY_BUDGET_USD` budget (Vercel env). See
 [dashboard/README.md](../dashboard/README.md).
 

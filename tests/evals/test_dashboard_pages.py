@@ -1,5 +1,5 @@
 """The pages of dashboard/app.js (KAN-518), drawn in Node with a tiny stand-in for the browser: what a
-reader sees for unfair, ungraded and grounding runs, and on Cost and Nightly check. All data is made up."""
+reader sees for unfair, ungraded and grounding runs, and on Cost. All data is made up."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ class Node {
   append(...c) { this.children.push(...c); }
   replaceChildren(...c) { this.children = c; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  // el() sets `open` as an attribute, as a browser reflects it; a fold reads it back to fill itself.
+  get open() { return "open" in this.attrs; }
   addEventListener() {}
   get childElementCount() { return this.children.length; }
   set textContent(v) { this.children = [{ text: String(v) }]; }
@@ -146,11 +148,9 @@ def test_a_small_or_zoomed_grounding_run_is_listed_but_is_not_the_score(config: 
     state.tasks = [];"""
     picked = _run(f"{setup}\nprocess.stdout.write(JSON.stringify([pickRun([normal, odd]).run.key, pickRun([odd]).why]));")
     assert picked == ["n", f"Dec 24 run {why}"]
-    line = _show("runRow(odd, 0.4)", setup)
-    assert mark in line
-    # A small run is a sample, named by its count; a zoomed one keeps its percentage.
-    assert (f"{samples - 1} of {samples} (sample)" if mark == "small run" else f"{(samples - 1) * 100 // samples}%") in line
-    assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(latestByConfig([normal, odd]).map((r) => r.key)));") == ["n"]
+    table = _show("groundingTable([normal, odd])", setup)
+    assert mark in table and f"{samples - 1} of {samples}" in table
+    assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(perModel([normal, odd].filter(counts)).map((m) => m.run.key)));") == ["n"]
 
 
 @needs_node
@@ -165,9 +165,8 @@ def test_flagged_and_errors_only_runs_fill_no_comparison_or_total(unfair: str) -
     state.runs = [good, bad];"""
     found = _run(f"""{setup}
     process.stdout.write(JSON.stringify([
-      leaderboardData().models[0].tasks, latestByConfig([good, bad])[0].key,
-      previousRun(later, [good, bad, later]).key]));""")
-    assert found == [10, "g", "g"]
+      perModel([good, bad].filter(counts)).map((m) => [m.run.key, m.rest.length]), previousRun(later, [good, bad, later]).key]));""")
+    assert found == [[["g", 0]], "g"]
 
 
 @needs_node
@@ -193,29 +192,10 @@ def test_cost_opens_with_the_budget_only_when_over_or_on_pace_to_go_over() -> No
     setup = """
     const now = new Date();
     const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\\.\\d+/, "");
-    state.allRuns = [run("a", stamp, 1, 1, {}, { cost_usd: 500 })]; state.budget = 100; state.judge = [];
+    state.allRuns = [run("a", stamp, 1, 1, {}, { cost_usd: 500 })]; state.budget = 100;
     state.bill = { months: [] };"""
     assert _show("costView()", setup).startswith("Test runs: $500.00 spent: the $100.00 budget")
     assert not _show("costView()", setup + "state.budget = 100000;").startswith("Test runs:")
-
-
-@needs_node
-@pytest.mark.parametrize(("value", "ticks"), [(0, ["0", "1"]), (2, ["0", "1", "2", "3"]), (17, ["0", "5", "10", "15", "20"])])
-def test_a_count_chart_has_whole_distinct_axis_ticks(value: int, ticks: list[str]) -> None:
-    body = f"""state.free = [{{ created_at: "2026-12-01T06:00:00Z", scorecard: {{ scenarios: {{ false_success: {value} }} }} }}];
-    const body = new Node("div"); nightCharts(body);
-    const labels = all(body, (n) => n.tag === "text" && n.attrs["text-anchor"] === "end").map(text);
-    process.stdout.write(JSON.stringify(labels));"""
-    assert _run(body) == ticks
-
-
-@needs_node
-def test_very_short_step_times_have_distinct_axis_ticks() -> None:
-    body = """state.free = [{ created_at: "2026-12-01T06:00:00Z", scorecard: { scenarios: { seconds_per_step: 0.0085 } } }];
-    const body = new Node("div"); nightCharts(body);
-    process.stdout.write(JSON.stringify(all(body, (n) => n.tag === "text" && n.attrs["text-anchor"] === "end").map(text)));"""
-    ticks = _run(body)
-    assert len(ticks) == len(set(ticks)) == 5
 
 
 @needs_node
@@ -252,16 +232,6 @@ def test_the_priciest_tasks_average_steps_over_finished_attempts_only() -> None:
     renderTopTasks([a]);
     process.stdout.write(JSON.stringify(text(table)));""")
     assert "t1|WebArena|2|100%|6.0|$2.00|$4.00" in body
-
-
-@needs_node
-def test_an_unknown_mean_time_is_left_out_of_a_leaderboard_cell() -> None:
-    title = _run("""
-    const a = run("a", "20261201T000000Z", 1, 1, {}, { mean_seconds: null }, "webarena");
-    const table = new Node("table"); document.getElementById = () => table;
-    renderLeaderboardMatrix({ suites: ["s"], models: [{ model: "m", bySuite: new Map([["s", a]]) }] });
-    process.stdout.write(JSON.stringify(all(table, (n) => n.tag === "td" && n.attrs.title)[0].attrs.title));""")
-    assert title.startswith("1/1 pass") and "s/task" not in title
 
 
 @needs_node

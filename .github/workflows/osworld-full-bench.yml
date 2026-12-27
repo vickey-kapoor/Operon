@@ -14,8 +14,8 @@
 # reports (kept 90 days) and passes on only what tells which tasks have a score; a run whose report is missing stops it.
 #
 # Cost: estimated, not measured on this list, about $5.50 for a part of 90 tasks on the default Gemini until 2026-12-31
-# and twice that from 2027 (evals/CLAUDE.md). The cap is checked between tasks, so a run can overshoot by one task, and
-# Claude cache writes and GPT input can be under-counted by up to 25%. The VM is about $0.20 an hour while it runs.
+# and twice that from 2027 (evals/CLAUDE.md). The cap is checked between tasks, so a run can overshoot by one task.
+# The VM is about $0.20 an hour while it runs.
 # No task starts that might not end within max_minutes; Google stops the VM after 17 hours, so a late second Approve
 # lowers max_minutes to what is left. No videos.
 name: Run OSWorld full list, one part (own VM)
@@ -33,7 +33,7 @@ on:
         description: "Run the first N tasks of the part still without a score. 0 = all of the part"
         default: "5"
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent. Checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%: type a lower number than your real ceiling"
+        description: "Stop starting tasks once this much is spent. Checked between tasks, so a run can pass it by the task in progress: type a lower number than your real ceiling"
         default: "2"
       max_minutes:
         description: "Start no task that might not end within this many minutes (45 to 870); lowered if the VM's 17 hours leave less"

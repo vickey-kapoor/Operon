@@ -616,7 +616,8 @@ function modelPart(run) {
   const row = id && state.runCosts ? state.runCosts.get(id) : null;
   const gaps = (row && row.model_cost_gaps) || [];
   const low = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
-  const notes = [isNotes(run) ? "from notes" : "", low ? "may be too low: some of it was not recorded" : ""];
+  const warning = low ? "may be too low: some of it was not recorded" : "";
+  const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning];
   return { value: s.cost_usd + (s.held_out_cost_usd || 0) + (s.gpu_cost_usd || 0), note: notes.filter(Boolean).join(", "), low };
 }
 // One workflow run can hold several benchmark runs on one VM: each takes its share by the time its tasks ran.

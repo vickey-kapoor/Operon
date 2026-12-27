@@ -1,8 +1,10 @@
 {
-  "comment": "KAN-543: three OSWorld-Verified 25-task runs whose files on GitHub are gone, kept from notes. `python -m evals.dashboard fill-history` stores them. Only what was noted; nothing is estimated.",
+  "comment": "KAN-543: three OSWorld-Verified 25-task runs whose files on GitHub are gone, kept from notes. `python -m evals.dashboard fill-history` stores them. Only what was noted, except where a cost_note says a cost is an estimate.",
   "runs": [
     {"run_id": 43772106772, "started_at": "20261115T225815Z", "model": "gemini-3.5-flash", "model_profile": null,
-     "passed": 21, "tasks": 25, "cost_usd": 3.11, "git_sha": "2b4831981c4caafd3f0428f48159685b8b6ffffd",
+     "passed": 21, "tasks": 25, "cost_usd": 1.50, "cost_may_be_low": true,
+     "cost_note": "Noted as $3.11 at an old price; $1.50 is an estimate at the price Google charges.",
+     "git_sha": "2b4831981c4caafd3f0428f48159685b8b6ffffd",
      "source": "Score and cost as noted in docs/handoff/2026-12-11/handoff-for-local-claude.md."},
     {"run_id": 45637806011, "started_at": "20261125T144901Z", "model": "claude-sonnet-5-5", "model_profile": "claude-sonnet-5-5",
      "passed": 20, "tasks": 25, "cost_usd": 1.28, "git_sha": "2ae4b2bc4e694d8ed908404fedaf4a0ad4975b07",

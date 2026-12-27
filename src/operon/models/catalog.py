@@ -51,6 +51,7 @@ class Catalog:
     gemini_aliases: Mapping[str, str]  # an old gemini id -> the model Google serves for it
     # OpenAI and open-weight model ids priced per token by their profile: (input, output, cache read or None).
     profile_prices: Mapping[str, tuple[float, float, float | None]]
+    profile_write_prices: Mapping[str, float]  # cache-write prices of the profiles that set one
 
     def price(self, provider: str, model: str, on: date) -> Prices | None:
         """The list price of ``model`` (lower case) on the day ``on``; None for an unknown model. Chosen per call,
@@ -85,12 +86,14 @@ def build_catalog(path: Path) -> Catalog:
     anthropic: dict[str, Prices] = {}
     gemini: dict[str, Prices] = {}
     others: dict[str, tuple[float, float, float | None]] = {}
+    writes: dict[str, float | None] = {}
     for name, profile in profiles.items():
         p = profile.pricing
         if profile.adapter != "claude_native":
             if p.input_per_mtok is not None and p.output_per_mtok is not None:
                 other = (p.input_per_mtok, p.output_per_mtok, p.cached_input_per_mtok)
-                if others.setdefault(profile.model.lower(), other) != other:
+                key, write = profile.model.lower(), p.cache_write_per_mtok
+                if others.setdefault(key, other) != other or writes.setdefault(key, write) != write:
                     raise ModelRegistryError(f"profile {name}: model {profile.model!r} is also priced differently by another profile")
             continue
         if p.input_per_mtok is None or p.output_per_mtok is None or p.cached_input_per_mtok is None:
@@ -134,6 +137,7 @@ def build_catalog(path: Path) -> Catalog:
         osworld_gemini=MappingProxyType(gemini_labels),
         default_gemini=default,
         profile_prices=MappingProxyType(others),
+        profile_write_prices=MappingProxyType({model: price for model, price in writes.items() if price is not None}),
     )
 
 
@@ -144,17 +148,19 @@ def model_prices_json_text(cat: Catalog | None = None) -> str:
     # Imported here: operon.models.usage imports this module.
     from operon.models.usage import _ANTHROPIC_CACHE_WRITE_MULTIPLIER
 
-    def row(prices: tuple[float, float, float | None], provider: str) -> dict[str, float | None]:
-        # Only Anthropic bills cache writes apart; None where there is no such price.
+    def row(prices: tuple[float, float, float | None], provider: str, model_id: str) -> dict[str, float | None]:
+        # None where cache writes have no price of their own: Gemini, and profiles without cache_write_per_mtok.
         write = round(prices[0] * _ANTHROPIC_CACHE_WRITE_MULTIPLIER, 6) if provider == "anthropic" else None
+        if not provider:
+            write = cat.profile_write_prices.get(model_id)
         return {"input": prices[0], "output": prices[1], "cache_read": prices[2], "cache_write": write}
 
     models: dict[str, dict[str, object]] = {}
     for provider, table in (("", cat.profile_prices), ("anthropic", cat.anthropic_prices), ("gemini", cat.gemini_prices)):
         for model_id, prices in table.items():
-            entry: dict[str, object] = dict(row(prices, provider))
+            entry: dict[str, object] = dict(row(prices, provider, model_id))
             if (later := cat.later_prices.get((provider, model_id))) is not None:
-                entry["later"] = {"from": later[0].isoformat(), **row(later[1], provider)}
+                entry["later"] = {"from": later[0].isoformat(), **row(later[1], provider, model_id)}
             models[model_id] = entry
     body = {
         "_generated": "Generated from src/operon/agent/backends/model_adapter/models.yaml by "

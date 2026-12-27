@@ -9,7 +9,8 @@ Every model call is recorded in a `*_usage.json` next to its step in `.var/runs/
 (`~/.operon/runs/<run_id>/` when installed with pip)
 (`computer_use_usage.json`, `model_usage.json`, `done_check_usage.json`, ...). `estimate_usage_cost`
 (`src/operon/models/usage.py`) prices each call from the list prices in `src/operon/agent/backends/model_adapter/models.yaml`, the one catalog of model ids, prices and labels (KAN-377): cached prompt
-tokens at the cached rate, the rest of the prompt at the input rate, and output with the
+tokens at the cached rate, stored (cache-written) tokens at 1.25x the input rate where the provider bills them
+(Claude, and GPT from the profile's `cache_write_per_mtok`), the rest of the prompt at the input rate, and output with the
 thinking tokens (which Gemini bills as output). A step's zoom turns and retries share one file, which
 holds their `request_count`.
 
@@ -38,8 +39,8 @@ usage file, so a run's total can be slightly low.
 
 On the Season 1 core sets, Gemini 3.5 Flash costs about $0.03 to $0.14 per task: one
 10-task cell ran $0.30 to $1.40, depending on the category and the harness
-([Season 1 grid](reports/season-1-grid.md)). Costs saved as Gemini 3.5 Flash since 2026-10-08 are most
-likely about twice too high (see [evaluation.md](evaluation.md)). Hybrid tasks are the longest and cost the
+([Season 1 grid](reports/season-1-grid.md)). Costs written down as Gemini 3.5 Flash since 2026-10-08 are most
+likely about twice too high (see [evaluation.md](evaluation.md); the dashboard corrects its stored ones). Hybrid tasks are the longest and cost the
 most. There is no per-step critic call: the thin harness is the only harness.
 
 ## Levers, cheapest to try first

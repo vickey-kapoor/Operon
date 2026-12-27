@@ -174,8 +174,16 @@ async def _phone_run(run_id: str) -> AgentState:
     return record
 
 
-def _uses_secret(record: AgentState) -> bool:
-    return record.pending_approval is not None and record.pending_approval.uses_secret
+def _pc_only(record: AgentState) -> str | None:
+    """Why the phone may not say yes to this pause, or None: it types a saved secret, or a trust rule denies it."""
+    pending = record.pending_approval
+    if pending is None:
+        return None
+    if pending.uses_secret:
+        return "This step types a saved secret: approve this on the PC."
+    if pending.verdict == "deny":
+        return "This step is blocked by a rule: approve this on the PC."
+    return None
 
 
 async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
@@ -183,7 +191,7 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     waiting = status["waiting"]
     if waiting is not None:
         waiting = {key: waiting.get(key) for key in ("kind", "gate", "reason", "question", "category", "verdict")}
-        waiting["pc_only"] = _uses_secret(record)
+        waiting["pc_only"] = _pc_only(record) is not None
     keys = (
         "run_id", "intent", "status", "outcome", "done", "over", "state", "state_label", "step_count",
         "max_steps", "permission_mode", "in_takeover",
@@ -360,8 +368,9 @@ def create_remote_app() -> FastAPI:
         record = await _phone_run(run_id)
         await _same_question(record, body.question)
         # The front door checks the question again, so the pause judged here is the one approved.
-        if _uses_secret(record):
-            raise HTTPException(409, "This step types a saved secret: approve this on the PC.")
+        refusal = _pc_only(record)
+        if refusal is not None:
+            raise HTTPException(409, refusal)
         return await _act(frontdoor.approve, run_id, question=body.question)
 
     @app.post(run + "/decline", dependencies=paired)

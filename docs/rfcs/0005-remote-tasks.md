@@ -64,6 +64,7 @@ default) and cannot raise them. At most 10 tasks a day start from a phone.
 - Risky steps (pay, send, delete and the rest of the trust gate's list) pause as they do today. You can say yes on the
   phone. The phone notice (`OPERON_PHONE_NOTIFY_URL`) already tells you when a run is waiting.
 - **Typing a saved password or secret can only be approved on the PC.**
+- So can a step a trust rule blocks (`deny`). The phone can still say no.
 
 ## 7. Off by default
 
@@ -75,6 +76,8 @@ default) and cannot raise them. At most 10 tasks a day start from a phone.
 - **A lost, unlocked phone** can start tasks until you remove it. Keep the phone's screen lock on.
 - **Signed-in websites.** Operon's browser keeps your sign-ins (`OPERON_BROWSER_PROFILE`), so a phone task can act on
   those sites. Risky steps still pause.
+- **Pages on your own network.** A phone task can open pages on the PC's own network (localhost, home devices)
+  just like a PC task, and the phone sees the screenshots.
 - **Someone takes over your Tailscale account.** They still need a paired phone or a pairing code shown on your PC.
   Turn on two-step sign-in for that account.
 - **Malware already on the PC** can do anything Operon can. This design does not protect against it.

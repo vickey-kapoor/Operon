@@ -38,7 +38,8 @@ read the report, stop, pause, send a note, answer a question, and say yes or no 
 
 It cannot see other runs or settings, take over, attach files, or use the file or shell tools (a run started
 from a phone never can, also after you resume it on the PC). **A step that types a saved secret is approved on
-the PC only.** At most 10 tasks a day start from a phone, in `risky` or `ask` mode, with the PC's cost and time
+the PC only**, and so is a step a trust rule blocks. A phone task can open pages on the PC's own
+network (localhost, home devices) just like a PC task, and the phone sees the screenshots. At most 10 tasks a day start from a phone, in `risky` or `ask` mode, with the PC's cost and time
 limits.
 
 ## Turn it off

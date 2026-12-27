@@ -6,6 +6,7 @@ import pytest
 
 from operon.agent import control
 from operon.agent.phone_limits import phone_refusal
+from operon.agent.policy.trust_gate import TrustGate
 from operon.api import frontdoor
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, StepRequest
@@ -405,3 +406,19 @@ async def test_a_start_page_the_policy_refuses(monkeypatch, tmp_path) -> None:
     async with client(pair_device()) as c:
         response = await c.post("/api/runs", json={"intent": "x", "start_url": "file:///etc/passwd"})
     assert response.status_code == 400 and "start_url" in response.json()["detail"]
+
+
+async def test_a_blocked_step_is_approved_on_the_pc_only(monkeypatch, tmp_path) -> None:
+    gate = TrustGate(enabled=True, deny=("purchase",))
+    loop, executor = _setup(monkeypatch, tmp_path, [PURCHASE], gate=gate)
+    async with client(pair_device()) as c:
+        run_id = await _start(c)
+        await _step(loop, run_id)
+        waiting = (await _status(c, run_id))["waiting"]
+        assert waiting["verdict"] == "deny" and waiting["pc_only"] is True
+        refused = await c.post(f"/api/runs/{run_id}/approve", json={"question": waiting["question"]})
+        assert refused.status_code == 409 and "approve this on the PC" in refused.json()["detail"]
+        assert (await loop.run_store.get_run(run_id)).status is RunStatus.WAITING_FOR_USER
+        no = await c.post(f"/api/runs/{run_id}/decline", json={"question": waiting["question"]})
+        assert no.status_code == 200
+    assert executor.executed == []

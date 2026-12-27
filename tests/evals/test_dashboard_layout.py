@@ -157,3 +157,57 @@ def test_a_broken_down_task_of_an_unscored_part_is_not_said_to_be_not_run() -> N
     state.open = new Set(["unscored"]);
     use(a, b, part("c", "20261203T120000Z", 10, 10, { flagged: "no score: every task broke down before it could be scored" }));""")
     assert "The task broke down before it was scored|1" in page and "Not run yet" not in page
+
+
+CUT = SETUP + """
+const r = ran("c", "webarena", { flagged: "partial: 2 of 25 tasks" }, {}, 1, 1);
+state.tasks = [{ run_key: "c", task: "t1", outcome: "success", cost_usd: 0.1, category: "chrome" },
+  { run_key: "c", task: "t2", outcome: "failure", cut_off: true, cost_usd: 0.2, category: "chrome" }];
+use(r);
+"""
+
+
+@needs_node
+def test_a_cut_off_task_is_neither_passed_nor_failed_on_the_page() -> None:
+    page = _show('opened("webarena/webarena")', CUT + 'state.open = new Set(["failed"]);')
+    assert "Tasks that failed" not in page and "Task t2|Cut off|" in page and "$0.200" in page
+    found = _run(CUT + """
+    const [first, second] = [ran("p", "webarena"), ran("q", "webarena")];
+    state.tasks.push({ run_key: "p", task: "t2", outcome: "success" });
+    const changes = runChanges(state.tasks.filter((t) => t.run_key === "p"), state.tasks.filter((t) => t.run_key === "c"));
+    process.stdout.write(JSON.stringify([changes.broke.length, changes.still.length]));""")
+    assert found == [0, 0]
+    waste = _show("host", CUT + """
+    r.config.flagged = undefined;
+    const host = new Node("div"); document.getElementById = () => host; renderWaste([r]);""")
+    assert "cut off|1 task|$0.200" in waste and "fail|" not in waste
+
+
+@needs_node
+def test_a_cut_off_row_of_a_part_counts_nowhere_in_the_pass() -> None:
+    found = _run(PASS + """
+    state.tasks.find((t) => t.run_key === "b" && t.task === "t9").cut_off = true;
+    const [pass] = fullListPasses(state.runs, state.tasks);
+    process.stdout.write(JSON.stringify([pass.rows.length, pass.broke, byApp(pass).apps.map((a) => [a.name, a.scored, a.failed.length])]));""")
+    assert found == [8, 0, [["chrome", 8, 1], ["vlc", 0, 0]]]
+
+
+@needs_node
+def test_only_a_task_that_broke_down_is_said_to_have_broken_down() -> None:
+    for flag, why in (("ungraded: no grader key; imported for its cost only", "was not graded"), ("tools on", "was flagged: tools on")):
+        page = _show('opened("webarena/webarena")', SETUP + f"""
+        state.tasks = [{{ run_key: "s", task: "t1", outcome: "failure", seconds: 9 }}];
+        use(ran("s", "webarena", {{ flagged: "{flag}" }}, {{}}, 0, 1));""")
+        assert why in page and "broke down" not in page and "nothing was tested" not in page
+    broke = _show('opened("webarena/webarena")', SETUP + """
+    state.tasks = [{ run_key: "s", task: "t1", outcome: "error", seconds: 9 }];
+    use(ran("s", "webarena", {}, { error: 1 }, 0, 1));""")
+    assert "The one task tried, t1, broke down after 9 seconds, so nothing was tested." in broke
+
+
+@needs_node
+def test_the_openai_computer_use_profile_is_a_gpt_run_and_says_why_it_has_a_plus() -> None:
+    for config in ('{ model: "openai-computer-use" }', '{ model: undefined, model_profile: "openai-computer-use" }',
+                   '{ model: undefined, profile: "openai-computer-use" }'):
+        page = _show('opened("osworld/osworld")', SETUP + f'use(ran("g", "osworld", {config}));')
+        assert "OpenAI's page showed more than this count" in page and "Total|$1.00+" in page, config

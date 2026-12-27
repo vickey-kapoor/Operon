@@ -392,7 +392,7 @@ function fullListPasses(runs, tasks) {
     for (const run of parts) {
       // No row of a part whose every task broke down is a result, however it is stored.
       const unscored = String((run.config || {}).flagged || "").startsWith("no score:");
-      const own = tasks.filter((t) => t.run_key === run.key);
+      const own = tasks.filter((t) => t.run_key === run.key && !t.cut_off);
       const rows = unscored ? [] : own;
       if (!current || rows.some((t) => current.scored.has(t.task))) {
         current = { parts: [], rows: [], scored: new Set(), brokeDown: [] };
@@ -518,7 +518,8 @@ const LOW_MODEL_COST = ["unpriced_calls", "steps_without_usage", "unreadable_usa
   "tasks_without_usage", "incomplete", "cost_may_be_low"];
 // A GPT run's model cost is always too low: OpenAI's page showed more than Operon counted, and the gap is not
 // fully explained (KAN-543 point 9).
-const GPT_UNDERCOUNTED = /^gpt-/;
+// A run names its model by id or by registry profile, and the older OpenAI profile's name starts "openai-".
+const GPT_UNDERCOUNTED = /^(gpt|openai)-/;
 // { value: USD or null when unknown, note, low: the value is known to be too low }
 function modelPart(run) {
   const s = run.summary;
@@ -527,7 +528,8 @@ function modelPart(run) {
   const row = id && state.runCosts ? state.runCosts.get(id) : null;
   const gaps = (row && row.model_cost_gaps) || [];
   const gap = LOW_MODEL_COST.some((field) => s[field]) || gaps.some((g) => g !== "grader_cost_unknown" && g !== "from_notes");
-  const gpt = GPT_UNDERCOUNTED.test((run.config || {}).model || "");
+  const c = run.config || {};
+  const gpt = [c.model, c.model_profile, c.profile].some((id) => GPT_UNDERCOUNTED.test(id || ""));
   const low = gap || gpt;
   const warning = gap ? "may be too low: some of it was not recorded" : "";
   const notes = [isNotes(run) ? "from notes" : "", s.cost_note || warning,
@@ -1055,7 +1057,7 @@ function failedByApp(rows) {
       .map(([name, ids]) => [appName(name), String(ids.length), el("span", { class: "soft small" }, ids.join(", "))]), null, "ids");
 }
 function failedFold(run, rows) {
-  const failed = rows.filter((t) => !["success", "error"].includes(t.outcome) || (!run.parts && t.outcome === "error"));
+  const failed = rows.filter((t) => !t.cut_off && (!["success", "error"].includes(t.outcome) || (!run.parts && t.outcome === "error")));
   if (!failed.length || scoreOf(run).broke) return null;
   return fold("failed", "Tasks that failed", (body) => {
     const review = run.parts && reviewFor(run);
@@ -1157,9 +1159,9 @@ function everyTask(run) {
   const rows = runTasks(run);
   if (!rows.length) return soft("No task results for this run.");
   const costs = table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], rows.map((t) => {
-    const outcome = isUngraded(run) ? "not graded" : t.outcome;
-    const about = [TASK_KINDS[t.category], ["success", "not graded"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
-    return [[`Task ${shortId(t.task)}`, about ? under(about) : null], RESULT_WORDS[outcome] || outcome,
+    const outcome = isUngraded(run) ? "not graded" : taskOutcome(t);
+    const about = [TASK_KINDS[t.category], ["success", "not graded", "cut off"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
+    return [[`Task ${shortId(t.task)}`, about ? under(about) : null], outcome === "cut off" ? "Cut off" : RESULT_WORDS[outcome] || outcome,
       t.steps == null ? "–" : String(t.steps), t.seconds == null ? "–" : `${Math.round(t.seconds)} s`,
       t.cost_usd == null ? NOT_LOGGED : `${t.cost_estimated ? "about " : ""}$${t.cost_usd.toFixed(3)}`];
   }), null, "tasks");
@@ -1182,7 +1184,7 @@ function scoreSaid(item, run) {
   }
   if (item.sample) return `A sample of ${item.sample.total}, too small to count as the benchmark's score.`;
   const broke = brokeText(run);
-  const only = run && run.summary.tasks === 1 ? runTasks(run)[0] : null;
+  const only = broke && run.summary.tasks === 1 ? runTasks(run)[0] : null;
   if (only) return `The one task tried, ${shortId(only.task)}, broke down after ${only.seconds} seconds, so nothing was tested.`;
   if (broke) return `${broke} Nothing was tested.`;
   if (run && run.parts) return `${run.summary.success} passed, ${progressText(run)}. A score needs ${PASS_SCORED_SHARE * 100}% of the list.`;
@@ -1259,11 +1261,14 @@ function previousRun(run, runs) {
   const earlier = runs.filter((r) => configLabel(r) === label && r.started_at < run.started_at && counts(r) && !(r.config || {}).from_notes);
   return earlier.length ? earlier.reduce((a, b) => (b.started_at > a.started_at ? b : a)) : null;
 }
+// A task stopped mid-run is neither passed nor failed (the importer leaves it out of the score); its cost stays.
+const taskOutcome = (t) => (t.cut_off ? "cut off" : t.outcome);
 // One result per task. A repeated (--repeat) run counts as a pass only when every attempt
 // passed; otherwise its earliest failing attempt stands for the task.
 function taskResults(tasks) {
   const out = new Map();
   for (const t of tasks) {
+    if (t.cut_off) continue;
     const have = out.get(t.task);
     const fails = t.outcome !== "success", haveFails = have && have.outcome !== "success";
     if (!have || (fails && !haveFails) || (fails === haveFails && (t.attempt || 1) < (have.attempt || 1))) out.set(t.task, t);
@@ -1365,7 +1370,7 @@ function runPanel(run, runs) {
     return panel;
   }
   loadReport(run).then((report) => {
-    const results = ungraded ? report.results.map((r) => ({ ...r, outcome: "not graded" })) : report.results;
+    const results = report.results.map((r) => ({ ...r, outcome: ungraded ? "not graded" : taskOutcome(r) }));
     const rows = sortedByOutcome(results);
     tasks.replaceChildren(...(rows.length ? rows.map(taskRow) : [soft("No task results in this report.")]));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
@@ -1996,7 +2001,7 @@ function renderWaste(runs) {
     const spend = taskSpend(t);
     const flag = t.run.config && t.run.config.flagged;
     if (flag && !String(flag).startsWith("part ")) add("Flagged runs", spend, "var(--series-6)");
-    else if (t.outcome !== "success") add(OUTCOME_LABELS[t.outcome] || t.outcome, spend, OUTCOME_COLORS[t.outcome] || "var(--soft)");
+    else if (t.outcome !== "success") add(OUTCOME_LABELS[taskOutcome(t)] || taskOutcome(t), spend, OUTCOME_COLORS[taskOutcome(t)] || "var(--soft)");
   }
   const rows = [...buckets.values()].sort((a, b) => b.value - a.value);
   const wasted = rows.reduce((sum, b) => sum + b.value, 0);
@@ -2086,7 +2091,7 @@ function costPanel(run) {
     const rows = [...report.results].sort((a, b) => (b.cost_usd || 0) - (a.cost_usd || 0));
     tasks.replaceChildren(...rows.map((r) => el("div", { class: "miss" },
       el("span", { class: "name" }, r.task, el("span", { class: "sub" },
-        `${isUngraded(run) ? "not graded" : OUTCOME_LABELS[r.outcome] || r.outcome} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
+        `${isUngraded(run) ? "not graded" : OUTCOME_LABELS[taskOutcome(r)] || taskOutcome(r)} · ${fmtNum(r.steps)} steps · ${fmtTokens(r.input_tokens)} in, ${fmtTokens(r.output_tokens)} out`)),
       el("span", {}, `${r.cost_estimated ? "about " : ""}${fmtUsd(r.cost_usd)}`))));
   }, (err) => tasks.replaceChildren(soft(`Could not load the report: ${err.message}`)));
   return el("div", { class: "panel", id: "cost-panel" },

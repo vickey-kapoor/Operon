@@ -450,7 +450,8 @@ function partFlag(run) {
 }
 // A pass as one run, so that scoreOf, runRow and tasksToFix read it like any other. A task counts once: its
 // passed row, else its last scored row. So passed, failed and no score add up to the listed tasks. `ran` counts the
-// tasks with a finished row, `broke` those of them with no score and `cut` those only ever stopped midway.
+// tasks with a finished row, `again` those with more than one, `broke` those with no score and `cut` those only ever
+// stopped midway.
 function passRun({ parts, rows, brokeDown, cut }) {
   const first = parts[0], last = parts[parts.length - 1];
   const key = `pass:${first.key}`;
@@ -473,11 +474,13 @@ function passRun({ parts, rows, brokeDown, cut }) {
   const { flagged, part, ...config } = last.config || {};
   const flag = parts.map(partFlag).find(Boolean);
   if (flag) config.flagged = flag;
-  const ran = new Set([...rows.map((t) => t.task), ...brokeDown]);
+  const finished = [...rows.map((t) => t.task), ...brokeDown];
+  const ran = new Set(finished);
+  const again = new Set(finished.filter((task, i) => finished.indexOf(task) !== i)).size;
   const broke = [...ran].filter((task) => !best.has(task)).length;
   const scored = listed === null ? best.size : Math.min(listed, best.size);
   return { key, mode: "osworld", suite: "osworld", started_at: last.started_at, config, summary, listed, broke, scored,
-    ran: ran.size, cut: new Set(cut.filter((task) => !ran.has(task))).size, parts: [...parts].reverse(), rows: merged };
+    ran: ran.size, again, cut: new Set(cut.filter((task) => !ran.has(task))).size, parts: [...parts].reverse(), rows: merged };
 }
 function passQualifies(pass) {
   return !pass.config.flagged && pass.listed > 0 && pass.scored >= PASS_SCORED_SHARE * pass.listed;
@@ -966,6 +969,8 @@ const shortId = (task) => {
 // Why a task did not pass, in plain words.
 function failedWhy(t) {
   if ((t.judge_reason || "").trim()) return t.judge_reason.trim();
+  // "Broke down" says it all: Operon saying it was done changes nothing then.
+  if (t.outcome === "error" && t.stop_reason === "task_completed") return "";
   if (t.stop_reason === "task_completed" && t.outcome !== "success") return "Operon said it was done, but the checker did not agree";
   if (t.stop_reason === "completion_unverified") return "Operon stopped without confirming it was done";
   return likelyCause(t);
@@ -1160,13 +1165,12 @@ function partsTable(pass) {
     `${r.summary.success} of ${r.summary.tasks}`, ...costCells(r)]);
   const foot = ["All parts", `${pass.summary.success} of ${pass.ran}`, ...costCells(pass)];
   const results = pass.parts.reduce((n, r) => n + r.summary.tasks, 0);
-  const again = results - pass.ran;
   const missed = pass.listed - pass.ran - pass.cut;
   return [
     table("The parts", ["Started", "Passed", "Model", "VM", "Total"], rows, foot, "parts"),
-    note([missed > 0 ? `${missed} of the ${pass.listed} tasks did not run${again > 0 ? "" : `, so the parts add up to ${results}`}.` : "",
+    note([missed > 0 ? `${missed} of the ${pass.listed} tasks did not run${results > pass.ran ? "" : `, so the parts add up to ${results}`}.` : "",
       pass.cut ? `${plural(pass.cut, "task")} ${pass.cut === 1 ? "was" : "were"} stopped midway.` : "",
-      again > 0 ? `${plural(again, "task")} ran again in a later part and ${again === 1 ? "counts" : "count"} once in All parts.` : "",
+      pass.again ? `${plural(pass.again, "task")} ran again in a later part and ${pass.again === 1 ? "counts" : "count"} once in All parts.` : "",
       "Cents may differ by one because of rounding."].filter(Boolean).join(" ")),
     openPanel(pass.parts, pass.parts),
   ];
@@ -1192,7 +1196,8 @@ function runsTable(runs, all) {
   const shared = new Map();
   for (const r of runs) {
     const id = workflowRunId(r);
-    if (id && (state.vmRuns || []).filter((o) => workflowRunId(o) === id && !NO_VM_MODES.has(o.mode)).length > 1) shared.set(id, dayText(r));
+    // Said only of a time that was split: an unknown one reads "Not logged".
+    if (id && /its share/.test(vmPart(r).note)) shared.set(id, dayText(r));
   }
   const said = [...shared.values()].map((day) => `The runs of ${day} shared one VM, so its time is split between them.`);
   said.push(...new Set(runs.map((r) => r.summary.cost_note).filter(Boolean)));
@@ -1395,9 +1400,13 @@ function runPanel(run, runs) {
   const ungraded = isUngraded(run);
   // Grounding errors are left out of its score.
   const errors = run.mode === "grounding" ? (s.grounding && s.grounding.error) || 0 : 0;
+  // A full-list part's stored counts hold fails that have no score: said as such, as its list does.
+  const unscored = run.mode === "osworldfull" && !hasNoScore(run) ? runTasks(run).filter(unscoredFail) : [];
+  const count = (k) => (s[k] || 0) - unscored.filter((t) => t.outcome === k).length;
   const score = [
     ungraded ? "Not graded" : hasNoScore(run) ? "No score" : `${s.success} of ${s.tasks - errors} passed`,
-    ...(ungraded ? [] : ["missed", "failure", "timeout", "error"].map((k) => (s[k] ? `${s[k]} ${OUTCOME_LABELS[k]}` : null))),
+    ...(ungraded ? [] : ["missed", "failure", "timeout", "error"].map((k) => (count(k) ? `${count(k)} ${OUTCOME_LABELS[k]}` : null))),
+    unscored.length ? `${unscored.length} no score` : null,
   ].filter(Boolean).join(" · ");
   const facts = [
     s.mean_seconds != null ? `${fmtSec(s.mean_seconds)} a task` : null,

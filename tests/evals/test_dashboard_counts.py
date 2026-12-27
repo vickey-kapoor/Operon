@@ -208,3 +208,43 @@ def test_compare_says_the_tasks_are_loading_or_failed() -> None:
     failed = _show(COMPARE, PASS + "state.tasksFailed = true;")
     assert "Task results could not be loaded, so the full list is not compared." in failed
     assert "No score to compare yet" not in failed
+
+
+@needs_node
+def test_a_parts_panel_counts_an_unscored_fail_as_no_score() -> None:
+    setup = PASS + """
+    Object.assign(state.tasks.find((t) => t.task === "t9"), { status: "failed", score: "0", judged_cause: "api_error" });
+    b.summary.failure = 2; state.reports.b = { results: [] };"""
+    page = _show("runPanel(b, [a, b])", setup)
+    assert "2 of 4 passed · 1 fail · 1 no score" in page and "2 fail" not in page
+
+
+@needs_node
+def test_a_task_that_broke_down_in_three_parts_is_one_task_run_again() -> None:
+    page = _show(OSWORLD, PASS + """
+    const more = ["c", "d"].map((key, i) => part(key, `2026120${3 + i}T120000Z`, 10, 9));
+    for (const [key, run] of [["b", b], ["c", more[0]], ["d", more[1]]]) {
+      state.tasks.push({ run_key: key, task: "t10", outcome: "error", category: "vlc" });
+      run.summary.tasks += 1; run.summary.error = 1;
+    }
+    use(a, b, ...more); state.open = new Set(["parts-pass:a"]);""")
+    assert "1 task ran again in a later part and counts once in All parts." in page
+
+
+@needs_node
+def test_a_task_that_broke_down_does_not_also_say_the_checker_disagreed() -> None:
+    page = _show('opened("mind2web/mind2web")', SETUP + """
+    state.tasks = [{ run_key: "m", task: "x", outcome: "error", stop_reason: "task_completed" },
+      { run_key: "m", task: "y", outcome: "success" }];
+    use(ran("m", "mind2web", { flagged: "partial: 2 of 25 tasks" }, { error: 1 }, 1, 2));""")
+    assert "Task x|Broke down|" in page and "checker did not agree" not in page
+
+
+@needs_node
+def test_shared_vm_time_is_said_to_be_split_only_when_it_was() -> None:
+    setup = SETUP + """use(ran("a", "osworld"), ran("b", "osworld", { model: "gemini-4-carbon" }));
+    state.open = new Set(["runs"]);"""
+    said = "shared one VM, so its time is split between them"
+    assert said not in _show(OSWORLD, setup)
+    assert said not in _show(OSWORLD, setup + VM + "state.runs[0].summary.mean_seconds = null;")
+    assert said in _show(OSWORLD, setup + VM)

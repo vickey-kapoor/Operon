@@ -163,7 +163,7 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 
  Prices, where the money goes and the levers to cut it are in [cost.md](cost.md).
 
-## Running benchmarks from a pull request
+## Running paid benchmarks
 
 Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
@@ -173,23 +173,9 @@ and checks each with plain code. It is a stop sign before a paid benchmark, not 
 cost, and it is never on the leaderboard or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
 
-Repository owners, members and collaborators can comment on a PR to benchmark its head
-commit (PRs from forks are refused):
+Paid runs start by hand in the Actions tab only; a comment on a pull request starts nothing. Grounding, OSWorld, Mind2Web,
+WebArena and WebGames cells run as a batch (below). A grounding cell with `pr=<n>` or `ref=` measures that PR or ref.
 
-```text
-/bench grounding [zoom|zoom=always]
-/bench batch
-```
-
-| Comment | Runs |
-|---|---|
-| `/bench grounding` | Grounding eval, 300 samples on Gemini |
-| `/bench grounding zoom` | The same with `OPERON_ZOOM=dense` (KAN-82) |
-| `/bench batch` (cells below) | A queue of grounding, OSWorld, Mind2Web, WebArena and WebGames cells in one run |
-
-`thin` and `gemini` are accepted and change nothing; `full` and `same-critic` are errors ("the Full harness was removed (KAN-183)").
-`/bench` with `browser`, `desktop`, `hybrid`, any own-suite word, or nothing at all is an error that names KAN-184.
-`/bench osworld`, `/bench mind2web`, `/bench webarena` and `/bench webgames` are errors too: they run only the default branch, so start them as a batch cell or with their own workflow below.
 OSWorld 2.0 (KAN-497) has its own workflow, **Run OSWorld 2.0 test tasks (own VM)**, started by hand only, with no batch cell: see
 [osworld-runner.md](osworld-runner.md#osworld-20-on-the-same-vm-kan-497).
 The OSWorld full list (KAN-524) has its own workflow too, **Run OSWorld full list, one part (own VM)**, started by hand only, with no batch cell: see
@@ -202,10 +188,9 @@ with inputs for cost cap (`max_cost_usd`).
 
 Paid runs are batched (KAN-105): the cells that need running are sent together for one cost approval and run as one **Run Operon on test tasks (paid)**
 workflow run (`benchmark.yml`). Start it from the Actions tab (Run Operon on test tasks (paid) > Run workflow, cells separated by
-`;`) or with one PR comment, one cell per line after the first:
+`;` or one per line). For example:
 
 ```text
-/bench batch
 grounding zoom per_set=50 pr=242
 grounding ref=main cap=2
 osworld limit=5
@@ -272,8 +257,7 @@ After an Operon change, is a grid cell (model · category · harness, for exampl
   range excludes zero, otherwise No clear change; "First run" when there is nothing before),
   and the tasks that flipped (`fixed`: fail to pass, `broke`: pass to fail). Runs imported
   before this existed get theirs on the next import.
-- **Where it shows.** The dashboard no longer draws these (KAN-543). For a `/bench` run, the workflow
-  comments the same table (score with range, change, flipped tasks) on the pull request.
+- **Where it shows.** The dashboard no longer draws these (KAN-543); they are saved with each run in its database.
 
 With about 10 tasks and one pass, the ranges are wide. Improved or Regressed needs about 4 of
 10 tasks flipping the same way with none flipping back; 1 to 3 flips read No clear change,
@@ -384,8 +368,7 @@ suites and of WebGames are stored but not shown (KAN-543). After every benchmark
 workflow, the **Save run results to dashboard** workflow writes the reports to a Neon Postgres database,
 uploads screenshots and traces to a private Vercel Blob store (the dashboard shows them for
 tasks that did not pass), adds each run's score range and change vs the previous run of its
-cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), comments that table on the PR
-for a `/bench` run, and posts a Slack alert only for critical problems: a run that hit its
+cell (see [Run-over-run changes](#run-over-run-changes-kan-60)), and posts a Slack alert only for critical problems: a run that hit its
 cost cap, a public benchmark or grounding run whose score fell past the drop threshold (KAN-258), a
 benchmark run that failed, or the import itself failing. There is no daily summary.
 Run the workflow by hand to import older runs. The dashboard's Cost tab shows what Operon is charged each
@@ -406,7 +389,7 @@ The three model keys, `RUNNER_ADMIN_TOKEN` and `HF_TOKEN` are not repo secrets: 
 |---|---|---|
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | secrets of the `paid-runs` environment | Every model call. Every paid job waits for Vickey's Approve on that environment (KAN-282) |
 | `RUNNER_ADMIN_TOKEN` | secret of the `paid-runs` environment | OSWorld start-vm only: removes leftover runners and mints the one-job runner (KAN-195, KAN-289) |
-| `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Used by `osworld-v2-tasks.yml` ($0, still waits for Approve) and by the download step of a paid `osworld-v2` run (KAN-497) |
+| `HF_TOKEN` | secret of the `paid-runs` environment | A read-only Hugging Face token for the gated OSWorld 2.0 tasks. Used by the download step of a paid `osworld-v2` run (KAN-497) |
 | `DATABASE_URL` | secret | Save run results to dashboard import (also set in the Vercel project) |
 | `BLOB_READ_WRITE_TOKEN` | secret | Screenshot and trace upload (also set in the Vercel project); optional |
 | `SLACK_WEBHOOK_URL` | secret | Critical alerts; optional |

@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from evals import osworld_free
 from evals import osworld_v2_tasks as tool
@@ -1116,19 +1115,5 @@ def test_a_redirect_to_another_host_drops_the_token() -> None:
         follow("http://huggingface.co/b")
 
 
-def test_the_workflow() -> None:
-    text = (ROOT / ".github" / "workflows" / "osworld-v2-tasks.yml").read_text(encoding="utf-8")
-    wf = yaml.safe_load(text)
-    assert list(wf[True]) == ["workflow_dispatch"] and not wf[True]["workflow_dispatch"]
-    assert wf["permissions"] == {}
-    [job] = wf["jobs"].values()
-    assert job["environment"] == "paid-runs" and job["runs-on"] == "ubuntu-latest"
-    assert job["permissions"] == {"contents": "read"} and "default_branch" in job["if"]
-    assert job["env"]["OSWORLD_COMMIT"] == tool.CODE_COMMIT
-    [with_token] = [s for s in job["steps"] if "HF_TOKEN" in json.dumps(s)]
-    assert with_token["env"] == {"HF_TOKEN": "${{ secrets.HF_TOKEN }}"} and "secrets." not in with_token["run"]
-    assert text.count("secrets.") == 1
-    [checkout] = [s for s in job["steps"] if "actions/checkout" in s.get("uses", "")]
-    assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
-    assert [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s] == ["actions/checkout"]
-    assert "API_KEY" not in text and "pip install" not in text
+def test_the_free_list_workflow_is_gone() -> None:
+    assert not (ROOT / ".github" / "workflows" / "osworld-v2-tasks.yml").exists()

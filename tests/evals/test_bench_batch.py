@@ -131,7 +131,7 @@ def test_ref_keys_are_case_insensitive_but_values_keep_their_case() -> None:
     assert parse_line("grounding Ref=Claude/X cap=1", 1).ref == "Claude/X"
 
 
-def test_azure_is_refused_like_the_bench_comment_parser_does() -> None:
+def test_azure_is_refused_as_an_own_suite() -> None:
     with pytest.raises(BatchError, match=r"KAN-184"):
         parse_line("grounding azure", 1)
 
@@ -229,7 +229,7 @@ def test_the_batch_workflow_passes_every_cell_field_to_the_called_workflows() ->
         for used in {part.split("}}")[0].split("||")[0].strip() for part in text.split("matrix.")[1:]}:  # a `|| default` is allowed
             assert used in fields[kind], f"{job} reads matrix.{used}"
         assert set(matrices(parse_batch(kind))[kind]["include"][0]) == set(fields[kind])
-    # The dashboard import listens for the Benchmark workflow (manual and /bench runs) by its name.
+    # The dashboard import listens for the Benchmark workflow by its name.
     dashboard = _workflow("dashboard-data.yml")
     assert batch["name"] in dashboard[True]["workflow_run"]["workflows"]
 
@@ -256,12 +256,11 @@ def test_the_dashboard_import_listens_for_osworld_and_downloads_its_report() -> 
     assert all("--pattern 'webgames-report*'" in ln and "webgames-run" not in ln for ln in downloads)
 
 
-def test_a_comment_that_is_not_a_bench_comment_is_named_so() -> None:
-    run_name = _workflow("benchmark.yml")["run-name"]
-    assert "Not a /bench comment" in run_name
-    assert "startsWith(github.event.comment.body, '/bench')" in run_name
-    assert "github.event.issue.pull_request &&" in run_name  # a comment on a plain issue is not a /bench run
-    assert "Paid run · from a comment on PR #{0}" in run_name and "Paid run · started by hand" in run_name
+def test_paid_runs_start_by_hand_only() -> None:
+    wf = _workflow("benchmark.yml")
+    assert set(wf[True]) == {"workflow_dispatch"}  # no PR comment, push or schedule
+    assert wf["run-name"] == "Paid run · started by hand"
+    assert wf["concurrency"] == {"group": "benchmark-queue", "cancel-in-progress": False}
 
 
 @pytest.mark.parametrize("name, artifact", [("grounding.yml", "grounding-computer_use"), ("osworld-bench.yml", "osworld-report"),
@@ -305,23 +304,15 @@ def test_benchmark_workflow_jobs_only_wait_on_jobs_that_exist() -> None:
         needs = job.get("needs", [])
         for need in [needs] if isinstance(needs, str) else needs:
             assert need in jobs, f"{name} waits on {need}, which is not a job"
-    # Every called engine input exists, for the single /bench comment job too.
-    inputs = _workflow("grounding.yml")[True]["workflow_call"]["inputs"]
-    assert set(jobs["grounding"]["with"]) <= set(inputs)
     # Paid runs are public benchmarks only: no own-suite job is left.
-    assert set(jobs) == {"parse", "plan", "batch-grounding", "batch-osworld", "batch-mind2web", "batch-webarena", "batch-webgames", "grounding",
+    assert set(jobs) == {"plan", "batch-grounding", "batch-osworld", "batch-mind2web", "batch-webarena", "batch-webgames",
                          "publish-videos"}
-    assert set(wf[True]) == {"issue_comment", "workflow_dispatch"}  # no schedule
     assert wf[True]["workflow_dispatch"]["inputs"]["cells"]["required"] is True
 
 
-def test_the_bench_comment_parser_refuses_own_suites_and_a_bare_bench() -> None:
+def test_the_paid_run_workflow_points_to_no_own_suite() -> None:
     text = (WORKFLOWS / "benchmark.yml").read_text(encoding="utf-8")
-    assert "KAN-184" in text and "/bench grounding" in text
-    assert "OSWorld runs the default branch on its own VM; start it as a batch cell" in text
-    assert "grounding, osworld, mind2web, webarena and webgames cells" in text
-    for suite, name in (("mind2web", "Mind2Web"), ("webarena", "WebArena"), ("webgames", "WebGames")):
-        assert f'{suite}) echo "::error::{name} runs only the default branch; start it as a batch cell' in text
+    assert "KAN-184" in text
     assert "live-bench.yml" not in text and "live-desktop-bench.yml" not in text and "start-vm" not in text
 
 
@@ -330,14 +321,14 @@ def test_the_old_benchmark_entry_points_are_gone() -> None:
         assert not (WORKFLOWS / old).exists(), f"{old} was merged into benchmark.yml"
 
 
-def test_batch_jobs_run_past_the_skipped_comment_parser() -> None:
-    # On a manual dispatch `parse` is skipped, so a job without a status function is skipped too.
+def test_batch_jobs_run_only_after_a_checked_run_list() -> None:
     jobs = _workflow("benchmark.yml")["jobs"]
     for name in ("batch-grounding", "batch-osworld"):
         condition = jobs[name]["if"]
         assert "!cancelled()" in condition, name
         assert "needs.plan.result == 'success'" in condition, name
-    assert "!cancelled() && needs.parse.result != 'failure'" in jobs["plan"]["if"]
+    assert "needs" not in jobs["plan"] and "if" not in jobs["plan"]
+    assert jobs["plan"]["permissions"] == {"contents": "read", "pull-requests": "read"}  # the pr=<n> lookup
 
 
 # --- OSWorld cells on Claude and GPT (KAN-184 follow-up) -------------------------------------
@@ -423,7 +414,6 @@ def test_osworld_bench_workflow_takes_a_model_and_gates_the_keys() -> None:
         "RUNNER_ADMIN_TOKEN",
     }
     assert set(jobs["batch-grounding"]["secrets"]) == {"GEMINI_API_KEY"}  # grounding never gets the other keys
-    assert set(jobs["grounding"]["secrets"]) == {"GEMINI_API_KEY"}
 
 
 @pytest.mark.parametrize("name", ["osworld-v2-bench.yml", "waa-bench.yml", "osworld-full-bench.yml"])

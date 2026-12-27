@@ -7,7 +7,7 @@ each run of a cell this gives:
 - ``run_change``: the paired comparison with the cell's previous run on the tasks both
   ran, labelled Improved / Regressed / No clear change by ``stats.compare``, plus the
   tasks that flipped from pass to fail or back.
-- ``change_markdown``: the table a /bench PR comment shows.
+- ``change_markdown``: those changes as a Markdown table.
 
 A task counts as passed when its outcome is ``success``; a ``--repeat`` run's task
 scores the share of its attempts that passed. Tasks, not attempts, are the samples.
@@ -184,7 +184,7 @@ def cell_name(report: Mapping) -> str:
 
 
 def change_markdown(rows: Iterable[Mapping], dashboard_url: str | None = None) -> str:
-    """The /bench PR comment: one table row per imported report.
+    """The results table in Markdown: one table row per imported report.
 
     Each row: ``{"cell", "summary", "run_url", "flagged"}``, with ``summary`` holding
     ``success``, ``tasks``, ``score_range`` and ``change``. A flagged run (stopped at its

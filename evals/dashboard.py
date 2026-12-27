@@ -2302,7 +2302,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="flag an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell this many points or more against its last good run "
                           "(default: $OPERON_BENCH_DROP_POINTS, else 8 for OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames and 5 for OSWorld full and grounding; OSWorld 2.0 needs at least two tasks' worth; 0 turns the flag off)")
     add.add_argument("--alerts-file", type=Path, help="append each alert sent to Slack to this file")
-    add.add_argument("--comment-file", type=Path, help="write the results table for a /bench PR comment (Markdown) here")
+    add.add_argument("--comment-file", type=Path, help="write the results table (Markdown) here")
     clean = commands.add_parser("cleanup-blobs", help="find (and with --delete remove) blob files nothing needs (KAN-386)")
     clean.add_argument("--database-url", default=os.getenv("DATABASE_URL"), help="Postgres URL (default: $DATABASE_URL)")
     clean.add_argument("--list-file", type=Path, help="write the full list of files to delete here (tab-separated)")

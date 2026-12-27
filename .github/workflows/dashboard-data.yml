@@ -9,8 +9,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # links. Slack (SLACK_WEBHOOK_URL secret) gets critical alerts only: a run that hit its
 # cost cap, a benchmark run that failed, or this import failing.
 # Each run's summary gets its score with a 95% range and the change against the
-# previous run of the same grid cell (KAN-60); for a /bench run the same table is
-# posted as a comment on the pull request.
+# previous run of the same grid cell (KAN-60).
 # The five-task sanity test is followed too (KAN-543): one row per model, mode "sanity", always flagged, so only its
 # cost counts; a failed task there is no failed benchmark and sends no Slack message.
 # The nightly free score (KAN-248): a schedule (04:23 and 05:23 UTC, after the 02:23 nightly "Check code (tests, lint, types)"
@@ -82,7 +81,7 @@ concurrency:
 jobs:
   import:
     name: Import the reports and post the results
-    # A /bench check on an ordinary PR comment ends as "skipped": nothing ran, so nothing to import.
+    # A run that ended as "skipped" ran nothing, so there is nothing to import.
     # Runs from fork PRs are not imported: they could feed forged reports into the database and Blob.
     # A schedule is only for the free-score job.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_repository.full_name == github.repository)
@@ -91,9 +90,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: read        # the checkout
-      actions: read         # gh run download
-      pull-requests: write  # the /bench results comment; only this job has it, the free-score job holds DATABASE_URL without it
+      contents: read  # the checkout
+      actions: read   # gh run download
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
@@ -127,9 +125,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
-          # A /bench comment runs on the default branch's workflow but benchmarks the
-          # PR's head, so its head_sha is not the commit that was measured; nor is a Benchmark run's
-          # (manual batch), whose cells can each run a different PR or ref.
+          # A Benchmark run's head_sha is not the commit that was measured: its cells can each run a different
+          # PR or ref. Nor is that of an older run started by a PR comment (issue_comment), which measured the PR's head.
           GIT_SHA: ${{ github.event.workflow_run.event != 'issue_comment' && github.event.workflow_run.path != '.github/workflows/benchmark.yml' && github.event.workflow_run.head_sha || '' }}
         run: |
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
@@ -153,7 +150,7 @@ jobs:
             find "$RUNNER_TEMP/m2w-$RID/$name" -type f -name 'mind2web-*.json' -exec cp {} "$dir/$name/" \;
           done
           if [ ! -d "$dir" ]; then echo "No benchmark artifacts in this run."; exit 0; fi
-          python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --blob-cleanup "$BLOB_CLEANUP" --alert --alerts-file alerts.txt --comment-file results.md
+          python3 -m evals.dashboard import "$dir" --run-url "$RUN_URL" --git-sha "$GIT_SHA" --blob --blob-cleanup "$BLOB_CLEANUP" --alert --alerts-file alerts.txt
 
       - name: Alert Slack that the test run failed
         # Critical: the run crashed or timed out. A cancelled run was stopped by a person, so no alert.
@@ -168,19 +165,6 @@ jobs:
           text=$(printf ':rotating_light: *Operon benchmark failed*: %s\n<%s|Workflow run>' "$RUN_NAME" "$RUN_URL")
           jq -n --arg text "$text" '{text: $text}' | curl -sSf -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL"
           echo "sent a Slack alert"
-
-      - name: Comment the results on the pull request
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'issue_comment'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          if [ ! -s results.md ]; then echo "No results to comment."; exit 0; fi
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name pr-request --dir "$RUNNER_TEMP/pr-request" || { echo "No pull request recorded for this run."; exit 0; }
-          pr=$(head -n 1 "$RUNNER_TEMP/pr-request/number")
-          # The number comes from the run's artifact: use it only if it is a plain number.
-          if ! printf '%s' "$pr" | grep -Eq '^[1-9][0-9]{0,6}$'; then echo "::warning::Bad pull request number."; exit 0; fi
-          gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file results.md
 
       - name: Import the requested runs
         if: github.event_name == 'workflow_dispatch' && inputs.run_ids != ''

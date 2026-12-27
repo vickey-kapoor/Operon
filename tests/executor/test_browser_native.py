@@ -210,21 +210,29 @@ async def test_an_unknown_browser_pid_leaves_every_window_alone(tmp_path: Path) 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("mode", "default_headless", "requested", "takes_focus"),
+    ("mode", "default_headless", "requested", "safe_mode", "takes_focus"),
     [
-        ("observable", True, None, False),  # what the Run room sends
-        ("observable", False, None, False),  # observable is always hidden, whatever BROWSER_HEADLESS says
-        ("observable", False, False, False),
-        ("batch", True, None, False),  # None means the default, not "visible"
-        ("batch", False, True, False),
-        ("batch", False, None, True),
-        ("batch", True, False, True),
+        ("observable", True, None, False, False),  # what the Run room sends
+        ("observable", False, None, False, False),  # observable is always hidden, whatever BROWSER_HEADLESS says
+        ("observable", False, False, False, False),
+        ("batch", True, None, False, False),  # None means the default, not "visible"
+        ("batch", False, True, False, False),
+        ("batch", False, False, True, False),  # test-safe mode hides every browser
+        ("batch", False, None, False, True),
+        ("batch", True, False, False, True),
     ],
 )
 async def test_only_a_visible_browser_is_brought_to_the_front(
-    tmp_path: Path, mode: str, default_headless: bool, requested: bool | None, takes_focus: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    default_headless: bool,
+    requested: bool | None,
+    safe_mode: bool,
+    takes_focus: bool,
 ) -> None:
     """KAN-547: starting a hidden run pulled the person's other apps to the front."""
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", str(safe_mode).lower())
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=default_headless)
     executor._bring_browser_to_foreground = AsyncMock()
     executor.set_current_run_id("run-1")

@@ -1675,8 +1675,6 @@ class NativeBrowserExecutor(Executor):
         try:
             chromium_executable = getattr(playwright.chromium, "executable_path", None)
             launch_headless = self._browser_is_hidden(run_id)
-            if get_settings().test_safe_mode:
-                launch_headless = True
             # browser_pid is only consumed by _bring_browser_to_foreground (gated
             # to non-headless runs). Skip the WMI/CIM PowerShell calls entirely
             # when launching headless — they fire twice per session, each can
@@ -1908,10 +1906,11 @@ class NativeBrowserExecutor(Executor):
     def _browser_is_hidden(self, run_id: str) -> bool:
         """Whether the run's browser has no window on screen.
 
-        Observable runs always use ``--headless=new``, whatever the request or BROWSER_HEADLESS says.
+        Observable runs always use ``--headless=new``, whatever the request or BROWSER_HEADLESS says,
+        and test-safe mode hides every browser.
         ``configure_run`` stores None for a request that did not choose, which means the default, not
         "visible" (KAN-547)."""
-        if self._run_mode.get(run_id) == "observable":
+        if self._run_mode.get(run_id) == "observable" or get_settings().test_safe_mode:
             return True
         chosen = self._run_headless.get(run_id)
         return self._headless if chosen is None else chosen
@@ -2047,7 +2046,8 @@ class NativeBrowserExecutor(Executor):
             return False
         command = (
             "$wshell = New-Object -ComObject WScript.Shell; "
-            f"if ($wshell.AppActivate('{browser_pid}')) {{ exit 0 }} "
+            # A number, not a quoted string: AppActivate reads a string as a window title.
+            f"if ($wshell.AppActivate({browser_pid})) {{ exit 0 }} "
             "else { exit 1 }"
         )
         try:

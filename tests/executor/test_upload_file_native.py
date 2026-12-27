@@ -10,6 +10,13 @@ import pytest
 from operon.models.common import FailureCategory
 from operon.models.policy import ActionType, AgentAction
 
+
+@pytest.fixture(autouse=True)
+def visible_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tests/conftest.py turns on test-safe mode, which hides every browser and so refuses a native upload."""
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")
+
+
 # ---------------------------------------------------------------------------
 # 1. Enum presence checks
 # ---------------------------------------------------------------------------

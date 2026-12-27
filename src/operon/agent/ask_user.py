@@ -14,14 +14,14 @@ from operon.core.settings import get_settings
 ASK_USER = "ask_user"
 STOCK_QUESTION = "The model asked for your help but did not say why."
 # The answer is kept like a message, so a secret must never travel that way.
-_NO_SECRETS = "Never ask for a password or one-time code; ask the person to take over and type it on screen."
+_TYPE_IT_ON_SCREEN = "Never ask for a password or one-time code; ask the person to take over and type it on screen."
 _DESCRIPTION = (
     "Ask the person a question and wait for the answer: for a CAPTCHA or a sign-in only they can do, or a choice "
-    f"the task leaves unclear. Call it alone; no other call in the same turn runs. {_NO_SECRETS}"
+    f"the task leaves unclear. Call it alone; no other call in the same turn runs. {_TYPE_IT_ON_SCREEN}"
 )
 _INSTRUCTION = (
     "When only the person can go on (a CAPTCHA, a sign-in) or the task leaves a choice unclear, call ask_user with "
-    f"your question, and call it alone. {_NO_SECRETS}"
+    f"your question, and call it alone. {_TYPE_IT_ON_SCREEN}"
 )
 _QUESTION = {"type": "string", "description": "What to ask the person."}
 _PARAMETERS: dict[str, Any] = {"type": "object", "properties": {"question": _QUESTION}, "required": ["question"]}

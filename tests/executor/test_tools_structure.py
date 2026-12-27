@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from operon.agent import structure
@@ -186,7 +188,9 @@ def test_the_loop_wraps_the_executor_when_only_structure_is_on(monkeypatch: pyte
 def test_the_models_answer_carries_a_structure_tools_output() -> None:
     parts = [{"function_response": {"name": "read_controls", "response": {}}}]
     BrowserComputerUseBackend._add_tool_outputs(parts, [ToolOutput(tool="read_controls", ok=True, output="a1 button")], None)
-    assert parts[0]["function_response"]["response"] == {"output": "a1 button"}
+    sent = parts[0]["function_response"]["response"]
+    assert list(sent) == ["output"]
+    assert re.fullmatch(r'<untrusted_content id="([0-9a-f]{16})">\na1 button\n</untrusted_content id="\1">', sent["output"])
 
 
 def test_the_task_note_names_a_structure_tool_call(on: None) -> None:

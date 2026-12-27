@@ -88,6 +88,7 @@ from operon.core.secret_text import (
 )
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
+from operon.core.untrusted import mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -705,7 +706,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             executed = state.action_history[-1]
             if not executed.success:
                 ran = calls_run(conv.action_ends, executed.batch_failed_index or 0)
-                return ran_first(ran, f"Error: {executed.detail or 'the action failed'}")
+                return ran_first(ran, f"Error: {mark_focus_titles(executed.detail or '') or 'the action failed'}")
         return "OK"
 
     async def _notes(self, run_id: str) -> tuple[str, str]:

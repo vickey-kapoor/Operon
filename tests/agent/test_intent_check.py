@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -727,10 +728,13 @@ async def test_one_structure_call_reaches_the_checker_with_every_operation_in_or
     await loop.step_run(StepRequest(run_id="run-1"))
     await loop.step_run(StepRequest(run_id="run-1"))
 
-    prompt = checker.calls[0][0]
-    select_at = prompt.index('select a2 combobox "From account" option "Savings 1000"')
-    type_at = prompt.index('type a1 textbox "Password" <typed text withheld>')
-    click_at = prompt.index('[RISKY: check this] click a3 button "Transfer funds"')
+    # Each label and option is inside its own pair of marks (KAN-570); shown here as « ».
+    prompt = re.sub(
+        r'<untrusted_content id="([0-9a-f]{16})">\\n(.*?)\\n</untrusted_content id="\1">', r"«\2»", checker.calls[0][0]
+    )
+    select_at = prompt.index('select a2 «combobox "From account"» option «Savings 1000»')
+    type_at = prompt.index('type a1 «textbox "Password"» <typed text withheld>')
+    click_at = prompt.index('[RISKY: check this] click a3 «button "Transfer funds"»')
     assert select_at < type_at < click_at
     assert "[RISKY: check this] select" not in prompt and "[RISKY: check this] type" not in prompt  # only the flagged one
     assert _PASSWORD not in prompt and _PASSWORD not in _everything_the_intent_check_wrote(run_root)

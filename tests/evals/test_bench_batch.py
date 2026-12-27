@@ -35,11 +35,16 @@ def test_a_grounding_cell_reads_like_a_bench_comment() -> None:
 
 
 def test_grounding_defaults() -> None:
-    cell = parse_line("/bench grounding gemini thin", 1)
+    cell = parse_line("grounding gemini thin", 1)
     assert (cell.zoom, cell.per_set, cell.ref, cell.cap) == ("off", 100, "", 3.0)
     assert cell.label == "Gemini · Grounding"
     assert parse_line("grounding zoom", 1).zoom == "dense"
     assert parse_line("grounding ref=main", 1).label == "Gemini · Grounding · main"
+
+
+def test_a_leading_bench_word_is_refused_like_any_unknown_word() -> None:
+    with pytest.raises(BatchError, match="unknown word '/bench'"):
+        parse_line("/bench grounding gemini thin", 1)
 
 
 def test_an_osworld_cell_and_its_defaults() -> None:

@@ -15,7 +15,7 @@ it whole.
 | Opening, reviewing or merging a PR | `docs/merging.md` (the full merge rule) |
 | Jira, Confluence, planning, paid runs, infrastructure, talking to Vickey | `docs/CLAUDE-CODE-REFERENCE.md` (master copy of Vickey's standing rules) |
 | A command that is not below | `docs/commands.md` |
-| Benchmarks, `/bench`, the eval dashboard | `docs/benchmarks-reference.md` |
+| Benchmarks, the eval dashboard | `docs/benchmarks-reference.md` |
 | Long-form design; contributor conventions | `docs/architecture.md`; `AGENTS.md` |
 
 ## Rules that always apply

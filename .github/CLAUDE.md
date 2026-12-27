@@ -3,7 +3,7 @@
 Mistakes already made in workflows, Dependabot and the cloud setup they use (`.github/`, `infra/`). The rules for adding a line are in the root `CLAUDE.md`, "Lessons".
 
 - A workflow checkout kept its token in `.git/config` -> `persist-credentials: false` on every `actions/checkout`; run zizmor before pushing workflow edits (#351).
-- `/bench` PR comments run `main`'s copy of the workflow file, not the PR's -> a workflow change takes effect for `/bench` only after merge (found during the #191 restructure).
+- `issue_comment` and `workflow_run` workflows run `main`'s copy of the workflow file, not the PR's -> a change to one takes effect only after merge (found with the old `/bench` comment route during the #191 restructure).
 - A Google workload identity mapping read an OIDC claim (`job_workflow_ref`) that a directly started run may not carry -> map an optional claim as `"claim" in assertion ? assertion.claim : <fallback>`, and check a direct start and a called run both sign in at apply (KAN-224, #386).
 - A reusable workflow's job with `environment:` got an empty key because the caller didn't pass it -> callers pass environment secrets by name (never `secrets: inherit`) (KAN-282, #391) [guarded: `test_every_caller_of_a_paid_workflow_passes_the_gemini_key`, `test_no_caller_inherits_secrets`].
 - Dependabot bumped CodeQL's init and analyze in separate PRs (#410, #411) and each failed CodeQL on a version mismatch -> group all action bumps into one Dependabot PR, and every `github/codeql-action` step pins the same ref (#413) [guarded: `test_codeql_action_steps_share_one_version`, `test_dependabot_groups_every_action_bump_into_one_pr`].

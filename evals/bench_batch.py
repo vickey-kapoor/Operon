@@ -216,7 +216,7 @@ def parse_line(line: str, number: int) -> Cell | None:
         return None
     where = f"line {number} ({text!r})"
     # gemini and thin change nothing; accepted so earlier batches still parse.
-    words = [w for w in text.split() if w not in ("/bench", "gemini", "thin")]
+    words = [w for w in text.split() if w not in ("gemini", "thin")]
     for word in words:
         if word in ("full", "same-critic"):
             raise BatchError(f"{where}: the Full harness was removed (KAN-183); {word!r} no longer exists. Runs are thin.")

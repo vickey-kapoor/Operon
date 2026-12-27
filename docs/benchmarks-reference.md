@@ -275,8 +275,9 @@ built page.
 
 The first step toward OSWorld 2.0 (release `osworld-v2.1`): a free check of which of its 82 "offline" tasks we can run at
 first (`evals/osworld_v2_tasks.py`). It has no workflow of its own any more; run it with
-`HF_TOKEN=... python -m evals.osworld_v2_tasks --osworld-repo DIR`, where `DIR` is a checkout of OSWorld-V2 at the pinned
-commit (`CODE_COMMIT` in that file). It costs $0 and calls no model. The token's account must have
+`HF_TOKEN=... .venv/bin/python -m evals.osworld_v2_tasks --osworld-repo DIR`, where `DIR` is a checkout of OSWorld-V2 at the pinned
+commit (`CODE_COMMIT` in that file). It costs $0 and calls no model. You need your own
+`HF_TOKEN`, because the stored one is a `paid-runs` environment secret. The token's account must have
 accepted access to both gated datasets (`xlangai/osworld_v2_tasks`, `xlangai/osworld_v2_assets_gated`), and a
 fine-grained token also needs the permission to read public gated repositories.
 

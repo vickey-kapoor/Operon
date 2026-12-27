@@ -296,6 +296,7 @@ def test_a_vm_that_never_started_is_zero_and_a_run_of_skipped_jobs_has_no_record
     assert (dry["vm_seconds"], refused["vm_seconds"], web["vm_seconds"]) == (0, 0, 0)
     assert dry["vm"] is None and refused["runner_seconds"] == 0 and refused["first_job_at"] is None
     assert web["vm"] is None and web["vm_usd_per_hour"] is None and web["runner_seconds"] == 600
+    # A job name from an old /bench comment run: cost records still have to read those.
     assert _record([_job("Read the /bench comment", "10:00:00", "10:00:00", conclusion="skipped")]) is None
 
 

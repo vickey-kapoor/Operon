@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import subprocess
 import sys
 import time
@@ -251,7 +252,12 @@ async def test_http_get_returns_status_and_body_and_does_not_follow_redirects(mo
     _resolve_to(monkeypatch, "93.184.216.34")
     runner = ToolRunner(("http_get",))
     ok = await runner.run("http_get", {"url": "https://api.example/a"})
-    assert ok.output == "status: 200\ncontent-type: text/plain\n\nhello"
+    mark = re.search(r'id="([0-9a-f]{16})"', ok.output)
+    assert mark
+    assert ok.output == (
+        f'status: 200\n<untrusted_web_content id="{mark[1]}">\ncontent-type: text/plain\n\nhello\n'
+        f'</untrusted_web_content id="{mark[1]}">'
+    )
     moved = await runner.run("http_get", {"url": "https://api.example/moved"})
     assert "status: 302" in moved.output and "location: https://elsewhere.example/" in moved.output
     assert not (await runner.run("http_get", {"url": "file:///etc/passwd"})).ok

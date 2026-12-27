@@ -925,7 +925,6 @@ def test_no_parser_warning_about_a_task_is_shown(tmp_path: Path) -> None:
         "    (repo / name).write_text(text, encoding='utf-8')\n"
         "with pytest.MonkeyPatch.context() as patch:\n"
         "    patch.setenv('HF_TOKEN', t.TOKEN)\n"
-        "    patch.delenv('GITHUB_STEP_SUMMARY', raising=False)\n"
         "    routes = t.release(repo, patch, {'001': t.task(\"x = '\\\\d'\")})\n"
         "    sys.exit(tool.main(['--osworld-repo', str(repo)], opener=t.Opener(routes)))\n",
         encoding="utf-8",
@@ -999,15 +998,13 @@ def release(repo: Path, monkeypatch: pytest.MonkeyPatch, tasks: dict[str, str]) 
 
 
 @pytest.fixture()
-def run(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]):
-    summary = tmp_path / "summary.md"
+def run(repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]):
     monkeypatch.setenv("HF_TOKEN", TOKEN)
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
     def _run(opener: Opener) -> tuple[int, str]:
         code = tool.main(["--osworld-repo", str(repo)], opener=opener, sleep=lambda _s: None)
         out, err = capfd.readouterr()
-        everything = out + err + (summary.read_text(encoding="utf-8") if summary.exists() else "")
+        everything = out + err
         assert TOKEN not in everything and MARKER not in everything
         return code, out
 
@@ -1056,7 +1053,7 @@ def test_no_token_touches_no_network(monkeypatch: pytest.MonkeyPatch, run: Any) 
     monkeypatch.setenv("HF_TOKEN", "")
     opener = Opener({})
     code, out = run(opener)
-    assert code == 1 and "HF_TOKEN is missing from the paid-runs environment" in out and not opener.requests
+    assert code == 1 and "HF_TOKEN is not set" in out and not opener.requests
 
 
 @pytest.mark.parametrize("repo_name", [tool.TASKS_REPO, tool.ASSETS_REPO])

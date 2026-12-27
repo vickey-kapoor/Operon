@@ -193,7 +193,7 @@ Every non-passing live-bench and OSWorld result carries `failure_cause` (one of 
 The dashboard import stores each OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames and grounding run with its commit (`git_sha`), model and score in `bench_runs`, and
 `add_change` puts `summary.change` (OSWorld: paired change and the tasks that flipped; grounding: accuracy change vs the last
 unflagged run over the same samples) in it. A run that fell by the drop threshold (8 points OSWorld, OSWorld 2.0, Mind2Web, WebArena and WebGames, 5 OSWorld full and grounding; an OSWorld full report is compared only when it holds all 360 scores; OSWorld 2.0 needs at least two tasks' worth of points; `--drop-points` or
-`OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, a line in the run's summary and a Slack alert through `--alert`.
+`OPERON_BENCH_DROP_POINTS`, 0 turns it off) gets `summary.drop`, saved with the run in the database, and a Slack alert through `--alert`.
 
 **A run with no score (KAN-515).** A task broke down when it did not pass and it ended in an error of the run or the
 site, or for a reason that is not the model's (API, machine, crash; `evals/failure_cause.py`). An empty or unusable model

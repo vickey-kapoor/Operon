@@ -2026,8 +2026,14 @@ class _CorrectionConn:
                           for k, r in self.runs.items()]
         elif sql.startswith("UPDATE bench_runs"):
             self.runs[params[1]]["summary"] = json.loads(params[0])
+        elif sql.startswith("SELECT task, attempt, cost_usd"):
+            self._rows = [(i, 1, t["cost_usd"], t.get("input_tokens"), t.get("output_tokens"), t.get("cache_read_tokens"))
+                          for i, t in enumerate(self.runs[params[0]]["tasks"])]
         elif sql.startswith("UPDATE bench_task_results"):
-            self.runs[params[1]]["tasks"] = [cost * params[0] for cost in self.runs[params[1]]["tasks"]]
+            cost, patch, key, task, _attempt = params
+            row = self.runs[key]["tasks"][task]
+            assert "result = result || %s::jsonb" in sql
+            row.update(cost_usd=cost, result={**row["result"], **json.loads(patch)})
         elif sql.startswith("SELECT to_regclass"):
             self._rows = [(None if self.costs is None else "run_costs",)]
         elif sql.startswith("UPDATE run_costs"):
@@ -2050,11 +2056,22 @@ def _url(run_id: int) -> str:
     return f"https://github.com/o/r/actions/runs/{run_id}"
 
 
+def _task(cost: float, **tokens: int) -> dict:
+    return {"cost_usd": cost, "result": {"cost_usd": cost}, **tokens}
+
+
+def _costs(conn, key: str) -> list[float]:
+    """The task costs, after checking the report's copy (result.cost_usd, "By task") says the same."""
+    rows = conn.runs[key]["tasks"]
+    assert [t["result"]["cost_usd"] for t in rows] == [t["cost_usd"] for t in rows]
+    return [t["cost_usd"] for t in rows]
+
+
 def _stored(summary: dict, run_id: int | None = 77, stamp: str = "20261215T000000Z", mode: str = "osworld",
             tasks: tuple = (), notes: bool = False) -> dict:
     return {"mode": mode, "started_at": datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc),
             "url": None if run_id is None else _url(run_id), "notes": notes, "summary": dict(summary),
-            "tasks": list(tasks)}
+            "tasks": [_task(t) if isinstance(t, float) else t for t in tasks]}
 
 
 CORRECTIONS = {"77": {"added_usd": 0.5, "why": "stored text", "checked": "2026-12-26"}}
@@ -2083,7 +2100,7 @@ def test_a_cost_correction_is_added_once_and_again_after_a_reimport(tmp_path, mo
     assert (summary["cost_usd"], summary["cost_per_task_usd"]) == (1.75, 0.4375)
     assert summary["cost_corrected"] == {"from_usd": 1.25, "added_usd": 0.5, "why": "stored text"}
     assert conn.costs == {77: 1.75} and conn.runs["other"]["summary"] == old
-    assert conn.runs["k"]["tasks"] == [1.0]  # an added amount is for the run as a whole
+    assert _costs(conn, "k") == [1.0]  # an added amount is for the run as a whole
     assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
     conn.runs["k"] = _stored(old)  # a re-import writes the report's own numbers again
     assert _apply(conn) == 1 and conn.runs["k"]["summary"] == summary
@@ -2123,8 +2140,10 @@ def test_an_entry_can_set_the_cost_of_one_of_two_reports_or_of_a_run_without_a_w
     assert _apply(conn) == 2
     a, g = conn.runs["a"]["summary"], conn.runs["g"]["summary"]
     assert a["cost_usd"] == 1.0 and a["cost_corrected"] == {
-        "from_usd": 2.0, "set_usd": 1.0, "why": "old price", "tasks_scaled": True}
-    assert conn.runs["a"]["tasks"] == [0.75, 0.25] and conn.runs["b"]["tasks"] == [3.0]
+        "from_usd": 2.0, "set_usd": 1.0, "why": "old price",
+        "tasks_repriced": 0, "tasks_estimated": 2, "tasks_unchanged": 0}
+    assert _costs(conn, "a") == [0.75, 0.25] and _costs(conn, "b") == [3.0]
+    assert all(t["result"]["cost_estimated"] is True for t in conn.runs["a"]["tasks"])
     assert g["cost_usd"] == 0.5 and g["by_model"]["gemini-3.5-flash"]["cost_usd"] == 0.5
     assert g["cost_corrected"]["estimate"] is True and "estimate" in g["cost_note"]
     assert conn.costs == {77: 4.0}  # both reports of the workflow run
@@ -2163,8 +2182,8 @@ def test_a_gemini_3_5_flash_run_is_repriced_from_its_tokens_once(tmp_path, monke
     summary = conn.runs["k"]["summary"]
     assert summary["by_model"]["gemini-3.5-flash"]["cost_usd"] == NEW_FLASH_COST == summary["cost_usd"]
     assert summary["cost_per_task_usd"] == pytest.approx(NEW_FLASH_COST / 2, abs=1e-6)
-    assert summary["cost_corrected"]["from_usd"] == 1.022078 and summary["cost_corrected"]["tasks_scaled"] is True
-    assert sum(conn.runs["k"]["tasks"]) == pytest.approx(NEW_FLASH_COST)
+    assert summary["cost_corrected"]["from_usd"] == 1.022078 and summary["cost_corrected"]["tasks_estimated"] == 2
+    assert sum(_costs(conn, "k")) == pytest.approx(NEW_FLASH_COST, abs=2e-6)
     assert conn.costs == {77: 0.5043}
     assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
 
@@ -2176,7 +2195,59 @@ def test_repricing_leaves_the_other_models_and_then_the_task_rows_alone(tmp_path
     summary = conn.runs["k"]["summary"]
     assert summary["by_model"]["claude-opus-5-5"] == {"cost_usd": 0.25}
     assert summary["cost_usd"] == pytest.approx(NEW_FLASH_COST + 0.25)
-    assert conn.runs["k"]["tasks"] == [1.0] and summary["cost_corrected"]["tasks_scaled"] is False
+    assert _costs(conn, "k") == [1.0] and summary["cost_corrected"]["tasks_unchanged"] == 1
+
+
+# Two tasks that split the run's tokens unevenly: the first is mostly output, which fell from $9 to $3.75, not half.
+OUTPUT_HEAVY = {"input_tokens": 100000, "cache_read_tokens": 0, "output_tokens": 8000}  # old 0.222, now 0.105
+CACHE_HEAVY = {"input_tokens": 1875309, "cache_read_tokens": 1497733, "output_tokens": 1006}
+
+
+def _old_cost(t: dict) -> float:
+    cached = t["cache_read_tokens"]
+    return round(((t["input_tokens"] - cached) * 1.5 + cached * 0.15 + t["output_tokens"] * 9.0) / 1e6, 6)
+
+
+def _new_cost(t: dict) -> float:
+    cached = t["cache_read_tokens"]
+    return round(((t["input_tokens"] - cached) * 0.75 + cached * 0.075 + t["output_tokens"] * 3.75) / 1e6, 6)
+
+
+def test_each_task_is_repriced_from_its_own_tokens(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(tasks=tuple(
+        _task(_old_cost(t), **t) for t in (OUTPUT_HEAVY, CACHE_HEAVY)))})
+    assert _apply(conn) == 1
+    assert _costs(conn, "k") == [_new_cost(OUTPUT_HEAVY), _new_cost(CACHE_HEAVY)]
+    summary = conn.runs["k"]["summary"]
+    assert sum(_costs(conn, "k")) == pytest.approx(summary["cost_usd"], abs=2e-6)
+    assert summary["cost_corrected"]["tasks_repriced"] == 2 and summary["cost_corrected"]["tasks_estimated"] == 0
+    assert not any("cost_estimated" in t["result"] for t in conn.runs["k"]["tasks"])
+    assert _apply(conn) == 0 and _costs(conn, "k") == [_new_cost(OUTPUT_HEAVY), _new_cost(CACHE_HEAVY)]
+
+
+def test_a_task_without_usable_tokens_is_scaled_and_marked_an_estimate(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(tasks=(
+        _task(_old_cost(OUTPUT_HEAVY), **OUTPUT_HEAVY), 0.4,
+        _task(0.4, input_tokens=1, output_tokens=1, cache_read_tokens=0)))})  # tokens that do not explain the cost
+    assert _apply(conn) == 1
+    factor = NEW_FLASH_COST / OLD_FLASH_BUCKET["cost_usd"]
+    assert _costs(conn, "k") == pytest.approx([_new_cost(OUTPUT_HEAVY), 0.4 * factor, 0.4 * factor], abs=1e-6)
+    corrected = conn.runs["k"]["summary"]["cost_corrected"]
+    assert (corrected["tasks_repriced"], corrected["tasks_estimated"], corrected["tasks_unchanged"]) == (1, 2, 0)
+    assert [t["result"].get("cost_estimated") for t in conn.runs["k"]["tasks"]] == [None, True, True]
+
+
+def test_a_run_and_its_copies_of_the_cost_stay_in_step(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    run = _flash_run()
+    run["summary"].update(success=2, cost_per_success_usd=0.511039, total_cost_usd=1.122078)
+    conn = _CorrectionConn({"k": run})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert summary["cost_per_success_usd"] == pytest.approx(NEW_FLASH_COST / 2, abs=1e-6)
+    assert summary["total_cost_usd"] == pytest.approx(NEW_FLASH_COST + 0.1, abs=1e-6)
 
 
 @pytest.mark.parametrize(("bucket", "stamp"), [
@@ -2228,11 +2299,21 @@ def test_a_cost_correction_reaches_a_real_database(tmp_path, monkeypatch) -> Non
     _corrections(tmp_path, monkeypatch)
     path = tmp_path / "full-20261024T012945Z.json"
     path.write_text(json.dumps(_report(summary={"tasks": 2, "success": 1, "success_rate": 0.5, "cost_usd": 1.0})))
+    flash = tmp_path / "full-20261108T045102Z.json"
+    flash.write_text(json.dumps(_report(
+        started_at="20261108T045102Z",
+        summary={"tasks": 1, "success": 1, "success_rate": 1.0, "cost_usd": _old_cost(OUTPUT_HEAVY),
+                 "by_model": {"gemini-3.5-flash": {**OUTPUT_HEAVY, "cost_usd": _old_cost(OUTPUT_HEAVY)}}},
+        results=[{"task": "t", "outcome": "success", "cost_usd": _old_cost(OUTPUT_HEAVY), **OUTPUT_HEAVY}])))
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         conn.execute("DROP TABLE IF EXISTS bench_task_results, bench_runs, run_costs")
         conn.commit()
         import_reports([path], conn, {"github_run_url": _url(77)})
         import_reports([path], conn, {"github_run_url": _url(77)})
         assert _apply(conn) == 0
-        (summary,) = conn.execute("SELECT summary FROM bench_runs").fetchone()
+        import_reports([flash], conn, {})
+        import_reports([flash], conn, {})
+        column, result = conn.execute("SELECT cost_usd, result FROM bench_task_results WHERE task = 't'").fetchone()
+        assert column == result["cost_usd"] == _new_cost(OUTPUT_HEAVY)
+        (summary,) = conn.execute("SELECT summary FROM bench_runs WHERE github_run_url IS NOT NULL").fetchone()
     assert summary["cost_usd"] == 1.5 and summary["cost_corrected"]["from_usd"] == 1.0

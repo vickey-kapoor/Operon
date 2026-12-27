@@ -61,6 +61,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1693,36 +1694,50 @@ def _with_cost(summary: dict, cost: float, model_cost: float | None, corrected: 
     if model_cost is not None and by_model and REPRICE_MODEL in by_model:
         by_model = {**by_model, REPRICE_MODEL: {**by_model[REPRICE_MODEL], "cost_usd": round(model_cost, 6)}}
     tasks = summary.get("tasks")
+    copies: dict = {}  # other figures of the summary that hold the run's cost
+    if summary.get("cost_per_success_usd") is not None and summary.get("success"):
+        copies["cost_per_success_usd"] = round(cost / summary["success"], 6)
+    if summary.get("total_cost_usd") is not None:
+        copies["total_cost_usd"] = round(summary["total_cost_usd"] + cost - summary["cost_usd"], 6)
     return {**summary, "cost_usd": round(cost, 6), "cost_per_task_usd": round(cost / tasks, 6) if tasks else None,
-            **({"by_model": by_model} if by_model else {}),
+            **copies, **({"by_model": by_model} if by_model else {}),
             "cost_corrected": {"from_usd": summary["cost_usd"], **corrected}}
 
 
-def _entry_correction(entry: dict, summary: dict) -> tuple[dict, float] | None:
-    """The summary one file entry gives, with the factor its task costs take; None when it does not apply."""
+def _real_price(stamp: str) -> dict:
+    """What Google charges for ``REPRICE_MODEL`` on the run's day, from the catalog's price file."""
+    return run_prices([{"usage": {"by_model": {REPRICE_MODEL: {}}}}], stamp)[REPRICE_MODEL]
+
+
+@dataclass
+class _Correction:
+    summary: dict
+    reprice_tasks: bool  # False: money of the run as a whole, so the task rows stay
+    factor: float | None = None  # new/old model cost, for tasks with no usable tokens; None: another model was paid too
+
+
+def _entry_correction(entry: dict, summary: dict) -> _Correction | None:
+    """What one file entry changes; None when it does not apply."""
     old = summary.get("cost_usd")
     if old is None:
         return None
     if "added_usd" in entry:  # money of the run as a whole: the task rows stay
         if _priced_stored_tokens(summary):
             return None
-        return _with_cost(summary, old + entry["added_usd"], None,
-                          {"added_usd": entry["added_usd"], "why": entry["why"]}), 1.0
+        return _Correction(_with_cost(summary, old + entry["added_usd"], None,
+                                      {"added_usd": entry["added_usd"], "why": entry["why"]}), reprice_tasks=False)
     new = entry["set_usd"]
     bucket = (summary.get("by_model") or {}).get(REPRICE_MODEL) or {}
     model_cost = bucket["cost_usd"] + new - old if bucket.get("cost_usd") is not None else None
-    # A row's cost that holds another model too cannot be scaled; the tasks then stay as stored.
     others = any(b.get("cost_usd") for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
-    scaled = not others and old > 0
     estimate = {"estimate": True} if entry.get("estimate") else {}
-    changed = _with_cost(summary, new, model_cost,
-                         {"set_usd": new, "why": entry["why"], "tasks_scaled": scaled, **estimate})
+    changed = _with_cost(summary, new, model_cost, {"set_usd": new, "why": entry["why"], **estimate})
     if estimate:
         changed["cost_note"] = "An estimate: no token counts were saved for this run."
-    return changed, new / old if scaled else 1.0
+    return _Correction(changed, reprice_tasks=True, factor=new / old if not others and old > 0 else None)
 
 
-def _repriced(row: dict) -> tuple[dict, float] | None:
+def _repriced(row: dict) -> _Correction | None:
     """A stored Gemini 3.5 Flash run priced at what Google charges, from its own tokens; None unless the old price
     explains its stored model cost (within 1%), so a run priced right is left alone."""
     summary, stamp = row["summary"], _stamp(row["started_at"])
@@ -1732,14 +1747,45 @@ def _repriced(row: dict) -> tuple[dict, float] | None:
     stored, old = bucket.get("cost_usd"), _token_cost(bucket, OLD_PRICE)
     if not stored or old is None or summary.get("cost_usd") is None or abs(old - stored) > 0.01 * stored:
         return None
-    price = run_prices([{"usage": {"by_model": {REPRICE_MODEL: {}}}}], stamp)[REPRICE_MODEL]
-    new = _token_cost(bucket, price)
+    new = _token_cost(bucket, _real_price(stamp))
     assert new is not None  # it has the tokens the old price was computed from
     others = any(b.get("cost_usd") for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
     changed = _with_cost(summary, summary["cost_usd"] - stored + new, new, {
-        "why": "Priced at the old Gemini 3.5 Flash price; Google charges the Gemini 3.6 Flash price (KAN-543).",
-        "tasks_scaled": not others})
-    return changed, 1.0 if others else new / stored
+        "why": "Priced at the old Gemini 3.5 Flash price; Google charges the Gemini 3.6 Flash price (KAN-543)."})
+    return _Correction(changed, reprice_tasks=True, factor=None if others else new / stored)
+
+
+def _correct_tasks(conn, key: str, stamp: str, factor: float | None) -> dict:
+    """Correct a repriced run's task costs, in the column and in ``result`` (the page's "By task" reads that one).
+
+    A task whose own tokens explain its stored cost at the old price (within 1%) is priced from them: input and output
+    did not fall by the same share. Any other task is scaled by ``factor`` and marked ``cost_estimated``, or, with no
+    factor (the run paid another model too), left as stored. Returns how many tasks went each way."""
+    price = _real_price(stamp)
+    counts = {"tasks_repriced": 0, "tasks_estimated": 0, "tasks_unchanged": 0}
+    for task, attempt, cost, tokens, output, cached in conn.execute(
+        "SELECT task, attempt, cost_usd, input_tokens, output_tokens, cache_read_tokens "
+        "FROM bench_task_results WHERE run_key = %s", (key,)
+    ).fetchall():
+        if not cost:
+            continue
+        bucket = {"input_tokens": tokens, "output_tokens": output, "cache_read_tokens": cached}
+        old, new = _token_cost(bucket, OLD_PRICE), _token_cost(bucket, price)
+        if old is not None and new is not None and abs(old - cost) <= 0.01 * cost:
+            patch = {"cost_usd": round(new, 6)}
+            counts["tasks_repriced"] += 1
+        elif factor is not None:
+            patch = {"cost_usd": round(cost * factor, 6), "cost_estimated": True}
+            counts["tasks_estimated"] += 1
+        else:
+            counts["tasks_unchanged"] += 1
+            continue
+        conn.execute(
+            "UPDATE bench_task_results SET cost_usd = %s, result = result || %s::jsonb "
+            "WHERE run_key = %s AND task = %s AND attempt = %s",
+            (patch["cost_usd"], json.dumps(patch), key, task, attempt),
+        )
+    return counts
 
 
 def _refresh_run_costs(conn, rows: list[dict]) -> None:
@@ -1765,7 +1811,7 @@ def apply_cost_corrections(conn) -> int:
     rows = [dict(zip(("key", "mode", "started_at", "url", "notes", "summary"), found)) for found in conn.execute(
         "SELECT key, mode, started_at, github_run_url, config ? 'from_notes', summary FROM bench_runs"
     ).fetchall()]
-    changes: list[tuple[dict, tuple[dict, float] | None]] = []
+    changes: list[tuple[dict, _Correction | None]] = []
     listed = set()
     for key, (found, entry) in entries.items():
         matches = [row for row in rows if _corrects(found, row)]
@@ -1780,10 +1826,11 @@ def apply_cost_corrections(conn) -> int:
     for row, change in changes:
         if change is None:
             continue
-        row["summary"], factor = change
+        row["summary"] = change.summary
+        if change.reprice_tasks:
+            row["summary"]["cost_corrected"].update(
+                _correct_tasks(conn, row["key"], _stamp(row["started_at"]), change.factor))
         conn.execute("UPDATE bench_runs SET summary = %s::jsonb WHERE key = %s", (json.dumps(row["summary"]), row["key"]))
-        if factor != 1.0:
-            conn.execute("UPDATE bench_task_results SET cost_usd = cost_usd * %s WHERE run_key = %s", (factor, row["key"]))
         corrected += 1
     _refresh_run_costs(conn, rows)
     conn.commit()

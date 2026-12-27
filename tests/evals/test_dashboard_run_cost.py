@@ -334,3 +334,10 @@ def test_nothing_is_said_about_lost_answers_when_there_are_none() -> None:
     setup = FULL
     assert "lost answer" not in _show("partsTable(pass)", setup)
     assert "lost answer" not in _show("(() => { const b = new Node('div'); compareModels(b); return b; })()", setup)
+
+
+def test_the_cost_note_says_it_was_corrected_only_when_there_is_an_entry() -> None:
+    said = "by Operon's own count, corrected with OpenAI's usage report. A plus sign"
+    found = _run(LOST + "const a = costNote(); state.lostCalls = { 1: entry(0, 0) }; out([a, costNote()]);")
+    assert said not in found[0] and "by Operon's own count. A plus sign" in found[0]
+    assert said in found[1]

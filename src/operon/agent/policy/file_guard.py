@@ -35,6 +35,9 @@ Another (KAN-573): no file action reaches into Operon's browser profile, which h
 sign-ins, and ``upload_file*`` may not take a folder that holds it (a folder chooser sends everything inside).
 Naming the path or allowing its folder does not lift that either.
 
+And (KAN-556): ``write_file`` and ``read_text`` may not write Operon's scheduled-task file or its lock, so text on
+a page cannot plant a task that later runs with nobody watching. Naming the path does not lift it.
+
 Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
 them to a page without their path being named: attaching a file is naming it. Other gates still apply.
 
@@ -54,6 +57,7 @@ from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
 from operon.core.paths import browser_profile_dir
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
+from operon.store import schedules
 
 FILE_PATH_ACTIONS: frozenset[ActionType] = frozenset({
     ActionType.READ_TEXT,
@@ -107,8 +111,8 @@ def _is_record(target: Path, run_dir: Path) -> bool:
     return False
 
 
-def writes_run_record(action: object, *, run_dir: Path) -> str | None:
-    """Return the path if ``action`` would write over Operon's own record of the run, else None."""
+def _written(action: object) -> tuple[str, list[Path]] | None:
+    """The path ``action`` would write and every place that could mean, else None."""
     action_type = getattr(action, "action_type", None)
     if action_type is ActionType.TOOL:
         if getattr(action, "tool", None) != WRITE_FILE:
@@ -125,8 +129,33 @@ def writes_run_record(action: object, *, run_dir: Path) -> str | None:
         targets = [Path(path).expanduser().resolve(), Path(path).resolve()]
     else:
         return None
+    return path, targets
+
+
+def writes_run_record(action: object, *, run_dir: Path) -> str | None:
+    """Return the path if ``action`` would write over Operon's own record of the run, else None."""
+    written = _written(action)
+    if written is None:
+        return None
+    path, targets = written
     root = run_dir.resolve()
     return path if any(_is_record(target, root) for target in targets) else None
+
+
+def writes_schedules(action: object) -> str | None:
+    """Return the path if ``action`` would write the scheduled-task file or its lock (KAN-556), else None."""
+    written = _written(action)
+    if written is None:
+        return None
+    path, targets = written
+    file = schedules.default_path().resolve()
+    own = (file, file.with_name(file.name + ".lock"))
+    # The folder and the name apart, so the file is matched before it exists, also on a case-insensitive disk.
+    reached = any(
+        same_path(target, one) or (same_path(target.parent, one.parent) and target.name.casefold() == one.name.casefold())
+        for target in targets for one in own
+    )
+    return path if reached else None
 
 
 def reaches_browser_profile(action: object) -> str | None:
@@ -227,7 +256,9 @@ def blocked_file_path(
     action: object, *, intent: str, run_dir: Path, work_folder: Path | None = None
 ) -> str | None:
     """Return the offending path if ``action`` uses a file path it may not, else None."""
-    refused = writes_run_record(action, run_dir=run_dir) or reaches_browser_profile(action)
+    refused = (
+        writes_run_record(action, run_dir=run_dir) or writes_schedules(action) or reaches_browser_profile(action)
+    )
     if refused is not None:
         return refused  # before the intent and the allowed folders: neither lifts it
     action_type = getattr(action, "action_type", None)

@@ -320,3 +320,22 @@ def test_listing_a_folder_that_holds_the_profile_and_uploading_one_beside_it_are
     listing = AgentAction(action_type=ActionType.TOOL, tool="list_dir", tool_args={"path": str(tmp_path / "rt")})
     for action in (listing, _action(ActionType.UPLOAD_FILE, str(tmp_path / "rt" / "runs"))):
         assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") is None
+
+
+# ── KAN-556: the scheduled-task file: a write there would start a task with nobody watching ──
+
+
+@pytest.mark.parametrize("name", ["schedules.json", "schedules.json.lock", "SCHEDULES.json"])
+def test_writing_the_scheduled_task_file_is_refused_even_when_named_or_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from operon.store import schedules
+
+    monkeypatch.setattr(schedules, "default_path", lambda: tmp_path / "schedules.json")
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    path = f"{tmp_path}/{name}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        blocked = blocked_file_path(action, intent=f"write {path}", run_dir=tmp_path / "run", work_folder=tmp_path)
+        assert blocked == path, action
+    beside = f"{tmp_path}/notes-about-schedules.json"
+    assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None

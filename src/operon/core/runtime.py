@@ -120,6 +120,8 @@ class OperonRuntime:
     # running that start in a worker thread, so a shutdown can wait for it and then stop it.
     desktop_starting: Any = None
     desktop_start_task: Any = None
+    # Desktop runs being started now (``frontdoor.begin_run``); a scheduled desktop task waits (KAN-556).
+    desktop_starts: int = 0
     # Set first at shutdown: from then on nothing may build or start a (billed) desktop provider.
     shutting_down: bool = False
     # The connected CDP browser manager the browser executor attaches to.

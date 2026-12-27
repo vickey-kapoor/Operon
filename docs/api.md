@@ -46,6 +46,16 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
   environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
   into the box under a finished run.
+- **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
+  week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
+  runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
+  browser task waits while a run is being stepped. A desktop task also waits while any desktop run has not ended
+  (paused and taken over too) or is starting. Every
+  scheduled run has a dollar limit (`max_cost_usd`, else `OPERON_MAX_TASK_USD`; with no limit, or a model Operon has no price for, it
+  is refused). A
+  desktop task on a billed environment is refused, and so is a task or start page holding a password or key: use
+  `{{secret:NAME}}`. Files and work folders cannot be scheduled. In the Run room, tick **Schedule**. On the command
+  line: `operon schedule add|list|remove`.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
@@ -148,6 +158,9 @@ POST /app/api/runs                     # {intent, environment, start_url, permis
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC
+GET  /app/api/schedules                # KAN-556: scheduled tasks, next time and last result
+POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd}
+DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret

@@ -92,6 +92,17 @@ def test_the_page_builds_no_html_from_text() -> None:
         assert "http://" not in text and "https://" not in text and "//cdn" not in text
 
 
+def test_a_task_can_be_scheduled_from_the_page(client: TestClient) -> None:
+    """KAN-556: the form has the date, the weekly box and the list, and Send saves instead of starting."""
+    html = client.get("/app").text
+    for needle in ('id="schedule-on"', 'type="datetime-local"', 'id="schedule-weekly"', 'id="scheduled-list"'):
+        assert needle in html
+    js = client.get("/app/static/runroom.js").text
+    assert 'addEventListener("submit", submitTask)' in js
+    schedule = js[js.index("function scheduleTask"):js.index("// ---- files or a folder")]
+    assert "Files and folders cannot be scheduled" in schedule and '"/app/api/runs"' not in schedule
+
+
 def test_the_intent_check_pause_has_its_own_words() -> None:
     script = (runroom.ASSET_DIR / "runroom.js").read_text(encoding="utf-8")
     assert re.search(r"CATEGORY_WORDS\s*=\s*\{[^}]*\bintent:", script)

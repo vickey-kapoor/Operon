@@ -1,7 +1,9 @@
 """Shared pytest configuration and auto-skip guards."""
 
+import importlib.util
 import os
 import sys
+import uuid
 
 import pytest
 
@@ -69,6 +71,17 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
 def _no_phone_notices(monkeypatch):
     """KAN-555: a machine's own topic must never get a test's notices. A test that wants one sets its own."""
     monkeypatch.delenv("OPERON_PHONE_NOTIFY_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _own_schedules(monkeypatch, tmp_path_factory):
+    """KAN-556: no test reads, or starts a task from, the checkout's own .var/schedules.json."""
+    if importlib.util.find_spec("operon.store.schedules") is None:
+        return  # the red-test check runs this file over the base branch's code
+    from operon.store import schedules
+
+    path = tmp_path_factory.getbasetemp() / f"schedules-{uuid.uuid4().hex}.json"
+    monkeypatch.setattr(schedules, "default_path", lambda: path)
 
 
 @pytest.fixture(autouse=True)

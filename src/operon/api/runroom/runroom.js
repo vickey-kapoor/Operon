@@ -324,6 +324,137 @@
     });
   }
 
+  // ---- scheduled tasks (KAN-556): listed on the home page ----
+  var planned = { list: [], error: "", shown: "", token: 0 };
+
+  function refreshSchedules() {
+    if (!getKey()) return Promise.resolve();
+    var token = ++planned.token;
+    return api("/app/api/schedules").then(function (body) {
+      if (token !== planned.token) return;
+      planned.list = (body && body.schedules) || [];
+      renderSchedules();
+    }).catch(function () { /* the next refresh tries again */ });
+  }
+
+  function whenText(value) { return String(value).replace("T", " "); }
+
+  function scheduleText(item) {
+    var parts = [item.next_at ? "Next: " + whenText(item.next_at) : "Done"];
+    if (item.repeat === "weekly") parts.push("every week");
+    if (item.last_status === "missed") parts.push("Missed " + whenText(item.last_at) + (item.last_error ? " (" + item.last_error + ")" : ""));
+    if (item.last_status === "failed") parts.push("Failed: " + (item.last_error || "did not start"));
+    return parts.join(" \u00b7 ");
+  }
+
+  // Redrawn only when something changed, so a refresh never moves focus.
+  function renderSchedules() {
+    var sig = JSON.stringify([planned.list, planned.error]);
+    if (sig === planned.shown) return;
+    planned.shown = sig;
+    $("scheduled").hidden = !planned.list.length && !planned.error;
+    $("scheduled-error").textContent = planned.error;
+    $("scheduled-error").hidden = !planned.error;
+    var list = $("scheduled-list");
+    list.textContent = "";
+    planned.list.forEach(function (item) {
+      var li = el("li", "cut-off-item");
+      li.appendChild(el("span", "cut-off-intent", item.intent));
+      li.appendChild(el("span", "cut-off-meta", scheduleText(item)));
+      if (item.last_status === "started" && item.last_run_id) {
+        var a = el("a", "cut-off-meta", "Last run");
+        a.href = "/app/runs/" + encodeURIComponent(item.last_run_id);
+        a.addEventListener("click", function (ev) {
+          if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
+          ev.preventDefault();
+          navigate(a.getAttribute("href"));
+        });
+        li.appendChild(a);
+      }
+      var button = el("button", "btn-text", "Remove");
+      button.type = "button";
+      button.setAttribute("aria-label", "Remove scheduled task: " + item.intent);
+      button.addEventListener("click", function () { removeSchedule(item.id, button); });
+      li.appendChild(button);
+      list.appendChild(li);
+    });
+  }
+
+  function removeSchedule(id, button) {
+    button.disabled = true;
+    planned.error = "";
+    api("/app/api/schedules/" + encodeURIComponent(id), { method: "DELETE" }).then(function () {
+      refreshSchedules();
+    }).catch(function (e) {
+      button.disabled = false;
+      planned.error = noGoodAnswer(e)
+        ? "Operon gave no good answer; the task may have been removed."
+        : e.detail || "Could not remove the task.";
+      renderSchedules();
+      refreshSchedules();
+    });
+  }
+
+  function sendLabel() { return $("schedule-on").checked ? "Schedule" : "Send"; }
+
+  function initSchedule() {
+    $("schedule-on").addEventListener("change", function () {
+      $("schedule-fields").hidden = !$("schedule-on").checked;
+      $("schedule-note").hidden = true;
+      if (!$("send").disabled) $("send").textContent = sendLabel();
+    });
+  }
+
+  // With "Schedule" ticked the form saves the task for later and starts nothing now.
+  function submitTask(ev) {
+    if (!$("schedule-on").checked) { sendTask(ev); return; }
+    ev.preventDefault();
+    if ($("send").disabled) return;
+    scheduleTask($("task-input").value.trim());
+  }
+
+  function scheduleTask(intent) {
+    var err = $("home-error");
+    var problem = "";
+    err.hidden = true;
+    $("schedule-note").hidden = true;
+    if (!intent) problem = "Type a task first.";
+    else if (!$("schedule-at").value) problem = "Pick a date and time.";
+    else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Schedule.";
+    else if ($("review-plan").checked) problem = "A scheduled task cannot show its plan first. Untick one of the two.";
+    if (problem) {
+      err.textContent = problem;
+      err.hidden = false;
+      return;
+    }
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = "Sending";
+    var body = {
+      intent: intent, environment: document.querySelector('input[name="env"]:checked').value,
+      max_steps: settings.maxSteps, at: $("schedule-at").value,
+      repeat: $("schedule-weekly").checked ? "weekly" : "once"
+    };
+    var mode = $("mode-select").value;
+    if (mode) body.permission_mode = mode;
+    api("/app/api/schedules", { method: "POST", body: body }).then(function (item) {
+      send.disabled = false;
+      send.textContent = sendLabel();
+      if ($("task-input").value.trim() === intent) $("task-input").value = "";
+      $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
+      $("schedule-note").hidden = false;
+      refreshSchedules();
+    }).catch(function (e) {
+      send.disabled = false;
+      send.textContent = sendLabel();
+      err.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; the task may be scheduled. Check the list before you try again."
+        : e.detail || "Could not schedule the task.";
+      err.hidden = false;
+      refreshSchedules();
+    });
+  }
+
   // ---- files or a folder for a task (KAN-397, shown only when the server has the setting on) ----
   var given = { on: false, maxFiles: 10, maxBytes: 0, files: [], folder: null };
   var picker = { listing: null, token: 0 };
@@ -543,6 +674,9 @@
     cutOff.error = "";
     renderInterrupted();
     refreshInterrupted();
+    planned.error = "";
+    $("schedule-note").hidden = true;
+    refreshSchedules();
   }
 
   function sendTask(ev) {
@@ -2083,8 +2217,9 @@
     $("set-mode").value = settings.mode;
     $("set-max").value = String(settings.maxSteps);
 
-    $("task-form").addEventListener("submit", sendTask);
+    $("task-form").addEventListener("submit", submitTask);
     initTaskFiles();
+    initSchedule();
     initReplay();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
@@ -2175,6 +2310,7 @@
     setInterval(function () {
       refreshRuns();
       if (currentRunId === null) refreshInterrupted(); // a restart with the page open shows up
+      if (currentRunId === null) refreshSchedules();
     }, 5000);
   }
 

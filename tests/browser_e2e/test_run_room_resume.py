@@ -60,8 +60,8 @@ def test_an_interrupted_run_resumes_from_the_home_page(tmp_path: Path, site, mon
             section.get_by_role("button", name="Resume").click()
 
             page.wait_for_url(f"**/app/runs/{run_id}")
-            expect(page.locator("#status-pill")).to_have_text("Model says done", timeout=60_000)
-            expect(page.locator("#step-counter")).to_have_text("Step 4 of 10")
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
+            expect(page.locator("#step-counter")).to_have_text("4 steps")
             assert model.turns == 2
             assert problems == []
         finally:

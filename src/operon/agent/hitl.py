@@ -340,7 +340,7 @@ def send_phone_notice(title: str, intent: str, message: str | None = None) -> No
 
 def notify_run_ended(state: AgentState) -> None:
     """The run store's ``on_ended`` callback: a run has just succeeded or failed."""
-    title = "Operon finished" if state.status is RunStatus.SUCCEEDED else "Operon failed"
+    title = "Operon finished" if state.status is RunStatus.SUCCEEDED else "Operon couldn't finish"
     send_phone_notice(title, state.intent)
 
 

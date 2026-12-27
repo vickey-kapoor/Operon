@@ -198,9 +198,22 @@ def test_existing_step_keys_are_unchanged(run: Path) -> None:
     _write(run, [_row(run, 1, _act(action_type=ActionType.CLICK, x=1, y=2))])
     step = _steps(run)[0]
     old = {"step", "action", "action_type", "ok", "detail", "verification", "checked_by", "why", "text", "screenshot", "plan_answer"}
-    new = {"label", "channel", "thought", "answer", "tools", "screenshot_url", "environment_block"}
+    new = {"label", "channel", "thought", "answer", "tools", "screenshot_url", "screen_before", "environment_block"}
     assert set(step) == old | new
     assert step["action"] == "click" and step["screenshot"].endswith("after.png")
+
+
+def test_a_row_says_when_its_picture_is_the_screen_before_it(run: Path) -> None:
+    click = _act(action_type=ActionType.CLICK, x=1, y=2)
+    rows = [_row(run, 1, click), _row(run, 2, click), _row(run, 3, _act(action_type=ActionType.STOP)),
+            _row(run, 4, _act(action_type=ActionType.WAIT_FOR_USER, text="Sign in")), _row(run, 5, click)]
+    for row in rows[1:4]:
+        row["after_artifact_path"] = None  # no after-image: the feed falls back to before.png
+    rows[4]["after_artifact_path"], rows[4]["before_artifact_path"] = None, str(run / "gone.png")  # no picture
+    _write(run, rows)
+    steps = _steps(run)
+    assert [bool(s["screenshot_url"]) for s in steps] == [True, True, True, True, False]
+    assert [s["screen_before"] for s in steps] == [False, True, False, False, False]
 
 
 def _client() -> httpx.AsyncClient:

@@ -77,18 +77,20 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
 
             page.wait_for_url("**/app/runs/*")
             run_url = page.url
-            expect(page.locator("#status-pill")).to_have_text("Starting run...")
+            expect(page.locator("#status-pill")).to_be_hidden()  # no state is known before the first answer
+            expect(page.locator("#live-note")).to_have_text("Loading...")
             expect(page.locator("#run-title")).to_have_text(INTENT)
-            expect(page.locator("#status-pill")).to_have_text("In progress", timeout=20_000)
+            expect(page.locator("#status-pill")).to_have_text("Working", timeout=20_000)
+            expect(page.locator("#live-caption")).to_have_text("On screen now", timeout=20_000)
             expect(page.get_by_text("Operon can make mistakes. Watch it and step in if needed.")).to_be_visible()
             expect(page.locator("#steps")).to_be_visible()
             expect(page.locator("#composer")).to_be_attached()
 
             # the run ends: the pill shows the outcome and a picture of the screen is on the page
-            expect(page.locator("#status-pill")).not_to_have_text("In progress", timeout=60_000)
-            assert page.locator("#status-pill").inner_text() not in {"Starting run...", "In progress"}
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
+            expect(page.locator("#live-caption")).to_have_text("The screen after step 3", timeout=15_000)
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
-            expect(page.locator("#step-counter")).to_contain_text("Step 3 of 25")
+            expect(page.locator("#step-counter")).to_have_text("3 steps")
             assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
             expect(page.locator("#steps .step-row .step-answer")).to_have_text("Final answer: " + ANSWER)  # in the row, whole, not 80 characters
 
@@ -120,10 +122,10 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             # the live toggle and the expand button work without a running run
             page.get_by_role("button", name="Expand live view").click()
             expect(page.locator("#run")).to_have_class("run expanded")
-            page.get_by_role("button", name="LIVE", exact=True).click()
+            page.get_by_role("button", name="Hide picture", exact=True).click()
             expect(page.locator("#live-toggle")).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#live-img")).to_be_hidden()
-            page.get_by_role("button", name="LIVE", exact=True).click()  # back on: the picture comes back
+            page.get_by_role("button", name="Show picture", exact=True).click()  # back on: the picture comes back
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
 
             # moving to another run (here one that does not exist) never keeps this run's picture

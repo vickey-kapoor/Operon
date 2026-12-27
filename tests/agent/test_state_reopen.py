@@ -20,6 +20,7 @@ ENDED_VALUES: dict[str, object] = {
     "words_only_streak": 2,
     "pause_reason": "Approve to go on",
     "interrupted_from": RunStatus.RUNNING,
+    "stopped_by_person": True,
 }
 
 
@@ -48,6 +49,7 @@ EXPECTED_ENDING_FIELDS = {
     "words_only_streak",
     "pause_reason",
     "interrupted_from",
+    "stopped_by_person",
 }
 
 

@@ -220,7 +220,13 @@ async def start_task(
 async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
     """Refuse files or a folder a run cannot use (KAN-397), before anything is started or saved.
 
-    ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``)."""
+    ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``).
+    It also refuses an ``OPERON_WORK_FOLDER`` that cannot be used (KAN-563), when the task picks no folder."""
+    if not task.work_folder:
+        try:
+            await asyncio.to_thread(task_files.limit_folder)
+        except task_files.TaskFilesError as exc:
+            raise FrontDoorError(error_for_api(exc), exc.status) from exc
     if not (task.files or task.work_folder):
         return
     if task.files and task.work_folder:

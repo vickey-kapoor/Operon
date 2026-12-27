@@ -104,7 +104,7 @@ def build_model_backend(
 
 
 def _structure_declarations() -> list[dict]:
-    """The structure tools' declarations (KAN-270), or none when ``OPERON_STRUCTURE`` is off."""
+    """The offered structure tools' declarations (KAN-270), or none when both switches are off."""
     return structure.function_declarations() if structure.structure_enabled() else []
 
 

@@ -241,7 +241,7 @@ def normalize_computer_use_function_call(
         return _scroll_payload(
             direction, magnitude, _scale_grid_coord(args["x"], screen_width), _scale_grid_coord(args["y"], screen_height)
         )
-    if name in _tools.TOOL_NAMES or (name in _structure.STRUCTURE_TOOL_NAMES and _structure.structure_enabled()):
+    if name in _tools.TOOL_NAMES or name in _structure.offered_tool_names():
         # A call to one of Operon's tools (RFC 0002): run by the ToolExecutor, and its
         # output goes back to the model as the answer to this call.
         tool_args = {key: value for key, value in args.items() if key != "safety_decision"}

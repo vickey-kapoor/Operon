@@ -9,7 +9,7 @@ events. The VM, task setup and scoring belong to WAA and are driven by ``evals/w
 done-check is never the score.
 
 Vision-only for now: the OSWorld tool runner and structure backend are Linux-only, so the provider
-refuses to start with ``OPERON_TOOLS`` or ``OPERON_STRUCTURE`` on, and never wraps a ``ToolExecutor``.
+refuses to start with ``OPERON_TOOLS``, ``OPERON_STRUCTURE`` or ``OPERON_STRUCTURE_READ`` on, and never wraps a ``ToolExecutor``.
 """
 
 from __future__ import annotations
@@ -49,7 +49,10 @@ class WAAProvider(EnvironmentProvider):
             problems.append("The waa environment is vision-only for now: set OPERON_TOOLS=off "
                             "(its file and shell tools only work on an OSWorld Linux VM).")
         if structure_enabled():
-            problems.append("The waa environment is vision-only for now: set OPERON_STRUCTURE=off "
+            settings = get_settings()
+            switches = [name for name, on in (("OPERON_STRUCTURE", settings.structure),
+                                              ("OPERON_STRUCTURE_READ", settings.structure_read)) if on]
+            problems.append(f"The waa environment is vision-only for now: set {' and '.join(f'{n}=off' for n in switches)} "
                             "(its control reader only works on an OSWorld Linux VM).")
         if problems:
             return ProviderCheck(False, tuple(problems))

@@ -95,6 +95,7 @@ def build_guest_executor():
     plus Operon's tools when ``OPERON_TOOLS`` (passed on by the host) turns them on:
     tools run here, so they act on this machine, never on the host."""
     from operon.agent.app_catalog import LINUX, desktop_platform
+    from operon.agent.structure import structure_read_only
     from operon.agent.tools import enabled_tools
 
     if desktop_platform() == LINUX:
@@ -115,7 +116,7 @@ def build_guest_executor():
     # Wrapped even with no tools: the host may declare the structure tools (OPERON_STRUCTURE), and
     # this machine has no structure backend, so the model gets "not available on this screen, use
     # the screenshot" instead of "no tool named read_controls" (KAN-270). Nothing acts here.
-    return ToolExecutor(executor, tools, structure_tools=True)
+    return ToolExecutor(executor, tools, structure_tools=True, read_only=structure_read_only())
 
 
 def create_guest_app(executor: Any, token: str) -> FastAPI:

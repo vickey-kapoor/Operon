@@ -68,6 +68,13 @@ def test_tool_output_reaches_the_model_inside_the_mark(tool: str, ok: bool) -> N
     assert stored.output == HOSTILE  # the run's own records keep the raw output
 
 
+def test_reading_only_still_marks_what_was_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPERON_STRUCTURE", raising=False)
+    monkeypatch.setenv("OPERON_STRUCTURE_READ", "on")  # KAN-562
+    [response] = _respond(["read_controls"], [ToolOutput(tool="read_controls", ok=True, output=HOSTILE)])
+    assert PLANTED in _inside(response["output"])
+
+
 def test_write_file_output_is_not_marked() -> None:
     [response] = _respond(["write_file"], [ToolOutput(tool="write_file", ok=True, output="wrote 3 bytes")])
     assert response["output"] == "wrote 3 bytes"

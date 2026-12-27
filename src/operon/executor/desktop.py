@@ -34,6 +34,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
+from operon.agent.structure import structure_enabled
 from operon.agent.structure.backend import StructureBackend
 from operon.core.held_keys import (
     held_key_pyautogui,
@@ -810,8 +811,8 @@ class DesktopExecutor(Executor):
 
     @property
     def structure_backend(self) -> StructureBackend | None:
-        """The Windows UI Automation backend (KAN-275), only when OPERON_STRUCTURE is on and on Windows."""
-        if not get_settings().structure or sys.platform != "win32":
+        """The Windows UI Automation backend (KAN-275), only when a structure switch is on and on Windows."""
+        if not structure_enabled() or sys.platform != "win32":
             return None
         if self._structure_backend is None:
             from operon.executor.windows_uia import WindowsUiaBackend

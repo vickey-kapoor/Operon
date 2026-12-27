@@ -1291,7 +1291,7 @@ class NativeBrowserExecutor(Executor):
 
     @property
     def structure_backend(self) -> StructureBackend | None:
-        """The DOM-reading structure backend (KAN-271), only when ``OPERON_STRUCTURE`` is on."""
+        """The DOM-reading structure backend (KAN-271), only when a structure switch is on."""
         from operon.agent.structure import structure_enabled
 
         if not structure_enabled():

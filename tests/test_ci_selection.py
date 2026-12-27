@@ -36,6 +36,8 @@ def test_every_listed_test_still_exists(test: str) -> None:
 def test_every_trigger_path_still_exists() -> None:
     for path in ALWAYS_TRIGGERS.union(*(group.paths for group in GROUPS)):
         assert (REPO_ROOT / path).is_file(), path
+    for folder in (group.folder for group in GROUPS if group.folder):
+        assert folder.endswith("/") and (REPO_ROOT / folder).is_dir(), folder
 
 
 def test_an_unrelated_change_leaves_out_every_group() -> None:
@@ -49,20 +51,28 @@ def test_a_change_to_the_selection_runs_everything(path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "group"),
+    ("path", "groups"),
     [
-        ("src/operon/environments/waa.py", 0),
-        ("scripts/waa-vm/setup.ps1", 0),
-        ("docs/WAA.md", 0),
-        ("evals/webgames.py", 1),
-        (".github/workflows/WebGames.yml", 1),
-        ("tests/browser_e2e/test_browser_pipeline.py", 2),
-        ("tests/desktop_e2e/test_osworld_unicode_type.py", 3),
-        ("src/operon/environments/osworld.py", 3),
+        ("src/operon/environments/waa.py", [0]),
+        ("scripts/waa-vm/setup.ps1", [0]),
+        ("docs/WAA.md", [0]),
+        ("evals/bench_runner.py", [0]),
+        (".github/workflows/osworld-bench.yml", [0]),
+        ("evals/webgames.py", [1]),
+        (".github/workflows/WebGames.yml", [1]),
+        ("tests/browser_e2e/test_browser_pipeline.py", [2]),
+        ("tests/desktop_e2e/test_osworld_unicode_type.py", [3]),
+        ("tests/desktop_e2e/conftest.py", [3]),
+        ("tests/desktop_e2e/helpers.py", [3]),
+        ("tests/desktop_e2e/test_dialog_ok_capture.py", [3]),
+        ("docker/linux-desktop/Dockerfile", [3]),
+        ("docker/linux-desktop/new/file", [3]),
+        # Both WAA and the long typing test use this executor.
+        ("src/operon/environments/osworld.py", [0, 3]),
     ],
 )
-def test_a_groups_own_files_run_it_and_only_it(path: str, group: int) -> None:
-    assert left_out({path}) == ALL_TESTS - set(GROUPS[group].tests)
+def test_a_groups_own_files_run_it_and_only_it(path: str, groups: list[int]) -> None:
+    assert left_out({path}) == ALL_TESTS.difference(*(GROUPS[group].tests for group in groups))
 
 
 def test_a_function_entry_covers_its_parameters_and_nothing_else() -> None:

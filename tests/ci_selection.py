@@ -23,20 +23,28 @@ ALWAYS_TRIGGERS = frozenset(
 class Group:
     # A test file ("tests/x.py") or one function in it ("tests/x.py::test_name", all its parameters).
     tests: tuple[str, ...]
-    # The group runs when a changed path is one of `paths`, or holds `word` in any case.
+    # The group runs when a changed path is one of `paths`, is under `folder`, or holds `word` in any case.
     paths: frozenset[str] = frozenset()
     word: str = ""
+    folder: str = ""
 
     def triggered_by(self, changed: set[str]) -> bool:
         if changed & (self.paths | ALWAYS_TRIGGERS):
             return True
-        return bool(self.word) and any(self.word in path.lower() for path in changed)
+        return any(
+            bool(self.folder and path.startswith(self.folder)) or bool(self.word and self.word in path.lower())
+            for path in changed
+        )
 
 
 GROUPS = (
     # Parked benchmarks.
     Group(
         ("tests/ci/test_waa_workflow.py", "tests/environments/test_waa.py", "tests/evals/test_waa.py"),
+        # WAA's executor and Windows guest, its runner, and the workflow its tests compare with.
+        paths=frozenset(
+            {"src/operon/environments/osworld.py", "evals/bench_runner.py", ".github/workflows/osworld-bench.yml"}
+        ),
         word="waa",
     ),
     Group(("tests/evals/test_webgames.py", "tests/browser_e2e/test_webgames_e2e.py"), word="webgames"),
@@ -51,7 +59,17 @@ GROUPS = (
             "tests/desktop_e2e/test_osworld_unicode_type.py"
             "::test_long_non_ascii_text_arrives_intact_within_the_command_limit",
         ),
-        paths=frozenset({"tests/desktop_e2e/test_osworld_unicode_type.py", "src/operon/environments/osworld.py"}),
+        paths=frozenset(
+            {
+                "src/operon/environments/osworld.py",
+                "tests/desktop_e2e/test_osworld_unicode_type.py",
+                # What it imports from its own folder: the fixtures, `sh` and the docker exec transport.
+                "tests/desktop_e2e/conftest.py",
+                "tests/desktop_e2e/helpers.py",
+                "tests/desktop_e2e/test_dialog_ok_capture.py",
+            }
+        ),
+        folder="docker/linux-desktop/",
     ),
 )
 

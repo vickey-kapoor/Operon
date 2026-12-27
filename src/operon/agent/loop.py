@@ -188,6 +188,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, PendingApproval
+from operon.models.usage import run_spend_usd
 from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
@@ -276,6 +277,51 @@ def _writes_question(method: Callable[_PauseP, Awaitable[RunResponse]]) -> Calla
             scratch.writing_question = False
 
     return wrapper
+
+
+def _task_clock() -> float:
+    """The clock a run's time limit is counted with (KAN-550); tests patch it."""
+    return time.monotonic()
+
+
+class _LimitHit(NamedTuple):
+    """Why a run is ending at one of its limits (KAN-550)."""
+
+    stop_reason: StopReason
+    cause: RunFailureCause
+    category: FailureCategory
+    message: str
+
+
+def _cost_limit_hit(spent: float, limit: float) -> _LimitHit:
+    return _LimitHit(
+        StopReason.COST_LIMIT_REACHED,
+        RunFailureCause.COST_LIMIT,
+        FailureCategory.COST_LIMIT_REACHED,
+        f"Cost limit reached: the run's model calls cost about ${spent:.2f} and the limit is ${limit:.2f}. "
+        "Change it with OPERON_MAX_TASK_USD (or max_cost_usd on one run); 0 turns it off.",
+    )
+
+
+def _time_limit_hit(message: str) -> _LimitHit:
+    return _LimitHit(
+        StopReason.TIME_LIMIT_REACHED, RunFailureCause.TIME_LIMIT, FailureCategory.TIME_LIMIT_REACHED, message
+    )
+
+
+def _task_time_hit(used_seconds: float, max_minutes: float) -> _LimitHit:
+    return _time_limit_hit(
+        f"Time limit reached: the run worked {used_seconds / 60:.1f} minutes and the limit is {max_minutes:g} minutes "
+        "(time waiting for you does not count). Change it with OPERON_MAX_TASK_MINUTES (or max_minutes on one run); "
+        "0 turns it off."
+    )
+
+
+def _step_time_hit(step_index: int, max_seconds: float) -> _LimitHit:
+    return _time_limit_hit(
+        f"Step time limit reached: step {step_index} ran for more than {max_seconds:g} seconds. "
+        "Change it with OPERON_MAX_STEP_SECONDS (or max_step_seconds on one run); 0 turns it off."
+    )
 
 
 def _trace(stage: str, detail: str = "") -> None:
@@ -1105,6 +1151,15 @@ class AgentLoop:
         record_profile = getattr(self.run_store, "record_harness_profile", None)
         if record_profile is not None:
             record_profile(record.run_id, "thin")
+        # KAN-550: resolved once and kept on the run, so it keeps its limits across restarts. None = no limit.
+        settings = get_settings()
+        for name, asked, default in (
+            ("max_cost_usd", request.max_cost_usd, settings.max_task_usd),
+            ("max_minutes", request.max_minutes, settings.max_task_minutes),
+            ("max_step_seconds", request.max_step_seconds, settings.max_step_seconds),
+        ):
+            setattr(record, name, (default if asked is None else asked) or None)
+        await self.run_store.save_state(record)
         if request.permission_mode is not None:
             # Kept on the run so every step (and its report) uses the mode it started with.
             record.permission_mode = request.permission_mode
@@ -2058,9 +2113,106 @@ class AgentLoop:
         if isinstance(begun, RunResponse):
             return begun
         ctx = begun
-        # KAN-393: a run that asked to check the plan has the running plan on for its own steps.
-        with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None):
-            return await self._run_stages(ctx)
+        ctx.active_started = _task_clock()
+        try:
+            # KAN-393: a run that asked to check the plan has the running plan on for its own steps.
+            with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None):
+                return await self._run_within_time(ctx)
+        finally:
+            await self._add_active_seconds(ctx)
+
+    async def _run_within_time(self, ctx: StepContext) -> RunResponse:
+        """The step's stages under its deadline (KAN-550): the step limit or the task's time left, the shorter."""
+        record = ctx.record
+        budget = record.max_step_seconds
+        left = None if record.max_minutes is None else record.max_minutes * 60 - record.active_seconds
+        task_is_shorter = left is not None and (budget is None or left <= budget)
+        deadline = asyncio.timeout(left if task_is_shorter else budget)
+        try:
+            async with deadline:
+                ctx.deadline = deadline
+                return await self._run_stages(ctx)
+        except Exception:
+            if not deadline.expired():
+                raise  # someone else's TimeoutError or error, not this limit
+        if task_is_shorter and record.max_minutes is not None:
+            used = record.active_seconds + _task_clock() - ctx.active_started
+            hit = _task_time_hit(used, record.max_minutes)
+        else:
+            assert budget is not None  # an expired deadline had a limit
+            hit = _step_time_hit(ctx.step_index, budget)
+        return await self._end_for_limit(record, hit)
+
+    async def _add_active_seconds(self, ctx: StepContext) -> None:
+        """Count this step's time into the run, however the step ended (KAN-550). Only a time limit reads it."""
+        if ctx.record.max_minutes is None:
+            return
+        elapsed = max(0.0, _task_clock() - ctx.active_started)
+        try:
+            record = await self.run_store.get_run(ctx.run_id)
+            if record is not None:
+                record.active_seconds += elapsed
+                await self.run_store.save_state(record)
+        except Exception as exc:
+            self._recovered(ctx.run_id, "save_active_time", exc)
+
+    async def _limit_hit(self, record: AgentState, *, used_seconds: float | None = None) -> _LimitHit | None:
+        """The limit the run has reached, if any: dollars from its usage files, and time when given."""
+        run_dir = self._run_dir(record.run_id)
+        if record.max_cost_usd is not None and run_dir is not None:
+            await bg_writer.flush()  # backends queue their usage files
+            spent = await asyncio.to_thread(run_spend_usd, run_dir)
+            if spent >= record.max_cost_usd:
+                return _cost_limit_hit(spent, record.max_cost_usd)
+        if used_seconds is not None and record.max_minutes is not None and used_seconds >= record.max_minutes * 60:
+            return _task_time_hit(used_seconds, record.max_minutes)
+        return None
+
+    async def _stop_at_cost_limit(self, ctx: StepContext) -> RunResponse | None:
+        """Mid-step, after a paid call: end the run before anything else is paid for or done."""
+        if ctx.record.max_cost_usd is None:
+            return None
+        hit = await self._limit_hit(ctx.record)
+        if hit is not None:
+            return await self._end_for_limit(ctx.record, hit)
+        if await self._run_cancelled(ctx.run_id):  # a stop that came in while the files were read
+            await self._save_efficiency(ctx.record)
+            return self._cancelled_response(ctx.record)
+        return None
+
+    async def _end_for_limit(self, record: AgentState, hit: _LimitHit) -> RunResponse:
+        """Fail the run at a limit and clean it up. A stop, a pause or a finished run stays as it is."""
+        record = await self.run_store.get_run(record.run_id) or record
+        if await self._run_cancelled(record.run_id):
+            await self._save_efficiency(record)
+            return self._cancelled_response(record)
+        if record.status in {RunStatus.PENDING, RunStatus.RUNNING}:
+            record = await self._fail_run(record, hit)
+        if record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+            try:
+                await self._cleanup_completed_run(record.run_id)
+            except Exception as exc:
+                self._recovered(record.run_id, "cleanup_after_limit", exc)
+            await self._save_efficiency(record)
+        return RunResponse(
+            run_id=record.run_id,
+            status=record.status,
+            intent=intent_for_api(record.intent),
+            step_count=record.step_count,
+        )
+
+    async def _fail_run(self, record: AgentState, hit: _LimitHit) -> AgentState:
+        """FAILED at a limit, with its cause, its text and a ``run_end`` row."""
+        record.stop_reason = hit.stop_reason
+        note_failure(record, cause=hit.cause, detail=hit.message)
+        append_run_end(
+            self._run_log_path(record.run_id),
+            record,
+            status=RunStatus.FAILED,
+            category=hit.category,
+            message=hit.message,
+        )
+        return await self.run_store.set_status(record.run_id, RunStatus.FAILED)
 
     async def _run_stages(self, ctx: StepContext) -> RunResponse:
         await self._warmup_stage(ctx)
@@ -2071,6 +2223,8 @@ class AgentLoop:
         self._add_secrets_hint(ctx)
         if (early := await self._planner_stage(ctx)) is not None:
             return early
+        if get_settings().subtask_planner and (early := await self._stop_at_cost_limit(ctx)) is not None:
+            return early
         with planner_owns_plan_scope(_planner_active(ctx.record)):
             return await self._run_model_stages(ctx)
 
@@ -2079,13 +2233,26 @@ class AgentLoop:
         if (early := await self._perceive_stage(ctx)) is not None:
             return early
         await self._decide_stage(ctx)
+        # KAN-550: over the dollar limit, the decided action does not run; the model's own "done" still ends the run.
+        acts = ctx.decision.action.action_type is not ActionType.STOP
+        if acts and (early := await self._stop_at_cost_limit(ctx)) is not None:
+            return early
         if (early := await self._gate_stage(ctx)) is not None:
+            return early
+        if acts and get_settings().intent_check and (early := await self._stop_at_cost_limit(ctx)) is not None:
             return early
         await self._execute_and_verify_stage(ctx)
         await self._recover_stage(ctx)
+        if ctx.deadline is not None and not ctx.deadline.expired():
+            ctx.deadline.reschedule(None)  # the action ran and is judged: the step's record is written whole
         self._record_step_stage(ctx)
         response = await self._finish_step_stage(ctx)
-        return await self._pause_for_cancelled_dialog(ctx, response)
+        response = await self._pause_for_cancelled_dialog(ctx, response)
+        if response.status is RunStatus.RUNNING:
+            used = ctx.record.active_seconds + _task_clock() - ctx.active_started
+            if (hit := await self._limit_hit(ctx.record, used_seconds=used)) is not None:
+                return await self._end_for_limit(ctx.record, hit)
+        return response
 
     async def _begin_step(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
@@ -2124,6 +2291,9 @@ class AgentLoop:
                 intent=intent_for_api(updated.intent),
                 step_count=updated.step_count,
             )
+        # KAN-550: nothing is paid for once the money or the time is already used up.
+        if (hit := await self._limit_hit(record, used_seconds=record.active_seconds)) is not None:
+            return await self._end_for_limit(record, hit)
 
         step_index = record.step_count + 1
         set_log_step(step_index)  # KAN-257: every log line of this step carries its number

@@ -537,7 +537,9 @@ async def run_task(
             print(f"  {name}: {exc}", file=sys.stderr)
     run_id, status, steps, pauses = None, "error", 0, 0
     error: str | None = reset_error[:300] if reset_error else None
-    payload: dict = {"intent": task.intent, "max_steps": task.max_steps}
+    # KAN-550: the benchmark keeps its own timeout and step limit, so a normal task's limits are off.
+    payload: dict = {"intent": task.intent, "max_steps": task.max_steps,
+                     "max_cost_usd": 0, "max_minutes": 0, "max_step_seconds": 0}
     if mode in DESKTOP_MODES:
         payload["clear_desktop"] = True  # KAN-205: a benchmark task starts from a clean screen
     local = isinstance(task, LOCAL_TASKS)

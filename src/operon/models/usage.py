@@ -73,6 +73,19 @@ def merge_usage(first: ModelUsage | None, second: ModelUsage | None) -> ModelUsa
     return first.model_copy(update={f: add(getattr(first, f), getattr(second, f)) for f in _SUMMED_FIELDS})
 
 
+def run_spend_usd(run_dir: Path) -> float:
+    """What the run's saved usage files add up to, for its spending cap (KAN-550): each call's estimated cost,
+    plus the most a lost call can have cost. A file that cannot be read and an unpriced model count as nothing."""
+    total = 0.0
+    for path in (run_dir / "planner_usage.json", *run_dir.glob("step_*/*_usage.json")):
+        try:
+            usage = ModelUsage.model_validate_json(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        total += (usage.estimated_cost_usd or 0.0) + (usage.lost_call_max_usd or 0.0)
+    return total
+
+
 # The first words of a step's prompt file when the backend made no model call (it ran calls the
 # person approved): that step's saved answer rightly has no usage file.
 NO_MODEL_CALL = "No model call"

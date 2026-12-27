@@ -243,6 +243,7 @@ _PLAIN_CONFIG = {
     "gemini_api_base_url", "vertex_project", "vertex_location", "model_registry", "anthropic_api_key",
     "anthropic_api_base_url", "openai_api_key", "openweight_api_key", "openai_api_base_url", "desktop_backend", "desktop_model",
     "desktop_thinking", "browser_backend", "browser_model", "browser_thinking", "settle_max_s",
+    "max_task_usd", "max_task_minutes", "max_step_seconds",
     "planner_model", "done_check_model", "intent_check_model", "subtask_planner_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
     "permission_mode", "keyring",
     "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",

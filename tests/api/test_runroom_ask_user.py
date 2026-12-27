@@ -47,7 +47,7 @@ ctx.renderTail(run, []);
 const form = find((n) => n.tag === "form"), box = find((n) => n.tag === "input");
 if (!find((n) => n.textContent === "<b>Which?</b>")) throw new Error("question not shown as text");
 if (!find((n) => n.textContent === "Operon has a question")) throw new Error("no title");
-if (!find((n) => /password or code.*Take over/.test(n.textContent))) throw new Error("no password warning");
+if (!find((n) => /password or code.*press Control and type it on screen/.test(n.textContent))) throw new Error("no password warning");
 box.value = "half typed";
 ctx.renderTail(run, []);
 if (find((n) => n.tag === "input") !== box) throw new Error("a poll redrew the card");

@@ -1072,7 +1072,7 @@
     card.setAttribute("aria-label", "Question from Operon");
     card.appendChild(el("h3", "approve-title", "Operon has a question"));
     card.appendChild(el("p", "approve-why", w.reason || "Paused."));
-    card.appendChild(el("p", "approve-why", "Don't type a password or code here; use Take over."));
+    card.appendChild(el("p", "approve-why", "Don't type a password or code here; press Control and type it on screen."));
     var form = el("form", "decline-form");
     var box = el("input", "text-input");
     box.type = "text";

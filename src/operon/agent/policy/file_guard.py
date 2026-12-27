@@ -23,7 +23,8 @@ record of the run. Inside the run folder that is anything directly in it, under 
 name, or under a ``step_*`` folder.
 
 Another (KAN-573): no file action reaches into Operon's browser profile, which holds the person's saved
-sign-ins. Naming the path or allowing its folder does not lift that either.
+sign-ins, and ``upload_file*`` may not take a folder that holds it (a folder chooser sends everything inside).
+Naming the path or allowing its folder does not lift that either.
 
 Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
 them to a page without their path being named: attaching a file is naming it. Other gates still apply.
@@ -119,7 +120,8 @@ def writes_run_record(action: object, *, run_dir: Path) -> str | None:
 
 
 def reaches_browser_profile(action: object) -> str | None:
-    """Return the path if ``action`` reads, writes or uploads inside Operon's browser profile, else None."""
+    """Return the path if ``action`` reads, writes or uploads inside Operon's browser profile, or uploads a
+    folder that holds it, else None."""
     action_type = getattr(action, "action_type", None)
     if action_type not in FILE_PATH_ACTIONS:
         return None
@@ -136,8 +138,11 @@ def reaches_browser_profile(action: object) -> str | None:
             return None
         targets = [Path(path).expanduser().resolve(), Path(path).resolve()]  # the executor may not expand "~"
     profile = browser_profile_dir().resolve()
-    inside = any(same_path(part, profile) for target in targets for part in (target, *target.parents))
-    return path if inside else None
+    reached = any(same_path(part, profile) for target in targets for part in (target, *target.parents))
+    if action_type in (ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE):
+        # A folder upload sends every file inside it, so a folder above the profile reaches it too.
+        reached = reached or any(same_path(part, target) for target in targets for part in profile.parents)
+    return path if reached else None
 
 
 def blocked_file_path(

@@ -287,3 +287,36 @@ def test_a_folder_beside_the_browser_profile_is_judged_as_before(tmp_path: Path,
     monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
     for action in _profile_actions(f"{tmp_path}/rt/browser-profile-notes.txt"):
         assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") is None
+
+
+@pytest.mark.parametrize("action_type", [ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE])
+@pytest.mark.parametrize("folder", ["rt", "", "rt/runs/..", "shortcut"])
+def test_uploading_a_folder_that_holds_the_browser_profile_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action_type: ActionType, folder: str
+) -> None:
+    """A folder chooser uploads everything inside, the saved sign-ins included (Codex on #722)."""
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path.parent))
+    (tmp_path / "rt" / "browser-profile").mkdir(parents=True)
+    (tmp_path / "rt" / "runs").mkdir()
+    if folder == "shortcut":
+        try:
+            (tmp_path / "shortcut").symlink_to(tmp_path / "rt", target_is_directory=True)
+        except OSError:
+            pytest.skip("this machine cannot create symlinks")
+    path = f"{tmp_path}/{folder}"
+    action = _action(action_type, path)
+    assert blocked_file_path(action, intent=f"upload {path} now", run_dir=tmp_path / "rt" / "runs" / "r1") == path
+    assert file_guard.reaches_browser_profile(action) == path
+
+
+def test_listing_a_folder_that_holds_the_profile_and_uploading_one_beside_it_are_judged_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    (tmp_path / "rt" / "browser-profile").mkdir(parents=True)
+    (tmp_path / "rt" / "runs").mkdir()
+    listing = AgentAction(action_type=ActionType.TOOL, tool="list_dir", tool_args={"path": str(tmp_path / "rt")})
+    for action in (listing, _action(ActionType.UPLOAD_FILE, str(tmp_path / "rt" / "runs"))):
+        assert blocked_file_path(action, intent="x", run_dir=tmp_path / "run") is None

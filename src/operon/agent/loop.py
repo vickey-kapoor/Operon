@@ -4309,8 +4309,9 @@ class AgentLoop:
                 if reaches_browser_profile(leaf) is not None:
                     return (
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
-                        "is in Operon's browser profile, which holds your saved sign-ins and which a run may not "
-                        "open as files. Stop the run, or correct it to use another path."
+                        "is in Operon's browser profile, or is a folder holding it. The profile has your saved "
+                        "sign-ins, which a run may not open or upload as files. Stop the run, or correct it to "
+                        "use another path."
                     )
                 return (
                     f"Blocked {leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} is not "

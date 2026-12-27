@@ -7,6 +7,7 @@ Pure: ``evals.dashboard`` writes the record to the ``run_costs`` table. A number
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +20,19 @@ VM_START_JOB = "Start the Google Cloud VM"
 VM_STOP_JOB = "Stop the Google Cloud VM"
 VM_START_STEP = "Start the VM"
 VM_STOP_STEP = "Stop the VM"
+# The VM of older OSWorld runs (KAN-543): Azure `operon-linux`, Standard_D2s_v4, westus3. Its USD per hour is the Linux
+# pay-as-you-go list price, checked 2026-12-26 (KAN-543 comment), not checked against a bill (no disk or network). Its
+# time runs from the end of the `az vm start` step to the end of the `az vm deallocate` step.
+AZURE_VM_NAME = "Azure VM"
+AZURE_VM_USD_PER_HOUR = 0.096
+AZURE_START_JOB = "Start the Azure VM"
+AZURE_STOP_JOBS = ("Stop the Azure VM", "Deallocate the Azure VM")
+AZURE_START_STEP = "Run az vm start"  # a step name begins with its command
+AZURE_STOP_STEP = "Run az vm deallocate"
+_LINUX_RUNNER = "operon-osworld"  # the runner label of jobs on `operon-linux`, alone or followed by "-<run id>-..."
+_VM_JOBS = (VM_START_JOB, VM_STOP_JOB, AZURE_START_JOB, *AZURE_STOP_JOBS)
+# A job "Start the <name> VM" of any other machine: its price is not recorded.
+_OTHER_VM_START = re.compile(r"^Start the (?!Google Cloud |Azure )(.+) VM\b")
 _HOSTED_LABELS = ("ubuntu-", "windows-", "macos-")  # GitHub's own machines, free for this public repo
 MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
@@ -73,7 +87,7 @@ def _leaf(job: dict) -> str:
 
 def _caller(job: dict) -> tuple[str, ...]:
     """The job name without its VM start or stop parts, which a start and its stop share: a batch cell's label."""
-    return tuple(p for p in job["name"].split(" / ") if not p.startswith((VM_START_JOB, VM_STOP_JOB)))
+    return tuple(p for p in job["name"].split(" / ") if not p.startswith(_VM_JOBS))
 
 
 def _started_the_vm(job: dict) -> bool:
@@ -96,7 +110,12 @@ def vm_time(jobs: list[dict]) -> tuple[bool, int | None, str | None]:
     if not starts:
         asked = any(_leaf(j).startswith(VM_START_JOB) for j in jobs)
         return False, 0, "the VM was never started" if asked else None
-    stops = [j for j in jobs if _stopped_the_vm(j)]
+    seconds, detail = _seconds_on(starts, [j for j in jobs if _stopped_the_vm(j)])
+    return True, seconds, detail
+
+
+def _seconds_on(starts: list[dict], stops: list[dict]) -> tuple[int | None, str | None]:
+    """The seconds a VM was on between each start's ``begin`` and its stop's ``end``, or why that is unknown."""
     spans: list[tuple[datetime, datetime]] = []
     for start in starts:
         later = [s["attempt"] for s in starts if _caller(s) == _caller(start) and s["attempt"] > start["attempt"]]
@@ -107,15 +126,62 @@ def vm_time(jobs: list[dict]) -> tuple[bool, int | None, str | None]:
             and start["attempt"] <= s["attempt"] < min(later, default=s["attempt"] + 1)
         ]
         if not ends:
-            return True, None, (f"the job '{start['name']}' (attempt {start['attempt']}) started the VM and no job "
-                                "completed its stop, so the VM time is unknown")
+            return None, (f"the job '{start['name']}' (attempt {start['attempt']}) started the VM and no job "
+                          "completed its stop, so the VM time is unknown")
         spans.append((start["begin"], min(ends)))
     seconds, reached = 0.0, None
     for begin, end in sorted(spans):  # one VM: batch cells that overlap are counted once
         begin = max(begin, reached) if reached else begin
         seconds += max(0.0, (end - begin).total_seconds())
         reached = max(end, reached) if reached else end
-    return True, round(seconds), None
+    return round(seconds), None
+
+
+def _command_step(job: dict, command: str) -> dict | None:
+    return next((s for s in job["steps"] if str(s.get("name") or "").startswith(command)), None)
+
+
+def azure_vm_time(jobs: list[dict]) -> tuple[int | None, str | None]:
+    """(the seconds the Azure VM was on, why that is unknown), with the Google VM's rules for pairs and re-runs."""
+    starts, stops = [], []
+    for job in (j for j in jobs if j["ran"]):
+        if _leaf(job).startswith(AZURE_START_JOB):
+            step = _command_step(job, AZURE_START_STEP)
+            if step is None or step.get("conclusion") != "skipped":
+                starts.append({**job, "begin": _time(step.get("completed_at")) if step else None})
+        elif _leaf(job).startswith(AZURE_STOP_JOBS):
+            step = _command_step(job, AZURE_STOP_STEP)
+            end = _time(step.get("completed_at")) if step and step.get("conclusion") == "success" else None
+            if end:
+                stops.append({**job, "end": end})
+    return _seconds_on(starts, stops)
+
+
+def older_vm(jobs: list[dict]) -> tuple[str, int | None, float | None, str | None] | None:
+    """(name, seconds, USD per hour, why unknown) of a machine these jobs ran on that is not the Google VM, or None.
+    ``jobs`` are ``_job`` rows. What is not known is None: never our VM's price, and never $0."""
+    ran = [j for j in jobs if j["ran"]]
+    google = any(_started_the_vm(j) for j in jobs)
+    azure = [j for j in ran if _leaf(j).startswith(AZURE_START_JOB)
+             and (_command_step(j, AZURE_START_STEP) or {}).get("conclusion") != "skipped"]
+    other = next((m.group(1) for j in ran if (m := _OTHER_VM_START.match(_leaf(j)))), None)
+    if azure and not google and not other:
+        # The start step names no machine: only the runner of the task jobs says it was the Linux one.
+        # A job whose runner was lost has no steps (not "ran"), and still names the runner it was given to.
+        labels = [j["labels"] for j in jobs if j["conclusion"] != "skipped" and j["labels"]
+                  and not any(x.startswith(_HOSTED_LABELS) for x in j["labels"])]
+        if not labels or not all(any(x == _LINUX_RUNNER or x.startswith(f"{_LINUX_RUNNER}-") for x in found) for found in labels):
+            return AZURE_VM_NAME, None, None, "ran on an Azure VM whose size, and so price, is not recorded"
+        seconds, detail = azure_vm_time(jobs)
+        return AZURE_VM_NAME, seconds, AZURE_VM_USD_PER_HOUR, detail
+    if azure or other:
+        name = f"{other} VM" if other else AZURE_VM_NAME
+        return name, None, None, "ran on more than one machine, or one whose price is not recorded"
+    # A label of our own or a just-in-time one is as unknown as "self-hosted"; a job with no label never got a runner.
+    if not google and any(j["labels"] and ("self-hosted" in j["labels"]
+                          or not any(x.startswith(_HOSTED_LABELS) for x in j["labels"])) for j in ran):
+        return "self-hosted runner", None, None, "ran on a self-hosted runner, whose price is not recorded"
+    return None
 
 
 def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
@@ -136,6 +202,10 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         return None
     finished = run.get("status") == "completed"
     used_vm, vm_seconds, detail = vm_time(rows)
+    name, price = (VM_NAME, VM_USD_PER_HOUR) if used_vm else (None, None)
+    older = older_vm(rows)
+    if older:
+        name, vm_seconds, price, detail = older
     if not finished:
         vm_seconds, detail = None, "the run had not finished"
     ran = [j for j in rows if j["ran"]]
@@ -158,10 +228,10 @@ def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:
         "created_at": _time(run.get("created_at")),
         "first_job_at": min((j["begin"] for j in ran if j["begin"]), default=None),
         "finished_at": max((j["end"] for j in ran if j["end"]), default=None) if finished else None,
-        "vm": VM_NAME if used_vm else None,
+        "vm": name,
         "vm_seconds": vm_seconds,
-        "vm_usd_per_hour": VM_USD_PER_HOUR if used_vm else None,
-        "vm_cost_usd": None if vm_seconds is None else round(vm_seconds / 3600 * VM_USD_PER_HOUR, 4),
+        "vm_usd_per_hour": price,
+        "vm_cost_usd": None if vm_seconds is None else round(vm_seconds / 3600 * (price or 0.0), 4),
         "runner_seconds": runner_seconds,
         # Each execution owes a report: ``rows`` already counts a job listed again by a later attempt once.
         "paid_cells": sum(_leaf(j) in PAID_JOBS for j in ran),

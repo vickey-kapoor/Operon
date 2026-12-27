@@ -1,0 +1,14 @@
+{
+  "comment": "KAN-543: three OSWorld-Verified 25-task runs whose files on GitHub are gone, kept from notes. `python -m evals.dashboard fill-history` stores them. Only what was noted; nothing is estimated.",
+  "runs": [
+    {"run_id": 43772106772, "started_at": "20261115T225815Z", "model": "gemini-3.5-flash", "model_profile": null,
+     "passed": 21, "tasks": 25, "cost_usd": 3.11, "git_sha": "2b4831981c4caafd3f0428f48159685b8b6ffffd",
+     "source": "Score and cost as noted in docs/handoff/2026-12-11/handoff-for-local-claude.md."},
+    {"run_id": 45637806011, "started_at": "20261125T144901Z", "model": "claude-sonnet-5-5", "model_profile": "claude-sonnet-5-5",
+     "passed": 20, "tasks": 25, "cost_usd": 1.28, "git_sha": "2ae4b2bc4e694d8ed908404fedaf4a0ad4975b07",
+     "source": "Score and cost as noted in docs/handoff/2026-12-11/handoff-for-local-claude.md."},
+    {"run_id": 46549354139, "started_at": "20261201T010021Z", "model": "gpt-6.1-sol", "model_profile": "openai-computer-use",
+     "passed": 21, "tasks": 25, "cost_usd": 1.42, "cost_may_be_low": true, "git_sha": "1c8f458b7336ea391efbc7888c4d8a7cb57cfa34",
+     "source": "Score and cost as noted in the project's notes of the run of 2026-11-30 (Chicago); the cost was counted before cache writes were priced."}
+  ]
+}

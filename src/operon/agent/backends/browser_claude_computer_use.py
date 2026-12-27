@@ -15,6 +15,15 @@ from operon.agent.actions.translation import (
     build_policy_decision,
     translate_claude_computer_calls,
 )
+from operon.agent.ask_user import (
+    ASK_USER,
+    ASKED,
+    ASKED_MIXED,
+    CLAUDE_TOOL,
+    ask_user_instruction,
+    ask_user_on,
+    question_action,
+)
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -99,6 +108,8 @@ class _ConversationState:
     not_executed_ran: int = 0
     # A page dialog stopped the action after those, which ran at least in part (KAN-472).
     not_executed_part_ran: bool = False
+    # The open calls asked the person a question, so none of the others ran (KAN-575).
+    asked: bool = False
 
 
 def encode_screenshot(path: Path, max_long_edge: int = _MAX_LONG_EDGE) -> tuple[str, str, int, int]:
@@ -155,12 +166,28 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
+        self._sync_ask_user()
+
+    def _sync_ask_user(self) -> None:
+        """Declare ask_user, and read its calls, only while ``OPERON_ASK_USER`` is on (KAN-575)."""
+        on = ask_user_on()
+        # The name is read from the replies whatever the client is (a replay's client declares nothing).
+        names = type(self).custom_tool_names
+        self._reply_tool_names = names | {ASK_USER} if on else names
+        tools = getattr(self.client, "custom_tools", None)
+        if isinstance(tools, tuple):
+            others = tuple(tool for tool in tools if tool.get("name") != ASK_USER)
+            self.client.custom_tools = (*others, CLAUDE_TOOL) if on else others
+
+    def _instructions(self) -> str:
+        return self.system_prompt + batch_instruction() + give_up_instruction() + ask_user_instruction()
 
     def prompt_texts(self) -> dict[str, str]:
+        self._sync_ask_user()
         toolset = COMPUTER_TOOLSET_WITH_ZOOM if getattr(self.client, "zoom", False) else COMPUTER_TOOLSET
         return {
             "template": self._prompt_template,
-            "system": self.system_prompt + batch_instruction() + give_up_instruction(),
+            "system": self._instructions(),
             "continue": _CONTINUE,
             "hints_heading": _hint_text(["{note}"]),
             "not_executed": _NOT_EXECUTED,
@@ -178,6 +205,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         # A step that fails before this ends must not report the previous step's files.
         self._last_debug_artifacts = None
         self._last_frames[state.run_id] = screenshot
+        self._sync_ask_user()
         step_dir = Path(screenshot.artifact_path).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
         prompt_path = step_dir / "computer_use_prompt.txt"
@@ -197,6 +225,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         not_executed_reason = conversation.not_executed_reason
         not_executed_ran = conversation.not_executed_ran  # _next_user_message resets both
         not_executed_part_ran = conversation.not_executed_part_ran
+        open_asked = conversation.asked
         image, media_type, sent_width, sent_height = encode_screenshot(Path(screenshot.artifact_path))
         saved_hints = snapshot_hints(self._advisory_hints, state.run_id)
         user_message = await self._next_user_message(
@@ -212,7 +241,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         while True:
             try:
                 response = await self.client.generate_turn(
-                    system=self.system_prompt + batch_instruction() + give_up_instruction(),
+                    system=self._instructions(),
                     messages=self._messages_to_send(conversation.messages, state.run_id),
                 )
             except AnthropicClientError as exc:
@@ -224,6 +253,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
                 conversation.not_executed_part_ran = not_executed_part_ran
+                conversation.asked = open_asked
                 restore_hints(self._advisory_hints, saved_hints)
                 raise BackendCompatibilityError(str(exc)) from exc
             if isinstance(usage := self.client.latest_usage(), ModelUsage):
@@ -241,6 +271,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 conversation.not_executed_reason = not_executed_reason
                 conversation.not_executed_ran = not_executed_ran
                 conversation.not_executed_part_ran = not_executed_part_ran
+                conversation.asked = open_asked
                 details = response.get("stop_details") or {}
                 category = details.get("category") or "refusal"
                 raise ModelBlockedError(category, message=f"Claude declined the turn ({category}).")
@@ -251,7 +282,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             calls = [
                 block for block in content
                 if block.get("type") == "tool_use"
-                and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self.custom_tool_names)
+                and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self._reply_tool_names)
             ]
             # A turn of only zooms is answered here with crops of this screenshot, and
             # Claude goes on in the same step; nothing on the screen changes meanwhile.
@@ -275,8 +306,13 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         conversation.pending_calls = calls
         # A call to a tool that doesn't exist (Claude sometimes invents one) is
         # answered with an error next turn; the rest of its batch still runs.
-        runnable = [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
-        conversation.unknown_call_ids = frozenset(call["id"] for call in calls if call not in runnable)
+        # KAN-575: a question runs alone, so every other call of its turn is left out.
+        asked = next((call for call in calls if ASK_USER in self._reply_tool_names and call.get("name") == ASK_USER), None)
+        conversation.asked = asked is not None
+        runnable = [] if asked else [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
+        conversation.unknown_call_ids = (
+            frozenset() if asked else frozenset(call["id"] for call in calls if call not in runnable)
+        )
         conversation.call_spans = {}
         text = join_text_parts(
             [block["text"].strip() for block in content if block.get("type") == "text" and block.get("text", "").strip()]
@@ -290,7 +326,15 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             confidence=0.5,
             elements_reported=False,
         )
-        if runnable:
+        if asked is not None:
+            conversation.pending_pointers = {}
+            decision_payload = {
+                "action": question_action(asked.get("input")),
+                "rationale": text or "",
+                "confidence": 0.7,
+                "active_subgoal": "ask the person",
+            }
+        elif runnable:
             scale_x = screenshot.width / sent_width if sent_width else 1.0
             scale_y = screenshot.height / sent_height if sent_height else 1.0
             pointer_log: list[tuple[int, int] | None] = []
@@ -479,7 +523,13 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             result: dict[str, Any] = {"type": "tool_result", "tool_use_id": call["id"]}
             if call.get("toolset_name") == TOOLSET_NAME:
                 result["toolset_name"] = TOOLSET_NAME
-            if call["id"] in conversation.unknown_call_ids:
+            if conversation.asked:
+                if call.get("name") == ASK_USER:
+                    result["content"] = [{"type": "text", "text": ASKED}]
+                else:
+                    result["is_error"] = True
+                    result["content"] = ASKED_MIXED
+            elif call["id"] in conversation.unknown_call_ids:
                 result["is_error"] = True
                 if call.get("name") == "zoom" and getattr(self.client, "zoom", False) is True:
                     result["content"] = _ZOOM_NOT_RUN
@@ -519,6 +569,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         conversation.pending_calls = []
         conversation.unknown_call_ids = frozenset()
         conversation.call_spans = {}
+        conversation.asked = False
 
         extra: list[dict[str, Any]] = []
         answered_with_image = error is None and any(r.get("content") == [image_block] for r in results)

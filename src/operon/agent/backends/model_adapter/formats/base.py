@@ -47,6 +47,8 @@ class ParsedReply:
 
     actions: list[NeutralAction] = field(default_factory=list)
     terminal: NeutralAction | None = None
+    # The arguments of an ask_user call (KAN-575); the reply's other calls do not run.
+    question: dict[str, Any] | None = None
     thought: str = ""
     invalid: str | None = None
     # Tool-call ids in reply order, for formats whose history answers each call.

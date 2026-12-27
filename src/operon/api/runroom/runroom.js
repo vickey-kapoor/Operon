@@ -1080,6 +1080,44 @@
     return card;
   }
 
+  // KAN-575: the model's own question. Words answer it; continuing without one approves nothing.
+  function buildQuestion(run) {
+    var w = run.waiting;
+    var card = el("section", "approve-card question-card");
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", "Question from Operon");
+    card.appendChild(el("h3", "approve-title", "Operon has a question"));
+    card.appendChild(el("p", "approve-why", w.reason || "Paused."));
+    card.appendChild(el("p", "approve-why", "Don't type a password or code here; press Control and type it on screen."));
+    var form = el("form", "decline-form");
+    var box = el("input", "text-input");
+    box.type = "text";
+    box.maxLength = 1000;
+    box.setAttribute("aria-label", "Your answer");
+    box.placeholder = "Your answer";
+    var send = el("button", "btn-approve", "Send answer");
+    send.type = "submit";
+    form.appendChild(box);
+    form.appendChild(send);
+    card.appendChild(form);
+    var actions = el("div", "approve-actions");
+    var skip = el("button", "btn-decline", "Continue without answering");
+    skip.type = "button";
+    actions.appendChild(skip);
+    card.appendChild(actions);
+    var all = [send, skip];
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var text = box.value.trim();
+      if (!text) { box.focus(); return; }
+      answer(run, "answer", { text: text, question: w.question }, "You answered. Continuing\u2026", all);
+    });
+    skip.addEventListener("click", function () {
+      answer(run, "approve", { question: w.question }, "You continued without answering.", all);
+    });
+    return card;
+  }
+
   // KAN-558: not answer(): after a resume a run that had been waiting asks again at the same step, and
   // that card must be drawn, not taken for one already answered.
   function buildInterrupted(run) {
@@ -1116,10 +1154,10 @@
       return;
     }
     var w = run.waiting;
-    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "interrupted");
-    // A plan card holds typed text, so only a new pause (a later step) may redraw it.
+    var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "interrupted");
+    // A plan or question card holds typed text, so only a new pause (a later step) may redraw it.
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
-    var sig = !asks ? "" : w.kind === "plan" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
+    var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
       : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
     // A poll that was already in flight when the person answered still reports the old pause. Until the run
     // moves past that step, that is the card they just answered, not a new one: never draw it again.
@@ -1129,7 +1167,7 @@
       answered = null;
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
-        var build = w.kind === "plan" ? buildPlanReview : w.kind === "interrupted" ? buildInterrupted : buildApproval;
+        var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion : w.kind === "interrupted" ? buildInterrupted : buildApproval;
         tail.appendChild(build(run));
         stepLog.approvalSig = sig;
       }

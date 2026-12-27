@@ -471,8 +471,10 @@ def _sent_size(fmt: str, profile_name: str | None, width: int, height: int) -> l
 def _gemini_declarations(environment: str) -> list[dict]:
     """The function declarations the Gemini backend really sends, built with no client and no key:
     the services' own list (the desktop launcher, the enabled tools, the structure tools when
-    ``OPERON_STRUCTURE`` is on) plus the ``give_up`` function the backend appends."""
+    ``OPERON_STRUCTURE`` is on) plus the ``give_up`` function the backend appends, and ``ask_user``
+    with ``OPERON_ASK_USER`` on."""
     from operon.agent import structure
+    from operon.agent.ask_user import GEMINI_DECLARATION, ask_user_on
     from operon.agent.backends.browser_computer_use import GIVE_UP_FUNCTION
     from operon.agent.backends.desktop_computer_use import launch_app_function
     from operon.agent.tools import enabled_tools, function_declarations
@@ -481,7 +483,7 @@ def _gemini_declarations(environment: str) -> list[dict]:
     out += function_declarations(enabled_tools())
     if structure.structure_enabled():
         out += structure.function_declarations()
-    return [*out, GIVE_UP_FUNCTION]
+    return [*out, GIVE_UP_FUNCTION, *([GEMINI_DECLARATION] if ask_user_on() else [])]
 
 
 def _gemini_skill_text() -> str:
@@ -499,6 +501,7 @@ def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list
     None when this backend's list cannot be built offline ("not recorded", never "changed")."""
     try:
         if fmt == "claude":
+            from operon.agent.ask_user import CLAUDE_TOOL, ask_user_on
             from operon.clients.anthropic_computer_use import (
                 COMPUTER_TOOLSET,
                 COMPUTER_TOOLSET_WITH_ZOOM,
@@ -508,7 +511,8 @@ def _backend_tools(fmt: str, profile_name: str | None, environment: str) -> list
             )
 
             custom = launch_app_tool() if environment == "desktop" else NAVIGATE_TOOL
-            return [COMPUTER_TOOLSET_WITH_ZOOM if zoom_enabled() else COMPUTER_TOOLSET, custom]
+            asks = [CLAUDE_TOOL] if ask_user_on() else []
+            return [COMPUTER_TOOLSET_WITH_ZOOM if zoom_enabled() else COMPUTER_TOOLSET, custom, *asks]
         if fmt == "openai_responses":
             from operon.agent.backends.model_adapter.openai_native import _custom_tools
 
@@ -537,6 +541,7 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     """What the model is given, in a form that is cheap to compare (KAN-250): the screen size and the
     size sent, the prompt template file (hashed as a file, not as the rendered text) and the tool
     list. Call it inside :func:`loop_environment` so the recorded settings (platform, tools) apply."""
+    from operon.agent.ask_user import ask_user_instruction
     from operon.agent.batch_hint import batch_instruction
     from operon.agent.done_proof import proof_instruction
     from operon.agent.give_up_line import give_up_instruction
@@ -577,6 +582,11 @@ def model_view(mode: str, settings: dict, screen: Any) -> dict:
     give_up = give_up_instruction() if fmt in ("claude", "openai_responses") else ""
     if give_up:
         prompt_record["give_up_sha256"] = _sha(give_up.replace("\r\n", "\n").encode("utf-8"))
+    # And the ask_user line (KAN-575, OPERON_ASK_USER): empty when off; of the chat formats only neutral tools has it.
+    asks = fmt != "openai_chat" or bool(profile_name and _profile(profile_name).parser == "neutral_tools")
+    ask_line = ask_user_instruction() if asks else ""
+    if ask_line:
+        prompt_record["ask_user_sha256"] = _sha(ask_line.replace("\r\n", "\n").encode("utf-8"))
     view = {
         "screen": [int(width), int(height)],
         "sent": _sent_size(fmt, profile_name, int(width), int(height)),
@@ -619,6 +629,8 @@ def model_view_changes(old: dict | None, new: dict) -> list[str] | None:
         out.append(f"the model would now see a different running-plan note; {judge}")
     elif old_prompt.get("give_up_sha256") != new["prompt"].get("give_up_sha256"):
         out.append(f"the model would now see a different give-up line; {judge}")
+    elif old_prompt.get("ask_user_sha256") != new["prompt"].get("ask_user_sha256"):
+        out.append(f"the model would now see a different ask_user line; {judge}")
     # A recording from before this field was kept every screenshot (0).
     if old.get("keep_screenshots", 0) != new.get("keep_screenshots", 0):
         out.append(f"the model would now be sent a different number of earlier screenshots "

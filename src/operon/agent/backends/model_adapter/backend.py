@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
+from operon.agent.ask_user import ASKED, ASKED_MIXED, question_action
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -288,6 +289,9 @@ class ModelAdapterBackend(AgentBackend):
                 f"Error: your reply could not be used ({last.parsed.invalid}), so nothing ran. "
                 "Look at the screen and reply again in the required format."
             )
+        elif last.parsed.question is not None:
+            last.outcome = ASKED_MIXED if len(last.parsed.call_ids) > 1 else ASKED
+            run.not_executed_reason, run.not_executed_ran, run.not_executed_part_ran = None, 0, False
         elif run.refused_reason:
             last.outcome = f"Not executed: {run.refused_reason}"
             run.refused_reason = None
@@ -366,6 +370,15 @@ class ModelAdapterBackend(AgentBackend):
         thought = parsed.thought.strip()
         plan = parse_plan_block(thought) if running_plan_on() else None
         thought = visible_words(thought).strip()
+        if parsed.question is not None:
+            return build_policy_decision(
+                {
+                    "action": question_action(parsed.question),
+                    "rationale": thought,
+                    "confidence": 0.7,
+                    "active_subgoal": "ask the person",
+                }
+            ).model_copy(update={"running_plan": plan})
         if parsed.invalid is None and parsed.terminal is not None:
             args = parsed.terminal.args or {}
             if parsed.terminal.name == "fail":

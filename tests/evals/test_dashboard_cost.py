@@ -103,6 +103,18 @@ def test_a_cost_left_out_of_the_total_says_so_on_its_page() -> None:
     assert "Cloud|$25.01|" in text and "Example second cloud|$4.00|Example. Not in the total." in text
 
 
+def test_a_cost_left_out_of_the_total_still_shows_under_other_which_has_no_page() -> None:
+    mixed = SETUP + "december.items.push({ ...item('Other', 'Example shared', 40), counted: false });"
+    text = _show("page()", mixed)
+    assert "Example tracker and Example host on free plans, Example shared $40.00 (not in the total)|$0.00|" in text
+    assert "all on free plans" not in text and "$59.01|" in text
+    only = SETUP + """december.items.splice(4, 2, { ...item('Other', 'Example shared', 40), counted: false },
+      { ...item('Other', 'Example lost', null), counted: false });"""
+    text = _show("page()", only)
+    assert "Other|Example shared $40.00 (not in the total), Example lost Not logged (not in the total)|" in text
+    assert "free plan" not in text
+
+
 def test_an_amount_that_is_not_logged_is_named_and_never_zero() -> None:
     some = SETUP + "december.items[3].usd = null;"
     text = _show("page()", some)

@@ -1575,9 +1575,13 @@ function groupText(month, name) {
   const isFree = (i) => i.basis === "free plan" && i.usd === 0;
   const free = counted.filter(isFree).map((i) => i.item);
   const rest = counted.filter((i) => !isFree(i)).map((i) => (i.usd === null ? `${i.item} ${NOT_LOGGED}` : priced(i)));
-  if (!free.length) return rest.join(", ");
-  if (!rest.length) return `${joinAnd(free)}, ${free.length > 1 ? "all on free plans" : "on a free plan"}`;
-  return `${rest.join(", ")}, ${joinAnd(free)} on ${free.length > 1 ? "free plans" : "a free plan"}`;
+  // Other has no page of its own, so a cost left out of the total is shown here or nowhere.
+  const left = items.filter((i) => !i.counted).map((i) => `${i.item} ${billAmount(i.usd)} (not in the total)`);
+  const plans = free.length > 1 ? "free plans" : "a free plan";
+  const alone = !rest.length && !left.length; // "all" only when the row names nothing else
+  const freeText = !free.length ? []
+    : [alone && free.length > 1 ? `${joinAnd(free)}, all on ${plans}` : `${joinAnd(free)}${alone ? "," : ""} on ${plans}`];
+  return [...rest, ...freeText, ...left].join(", ");
 }
 
 function monthPage(month) {

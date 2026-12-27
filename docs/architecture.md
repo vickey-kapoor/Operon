@@ -260,6 +260,8 @@ Auth is an `X-API-Key` header, from `API_KEYS` or a key generated in `.var/api-k
 The Run room page is served by `routes/runroom.py` without an API key (its API calls need one): `GET /app`,
 `GET /app/runs/{run_id}` and `GET /app/static/{name}`. There are no active `/benchmark/*`, `/command-center`,
 `/console` or `/dashboard` routes.
+The page's Replay button plays a run's steps and their pictures from the step feed; a step whose picture is
+private or deleted shows a note and no picture (KAN-567).
 
 ## Policy Layer
 

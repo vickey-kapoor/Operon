@@ -94,6 +94,7 @@
         <div class="run-left">
           <ul id="run-files" class="file-chips run-files" aria-label="Given to this task" hidden></ul>
           <section id="finish" class="finish" aria-label="Run summary" hidden></section>
+          <button id="replay-btn" class="btn-text replay-btn" type="button" aria-controls="replay-panel" hidden>Replay</button>
           <section id="steps" class="steps" aria-label="Steps"></section>
           <form id="composer" class="composer" novalidate>
             <p id="message-note" class="composer-note" role="status" aria-live="polite" hidden></p>
@@ -166,6 +167,25 @@
       <div class="panel-actions">
         <button id="folder-cancel" class="btn-text" type="button">Cancel</button>
         <button id="folder-use" class="btn-primary" type="button">Use this folder</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="replay-panel" class="replay-dialog" aria-labelledby="replay-title">
+    <div class="replay-card">
+      <h2 id="replay-title" class="panel-title">Replay</h2>
+      <div id="replay-picture" class="replay-picture"></div>
+      <p id="replay-before" class="replay-before" hidden>This is the screen before this step.</p>
+      <div aria-live="polite">
+        <p id="replay-count" class="section-label"></p>
+        <p id="replay-label" class="replay-label"></p>
+        <p id="replay-answer" class="replay-answer" hidden></p>
+      </div>
+      <div class="replay-actions">
+        <button id="replay-back" class="btn-text" type="button">Back</button>
+        <button id="replay-play" class="btn-primary" type="button">Play</button>
+        <button id="replay-next" class="btn-text" type="button">Next</button>
+        <button id="replay-close" class="btn-text" type="button">Close</button>
       </div>
     </div>
   </dialog>

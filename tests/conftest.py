@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from tests import ci_selection
+
 # Prevent any AgentLoop from calling reset_desktop() (Win+D) or other
 # real desktop side-effects during the test suite.
 os.environ.setdefault("OPERON_TEST_SAFE_MODE", "true")
@@ -58,6 +60,12 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
         if (service, username) not in self.data:
             raise PasswordDeleteError("not found")
         del self.data[(service, username)]
+
+
+@pytest.fixture(autouse=True)
+def _no_phone_notices(monkeypatch):
+    """KAN-555: a machine's own topic must never get a test's notices. A test that wants one sets its own."""
+    monkeypatch.delenv("OPERON_PHONE_NOTIFY_URL", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -128,10 +136,26 @@ def _sync_bg_writer():
     bg_writer._sync = False
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip tests marked for a different OS (@pytest.mark.windows_only / linux_only)."""
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip other-OS tests (windows_only / linux_only); on pull request CI, deselect tests/ci_selection.py's list."""
+    left = ci_selection.left_out_on_this_run()
+    deselected = [item for item in items if ci_selection.is_left_out(item.nodeid, left)]
+    if deselected:
+        items[:] = [item for item in items if item not in deselected]
+        config.hook.pytest_deselected(items=deselected)
     for item in items:
         if item.get_closest_marker("windows_only") and os.name != "nt":
             item.add_marker(pytest.mark.skip(reason="Windows-only test"))
         if item.get_closest_marker("linux_only") and sys.platform != "linux":
             item.add_marker(pytest.mark.skip(reason="Linux-only test"))
+
+
+@pytest.fixture(autouse=True)
+def _forget_typed_values():
+    """KAN-553: what one test typed into a password field must not mask the next test's text."""
+    yield
+    from operon.core.secret_text import default_masker
+
+    forget = getattr(default_masker(), "forget_typed", None)  # absent on the red test check's base code
+    if forget is not None:
+        forget()

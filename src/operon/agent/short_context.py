@@ -17,7 +17,7 @@ from typing import Any
 from operon.agent.running_plan import visible_words
 from operon.agent.screenshot_trim import PLACEHOLDER, claude_dropped_count
 from operon.core.held_keys import holding_phrase
-from operon.core.secret_text import Needles, clean_text, default_masker
+from operon.core.secret_text import Needles, clean_text, default_masker, safe_end
 from operon.core.text_parts import join_text_parts
 from operon.core.vault import SecretError
 
@@ -101,7 +101,7 @@ def _one_line(text: str, limit: int) -> str:
     """``text`` with every run of whitespace (line breaks included) as one space, cut to ``limit``. Page, file and
     model text goes through here, so it cannot start a new line or a section of its own."""
     line = " ".join(text.split())
-    return line if len(line) <= limit else line[: limit - 3] + "..."
+    return line if len(line) <= limit else line[: safe_end(line, limit - 3)] + "..."
 
 
 def _note_line(note: PersonNote) -> str:
@@ -171,7 +171,7 @@ def _turn_key(turn: EarlierTurn) -> str:
 
 def _turn_lines(turns: Sequence[EarlierTurn], cache: SummaryCache) -> list[str]:
     try:
-        needles = default_masker().needles()  # one read of the stored secrets for the whole record
+        needles = default_masker().model.needles()  # one read of the stored secrets for the whole record
     except SecretError:
         cache.needles, cache.lines = None, {}
         return [f"{number}. {WITHHELD}" for number in range(1, len(turns) + 1)]

@@ -60,12 +60,15 @@ from evals.bench_runner import (
     read_steps,
     record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
     run_lost,
     run_prices,
     run_state,
     run_usage,
     run_usage_gaps,
+    task_timing,
+    utc_text,
     write_atomically,
     write_task_log,
 )
@@ -376,7 +379,8 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         timed_out = True
     except Exception as exc:  # one task's failure must not stop the others
         error = f"{type(exc).__name__}: {exc}"[:300]
-    write_task_log(str(out / "logs"), task["task_id"], f"timed_out={timed_out} error={error}", out_text, err_text)
+    ended = time.time()
+    write_task_log(str(out / "logs"), task["task_id"], f"timed_out={timed_out} error={error}", out_text, err_text, wall)
     run_id = run_id or find_run_since(runs_root, wall)
     run_dir = Path(runs_root) / run_id if run_id else None
     try:
@@ -397,7 +401,11 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps,
-            "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id)}
+            "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id),
+            # No setup phase, and the official grader runs later, over the whole report.
+            "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
+                                  error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
+                                                        runs_root))}
 
 
 def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -508,7 +516,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     results: list[dict[str, Any]] = []
     state = {"stopped": False}
 
-    def save(complete: bool = False) -> None:
+    def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
                   "dataset_revision": DATASET_REVISION, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "run_uid": run_uid,
@@ -517,7 +525,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                   "gemini_base_url": args.gemini_base_url or None, "grader_base_url": None,
                   "complete": complete, "budget_stop": state["stopped"], "graded": False, "grader": None,
                   "trajectories": str(out / "trajectories"), "summary": summarize(results), "results": results,
-                  "prices": run_prices(results, started_at)}
+                  "prices": run_prices(results, started_at), "finished_at": utc_text() if ended else None}
         write_atomically(target, json.dumps(report, indent=1))
 
     spent, finished = 0.0, False
@@ -541,7 +549,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
         finished = True
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
         if args.videos:
             save_task_videos(results, out, args.operon_python, videos_dir=base / "videos")  # where the workflow uploads from
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")

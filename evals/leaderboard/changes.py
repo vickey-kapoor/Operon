@@ -7,7 +7,6 @@ each run of a cell this gives:
 - ``run_change``: the paired comparison with the cell's previous run on the tasks both
   ran, labelled Improved / Regressed / No clear change by ``stats.compare``, plus the
   tasks that flipped from pass to fail or back.
-- ``change_markdown``: the table a /bench PR comment shows.
 
 A task counts as passed when its outcome is ``success``; a ``--repeat`` run's task
 scores the share of its attempts that passed. Tasks, not attempts, are the samples.
@@ -23,9 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from evals.leaderboard.stats import (
-    IMPROVED,
     NO_CLEAR_CHANGE,
-    REGRESSED,
     compare,
     summarize,
 )
@@ -98,9 +95,6 @@ def run_change(results: Iterable[Mapping], previous_results: Iterable[Mapping] |
 # ``--drop-points`` or $OPERON_BENCH_DROP_POINTS sets them all.
 # WebGames (KAN-483) has 52, so 8 points is about four tasks.
 DROP_POINTS = {"osworld": 8.0, "osworld2": 8.0, "osworldfull": 5.0, "mind2web": 8.0, "webarena": 8.0, "webgames": 8.0, "grounding": 5.0}
-# The benchmarks whose name is not just the mode capitalised.
-CATEGORY_NAMES = {"osworld": "OSWorld", "osworld2": "OSWorld 2.0", "osworldfull": "OSWorld full", "mind2web": "Mind2Web",
-                  "webgames": "WebGames", "webarena": "WebArena"}
 
 
 def grounding_change(summary: Mapping, previous: Mapping | None, info: Mapping | None = None) -> dict:
@@ -149,73 +143,9 @@ def drop_points(change: Mapping | None, threshold: float) -> float | None:
     return fell if fell >= threshold > 0 else None
 
 
-def fmt_range(rng: Mapping | None) -> str:
-    if not rng:
-        return "–"
-    return f"{rng['score']:.0%} (range {rng['low']:.0%} to {rng['high']:.0%})"
-
-
-def fmt_change(change: Mapping | None) -> str:
-    if not change:
-        return "–"
-    label = change["label"]
-    if "difference" not in change:
-        return label
-    icon = {IMPROVED: "🟢", REGRESSED: "🔴"}.get(label, "⚪")
-    pts = round(change["difference"] * 100)
-    return f"{icon} {label} ({'+' if pts > 0 else ''}{pts} pts)"
-
-
 def fmt_flips(change: Mapping | None) -> str:
     if not change or "fixed" not in change:
         return "–"
     parts = [f"now pass: {', '.join(change['fixed'])}" if change["fixed"] else "",
              f"now fail: {', '.join(change['broke'])}" if change["broke"] else ""]
     return "; ".join(p for p in parts if p) or "none"
-
-
-def cell_name(report: Mapping) -> str:
-    """"computer_use · desktop · full" style name of a prepared report's cell."""
-    config = report.get("config") or {}
-    model = config.get("model_profile") or config.get("model") or config.get("backend") or "unknown model"
-    mode = str(report.get("mode") or "browser")
-    category = CATEGORY_NAMES.get(mode, mode.capitalize())
-    return f"{model} · {category} · {(config.get('harness_profile') or 'full').capitalize()} ({report.get('suite')})"
-
-
-def change_markdown(rows: Iterable[Mapping], dashboard_url: str | None = None) -> str:
-    """The /bench PR comment: one table row per imported report.
-
-    Each row: ``{"cell", "summary", "run_url", "flagged"}``, with ``summary`` holding
-    ``success``, ``tasks``, ``score_range`` and ``change``. A flagged run (stopped at its
-    cost cap, incomplete, partial) says why next to its count: its tasks are not the cell's."""
-    rows = list(rows)
-    if not rows:
-        return ""
-    lines = [
-        "### Benchmark results vs the previous run of each cell",
-        "",
-        "| Cell | Passed | Score (95% range) | Change vs previous run | Flipped tasks |",
-        "|---|---|---|---|---|",
-    ]
-    for row in rows:
-        s = row["summary"]
-        cell = f"[{row['cell']}]({row['run_url']})" if row.get("run_url") else row["cell"]
-        change = s.get("change")
-        flips = fmt_flips(change)
-        drop = s.get("drop")
-        flagged = row.get("flagged")
-        unscored = str(flagged or "").startswith("no score:")  # its count would read as a pass rate
-        passed = "no score" if unscored else f"{s.get('success')}/{s.get('tasks')}"
-        passed += f" ⚠️ {flagged}" if flagged else ""
-        lines.append(f"| {cell} | {passed} | {fmt_range(s.get('score_range'))} | {fmt_change(change)} | {flips} |")
-        if drop:
-            lines.append(f"| ⚠️ drop | down {drop['points']:g} points (flag at {drop['threshold']:g}) | | {change_line(change)} | |")
-    lines += [
-        "",
-        "Improved or Regressed shows only when the 95% range of the paired difference excludes zero; with about "
-        "10 tasks that takes about 4 tasks flipping the same way. Smaller moves say No clear change.",
-    ]
-    if dashboard_url:
-        lines.append(f"Dashboard: {dashboard_url} (Results tab).")
-    return "\n".join(lines) + "\n"

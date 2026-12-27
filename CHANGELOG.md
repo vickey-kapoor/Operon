@@ -11,6 +11,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Added
+- A notice on your phone when a task finishes, fails or needs you: set `OPERON_PHONE_NOTIFY_URL` to an ntfy
+  topic address. Off by default (KAN-555).
 - CI runs the offline tests on macOS on every pull request, and the merge gate requires them.
 - A macOS test job that GitHub dropped because no Mac was free is re-run automatically, up to 3 times.
 - Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Upload File" and "Work in
@@ -37,6 +39,10 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ### Security
 - Stored secrets are masked in more places: run answers, run lists and artifacts, the saved run history, the
   model-call files and model service errors (KAN-422, KAN-424, KAN-426, KAN-433, KAN-450).
+
+### Removed
+- The `/bench` PR comment and the OSWorld 2.0 task-list workflow (`osworld-v2-tasks.yml`). Run the task check
+  by hand with `python -m evals.osworld_v2_tasks`.
 
 ## [0.2.0] - 2026-12-17
 

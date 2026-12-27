@@ -77,6 +77,8 @@ def _control(node: Any, path: list[int], role: str, name: str) -> dict[str, Any]
     if "enabled" not in st:
         states.append("disabled")
     password = node.raw_role() == "password-text"
+    if password:
+        states.append("password")  # KAN-553: what is typed into it is masked in every record
     value = None if password else node.value()
     options = list(node.options()) if role in ("combobox", "listitem") or node.raw_role() == "list" else []
     b = node.bounds()
@@ -122,6 +124,21 @@ def collect_controls(
 
     walk(window, window_path, 0)
     return out, truncated
+
+
+def focus_needs_masking(root: Any) -> bool:
+    """Whether the focused node is a password field (KAN-553). Bounded, like the other walks."""
+    visited = 0
+    stack = [root]
+    while stack and visited < MAX_VISITED:
+        node = stack.pop()
+        visited += 1
+        st = node.states()
+        if "focused" in st and node.raw_role() == "password-text":
+            return True
+        # An application or desktop node has no SHOWING state, so walk on through it.
+        stack.extend(node.children())
+    return False
 
 
 def find_by_ident(root: Any, ident: str) -> Any | None:
@@ -388,7 +405,9 @@ def main(argv: list[str]) -> int:
     try:
         Atspi.init()
         root = Node(Atspi.get_desktop(0))
-        if len(argv) >= 2 and argv[1] == "read":
+        if len(argv) >= 2 and argv[1] == "focused":
+            _print({"mask": focus_needs_masking(root)})
+        elif len(argv) >= 2 and argv[1] == "read":
             _print(read_snapshot(root))
         elif len(argv) >= 4 and argv[1] == "act":
             _print(perform(root, argv[2], argv[3], argv[4] if len(argv) > 4 else None))

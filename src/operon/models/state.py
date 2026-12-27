@@ -55,6 +55,12 @@ class AgentState(StrictModel):
     plan_review: Literal["wanted", "waiting", "done"] | None = None
     step_count: int = Field(default=0, ge=0)
     max_steps: int = Field(default=25, ge=1, le=200)
+    # KAN-550: the limits this run started with (None: no limit, as on runs saved before them), and the time
+    # spent inside its steps so far. A wait for the person is in no step, so it does not count.
+    max_cost_usd: float | None = None
+    max_minutes: float | None = None
+    max_step_seconds: float | None = None
+    active_seconds: float = Field(default=0.0, ge=0)
     observation_history: list[ScreenPerception] = Field(default_factory=list)
     action_history: list[ExecutedAction] = Field(default_factory=list)
     verification_history: list[VerificationResult] = Field(default_factory=list)
@@ -113,6 +119,13 @@ class AgentState(StrictModel):
     # let the run work in. Saved raw: a resumed run reads and guards by them.
     task_files: list[str] = Field(default_factory=list)
     work_folder: str | None = None
+    # KAN-554: a follow-up run names the ended run it follows, holds a masked account of it for the model, and
+    # what the person asked before (their words only, for the calls that judge or plan). Empty on other runs.
+    follow_up_of: str | None = None
+    earlier_task: str | None = None
+    earlier_requests: list[str] = Field(default_factory=list)
+    # An earlier run of the chain was given files or a folder, so the account may quote them (the export says so).
+    earlier_given_files: bool = False
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

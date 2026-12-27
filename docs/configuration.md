@@ -11,7 +11,10 @@ API, and `operon run`) checks the settings once. A value Operon cannot use at al
 problem listed. A value that falls back to its default, such as `OPERON_ZOOM=maybe`, is logged
 as a warning. `python -m operon.api.runtime_config` prints the same checks. Each run saves the
 settings it started with in `settings.json` in its run folder, with keys shown only as
-`"<set>"`. A new setting is a field on `Settings` plus a line in `.env.example`;
+`"<set>"`. It also holds `operon_version`, `code_commit` (the git commit of the running code, or null
+when it cannot be told) and `code_modified` (true when `src/` had uncommitted or untracked changes,
+null when unknown) and `prompt_fingerprint` (a short hash of the model's instruction texts and tool
+declarations, so a changed prompt shows; null when unknown). A new setting is a field on `Settings` plus a line in `.env.example`;
 `tests/test_settings.py` checks both.
 
 ## Model keys
@@ -146,6 +149,7 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_ALLOWED_FILE_ROOTS` | unset | Extra directories that `read_text` / `upload_file` may touch. The file guard is always on: any path not named in the task or inside the run directory pauses the run for a human. Writing over Operon's own record in the run directory (its top-level files and `step_*` folders) always pauses, whatever is listed here. |
 | `OPERON_RUNS_RETAIN_DAYS` | `14` | Days of run directories and browser videos kept by the startup sweep. `-1` disables both sweeps. |
 | `HITL_WEBHOOK_URL` | unset | POST endpoint called when a run pauses for a human |
+| `OPERON_PHONE_NOTIFY_URL` | unset | An ntfy topic address such as `https://ntfy.sh/<long-random-name>` (free, no account: install the ntfy app and subscribe to that topic). The phone gets a notice when a run finishes, fails or needs you, with the task text and the pause message, stored secrets masked. The address is a secret: anyone who knows it can read the notices |
 
 `.env.example` lists every setting the server reads, with comments.
 

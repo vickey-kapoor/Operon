@@ -8,6 +8,9 @@ editable install freezes at install time, so after a version bump reinstall (ste
 The `version` field in benchmark reports (OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena, WebGames, grounding) reads `pyproject.toml` at the checked-out commit, so it is
 always current. Never type the number anywhere else.
 
+Each run's `settings.json` also holds `code_commit` (the full sha, or null when unknown) and `code_modified` (whether
+`src/` had uncommitted or untracked changes; null when unknown), read once when the process starts.
+
 ## Who cuts a release
 
 Tags and GitHub releases are created by Vickey, or by an agent only on her explicit OK for that release. A merged

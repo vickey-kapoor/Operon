@@ -53,6 +53,15 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
             expect(card).to_contain_text("Nothing left over.")
             expect(card.locator("li", has_text="Visited ")).to_be_visible()
 
+            times = page.locator("#finish details.step-times")
+            expect(times.locator("table")).to_be_hidden()  # closed until asked for
+            times.get_by_text("Time, cost and model per step").click()
+            expect(times.locator("tbody tr", has_text="Visited ")).to_contain_text(" s")
+            expect(times.locator("tbody tr").last).to_contain_text("Total")
+            page.set_viewport_size({"width": 390, "height": 800})
+            assert page.locator("#finish").evaluate("box => box.scrollWidth <= box.clientWidth")
+            page.set_viewport_size({"width": 1280, "height": 800})
+
             # 2. Go home: the past run is in the sidebar with its outcome, steps and cost.
             page.locator("#new-run").click()
             expect(page.locator("#finish")).to_be_hidden()

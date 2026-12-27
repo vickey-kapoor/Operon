@@ -490,7 +490,7 @@ def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[s
               "gemini_base_url": args.gemini_base_url or None,
               # KAN-543: the dashboard records every sanity report's cost ($0 here), so it needs the run's stamp.
               "started_at": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "git_sha": bench_runner.checkout_commit(),
-              "version": bench_runner.checkout_version()}
+              "version": bench_runner.checkout_version(), "finished_at": bench_runner.utc_text()}
     target = out / f"sanity-{time.strftime('%Y%m%dT%H%M%S')}-no-money-left.json"
     target.write_text(json.dumps(report, indent=1), encoding="utf-8")
 

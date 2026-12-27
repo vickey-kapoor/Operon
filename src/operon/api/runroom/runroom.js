@@ -549,6 +549,8 @@
     $("expand").setAttribute("aria-pressed", "false");
     freeStepLog();
     answered = null;
+    composerRunning = false;
+    draftHeld = false;
     $("message-note").hidden = true;
     $("message-input").value = "";
     $("steps").textContent = "";
@@ -1053,14 +1055,21 @@
 
   function setComposer(run) {
     var off = !!(run.done || run.over);
-    $("message-input").disabled = off;
-    $("message-send").disabled = off;
+    var dead = !!(run.over && !run.done); // nothing runs it and it has no end to follow up on
+    // Words typed while the run was going were meant for it: the first Send after it ends only asks.
+    if (off && composerRunning && $("message-input").value.trim()) draftHeld = true;
+    composerRunning = !off;
+    // KAN-554: after a run ends, the same box takes a follow-up task.
+    $("message-input").disabled = dead;
+    $("message-send").disabled = dead || followUpSending;
     $("composer-stop").disabled = off;
     // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
     var hand = !off && !!run.in_takeover;
-    $("message-send").textContent = hand ? "Hand back with note" : "Send";
-    $("message-input").placeholder = hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
-    if (off) $("message-note").hidden = true;
+    $("message-send").textContent = off ? "Start follow-up" : hand ? "Hand back with note" : "Send";
+    $("message-input").placeholder = off ? "Now also do this..."
+      : hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
+    if (draftHeld) showHeldNote();
+    else if (off) $("message-note").hidden = true;
   }
 
   function stopRun() {
@@ -1081,12 +1090,18 @@
     var input = $("message-input");
     var text = input.value.trim();
     if (!text || !currentRunId || input.disabled) return;
+    if (lastRun && lastRun.done) {
+      // Enter must not turn a message for the ended run into a new task by itself.
+      if (draftHeld) { draftHeld = false; showHeldNote(); return; }
+      startFollowUp(text);
+      return;
+    }
     if (inControl()) { toggleControl(text); return; }
     var note = $("message-note");
     $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(currentRunId) + "/message", { method: "POST", body: { note: text } }).then(function () {
       // Keep a draft typed while this request was in flight (KAN-391).
-      if (input.value.trim() === text) input.value = "";
+      if (input.value.trim() === text) { input.value = ""; draftHeld = false; }
       note.textContent = "Sent. Operon will read it on its next step.";
       note.hidden = false;
     }).catch(function (e) {
@@ -1096,6 +1111,49 @@
         : e.detail || "Could not send the message.";
       note.hidden = false;
     }).then(function () { if (lastRun && !lastRun.done && !lastRun.over) $("message-send").disabled = false; });
+  }
+
+  // A new run that is told what the ended one did (KAN-554).
+  var followUpSending = false;
+  var composerRunning = false;
+  var draftHeld = false;
+
+  function showHeldNote() {
+    var note = $("message-note");
+    note.textContent = "The run ended while you were typing. Press Start follow-up again to send this as a new task.";
+    note.hidden = false;
+  }
+
+  // The open run may not be the one followed, and an ended run is not polled again: set its box here.
+  function followUpSendingDone() {
+    followUpSending = false;
+    if (lastRun) setComposer(lastRun);
+  }
+
+  function startFollowUp(text) {
+    if (followUpSending) return;
+    var after = currentRunId;
+    var note = $("message-note");
+    var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
+    var mode = $("mode-select").value;
+    if (mode) body.permission_mode = mode;
+    followUpSending = true;
+    $("message-send").disabled = true;
+    note.hidden = true;
+    api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
+      followUpSendingDone();
+      refreshRuns();
+      if (currentRunId === after) navigate("/app/runs/" + encodeURIComponent(run.run_id));
+    }).catch(function (e) {
+      followUpSendingDone();
+      if (currentRunId !== after) return;
+      $("message-send").disabled = false;
+      if (e && e.status === 401) return;
+      note.textContent = noGoodAnswer(e)
+        ? "Operon gave no good answer; the run may have started. Check Past runs before you send it again."
+        : e.detail || "Could not start the follow-up.";
+      note.hidden = false;
+    });
   }
 
   // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----
@@ -1189,6 +1247,34 @@
     }
   }
 
+  // A step's cost is often under a cent: show its size, so the rows can be told apart.
+  function stepCostText(cost) {
+    if (typeof cost !== "number" || cost <= 0 || cost >= 0.01) return costText(cost);
+    return cost < 0.0001 ? "<$0.0001" : "$" + cost.toFixed(4);
+  }
+
+  // KAN-576: where the time and money went, closed until asked for.
+  function stepTimes(data) {
+    var details = el("details", "step-times");
+    details.appendChild(el("summary", null, "Time, cost and model per step"));
+    var table = el("table");
+    var head = el("tr");
+    ["Step", "What", "Time", "Cost", "Model"].forEach(function (name) { head.appendChild(el("th", null, name)); });
+    table.appendChild(el("thead")).appendChild(head);
+    var body = table.appendChild(el("tbody"));
+    function row(step, what, part) {
+      var tr = body.appendChild(el("tr"));
+      var models = part.models.length ? part.models.join(", ") : (part.cost_usd === 0 ? "none" : "not recorded");
+      [step, what, typeof part.seconds === "number" ? part.seconds.toFixed(1) + " s" : "not recorded",
+        stepCostText(part.cost_usd), models].forEach(function (text) { tr.appendChild(el("td", null, text)); });
+    }
+    data.rows.forEach(function (part) { row(String(part.step), part.label, part); });
+    if (data.other) row("", "Other (planning, waiting, between steps)", data.other);
+    row("", "Total", data.total);
+    details.appendChild(table);
+    return details;
+  }
+
   function renderFinish(report) {
     var box = $("finish");
     var card = report && report.summary_card;
@@ -1217,6 +1303,7 @@
     listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
     if (!finished) unfinishedWords(sum, report.state, card);
     box.appendChild(sum);
+    if (report.step_table) box.appendChild(stepTimes(report.step_table));
     box.hidden = false;
     $("run").setAttribute("data-final", "1"); // the card holds the answer, so the stop row does not repeat it
     if (stepLog) stepLog.finishId = report.run_id;

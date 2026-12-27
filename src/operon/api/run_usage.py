@@ -42,52 +42,115 @@ def latest_step_dir(run_dir: Path) -> Path | None:
     return max(candidates, key=lambda item: item[0])[1]
 
 
-def summarize_run_usage(run_id: str) -> UsageAggregate:
+def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | None, UsageAggregate]:
+    """The run's model usage per step (KAN-576). Key None holds the calls that belong to no step."""
     root = _runs_root()
     run_dir = safe_run_dir(root, run_id)
-    aggregate = UsageAggregate()
-    try:
-        entries = load_run_replay(run_id, root_dir=root)
-    except FileNotFoundError:
-        entries = []
+    parts: dict[int | None, UsageAggregate] = {}
+
+    def part(step: int | None) -> UsageAggregate:
+        return parts.setdefault(step, UsageAggregate())
+
+    def add(step: int | None, path: Path) -> None:
+        usage = _usage_from_path(path)
+        if usage is not None:
+            _merge_usage(part(step), usage)
+
     latest_logged_step_index = 0
-    for entry in entries:
+    for entry in load_entries(run_id) if entries is None else entries:
         if not isinstance(entry, (StepLog, PreStepFailureLog)):
             continue  # KAN-175: a run_end row carries no model usage
         latest_logged_step_index = max(latest_logged_step_index, entry.step_index)
         for usage in _entry_usages(entry):
-            _merge_usage(aggregate, usage)
+            _merge_usage(part(entry.step_index), usage)
+    if not run_dir.exists():
+        return parts
     # The one-shot planner's call belongs to no step (KAN-112).
-    planner_usage = _usage_from_path(run_dir / "planner_usage.json") if run_dir.exists() else None
-    if planner_usage is not None:
-        _merge_usage(aggregate, planner_usage)
-    if run_dir.exists():
-        for step in sorted(run_dir.glob("step_*")):
-            if step_missing_usage(step):
-                aggregate.steps_without_usage += 1
-        for path in run_dir.glob("step_*/*_usage.json"):
-            if _usage_from_path(path) is None:
-                aggregate.unreadable_usage_files += 1
-        # The intent check's call (KAN-407) sits in the gate stage, in no step log's debug fields.
-        for path in run_dir.glob("step_*/intent_check_usage.json"):
-            check_usage = _usage_from_path(path)
-            if check_usage is not None:
-                _merge_usage(aggregate, check_usage)
-        # The planner model's calls (KAN-396) are in no step log either.
-        for path in run_dir.glob("step_*/subtask_planner_*_usage.json"):
-            planner_call_usage = _usage_from_path(path)
-            if planner_call_usage is not None:
-                _merge_usage(aggregate, planner_call_usage)
-    step_dir = latest_step_dir(run_dir) if run_dir.exists() else None
+    add(None, run_dir / "planner_usage.json")
+    for step in sorted(run_dir.glob("step_*")):
+        if step_missing_usage(step):
+            part(_step_number(step)).steps_without_usage += 1
+    for path in run_dir.glob("step_*/*_usage.json"):
+        if _usage_from_path(path) is None:
+            part(_step_number(path.parent)).unreadable_usage_files += 1
+    # The intent check's call (KAN-407) sits in the gate stage, in no step log's debug fields,
+    # and the planner model's calls (KAN-396) are in no step log either.
+    for pattern in ("step_*/intent_check_usage.json", "step_*/subtask_planner_*_usage.json"):
+        for path in run_dir.glob(pattern):
+            add(_step_number(path.parent), path)
+    step_dir = latest_step_dir(run_dir)
     if step_dir is not None:
         step_index = int(step_dir.name.split("_", 1)[1])
         if step_index <= latest_logged_step_index:
-            return aggregate
+            return parts
         for filename in ("combined_usage.json", "computer_use_usage.json", "model_usage.json", "perception_usage.json", "policy_usage.json", "verification_usage.json", "final_check_usage.json"):
-            step_usage = _usage_from_path(step_dir / filename)
-            if step_usage is not None:
-                _merge_usage(aggregate, step_usage)
+            add(step_index, step_dir / filename)
+    return parts
+
+
+def total_usage(parts: dict[int | None, UsageAggregate]) -> UsageAggregate:
+    aggregate = UsageAggregate()
+    for part in parts.values():
+        _merge_aggregate(aggregate, part)
     return aggregate
+
+
+def summarize_run_usage(run_id: str) -> UsageAggregate:
+    return total_usage(usage_by_step(run_id))
+
+
+def known_cost(usage: UsageAggregate, places: int) -> float | None:
+    """The cost, or None when a call's cost is missing: the sum would read as less than it was (KAN-177)."""
+    if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls:
+        return None
+    return round(usage.estimated_cost_usd, places)
+
+
+def step_timing(
+    run_id: str, parts: dict[int | None, UsageAggregate] | None = None, entries: list[Any] | None = None
+) -> dict[int | None, dict[str, Any]]:
+    """Seconds, cost, models and calls per step (KAN-576); key None is the calls of no step."""
+    entries = load_entries(run_id) if entries is None else entries
+    parts = usage_by_step(run_id, entries) if parts is None else parts
+    spent: dict[int | None, list[float | None]] = {}
+    for entry in entries:
+        if isinstance(entry, StepLog):
+            spent.setdefault(entry.step_index, []).append(_step_seconds(entry))
+        elif isinstance(entry, PreStepFailureLog):
+            spent.setdefault(entry.step_index, [])
+    timing: dict[int | None, dict[str, Any]] = {}
+    for step in set(spent) | set(parts):
+        times = spent.get(step, [])
+        known = [seconds for seconds in times if seconds is not None]
+        usage = parts.get(step, UsageAggregate())
+        timing[step] = {
+            "seconds": round(sum(known), 3) if known and len(known) == len(times) else None,
+            "cost_usd": known_cost(usage, 8),
+            "models": sorted(usage.by_model),
+            "calls": usage.request_count,
+        }
+    return timing
+
+
+def load_entries(run_id: str) -> list[Any]:
+    """The run.jsonl rows, or none when the run has no log."""
+    try:
+        return load_run_replay(run_id, root_dir=_runs_root())
+    except FileNotFoundError:
+        return []
+
+
+def _step_number(step_dir: Path) -> int | None:
+    match = re.fullmatch(r"step_(\d+)", step_dir.name)
+    return int(match.group(1)) if match else None
+
+
+def _step_seconds(entry: StepLog) -> float | None:
+    if entry.step_latency_ms is not None:
+        return entry.step_latency_ms / 1000
+    if entry.started_at is not None and entry.finished_at is not None:
+        return max(0.0, (entry.finished_at - entry.started_at).total_seconds())
+    return None
 
 
 def usage_dashboard(limit: int = 50) -> dict[str, Any]:

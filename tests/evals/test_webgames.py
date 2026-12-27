@@ -32,27 +32,6 @@ ROWS = [_row("one", WORD_A), _row("one-easy", "delta-Word-000", "easy"), _row("m
         _row("robo-check", WORD_DROPPED, None, None)]
 
 
-@pytest.fixture
-def site_dir(tmp_path: Path, monkeypatch) -> Path:
-    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)  # importing the server loads this machine's .env
-    site = tmp_path / "site"
-    (site / "dist" / "assets").mkdir(parents=True)
-    (site / "dist" / "index.html").write_text("<html>page</html>", encoding="utf-8")
-    (site / "dist" / "assets" / "app.js").write_text(f"const p='{WORD_A}'", encoding="utf-8")
-    (site / "dist" / "code.wasm").write_bytes(b"\0asm")
-    body = "\n".join(json.dumps(r) for r in ROWS)
-    (site / w.TASKS_NAME).write_bytes(body.encode())
-    monkeypatch.setattr(w, "TASKS_SHA256", hashlib.sha256(body.encode()).hexdigest())
-    return site
-
-
-@pytest.fixture
-def tasks_file(tmp_path: Path) -> Path:
-    path = tmp_path / "tasks.json"
-    path.write_text(json.dumps(w.frozen_document(ROWS)), encoding="utf-8")
-    return path
-
-
 def fake_operon(answers: list[str | None], *, status: str = "succeeded", seen: list | None = None,
                 cost: float = 0.0, exit_code: int = 0, detail: str | None = None, cause: str | None = None):
     """A stand-in for ``operon run``: saves one step per answer (None is a click), then the run's state."""
@@ -262,7 +241,7 @@ def test_the_report_holds_no_password_and_sums_by_skill(site_dir: Path, tasks_fi
                                                                          detail=WORD_DROPPED))
     keys = {"benchmark", "harness", "auto_confirm", "started_at", "source_commit", "git_sha", "version", "model",
             "model_id", "run_uid", "label", "max_steps", "cost_cap_usd", "tasks_planned", "suite_size",
-            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices"}
+            "gemini_base_url", "complete", "budget_stop", "summary", "results", "prices", "finished_at"}
     assert set(report) == keys and report["benchmark"] == "webgames-base" and report["suite_size"] == 52
     assert report["complete"] is True and report["budget_stop"] is False and report["cost_cap_usd"] == 2.0
     assert report["label"].endswith("· WebGames") and report["max_steps"] == 30

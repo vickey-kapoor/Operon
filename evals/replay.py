@@ -262,7 +262,8 @@ def recordable_settings(settings: dict) -> dict[str, str]:
         if (
             value is None
             or value == "<set>"
-            or name in ("harness_profile_resolved", "operon_version")
+            or name in ("harness_profile_resolved", "operon_version", "code_commit", "code_modified",
+                        "prompt_fingerprint")
             or _SETTINGS_SKIPPED.search(name)
         ):
             continue
@@ -1026,7 +1027,9 @@ async def run_turns(turns: list[dict], *, mode: str, intent: str, width: int, he
         environment=environment,
     )
     terminal = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
-    run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=max_steps, permission_mode=permission_mode))
+    # KAN-550: a replay follows the recording to its end, so no dollar or time limit.
+    run = await loop.start_run(RunTaskRequest(intent=intent, max_steps=max_steps, permission_mode=permission_mode,
+                                              max_cost_usd=0, max_minutes=0, max_step_seconds=0))
     status, steps, resumes = run.status, 0, 0
     while steps < max_steps and status not in terminal:
         response = await loop.step_run(StepRequest(run_id=run.run_id))
@@ -1082,6 +1085,7 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
             stack.enter_context(patch("operon.agent.perception.settle._clock", clock.time))
         stack.enter_context(patch("operon.agent.hitl.notify_desktop", lambda **_: None))
         stack.enter_context(patch("operon.agent.hitl.post_hitl_webhook", _no_sleep))
+        stack.enter_context(patch("operon.agent.hitl.send_phone_notice", lambda *_a, **_k: None))
         stack.enter_context(patch("operon.agent.hitl.start_escalation_timer", _no_sleep))
         yield
 

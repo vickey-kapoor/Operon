@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -17,6 +15,7 @@ from operon.agent.backends.model_adapter.transports.openai_compat import (
     ModelTransportError,
 )
 from operon.clients.retry import RetrySchedule, pause
+from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.secret_text import mask_then_cut
 from operon.core.settings import get_settings
 from operon.models.usage import ModelUsage, merge_usage
@@ -151,42 +150,52 @@ class OpenAIResponsesClient:
         attempt = 0
         while True:
             attempt += 1
-            at, started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), time.monotonic()
+            call = ModelCallAttempt("openai", self.profile.model, attempt)
 
-            def note(reason: str, outcome: str) -> None:
+            def note(reason: str, outcome: str, log: Outcome, status: int | None, delay: float | None = None) -> None:
                 # Fixed words only: never the request, the key or anything the provider wrote.
-                self._attempts.append({"at": at, "attempt": attempt, "waited_s": round(time.monotonic() - started, 1),
+                self._attempts.append({"at": call.at, "attempt": attempt, "waited_s": call.seconds(),
                                        "reason": reason, "outcome": outcome})
+                call.record(log, status=status, wait_s=delay)
 
             try:
                 response = await self._client.post(self.url, json=payload, headers=headers)
             except asyncio.CancelledError:
-                note("CancelledError", "lost")
+                note("CancelledError", "lost", "cancelled", None)
                 raise
             except httpx.HTTPError as exc:
-                note(type(exc).__name__, "refused" if isinstance(exc, _NEVER_SENT) else "lost")
                 delay = schedule.next_delay()
+                kind: Outcome = "timeout" if isinstance(exc, httpx.TimeoutException) else "connection"
+                note(type(exc).__name__, "refused" if isinstance(exc, _NEVER_SENT) else "lost", kind, None, delay)
                 if delay is not None:
+                    words = "timeout" if kind == "timeout" else "connection error"
+                    logger.warning("Retrying OpenAI request after %s in %.1fs.", words, delay)
                     await save()
                     await pause(delay)
                     continue
                 raise ModelTransportError(f"OpenAI request failed: {exc}") from exc
+            except Exception as exc:
+                call.failed(exc)
+                raise
             if response.status_code >= 400:
-                note(f"HTTP {response.status_code}",
-                     "lost" if response.status_code in _TIMEOUT_STATUSES else "refused")
+                delay = None
                 if response.status_code in _RETRY_STATUSES:
                     delay = schedule.next_delay(
                         status=response.status_code, retry_after=response.headers.get("retry-after")
                     )
-                    if delay is not None:
-                        await save()
-                        await pause(delay)
-                        continue
+                note(f"HTTP {response.status_code}",
+                     "lost" if response.status_code in _TIMEOUT_STATUSES else "refused",
+                     status_outcome(response.status_code), response.status_code, delay)
+                if delay is not None:
+                    logger.warning("Retrying OpenAI request after http %s in %.1fs.", response.status_code, delay)
+                    await save()
+                    await pause(delay)
+                    continue
                 raise ModelTransportError(f"OpenAI HTTP {response.status_code}: {mask_then_cut(response.text, 300)}")
             try:
                 body = response.json()
             except ValueError as exc:
-                note("unreadable reply", "lost")
+                note("unreadable reply", "lost", "unusable", response.status_code)
                 raise ModelTransportError(f"OpenAI reply is not JSON: {mask_then_cut(response.text, 300)}") from exc
             reported = body.get("usage") if isinstance(body, dict) else None
             usage = self._usage(reported) if isinstance(reported, dict) and reported else None
@@ -196,10 +205,12 @@ class OpenAIResponsesClient:
                 # A cut-off answer is never acted on, whatever it holds: ask again, as after a timeout.
                 if usage is not None:
                     billed.append(usage)
-                note("max_output_tokens", "cut_off" if _complete(usage) else "lost" if usage is None else "no usage")
-                logger.warning("OpenAI's answer reached the limit of %d output tokens", MAX_OUTPUT_TOKENS)
                 delay = schedule.next_delay()
+                note("max_output_tokens", "cut_off" if _complete(usage) else "lost" if usage is None else "no usage",
+                     "unusable", response.status_code, delay)
+                logger.warning("OpenAI's answer reached the limit of %d output tokens", MAX_OUTPUT_TOKENS)
                 if delay is not None:
+                    logger.warning("Retrying OpenAI request after a cut-off answer in %.1fs.", delay)
                     await save()
                     await pause(delay)
                     continue
@@ -207,10 +218,13 @@ class OpenAIResponsesClient:
             if not isinstance(body, dict) or not isinstance(body.get("output"), list) or not body.get("id"):
                 if usage is not None:
                     billed.append(usage)
-                note("no output", "unusable" if _complete(usage) else "lost" if usage is None else "no usage")
+                note("no output", "unusable" if _complete(usage) else "lost" if usage is None else "no usage",
+                     "unusable", response.status_code)
                 raise ModelTransportError(f"OpenAI reply has no output: {mask_then_cut(str(body), 300)}")
             if not _complete(usage):
-                note("no usage", "no usage")  # the answer is used; what it cost is unknown, so it counts as lost
+                # The answer is used; what it cost is unknown, so it counts as lost.
+                note("no usage", "no usage", "ok", response.status_code)
+            call.record("ok", status=response.status_code)  # nothing, when noted just above
             billed.append(usage if usage is not None else self._usage({}))  # whatever counts it did report
             sent = usage.input_tokens if usage is not None and usage.input_tokens is not None else None
             output = None

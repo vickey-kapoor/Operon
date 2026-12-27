@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from operon.core.run_logging import append_lock
 from operon.models.logs import RunLogEntry
 from operon.store.background_writer import bg_writer
 from operon.store.masked import run_row_json
@@ -24,6 +25,6 @@ def append_step_log_critical(log_path: str | Path, entry: RunLogEntry) -> None:
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     line = run_row_json(entry) + "\n"
-    with path.open("a", encoding="utf-8") as fh:
+    with append_lock, path.open("a", encoding="utf-8") as fh:
         fh.write(line)
         fh.flush()

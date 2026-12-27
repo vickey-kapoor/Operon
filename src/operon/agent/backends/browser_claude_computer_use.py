@@ -24,7 +24,9 @@ from operon.agent.backends.base import (
     snapshot_hints,
 )
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
     plan_prompt_text,
@@ -36,6 +38,8 @@ from operon.agent.short_context import claude_messages_short, dialog_stop_text
 from operon.agent.task_suffix import task_suffix
 from operon.clients.anthropic import AnthropicClientError
 from operon.clients.anthropic_computer_use import (
+    COMPUTER_TOOLSET,
+    COMPUTER_TOOLSET_WITH_ZOOM,
     TOOLSET_NAME,
     AnthropicComputerUseHttpClient,
 )
@@ -151,6 +155,20 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
+
+    def prompt_texts(self) -> dict[str, str]:
+        toolset = COMPUTER_TOOLSET_WITH_ZOOM if getattr(self.client, "zoom", False) else COMPUTER_TOOLSET
+        return {
+            "template": self._prompt_template,
+            "system": self.system_prompt + batch_instruction() + give_up_instruction(),
+            "continue": _CONTINUE,
+            "hints_heading": _hint_text(["{note}"]),
+            "not_executed": _NOT_EXECUTED,
+            "zoom_not_run": _ZOOM_NOT_RUN,
+            "task_suffix": task_suffix(get_settings()),
+            "plan": plan_prompt_text(running_plan_on(), None),
+            "tools": tool_text([toolset, *getattr(self.client, "custom_tools", ())]),
+        }
 
     @property
     def model_label(self) -> str | None:
@@ -410,7 +428,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
                 retry_counts=json.dumps(state.retry_counts, sort_keys=True),
                 advisory_hints="\n".join(f"- {h}" for h in hints) if hints else "none",
-            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state) + earlier_task_note(state)
             return {"role": "user", "content": [{"type": "text", "text": prompt}, image_block]}
 
         if not conversation.pending_calls:

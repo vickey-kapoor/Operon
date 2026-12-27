@@ -330,6 +330,7 @@ def _start_loop(created: AgentState, **options) -> AgentLoop:
     run_store = Mock()
     run_store.root_dir = None
     run_store.create_run = Mock(return_value=created)
+    run_store.save_state = AsyncMock()
 
     executor = Mock()
     executor.reset_desktop = AsyncMock()

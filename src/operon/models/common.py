@@ -79,6 +79,9 @@ class FailureCategory(StrEnum):
     UNCERTAIN_SCREEN_STATE = "uncertain_screen_state"
     RETRY_LIMIT_REACHED = "retry_limit_reached"
     MAX_STEP_LIMIT_REACHED = "max_step_limit_reached"
+    # KAN-550: the run reached its dollar limit, or its task or step time limit.
+    COST_LIMIT_REACHED = "cost_limit_reached"
+    TIME_LIMIT_REACHED = "time_limit_reached"
     # KAN-175: the model itself called the run a failure (thin harness "gave up").
     MODEL_GAVE_UP = "model_gave_up"
     # KAN-204: the model replied with words only, no action, 3 times in a row.
@@ -123,6 +126,8 @@ class StopReason(StrEnum):
     SUBGOAL_ALREADY_COMPLETED = "subgoal_already_completed"
     RETRY_LIMIT_REACHED = "retry_limit_reached"
     MAX_STEP_LIMIT_REACHED = "max_step_limit_reached"
+    COST_LIMIT_REACHED = "cost_limit_reached"  # KAN-550
+    TIME_LIMIT_REACHED = "time_limit_reached"  # KAN-550
     # KAN-204: the model replied with words only, no action, 3 times in a row.
     MODEL_ONLY_TALKED = "model_only_talked"
     WAITING_FOR_USER = "waiting_for_user"
@@ -134,7 +139,7 @@ class StopReason(StrEnum):
 class RunFailureCause(StrEnum):
     """KAN-175: the one cause a failed run ended with, from a fixed list a bench can group by.
 
-    The loop and API store the first eleven in ``AgentState.failure_cause``, except ``needs_user``
+    The loop and API store the first thirteen in ``AgentState.failure_cause``, except ``needs_user``
     and ``cancelled``, which ``cause_from_state`` derives from the run's status. The last four are
     for benchmark reports only: the bench could not finish the task (``timeout``,
     ``bench_error``), the run said done but the grader disagreed (``wrong_result``), or no
@@ -145,6 +150,8 @@ class RunFailureCause(StrEnum):
     """
 
     MAX_STEPS = "max_steps"
+    COST_LIMIT = "cost_limit"
+    TIME_LIMIT = "time_limit"
     MODEL_GAVE_UP = "model_gave_up"
     MODEL_ONLY_TALKED = "model_only_talked"
     API_ERROR = "api_error"
@@ -188,6 +195,10 @@ class RunTaskRequest(StrictModel):
     benchmark: str | None = Field(default=None, min_length=1)
     mode: str = Field(default="batch", pattern=r"^(observable|batch)$")
     max_steps: int = Field(default=25, ge=1, le=200)
+    # KAN-550: where this run stops by itself. None = the setting (OPERON_MAX_TASK_USD, ...); 0 = no limit.
+    max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    max_minutes: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    max_step_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     # ask | risky | auto (see agent/policy/trust_gate.py); None = OPERON_PERMISSION_MODE.
     permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
     # KAN-205: hide every window (Win+D) before a desktop run starts. None = only when the run is
@@ -198,6 +209,8 @@ class RunTaskRequest(StrictModel):
     # KAN-397 (OPERON_TASK_FILES): files saved into the run's own folder, or one folder the run may use.
     files: list[TaskFile] = Field(default_factory=list, max_length=10)
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    # KAN-554: the ended run this task follows up on. It is only read.
+    follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
     @field_validator("intent", mode="before")
     @classmethod

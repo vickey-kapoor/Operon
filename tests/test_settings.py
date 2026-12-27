@@ -233,12 +233,15 @@ _PLAIN_SWITCHES_OFF = [
     "benchmark",
 ]
 # Graduated: on by default on purpose. (`tools` is unset by default and resolves to on.)
-_GRADUATED_ON = [("trust_gate", True), ("zoom", "dense")]
+_GRADUATED_ON = [
+    ("trust_gate", True), ("zoom", "dense"),
+    ("max_task_usd", 1.0), ("max_task_minutes", 30.0), ("max_step_seconds", 300.0),
+]
 _GRADUATED_RESOLVED = ["tools"]
 # Plain configuration: models, paths, hosts, keys, timeouts and sizes; no feature to turn on.
 _PLAIN_CONFIG = {
     "api_keys", "gemini_safety", "cors_origins", "allowed_hosts", "api_url", "runs_retain_days", "stream_token_ttl_s",
-    "hitl_webhook_url", "config_dir", "runtime_root", "runs_root", "browser_artifacts_root",
+    "hitl_webhook_url", "phone_notify_url", "config_dir", "runtime_root", "runs_root", "browser_artifacts_root",
     "desktop_artifacts_root", "test_artifacts_root", "gemini_api_key", "google_api_key", "gemini_model",
     "gemini_api_base_url", "vertex_project", "vertex_location", "model_registry", "anthropic_api_key",
     "anthropic_api_base_url", "openai_api_key", "openweight_api_key", "openai_api_base_url", "desktop_backend", "desktop_model",

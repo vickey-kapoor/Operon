@@ -1,6 +1,7 @@
 """Agent loop orchestrator for the vision-driven automation workflow."""
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -10,7 +11,7 @@ import re
 import time
 import unicodedata
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
-from operon.agent import task_files
+from operon.agent import follow_up, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
 from operon.agent.channels import OTHER, add_counts, count_channels, structure_problems
@@ -47,6 +48,7 @@ from operon.agent.failure_cause import (
     error_text,
     note_failure,
 )
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.intent_check import (
     INTENT_CHECK_DEADLINE_S,
     INTENT_CHECK_USAGE_FILE,
@@ -100,6 +102,7 @@ from operon.agent.policy.trust_gate import (
     resolve_permission_mode,
 )
 from operon.agent.policy.verifier import VerifierService
+from operon.agent.prompt_version import prompt_fingerprint
 from operon.agent.resume_hint import RESUME_HINT_SOURCE, build_resume_hint
 from operon.agent.running_plan import parse_plan_block, strip_plan_block
 from operon.agent.short_context import ran_first
@@ -133,6 +136,7 @@ from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import (
+    append_lock,
     run_dir_in,
     run_log_scope,
     set_log_step,
@@ -147,8 +151,11 @@ from operon.core.running_plan_switch import (
 )
 from operon.core.secret_text import (
     WITHHELD,
+    default_masker,
     intent_for_api,
+    loop_text,
     mask_then_cut,
+    safe_end,
     saved_json,
     saved_text,
 )
@@ -188,13 +195,14 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, PendingApproval
+from operon.models.usage import run_spend_usd
 from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
 )
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
-from operon.store.masked import masked_row, masked_to_compare
+from operon.store.masked import masked_row, masked_to_compare, scrub_typed_secrets
 from operon.store.memory import MemoryStore
 from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
@@ -276,6 +284,66 @@ def _writes_question(method: Callable[_PauseP, Awaitable[RunResponse]]) -> Calla
             scratch.writing_question = False
 
     return wrapper
+
+
+def _task_clock() -> float:
+    """The clock a run's time limit is counted with (KAN-550); tests patch it."""
+    return time.monotonic()
+
+
+class _LimitHit(NamedTuple):
+    """Why a run is ending at one of its limits (KAN-550)."""
+
+    stop_reason: StopReason
+    cause: RunFailureCause
+    category: FailureCategory
+    message: str
+
+
+def _cost_limit_hit(spent: float, limit: float) -> _LimitHit:
+    return _LimitHit(
+        StopReason.COST_LIMIT_REACHED,
+        RunFailureCause.COST_LIMIT,
+        FailureCategory.COST_LIMIT_REACHED,
+        f"Cost limit reached: the run's model calls cost about ${spent:.2f} and the limit is ${limit:.2f}. "
+        "Change it with OPERON_MAX_TASK_USD; 0 turns it off.",
+    )
+
+
+def _time_limit_hit(message: str) -> _LimitHit:
+    return _LimitHit(
+        StopReason.TIME_LIMIT_REACHED, RunFailureCause.TIME_LIMIT, FailureCategory.TIME_LIMIT_REACHED, message
+    )
+
+
+def _task_time_hit(used_seconds: float, max_minutes: float) -> _LimitHit:
+    return _time_limit_hit(
+        f"Time limit reached: the run worked {used_seconds / 60:.1f} minutes and the limit is {max_minutes:g} minutes "
+        "(time waiting for you does not count). Change it with OPERON_MAX_TASK_MINUTES; 0 turns it off."
+    )
+
+
+def _step_time_hit(step_index: int, max_seconds: float) -> _LimitHit:
+    return _time_limit_hit(
+        f"Step time limit reached: step {step_index} ran for more than {max_seconds:g} seconds. "
+        "Change it with OPERON_MAX_STEP_SECONDS; 0 turns it off."
+    )
+
+
+@contextlib.contextmanager
+def _deadline_held(deadline: asyncio.Timeout | None) -> Iterator[None]:
+    """Run input without the step's deadline, then set it again: a cancel would not stop an input thread (KAN-550).
+
+    The time still counts: a deadline that passed meanwhile ends the step at its next wait."""
+    if deadline is None or deadline.expired():
+        yield
+        return
+    when = deadline.when()
+    deadline.reschedule(None)
+    try:
+        yield
+    finally:
+        deadline.reschedule(when)
 
 
 def _trace(stage: str, detail: str = "") -> None:
@@ -685,7 +753,7 @@ def _remember_person_instruction(state: AgentState, said: str) -> None:
     text = said.strip()
     if not text:
         return
-    masked = _masked_or_withheld(text)
+    masked = loop_text(text)  # the checker reads it: what was typed into a field is masked by the record writers only
     # Text holding a secret is not cut in memory: a part of it would slip past the mask on the saved prompt.
     own = _cut_instruction(text) if masked == text else text
     entry_id = uuid4().hex
@@ -898,6 +966,8 @@ class RunScratch:
     dialog_skipped_fp: str | None = None
     # OPERON_DONE_PROOF: each finished step's log row, kept for the check (KAN-332).
     proof_rows: list[dict[str, Any]] = field(default_factory=list)
+    # KAN-553: the typed-value count this run's files were last rewritten for.
+    typed_scrubbed: int = 0
     # KAN-116: the last step that got the "write an Expect line" reminder.
     expect_reminded: int = 0
     # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
@@ -959,6 +1029,11 @@ class AgentLoop:
         self.capture_service = capture_service
         self.perception_service = perception_service
         self.run_store = run_store
+        # KAN-555: the store says when a run ends, whichever path ended it. A module function, so the store that
+        # parallel loops share does not hold on to one of them.
+        from operon.agent.hitl import notify_run_ended
+
+        run_store.on_ended = notify_run_ended
         self.policy_service = policy_service
         self.executor = executor
         self.verifier_service = verifier_service
@@ -1026,6 +1101,17 @@ class AgentLoop:
         _trace("START_RUN", f"intent={request.intent!r}  origin={url_origin_for_log(request.start_url)!r}")
         if get_settings().subtask_planner and self.subtask_planner_client is None:
             check_planner_config(get_settings())  # KAN-396: refused before anything is made or opened
+        # KAN-554: a follow-up reads the ended run first, so a run that cannot be followed changes nothing.
+        earlier = None
+        if request.follow_up_of:
+            environment = "browser" if self.environment is UnifiedEnvironment.BROWSER else "desktop"
+            await bg_writer.flush()
+            earlier = await asyncio.to_thread(
+                follow_up.read_follow_up, request.follow_up_of, environment, self.run_store.root_dir
+            )
+            if environment == "browser" and not request.start_url:
+                # It goes through the start-page checks below like any other start_url.
+                request = request.model_copy(update={"start_url": earlier.start_url})
         start_check: TrustResult | None = None
         if request.start_url:
             # KAN-191: a hard refusal, with the trust gate on or off (never a pause to approve).
@@ -1065,7 +1151,7 @@ class AgentLoop:
             max_steps=request.max_steps,
         )
         try:
-            return await self._start_saved_run(record, request, start_check, given)
+            return await self._start_saved_run(record, request, start_check, given, earlier)
         except asyncio.CancelledError:
             # KAN-358: a client that hangs up mid-start must not leave a PENDING run behind. Recorded
             # like a stop (CANCELLED, then the stop path's cleanup), because nobody's code crashed.
@@ -1075,6 +1161,21 @@ class AgentLoop:
             if _strict_errors() and isinstance(exc, _BUG_EXCEPTIONS):
                 raise  # KAN-158: a bug in Operon surfaces as itself in the test suite
             raise RunStartFailed(record.run_id) from exc
+
+    def _record_prompt_fingerprint(self, record) -> None:
+        """Save which prompts this run uses (KAN-578); a failure never stops the run."""
+        record_fingerprint = getattr(self.run_store, "record_prompt_fingerprint", None)
+        if record_fingerprint is None:
+            return
+        try:
+            backend = self.perception_service
+            # The same plan scopes a step has (``step_run`` and the planner stage).
+            review = getattr(record, "plan_review", None) is not None
+            with running_plan_scope(review), planner_owns_plan_scope(_planner_active(record)):
+                fingerprint = prompt_fingerprint(backend) if isinstance(backend, AgentBackend) else None
+            record_fingerprint(record.run_id, fingerprint)
+        except Exception as exc:
+            self._recovered(record.run_id, "prompt_fingerprint", exc)
 
     async def _cancel_unfinished_start(self, run_id: str) -> None:
         """Mark a run whose start was cancelled CANCELLED and close what the start opened (KAN-358)."""
@@ -1089,22 +1190,31 @@ class AgentLoop:
 
     async def _start_saved_run(
         self, record, request: RunTaskRequest, start_check: TrustResult | None,
-        given: task_files.TaskInputs | None = None,
+        given: task_files.TaskInputs | None = None, earlier: follow_up.FollowUp | None = None,
     ) -> RunResponse:
         """The part of ``start_run`` after the record exists; a crash here fails the run (KAN-358).
 
         Runs inside the run's log scope (KAN-257), so its log lines carry the run id."""
         with run_log_scope(record.run_id, self._run_dir(record.run_id)):
-            return await self._start_saved_run_in_scope(record, request, start_check, given)
+            return await self._start_saved_run_in_scope(record, request, start_check, given, earlier)
 
     async def _start_saved_run_in_scope(
         self, record, request: RunTaskRequest, start_check: TrustResult | None,
-        given: task_files.TaskInputs | None = None,
+        given: task_files.TaskInputs | None = None, earlier: follow_up.FollowUp | None = None,
     ) -> RunResponse:
         self._created_runs.add(record.run_id)
         record_profile = getattr(self.run_store, "record_harness_profile", None)
         if record_profile is not None:
             record_profile(record.run_id, "thin")
+        # KAN-550: resolved once and kept on the run, so it keeps its limits across restarts. None = no limit.
+        settings = get_settings()
+        for name, asked, default in (
+            ("max_cost_usd", request.max_cost_usd, settings.max_task_usd),
+            ("max_minutes", request.max_minutes, settings.max_task_minutes),
+            ("max_step_seconds", request.max_step_seconds, settings.max_step_seconds),
+        ):
+            setattr(record, name, (default if asked is None else asked) or None)
+        await self.run_store.save_state(record)
         if request.permission_mode is not None:
             # Kept on the run so every step (and its report) uses the mode it started with.
             record.permission_mode = request.permission_mode
@@ -1116,9 +1226,18 @@ class AgentLoop:
                 record.task_files = await asyncio.to_thread(task_files.save_files, run_dir, given.files)
             record.work_folder = str(given.work_folder) if given.work_folder else None
             await self.run_store.save_state(record)
+        if earlier is not None:
+            # KAN-554: saved before the planner or any step, so both see it.
+            record.follow_up_of = earlier.run_id
+            record.earlier_task = earlier.account
+            record.earlier_requests = earlier.requests
+            record.earlier_given_files = earlier.given_files
+            await self.run_store.save_state(record)
         if request.review_plan:
             record.plan_review = "wanted"
             await self.run_store.save_state(record)
+        # After what decides the plan is known, so it hashes what the first step will send.
+        self._record_prompt_fingerprint(record)
         _trace("START_RUN", f"run_id={record.run_id}")
         # Selecting this run on the executor must wait for any other run's step in
         # flight, or that step's next capture or batch child would land in this run's
@@ -1305,7 +1424,7 @@ class AgentLoop:
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record)), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record) + earlier_task_note(record)), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
                 return
@@ -2004,6 +2123,7 @@ class AgentLoop:
                     return await self._step_run_locked(request, on_begin)
                 finally:
                     await self._flush_recovered_errors(request.run_id)
+                    await self._scrub_typed_secrets(request.run_id)
 
     def _recovered(
         self, run_id: str | None, site: str, exc: BaseException, *, level: int = logging.WARNING
@@ -2044,6 +2164,27 @@ class AgentLoop:
         record.recovered_errors = merged
         await self.run_store.save_state(record)
 
+    async def _scrub_typed_secrets(self, run_id: str) -> None:
+        """After a step: rewrite what was written before a password or card field was known (KAN-553). Once per new
+        typed value, and again when the run has ended, so state.json keeps nothing raw."""
+        masker = default_masker()
+        version = masker.typed_version
+        if not masker.typed_values():
+            return
+        try:
+            record = await self.run_store.get_run(run_id)
+            ended = record is not None and record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
+            if self._peek(run_id).typed_scrubbed == version and not ended:
+                return
+            run_dir = self._run_dir(run_id)
+            memory = getattr(self.memory_store, "memory_path", None)
+            extra = (memory,) if isinstance(memory, Path) else ()
+            await bg_writer.run(lambda: scrub_typed_secrets(run_dir, extra, ended=ended))
+            if not ended:
+                self._scratch(run_id).typed_scrubbed = version
+        except Exception as exc:
+            self._recovered(run_id, "scrub_typed_secrets", exc)
+
     async def _step_run_locked(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
     ) -> RunResponse:
@@ -2058,9 +2199,109 @@ class AgentLoop:
         if isinstance(begun, RunResponse):
             return begun
         ctx = begun
-        # KAN-393: a run that asked to check the plan has the running plan on for its own steps.
-        with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None):
-            return await self._run_stages(ctx)
+        ctx.active_started = _task_clock()
+        try:
+            # KAN-393: a run that asked to check the plan has the running plan on for its own steps.
+            with running_plan_scope(getattr(ctx.record, "plan_review", None) is not None):
+                return await self._run_within_time(ctx)
+        finally:
+            await self._add_active_seconds(ctx)
+
+    async def _run_within_time(self, ctx: StepContext) -> RunResponse:
+        """The step's stages under its deadline (KAN-550): the step limit or the task's time left, the shorter."""
+        record = ctx.record
+        budget = record.max_step_seconds
+        left = None if record.max_minutes is None else record.max_minutes * 60 - record.active_seconds
+        task_is_shorter = left is not None and (budget is None or left <= budget)
+        deadline = asyncio.timeout(left if task_is_shorter else budget)
+        try:
+            async with deadline:
+                ctx.deadline = deadline
+                return await self._run_stages(ctx)
+        except Exception as exc:
+            if not deadline.expired():
+                raise  # someone else's TimeoutError or error, not this limit
+            if not (isinstance(exc, TimeoutError) and isinstance(exc.__cause__, asyncio.CancelledError)):
+                # Not the deadline's own: something else failed while the step unwound. Strict mode raises a bug.
+                self._recovered(ctx.run_id, "step_deadline", exc)
+        if task_is_shorter and record.max_minutes is not None:
+            used = record.active_seconds + _task_clock() - ctx.active_started
+            hit = _task_time_hit(used, record.max_minutes)
+        else:
+            assert budget is not None  # an expired deadline had a limit
+            hit = _step_time_hit(ctx.step_index, budget)
+        return await self._end_for_limit(record, hit)
+
+    async def _add_active_seconds(self, ctx: StepContext) -> None:
+        """Count this step's time into the run, however the step ended (KAN-550). Only a time limit reads it."""
+        if ctx.record.max_minutes is None:
+            return
+        elapsed = max(0.0, _task_clock() - ctx.active_started)
+        try:
+            record = await self.run_store.get_run(ctx.run_id)
+            if record is not None:
+                record.active_seconds += elapsed
+                await self.run_store.save_state(record)
+        except Exception as exc:
+            self._recovered(ctx.run_id, "save_active_time", exc)
+
+    async def _limit_hit(self, record: AgentState, *, used_seconds: float | None = None) -> _LimitHit | None:
+        """The limit the run has reached, if any: dollars from its usage files, and time when given."""
+        run_dir = self._run_dir(record.run_id)
+        if record.max_cost_usd is not None and run_dir is not None:
+            await bg_writer.flush()  # backends queue their usage files
+            spent = await asyncio.to_thread(run_spend_usd, run_dir)
+            if spent >= record.max_cost_usd:
+                return _cost_limit_hit(spent, record.max_cost_usd)
+        if used_seconds is not None and record.max_minutes is not None and used_seconds >= record.max_minutes * 60:
+            return _task_time_hit(used_seconds, record.max_minutes)
+        return None
+
+    async def _stop_at_cost_limit(self, ctx: StepContext) -> RunResponse | None:
+        """Mid-step, after a paid call: end the run before anything else is paid for or done."""
+        if ctx.record.max_cost_usd is None:
+            return None
+        hit = await self._limit_hit(ctx.record)
+        if hit is not None:
+            return await self._end_for_limit(ctx.record, hit)
+        if await self._run_cancelled(ctx.run_id):  # a stop that came in while the files were read
+            await self._save_efficiency(ctx.record)
+            return self._cancelled_response(ctx.record)
+        return None
+
+    async def _end_for_limit(self, record: AgentState, hit: _LimitHit) -> RunResponse:
+        """Fail the run at a limit and clean it up. A stop, a pause or a finished run stays as it is."""
+        record = await self.run_store.get_run(record.run_id) or record
+        if await self._run_cancelled(record.run_id):
+            await self._save_efficiency(record)
+            return self._cancelled_response(record)
+        if record.status in {RunStatus.PENDING, RunStatus.RUNNING}:
+            record = await self._fail_run(record, hit)
+        if record.status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+            try:
+                await self._cleanup_completed_run(record.run_id)
+            except Exception as exc:
+                self._recovered(record.run_id, "cleanup_after_limit", exc)
+            await self._save_efficiency(record)
+        return RunResponse(
+            run_id=record.run_id,
+            status=record.status,
+            intent=intent_for_api(record.intent),
+            step_count=record.step_count,
+        )
+
+    async def _fail_run(self, record: AgentState, hit: _LimitHit) -> AgentState:
+        """FAILED at a limit, with its cause, its text and a ``run_end`` row."""
+        record.stop_reason = hit.stop_reason
+        note_failure(record, cause=hit.cause, detail=hit.message)
+        append_run_end(
+            self._run_log_path(record.run_id),
+            record,
+            status=RunStatus.FAILED,
+            category=hit.category,
+            message=hit.message,
+        )
+        return await self.run_store.set_status(record.run_id, RunStatus.FAILED)
 
     async def _run_stages(self, ctx: StepContext) -> RunResponse:
         await self._warmup_stage(ctx)
@@ -2071,6 +2312,8 @@ class AgentLoop:
         self._add_secrets_hint(ctx)
         if (early := await self._planner_stage(ctx)) is not None:
             return early
+        if get_settings().subtask_planner and (early := await self._stop_at_cost_limit(ctx)) is not None:
+            return early
         with planner_owns_plan_scope(_planner_active(ctx.record)):
             return await self._run_model_stages(ctx)
 
@@ -2079,13 +2322,33 @@ class AgentLoop:
         if (early := await self._perceive_stage(ctx)) is not None:
             return early
         await self._decide_stage(ctx)
+        # KAN-550: over the dollar limit, the decided action does not run; the model's own "done" still ends the run.
+        acts = ctx.decision.action.action_type is not ActionType.STOP
+        if acts and (early := await self._stop_at_cost_limit(ctx)) is not None:
+            return early
         if (early := await self._gate_stage(ctx)) is not None:
             return early
+        if acts and get_settings().intent_check and (early := await self._stop_at_cost_limit(ctx)) is not None:
+            return early
+        # KAN-550: no deadline from here on. A cancel cannot stop an input thread, so the run would be failed and
+        # cleaned up while it still typed. The model calls left have their own deadlines, and the limits are
+        # checked again once the step is done.
+        if ctx.deadline is not None and not ctx.deadline.expired():
+            ctx.deadline.reschedule(None)
         await self._execute_and_verify_stage(ctx)
         await self._recover_stage(ctx)
         self._record_step_stage(ctx)
         response = await self._finish_step_stage(ctx)
-        return await self._pause_for_cancelled_dialog(ctx, response)
+        response = await self._pause_for_cancelled_dialog(ctx, response)
+        if response.status is RunStatus.RUNNING:
+            took = _task_clock() - ctx.active_started
+            hit = await self._limit_hit(ctx.record, used_seconds=ctx.record.active_seconds + took)
+            step_limit = ctx.record.max_step_seconds
+            if hit is None and step_limit is not None and took >= step_limit:
+                hit = _step_time_hit(ctx.step_index, step_limit)
+            if hit is not None:
+                return await self._end_for_limit(ctx.record, hit)
+        return response
 
     async def _begin_step(
         self, request: StepRequest, on_begin: Callable[[AgentState], None] | None = None
@@ -2124,6 +2387,9 @@ class AgentLoop:
                 intent=intent_for_api(updated.intent),
                 step_count=updated.step_count,
             )
+        # KAN-550: nothing is paid for once the money or the time is already used up.
+        if (hit := await self._limit_hit(record, used_seconds=record.active_seconds)) is not None:
+            return await self._end_for_limit(record, hit)
 
         step_index = record.step_count + 1
         set_log_step(step_index)  # KAN-257: every log line of this step carries its number
@@ -2154,7 +2420,8 @@ class AgentLoop:
             # honor the trust gate (e.g. OPERON_TRUST_ALLOW_DOMAINS) instead of bypassing it.
             if self._trust_gate.evaluate(warmup).verdict is TrustVerdict.ALLOW:
                 logger.info("Bootstrap warmup: no start URL — navigating to google.com")
-                await self.executor.execute(warmup)
+                with _deadline_held(ctx.deadline):
+                    await self.executor.execute(warmup)
             else:
                 logger.info("Bootstrap warmup: trust gate blocks google.com — skipping warmup navigation")
         await self._warmup_wait()
@@ -2322,7 +2589,7 @@ class AgentLoop:
         prompt = ""
         try:
             prompt = build_prompt(
-                task_files.task_as_read(state),
+                task_files.task_as_read(state) + earlier_task_note(state),
                 plan=state.running_plan,
                 reports=planner.reports,
                 progress=build_task_note(
@@ -2441,10 +2708,10 @@ class AgentLoop:
     def _keep_report(planner: SubtaskPlannerState, words: str) -> None:
         # Masked before the cut, as every saved text is (KAN-426): as written, since a secret may hold a line break
         # or two spaces, and again on one line.
-        line = one_line(_masked_or_withheld(words))
+        line = one_line(loop_text(words))  # the planner model reads the report
         report = SubtaskReport(
             subtask=planner.subtask or "the whole task",
-            report=_masked_or_withheld(line)[:MAX_REPORT_CHARS],
+            report=(masked := loop_text(line))[: safe_end(masked, MAX_REPORT_CHARS)],
         )
         planner.reports = [*planner.reports, report][-KEPT_ITEMS:]
 
@@ -3055,7 +3322,7 @@ class AgentLoop:
             actions, steps = read_run_rows(rows)
             proof_steps = ctx.decision.action.proof_steps
             findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)
-            if masked_to_compare(closing) != closing:
+            if masked_to_compare(closing, typed=False) != closing:
                 findings = unquoted(findings)  # KAN-433: the findings are saved and sent back to the model
             # KAN-364: the typed field is the source; the prose parser is a fallback whose use is logged, to be measured.
             cited_by = steps_cited(closing, proof_steps)[1]
@@ -3807,7 +4074,7 @@ class AgentLoop:
         if root is None:
             return
         try:
-            with (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
+            with append_lock, (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"url": url_origin_for_log(url)}) + "\n")
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)
@@ -4258,7 +4525,6 @@ class AgentLoop:
         """``text`` with every stored secret and secret shape masked; None when the secrets cannot be read,
         so the caller writes nothing of it (fail closed, KAN-376)."""
         from operon.core import vault
-        from operon.core.secret_text import default_masker
 
         try:
             return default_masker().mask(text)
@@ -4628,17 +4894,20 @@ class AgentLoop:
         )
 
     def _notify_person(self, run_id: str, *, intent: str, page_hint: str, message: str, url: str | None) -> None:
-        """Tell the person a run waits on them: desktop notice, the HITL webhook, and the
+        """Tell the person a run waits on them: desktop notice, phone notice, the HITL webhook, and the
         escalating re-notification while it stays paused."""
         from operon.agent.hitl import (
             notify_desktop,
             post_hitl_webhook,
+            send_phone_notice,
             start_escalation_timer,
         )
 
         # Fire desktop notification (best-effort). It stays in the OS notification history, so secrets are
         # masked before the cut, and the text is withheld when they cannot be read, like the webhook (KAN-421).
         notify_desktop(title="Operon needs you", message=_masked_or_withheld(message)[:120])
+
+        send_phone_notice("Operon needs you", intent, message)  # once per pause; reminders stay on the desktop
 
         # POST webhook (reliable channel — always attempted, always logged).
         asyncio.create_task(

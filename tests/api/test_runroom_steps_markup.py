@@ -71,6 +71,23 @@ def test_a_cost_under_half_a_cent_is_never_shown_as_zero() -> None:
     assert json.loads(out.stdout) == ["<$0.01", "<$0.01", "$0.01", "$0.00", "$0.50", "cost not recorded"]
 
 
+def test_a_step_cost_under_a_cent_shows_its_size() -> None:
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    body = _JS[_JS.index("function costText"):_JS.index("function statusLine")]
+    body += _JS[_JS.index("function stepCostText"):_JS.index("function stepTimes")]
+    script = body + "console.log(JSON.stringify([0.0012, 0.0049, 0.00004, 0.01, 0, 0.5, null].map(stepCostText)));"
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, check=True, encoding="utf-8")
+    assert json.loads(out.stdout) == ["$0.0012", "$0.0049", "<$0.0001", "$0.01", "$0.00", "$0.50", "cost not recorded"]
+
+
 def test_a_failed_tool_card_says_tried_not_ran() -> None:
     import json
     import shutil

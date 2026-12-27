@@ -52,6 +52,11 @@ class AgentBackend(ABC):
     # (KAN-395) can repeat it after it condenses the turns that held it.
     _person_notes: dict[str, list[PersonNote]]
 
+    def prompt_texts(self) -> dict[str, str]:
+        """The static instruction texts and tool declarations this backend sends under the current settings,
+        by name, for the run's prompt fingerprint (KAN-578). Nothing about one run; empty when it sends none."""
+        return {}
+
     def note_person_words(self, words: str, run_id: str, step: int | None = None) -> None:
         """The person said ``words`` to this run (a correction, a message): their words only, without the
         wording Operon wraps a hint in. Optional hook; blank words add nothing."""

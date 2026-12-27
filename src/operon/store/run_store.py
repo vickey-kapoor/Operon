@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Dict
@@ -20,11 +22,15 @@ from operon.store.background_writer import bg_writer
 from operon.store.masked import state_json
 from operon.store.run_lifecycle import outcome_of, record_run_end, write_run_start
 
+logger = logging.getLogger(__name__)
+
 
 class RunStore(ABC):
     """Typed interface for local run state persistence."""
 
     root_dir: Path
+    # Called once when a run goes from not ended to succeeded or failed (not on a cancel).
+    on_ended: Callable[[AgentState], None] | None = None
 
     @abstractmethod
     def create_run(
@@ -155,6 +161,9 @@ class FileBackedRunStore(RunStore):
             # A stop is final: a step that was in flight when it landed (a recovery
             # reset, a perception failure) must not write RUNNING or FAILED over it.
             return record
+        just_ended = record.status not in (RunStatus.SUCCEEDED, RunStatus.FAILED) and status in (
+            RunStatus.SUCCEEDED, RunStatus.FAILED,
+        )
         record.status = status
         outcome = outcome_of(status)
         if outcome is not None:
@@ -167,6 +176,11 @@ class FileBackedRunStore(RunStore):
         self._write_state(record)
         if get_settings().checkpoints and status in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED):
             run_owner.release(self._ensure_run_dir(run_id))
+        if just_ended and self.on_ended is not None:
+            try:
+                self.on_ended(record)
+            except Exception as exc:  # a listener must never break the run's ending
+                logger.warning("run-ended callback failed for %s: %s", run_id, type(exc).__name__)
         return record
 
     def claim_run(self, run_id: str) -> None:

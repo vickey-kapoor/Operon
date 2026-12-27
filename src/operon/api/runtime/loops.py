@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
+from operon.agent.hitl import wait_for_phone_notices
 from operon.agent.loop import AgentLoop
 from operon.agent.perception.capture import ScreenCaptureService
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
@@ -47,7 +48,8 @@ def iter_built_executors():
 
 async def close_built_runtime() -> None:
     """Release what the built loops hold: each executor's ``aclose()``, then the
-    desktop environment provider's ``stop()`` (KAN-80). Never raises.
+    desktop environment provider's ``stop()`` (KAN-80). Phone notices still being sent are awaited
+    beside the closes (KAN-555). Never raises.
 
     The executors close side by side: each close has its own time limit, and one after another the
     (billed) machine would stay on for the sum of them (KAN-496)."""
@@ -60,7 +62,7 @@ async def close_built_runtime() -> None:
 
     executors = {id(executor): executor for executor in iter_built_executors()}
     closers = [getattr(executor, "aclose", None) for executor in executors.values()]
-    await asyncio.gather(*(close(aclose) for aclose in closers if aclose is not None))
+    await asyncio.gather(wait_for_phone_notices(), *(close(aclose) for aclose in closers if aclose is not None))
     runtime = current_runtime()
     runtime.shutting_down = True  # first: a retry still running in a worker thread must not start a machine now
     start_timed_out = await _wait_for_pending_start(runtime)

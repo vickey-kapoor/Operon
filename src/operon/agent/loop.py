@@ -1028,6 +1028,11 @@ class AgentLoop:
         self.capture_service = capture_service
         self.perception_service = perception_service
         self.run_store = run_store
+        # KAN-555: the store says when a run ends, whichever path ended it. A module function, so the store that
+        # parallel loops share does not hold on to one of them.
+        from operon.agent.hitl import notify_run_ended
+
+        run_store.on_ended = notify_run_ended
         self.policy_service = policy_service
         self.executor = executor
         self.verifier_service = verifier_service
@@ -4871,17 +4876,20 @@ class AgentLoop:
         )
 
     def _notify_person(self, run_id: str, *, intent: str, page_hint: str, message: str, url: str | None) -> None:
-        """Tell the person a run waits on them: desktop notice, the HITL webhook, and the
+        """Tell the person a run waits on them: desktop notice, phone notice, the HITL webhook, and the
         escalating re-notification while it stays paused."""
         from operon.agent.hitl import (
             notify_desktop,
             post_hitl_webhook,
+            send_phone_notice,
             start_escalation_timer,
         )
 
         # Fire desktop notification (best-effort). It stays in the OS notification history, so secrets are
         # masked before the cut, and the text is withheld when they cannot be read, like the webhook (KAN-421).
         notify_desktop(title="Operon needs you", message=_masked_or_withheld(message)[:120])
+
+        send_phone_notice("Operon needs you", intent, message)  # once per pause; reminders stay on the desktop
 
         # POST webhook (reliable channel — always attempted, always logged).
         asyncio.create_task(

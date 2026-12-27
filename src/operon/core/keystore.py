@@ -21,6 +21,7 @@ KNOWN_KEYS: tuple[str, ...] = (
     "OPENWEIGHT_API_KEY",
     "API_KEYS",
     "HITL_WEBHOOK_URL",
+    "OPERON_PHONE_NOTIFY_URL",  # KAN-555: whoever knows the ntfy topic can read it
     "W365_GRAPH_TOKEN",  # KAN-80: Microsoft Graph token for the Windows 365 provider
     "W365_GUEST_TOKEN",  # KAN-80: the token `operon guest` on the Cloud PC was started with
 )

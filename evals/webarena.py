@@ -61,6 +61,8 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    task_timing,
+    utc_text,
     write_atomically,
     write_task_log,
 )
@@ -481,12 +483,14 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     of the task is recorded in its result; Ctrl+C still propagates. The site and the private folder are removed."""
     site = site or Site()
     task_id = str(task["task_id"])
-    started = time.monotonic()
+    started, began = time.monotonic(), time.time()
     private: Path | None = None
     try:
         why = site.start()
+        setup_s = time.monotonic() - started
         if why is not None:
-            return site_error_result(task, why, round(time.monotonic() - started))
+            return {**site_error_result(task, why, round(setup_s)),
+                    "timing": task_timing(None, [], started=began, setup_s=setup_s, error_at=time.time())}
         wall = time.time()
         runs_root = str(out / "runs")
         Path(runs_root).mkdir(parents=True, exist_ok=True)
@@ -509,8 +513,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             timed_out = True
         except Exception as exc:  # one task's failure must not stop the others
             error = scrub(f"{type(exc).__name__}: {exc}")[:300]
+        ended, grade_s = time.time(), None
         write_task_log(str(out / "logs"), task_id, f"timed_out={timed_out} error={error}",
-                       scrub(out_text), scrub(err_text))
+                       scrub(out_text), scrub(err_text), began)
         run_id = run_id or find_run_since(runs_root, wall)
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
@@ -536,13 +541,17 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             verdict = {"passed": None, "score": None, "ungraded": True,
                        "grade_note": "the network log was not written, so the task was not graded"}
         else:
+            checked = time.monotonic()
             try:
                 verdict = run_checker(task["task_id"], answer, har, private, checker_python,
                                       out / "eval" / task_id, run)
             except Exception as exc:  # a checker crash leaves the task ungraded, not failed
                 verdict = {"passed": None, "score": None, "ungraded": True,
                            "grade_note": f"the checker could not be run ({type(exc).__name__})"}
+            grade_s = time.monotonic() - checked
         passed = verdict["passed"]
+        # A task left without a verdict broke on our side, when Operon ended or when its grading did.
+        error_at = ended if error or ours or timed_out else time.time() if passed is None else None
         cause = (ours or "bench_error" if passed is None else
                  bench_cause(passed=passed, bench_error=False, run_status=run_status, stop_reason=stop_reason,
                              state_cause=state_cause, timed_out=timed_out))
@@ -552,7 +561,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
                 **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
-                **run_lost(runs_root, run_id)}
+                **run_lost(runs_root, run_id),
+                "timing": task_timing(runs_root, [run_id], started=began, setup_s=setup_s, operon_s=ended - wall,
+                                      grade_s=grade_s, error_at=error_at)}
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)
@@ -616,7 +627,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
     results: list[dict[str, Any]] = []
     state = {"budget_stop": False, "graded": False}
 
-    def save(complete: bool = False) -> None:
+    def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
                   "git_sha": git_sha, "version": checkout_version(), "model": args.model, "model_id": model_id,
                   "run_uid": run_uid,
@@ -628,7 +639,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                   "grader": {"name": "webarena-verified", "version": CHECKER_VERSION,
                              "evaluator_checksum": EVALUATOR_CHECKSUM, "data_checksum": DATA_CHECKSUM},
                   "note": NOTE, "summary": summarize(results), "results": results,
-                  "prices": run_prices(results, started_at)}
+                  "prices": run_prices(results, started_at), "finished_at": utc_text() if ended else None}
         write_atomically(target, scrub(json.dumps(report, indent=1)))
 
     spent, infra_failures, finished = 0.0, 0, False
@@ -663,7 +674,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             finished = True
         finished = finished or state["budget_stop"]
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
         if args.videos:  # the video caption reads "level": give it the task type
             m.save_task_videos([{**r, "level": r["task_type"]} for r in results], out, args.operon_python,
                                videos_dir=base / "videos")

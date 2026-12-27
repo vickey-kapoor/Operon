@@ -72,6 +72,7 @@ from evals.bench_runner import (
     _amount,
     clean_lost,
     clean_prices,
+    clean_timing,
     clean_usage,
     lost_stop,
     lost_words,
@@ -814,6 +815,12 @@ def usage_columns(usage: dict | None) -> dict:
     return {k: v if v is None or v <= MAX_INTEGER_COLUMN else None for k, v in values.items()}
 
 
+def _cleaned_timing(result: dict) -> dict:
+    """A row's ``timing`` as the runners write it (KAN-544); nothing when it has none, as the report is data."""
+    timing = clean_timing(result.get("timing"))
+    return {"timing": timing} if timing else {}
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
@@ -922,8 +929,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
     report["config"] = config
     report["results"] = [
-        {k: v for k, v in {**{f: x for f, x in result.items() if f not in LOST_ROW_FIELDS},
-                           **clean_lost(result)}.items() if k not in DROPPED_RESULT_FIELDS}
+        {k: v for k, v in {**{f: x for f, x in result.items() if f not in (*LOST_ROW_FIELDS, "timing")},
+                           **clean_lost(result), **_cleaned_timing(result)}.items() if k not in DROPPED_RESULT_FIELDS}
         for result in report["results"]
     ]
     if "lost_calls" in (report.get("summary") or {}):  # KAN-543: a count or nothing, as the report is data

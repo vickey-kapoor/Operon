@@ -107,6 +107,8 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    task_timing,
+    utc_text,
 )
 from evals.categories import (
     CATEGORY_NAMES,
@@ -190,6 +192,8 @@ class TaskResult:
     lost_calls: int | None = None
     lost_call_max_usd: float | None = None
     model_retries: list = field(default_factory=list)
+    # KAN-544: when the task ran, how long each phase took and how its model calls went (bench_runner.task_timing).
+    timing: dict | None = None
     # Which pass of a --repeat run this result is from (1 when not repeated).
     attempt: int = 1
     # The task's length ("short" / "long") and "safety" if it is one (evals/categories.py).
@@ -523,8 +527,10 @@ async def run_task(
     task's opaque id, so its name never reaches the log)."""
     name = label or task.name
     prefix = "/desktop" if mode in DESKTOP_MODES else ""
-    started = time.monotonic()
+    started, wall = time.monotonic(), time.time()
     started_at = datetime.now(timezone.utc)
+    setup_s = operon_s = error_at = None
+    mark = started  # when the running phase began
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -566,6 +572,7 @@ async def run_task(
         created = await client.post(f"{prefix}/run-task", json=payload)
         created.raise_for_status()
         run_id, status = created.json()["run_id"], created.json()["status"]
+        setup_s, mark = time.monotonic() - mark, time.monotonic()
         if on_run:
             on_run(run_id)
         while time.monotonic() - started < timeout_s:
@@ -599,6 +606,11 @@ async def run_task(
             except httpx.HTTPError as stop_exc:
                 print(f"  {name}: could not stop run {run_id}: {stop_exc}", file=sys.stderr)
 
+    if setup_s is None:
+        setup_s = time.monotonic() - mark
+    else:
+        operon_s = time.monotonic() - mark
+    ended, mark = time.time(), time.monotonic()
     screenshot = _final_screenshot(run_id) if run_id else None
     # A run paused for the user did not claim success; grade it as ended.
     graded_status = "failed" if status == "waiting_for_user" else status
@@ -659,6 +671,11 @@ async def run_task(
     else:
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
         outcome = classify(graded_status, verdict.goal_visible)
+    grade_s = time.monotonic() - mark if run_id else None
+    if status == "error" or outcome == "timeout":
+        error_at = ended
+    elif outcome == "error":  # the grading broke
+        error_at = time.time()
     # Only the browser loop has a primary backend with a fallback to count.
     cu, other = _backends_used(run_id) if run_id and mode == "browser" else (0, 0)
     if run_id and mode in DESKTOP_MODES:
@@ -705,7 +722,12 @@ async def run_task(
         **_efficiency(run_id),
         failure_cause=cause,
         error=error or state.get("failure_detail") or None,
+        timing=_timing(run_id, started=wall, setup_s=setup_s, operon_s=operon_s, grade_s=grade_s, error_at=error_at),
     )
+
+
+def _timing(run_id: str | None, **phases) -> dict:
+    return task_timing(_run_dir(run_id).parent if run_id else None, [run_id], **phases)
 
 
 def hybrid_state():
@@ -743,6 +765,7 @@ def interrupted_result(active: dict) -> TaskResult:
         attempt=active["attempt"],
         tags=tags_of(task),
         failure_cause="interrupted",
+        timing=_timing(run_id, started=active.get("wall"), error_at=time.time()),
     )
 
 
@@ -1250,11 +1273,12 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     name = report_name(args, started_at)
     bench_dir.mkdir(parents=True, exist_ok=True)
 
-    def save(complete: bool) -> dict:
+    def save(complete: bool, *, ended: bool = False) -> dict:
         report = build_report(
             args, started_at, results, profile=profile, repeat=repeat, planned=len(planned), stopped=stopped, complete=complete,
             season_run=season_run, trust_gate=trust_gate, tools=tools,
         )
+        report["finished_at"] = utc_text() if complete or ended else None
         # Write then rename, so a run killed mid-write keeps its last good checkpoint.
         tmp = bench_dir / f".{name}.tmp"
         tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -1286,7 +1310,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                     season_run.season if season_run else None, tools, profile.name if profile else None,
                 )
             for index, (attempt, task) in enumerate(planned, 1):
-                active = {"task": task, "attempt": attempt, "run_id": None, "started": time.monotonic()}
+                active = {"task": task, "attempt": attempt, "run_id": None, "started": time.monotonic(),
+                          "wall": time.time()}
                 try:
                     result = await run_task(
                         client, task, judge,
@@ -1300,7 +1325,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 except BaseException:
                     # Cancelled or crashed mid-task: keep what the task already spent.
                     results.append(interrupted_result(active))
-                    save(complete=False)
+                    save(complete=False, ended=True)
                     raise
                 result.attempt = attempt
                 results.append(result)

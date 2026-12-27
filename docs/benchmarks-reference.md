@@ -227,6 +227,12 @@ scoring stay the official ones, and the report's `grader.call_change` names thes
 and all grading shares 20 minutes (`GRADE_BUDGET_S`). Before starting all 25, read how long the grade job's step that runs the grader took on a 5-task
 run (only Actions shows it) and scale it by screenshots, not tasks: the first five tasks are all easy, and the grader makes one call per screenshot plus two.
 
+The launcher also records each grader reply's model, token counts and finish reason (never the prompt, answer or key) and `grade` puts their sum
+over every try in the report: `grader_usage`, and `grader_cost_usd` at the catalog's list price of the grader model, which the dashboard shows as the
+run's judge cost (KAN-543). The cost is null with a `grader_cost_note`, never a lower sum, when a call has no token count, the model has no price,
+a prompt is over 272K tokens, a try was stopped or killed, a request got no answer (timeout or dropped connection, also one the OpenAI client
+then sends again), a request has no recorded outcome (its process was killed, or its reply could not be read), or a line could not be written. Not counted is the `check-grader` job's one tiny trajectory (about $0.002): it writes no report.
+
 ```
 python -m evals.mind2web run [--limit N] [--only <task id prefix>] [--steps 30] [--model <profile>|--gemini-model <id>] [--gemini-base-url URL] [--max-cost-usd X] [--list]
 python -m evals.mind2web grade --report .var/bench/mind2web-<stamp>/mind2web-<stamp>.json --trajectories .var/bench/mind2web-<stamp>/trajectories --grader-dir G --grader-python PY [--grader-base-url URL] --fetch
@@ -337,7 +343,7 @@ failed or blocked Gemini request that raises.
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
   (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,
-  generated from `models.yaml`). The grader's own cost stays unknown.
+  generated from `models.yaml`). These leave out the Mind2Web grader's cost, which is recorded apart (`grader_cost_usd`, KAN-543).
 - **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
   thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `calls_without_count`, `tasks_without_usage`
   and `prices` (grounding too, from its report's `summary.usage`). A task cut off by Ctrl+C leaves a row with what it
@@ -345,7 +351,8 @@ failed or blocked Gemini request that raises.
 - **Per workflow run**, report or not (except the sanity test, which `dashboard-data.yml` does not follow): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
-  `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing).
+  `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing). `run_costs.model_cost_usd` does not include the
+  grader's cost, which is in the report's `judge_cost_usd` (`bench_runs.summary`; `grader_cost_usd` in the report file).
   The VM's time is found by the job names "Start/Stop the Google Cloud VM" and the steps "Start the VM" / "Stop the VM".
   Older OSWorld runs used the Azure VM `operon-linux` (Standard_D2s_v4, westus3; Linux list price $0.096 an hour,
   checked 2026-12-26, KAN-543): its time runs from the end of the "Run az vm start" step to the end of "Run az vm

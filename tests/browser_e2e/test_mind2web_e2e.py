@@ -17,6 +17,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from evals import mind2web as m
 from tests.fixtures import openai_rules
 
@@ -87,7 +89,8 @@ def openai_reply(path: str, body: dict, n: int) -> dict:
     content, finish_reason = openai_rules.answer(body, JUDGE_REPLY)
     return {"id": "chatcmpl-fake", "object": "chat.completion", "created": 0, "model": body.get("model", "x"),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": finish_reason}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
+                      "prompt_tokens_details": {"cached_tokens": 300, "cache_write_tokens": 100}}}
 
 
 def cut_off_reply(path: str, body: dict, n: int) -> dict:
@@ -157,3 +160,7 @@ def test_a_scripted_run_is_graded_by_the_official_grader(tmp_path: Path, site, m
     assert judge.refused == 0  # every grader call carried the real key and only settings the model accepts
     assert len(judge.requests) >= 3  # key points, at least one image, the verdict
     assert any(p.endswith("/chat/completions") for p, _ in judge.requests)
+    calls = len(judge.requests)  # KAN-543: every reply's usage, as the pinned client parses it, at the list price
+    assert graded["grader_usage"] == {"calls": calls, "input_tokens": 1000 * calls, "output_tokens": 200 * calls,
+                                      "cache_read_tokens": 300 * calls, "cache_write_tokens": 100 * calls}
+    assert graded["grader_cost_usd"] == pytest.approx(calls * (600 * 0.10 + 300 * 0.01 + 100 * 0.125 + 200 * 0.50) / 1e6)

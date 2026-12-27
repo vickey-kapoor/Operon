@@ -139,6 +139,7 @@ class CatalogPricing(_Strict):
     input_per_mtok: float = Field(ge=0)
     output_per_mtok: float = Field(ge=0)
     cached_input_per_mtok: float = Field(ge=0)
+    cache_write_per_mtok: float | None = Field(default=None, ge=0)  # openai entries only
 
 
 class PriceChange(_Strict):
@@ -154,7 +155,7 @@ class CatalogEntry(_Strict):
     ``alias_of``: the provider serves this id as that other entry, so it always has that entry's price."""
 
     model_id: str = Field(min_length=1)
-    provider: Literal["anthropic", "gemini"]
+    provider: Literal["anthropic", "gemini", "openai"]
     pricing: CatalogPricing | None = None
     price_change: PriceChange | None = None
     alias_of: str | None = Field(default=None, min_length=1)
@@ -169,6 +170,9 @@ class CatalogEntry(_Strict):
                 raise ValueError("an alias has no pricing, price_change, label or osworld flags of its own")
         elif self.pricing is None:
             raise ValueError("a catalog entry needs pricing (or alias_of)")
+        prices = [self.pricing, self.price_change.pricing if self.price_change else None]
+        if self.provider != "openai" and any(p is not None and p.cache_write_per_mtok is not None for p in prices):
+            raise ValueError("only an openai catalog entry has its own cache_write_per_mtok")
         if (self.osworld or self.osworld_default) and not self.label:
             raise ValueError("an osworld model needs a label")
         if (self.osworld or self.osworld_default) and self.provider != "gemini":

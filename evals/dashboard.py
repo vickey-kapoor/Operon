@@ -68,7 +68,13 @@ from typing import Any
 
 from evals import osworld_v2
 from evals import scorecard as free_scorecard
-from evals.bench_runner import clean_prices, clean_usage, merge_usage, run_prices
+from evals.bench_runner import (
+    _amount,
+    clean_prices,
+    clean_usage,
+    merge_usage,
+    run_prices,
+)
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
     DROP_POINTS,
@@ -562,7 +568,8 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     summary = {
         **s,
         **outcome_counts(finished),
-        "judge_cost_usd": None,  # the official grader reports no usage: a gap, not $0 (KAN-177)
+        # What the grade job recorded of the official grader's calls (KAN-543); None is a gap, not $0 (KAN-177).
+        "judge_cost_usd": _amount(report.get("grader_cost_usd")),
     }
     profile = report.get("model") or None
     config = {
@@ -1876,6 +1883,7 @@ def import_reports(
                 # The run job writes this file, not the grader (and a workflow started by hand from another branch runs
                 # that branch's copy), so a score in it is not the official grader's: import it for its spend only.
                 data["graded"] = False
+                data.pop("grader_cost_usd", None)  # nor its cost: only the grade job records one
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-")
                                  .removeprefix("webarena-").removeprefix("webgames-"))
@@ -2051,7 +2059,7 @@ def _report_gaps(mode: str, summary: dict) -> set[str]:
     """Why one imported report's ``cost_usd`` may be less than what the run spent on models."""
     checks = {
         "report_without_cost": summary.get("cost_usd") is None,
-        "grader_cost_unknown": mode == "mind2web",
+        "grader_cost_unknown": mode == "mind2web" and summary.get("judge_cost_usd") is None,
         "tasks_without_usage": summary.get("tasks_without_usage"),
         "calls_without_price": summary.get("unpriced_calls"),
         "calls_without_tokens": summary.get("calls_without_tokens"),
@@ -2075,7 +2083,7 @@ def imported_reports(conn, record: dict) -> tuple[list[str] | None, float | None
     # A real report of the run replaces what was only noted about it.
     rows = [row for row in rows if not row[2].get("from_notes")] or rows
     gaps = set().union(*(_report_gaps(mode, summary) for _, mode, summary in rows))
-    if record["grader_ran"]:
+    if record["grader_ran"] and not any(mode == "mind2web" for _, mode, _ in rows):
         gaps.add("grader_cost_unknown")
     if record["conclusion"] is None:
         gaps.add("run_not_finished")

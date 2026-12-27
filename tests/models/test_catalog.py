@@ -467,3 +467,10 @@ def test_every_generated_file_is_checked_out_with_lf_endings() -> None:
     lines = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
     for path in catalog_module.generated_files():
         assert f"{path.relative_to(REPO).as_posix()} text eol=lf" in lines
+
+
+def test_the_grader_model_is_priced_from_the_catalog() -> None:
+    """KAN-543: GPT-6 Luna is not a profile, so its list price is a catalog entry that reaches model_prices.json."""
+    cat = catalog()
+    assert cat.profile_prices["gpt-6-luna"] == (0.10, 0.50, 0.01) and cat.profile_write_prices["gpt-6-luna"] == 0.125
+    assert "gpt-6-luna" not in {*cat.anthropic_prices, *cat.gemini_prices}

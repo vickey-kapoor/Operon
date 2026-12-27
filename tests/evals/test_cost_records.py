@@ -372,6 +372,11 @@ def test_a_model_cost_that_lacks_something_says_so() -> None:
     assert _gaps([web], [_stored("k", "mind2web")]) == ["grader_cost_unknown"]
     assert _gaps([web, _job("Grade with the official grader", "10:10:00", "10:20:00")], [_stored("k")]) == [
         "grader_cost_unknown"]
+    grade = _job("Grade with the official grader", "10:10:00", "10:20:00")
+    recorded = _stored("k", "mind2web", judge_cost_usd=0.01)
+    assert _gaps([web, grade], [recorded]) == []
+    assert _gaps([web, grade], [_stored("k", "mind2web", judge_cost_usd=None)]) == ["grader_cost_unknown"]
+    assert _gaps([web, grade], [recorded, _stored("l", "mind2web")]) == ["grader_cost_unknown"]
     assert _gaps([web], [_stored("k", tasks_without_usage=1, unpriced_calls=2, calls_without_tokens=1,
                                  steps_without_usage=1, incomplete=True)]) == [
         "calls_without_price", "calls_without_tokens", "incomplete_report", "steps_without_usage",

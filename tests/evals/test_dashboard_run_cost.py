@@ -57,6 +57,13 @@ def test_modes_without_a_vm_cost_nothing_there_and_the_mind2web_grader_is_unknow
     assert found == [[[0, 0], [0, None], [0, 0], [0, 0]], 0.2, None, 0]
 
 
+def test_a_recorded_mind2web_grader_cost_shows_and_a_free_grading_is_zero() -> None:
+    found = _run(SETUP + """
+    costs();
+    out([0.2, 0].map((c) => runCost(bare("m", "mind2web", 9, { judge_cost_usd: c })).other));""")
+    assert found == [0.2, 0]
+
+
 def test_one_workflow_runs_vm_is_shared_by_run_time_among_the_runs_that_use_it() -> None:
     found = _run(SETUP + """
     costs(vmRow(1, 4000, 2));

@@ -602,7 +602,7 @@ function vmPart(run) {
 function graderPart(run) {
   const judge = run.summary.judge_cost_usd;
   if (judge > 0) return { value: judge, note: run.judge_model ? `judge ${run.judge_model}` : "judge" };
-  if (run.mode === "mind2web") return { value: null, note: "the official grader's cost is not recorded" };
+  if (run.mode === "mind2web" && judge == null) return { value: null, note: "the official grader's cost is not recorded" };
   if (OWN_CHECKER_MODES.has(run.mode)) return { value: 0, note: "scored by the benchmark's own checker, free" };
   if (judge != null) return { value: judge, note: "" };
   return run.judge_model ? { value: null, note: `the cost of judge ${run.judge_model} is not recorded` } : { value: 0, note: "no grader" };

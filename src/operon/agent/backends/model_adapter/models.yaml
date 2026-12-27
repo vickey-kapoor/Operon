@@ -153,6 +153,11 @@ gpt-6.3-astra:
 # saved with its date. `alias_of: <id>` is an id the provider now serves as that other model: it takes that entry's
 # price on every date and has no pricing, label or osworld flags of its own (KAN-510).
 catalog:
+  # The Mind2Web grader model (KAN-543). Price from developers.openai.com/api/docs/models/gpt-6-luna.md, stored copy of
+  # 2026-12-24. Over 272K input tokens costs more, which is not listed here (evals/mind2web.py then reports no cost).
+  gpt-6-luna:
+    provider: openai
+    pricing: {input_per_mtok: 0.10, cached_input_per_mtok: 0.01, cache_write_per_mtok: 0.125, output_per_mtok: 0.50}
   claude-fable-5-1:
     provider: anthropic
     pricing: {input_per_mtok: 10.0, output_per_mtok: 50.0, cached_input_per_mtok: 0.25}

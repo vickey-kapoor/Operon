@@ -1,5 +1,5 @@
-"""The Results tab (dashboard/app.js, KAN-518), run in Node: which run counts as a score, the headline, the
-addresses and the three tabs. All runs here are made up."""
+"""The Results tab (dashboard/app.js, KAN-518), run in Node: which run counts as a score, the
+addresses and the two tabs. All runs here are made up."""
 
 from __future__ import annotations
 
@@ -11,11 +11,16 @@ import pytest
 
 from tests.evals.test_dashboard_brief import APP_JS, _constant_source, _function_source
 
-FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteParts", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "pickRun", "benchmarkStates", "headlineOf",
-             "routeFor", "goodNight", "nightlyHeadline", "isUngraded", "hasNoScore", "passedText")
-CONSTANTS = ("chicagoFmt", "BENCHMARKS", "NUMBER_WORDS", "TABS", "OLD_TABS", "dateFmt", "longDateFmt", "GROUNDING_PER_SET")
+FUNCTIONS = ("chicagoParts", "chicagoDay", "chicagoMidnight", "sampleOf", "withFullList", "parseStamp", "suiteId", "suitePath", "byNewest", "scoreOf", "counts", "mainOf", "pickRun", "benchmarkStates",
+             "routeFor", "isUngraded", "hasNoScore", "passedText")
+CONSTANTS = ("chicagoFmt", "BENCHMARKS", "TABS", "OLD_TABS", "dateFmt", "GROUNDING_PER_SET", "isDefaultSetup")
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+
+
+def _setup_source() -> str:
+    source = APP_JS.read_text(encoding="utf-8")
+    return "\n".join(_function_source(source, name) for name in ("prettyModel", "modelName", "setupText", "setupExtras"))
 
 
 def _run(expression: str):
@@ -36,21 +41,9 @@ def _run(expression: str):
 @needs_node
 def test_the_five_benchmarks_come_in_a_fixed_order() -> None:
     assert _run("benchmarkStates([]).map((s) => [s.name, s.why])") == [
-        ["OSWorld-Verified", "No run yet"], ["ScreenSpot-Pro", "No run yet"], ["OSWorld 2.0", "No run yet"],
-        ["Online-Mind2Web", "No run yet"], ["WebArena-Verified", "No run yet"],
+        ["OSWorld-Verified", "No run yet"], ["ScreenSpot-Pro", "No run yet"], ["Online-Mind2Web", "No run yet"],
+        ["WebArena-Verified", "No run yet"], ["OSWorld 2.0", "No run yet"],
     ]
-
-
-@needs_node
-def test_the_headline_comes_from_the_first_benchmark_with_a_score() -> None:
-    headline = _run("""headlineOf(benchmarkStates([
-        pro('20261101T180000Z', 41),
-        run('webarena', '20261216T180000Z', 3, 25),
-        run('osworld', '20261215T180000Z', 19, 25)]))""")
-    assert headline == {"title": "Operon passes 19 of 25 desktop tasks",
-                        "sub": "OSWorld-Verified, December 15. Three of the five benchmarks have a score so far."}
-    nothing = _run("headlineOf(benchmarkStates([]))")
-    assert nothing["title"] == "No benchmark score yet" and nothing["sub"].startswith("None of the five")
 
 
 @needs_node
@@ -112,16 +105,16 @@ def test_on_one_day_the_default_run_is_shown_before_one_with_a_plan(harness: str
 
 @needs_node
 @pytest.mark.parametrize(("harness", "text"), [
-    ("thin", "M, pixels only"),
+    ("thin", "M"),
     ("thin-hybrid-plan", "M, hybrid, running plan"),
-    ("thin-planner-known-donecheck", "M, pixels only, planner Known model, done check"),
-    ("thin-plan-planner-other-40steps-2usd", "M, pixels only, running plan, planner other, 40 steps, $2 a task"),
+    ("thin-planner-known-donecheck", "M, planner Known model, done check"),
+    ("thin-plan-planner-other-40steps-2usd", "M, running plan, planner other, 40 steps, $2 a task"),
 ])
 def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: str) -> None:
-    source = _function_source(APP_JS.read_text(encoding="utf-8"), "setupText")
+    source = _setup_source()
     script = (
-        "const PROFILE_NAMES = { known: 'Known model' }, state = { multiModel: new Set() };\n"
-        "const familyName = () => 'M', baseLabel = () => 'M', configLabel = () => 'M';\n"
+        "const PROFILE_NAMES = { known: 'Known model' };\n"
+        "const familyName = () => 'M';\n"
         f"{source}\nprocess.stdout.write(setupText({{ mode: 'osworld', config: {{ harness_profile: {json.dumps(harness)} }} }}));"
     )
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
@@ -129,16 +122,14 @@ def test_a_plan_or_planner_is_named_in_how_a_run_was_set_up(harness: str, text: 
 
 
 @needs_node
-def test_a_full_list_part_says_how_it_saw_the_screen_and_is_never_a_score() -> None:
+def test_a_full_list_part_is_never_a_score_and_says_how_it_ran() -> None:
     part = ("run('osworldfull', '20261224T000000Z', 19, 25, { flagged: 'part 1 of 4: 90 of 360 tasks',"
             " harness_profile: 'thin' })")
     assert _run(f"pickRun([{part}])")["score"] is None
-    source = _function_source(APP_JS.read_text(encoding="utf-8"), "setupText")
-    script = ("const PROFILE_NAMES = {}, state = { multiModel: new Set() };\n"
-              "const familyName = () => 'M', baseLabel = () => 'M', configLabel = () => 'M';\n"
-              f"{source}\nprocess.stdout.write(setupText({{ mode: 'osworldfull', config: {{ harness_profile: 'thin' }} }}));")
+    script = ("const PROFILE_NAMES = {};\nconst familyName = () => 'M';\n"
+              f"{_setup_source()}\nprocess.stdout.write(setupText({{ mode: 'osworldfull', config: {{ harness_profile: 'thin-hybrid' }} }}));")
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
-    assert done.stdout == "M, pixels only"
+    assert done.stdout == "M, hybrid"
 
 
 @needs_node
@@ -152,41 +143,14 @@ def test_old_tab_names_and_unknown_addresses_land_on_a_real_page() -> None:
         ['', 'evals'], ['#nonsense', 'cost'], [''], ['#osworld/osworld', 'cost']]
         .map(([hash, stored]) => routeFor(hash, stored))""")
     assert [r["tab"] for r in routes] == [
-        "results", "results", "cost", "nightly", "nightly", "cost", "nightly", "results", "results", "results", "results",
+        "results", "results", "cost", "results", "results", "cost", "results", "results", "results", "results", "results",
     ]
     assert [r["suite"] for r in routes][-1] == "osworld/osworld"
     assert routes[-3]["suite"] is None
 
 
-@needs_node
-def test_the_nightly_headline_counts_good_nights_or_says_what_changed() -> None:
-    night = ("((at, passed, verdict = 'same') => ({ created_at: `2026-12-${at}T06:00:00Z`, verdict,"
-             " scorecard: { scenarios: { passed, total: 18 } } }))")
-    now = "new Date('2026-12-22T12:00:00Z')"
-    assert _run(f"nightlyHeadline([{night}(20, 17), {night}(21, 18), {night}(22, 18)], {now})") == "All good for two nights in a row"
-    assert _run(f"nightlyHeadline([{night}(21, 18), {night}(22, 15)], {now})") == "3 of 18 scripted tasks failed last night"
-    assert _run(f"nightlyHeadline([{night}(22, 18, 'worse')], {now})") == "Last night was worse than before"
-
-
-@needs_node
-def test_nights_in_a_row_are_calendar_dates_that_follow_each_other() -> None:
-    night = ("((at) => ({ created_at: `2026-12-${at}T06:00:00Z`, scorecard: { scenarios: { passed: 18, total: 18 } } }))")
-    now = "new Date('2026-12-22T12:00:00Z')"
-    assert _run(f"nightlyHeadline([{night}(18), {night}(19), {night}(21), {night}(22)], {now})") == "All good for two nights in a row"
-    assert _run(f"nightlyHeadline([{night}(21), {night}(22), {night}(22)], {now})") == "All good for two nights in a row"
-
-
-@needs_node
-def test_an_old_result_is_named_by_its_date_not_last_night() -> None:
-    night = ("((at, passed) => ({ created_at: `2026-12-${at}T06:00:00Z`, scorecard: { scenarios: { passed, total: 18 } } }))")
-    now = "new Date('2026-12-24T12:00:00Z')"
-    assert _run(f"nightlyHeadline([{night}(20, 18)], {now})") == "All good on Dec 20"
-    assert _run(f"nightlyHeadline([{night}(19, 18), {night}(20, 18)], {now})") == "All good for two nights in a row, up to Dec 20"
-    assert _run(f"nightlyHeadline([{night}(20, 15)], {now})") == "3 of 18 scripted tasks failed on Dec 20"
-
-
-def test_the_page_has_three_tabs() -> None:
+def test_the_page_has_two_tabs() -> None:
     html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
     nav = html.split("<nav")[1].split("</nav>")[0]
-    assert [part.split(">")[1].split("<")[0] for part in nav.split("<a ")[1:]] == ["Results", "Cost", "Nightly check"]
-    assert all(f'href="#{tab}"' in nav for tab in ("results", "cost", "nightly"))
+    assert [part.split(">")[1].split("<")[0] for part in nav.split("<a ")[1:]] == ["Results", "Cost"]
+    assert all(f'href="#{tab}"' in nav for tab in ("results", "cost"))

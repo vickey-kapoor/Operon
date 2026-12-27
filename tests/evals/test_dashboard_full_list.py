@@ -11,8 +11,8 @@ pytestmark = needs_node
 
 # A list of 10 tasks, t1..t10. `part` builds a run and its task rows: "p" passed, "f" failed, "e" broke down.
 LIST = """
-// el() sets `open` as an attribute, as a browser reflects it; the stand-in needs it read back to fill a fold.
-Object.defineProperty(Node.prototype, "open", { get() { return "open" in this.attrs; } });
+state.runCosts = new Map();
+const opened = (path) => { const v = detailView(path); for (const f of pending.splice(0)) f(); return v; };
 const tasks = [];
 const part = (key, at, rows, config = {}, listed = 10, extra = {}) => {
   const all = Object.entries(rows);
@@ -45,14 +45,14 @@ def test_the_parts_of_one_pass_are_the_osworld_score() -> None:
     out([s.score.hit, s.score.total, s.run.key, s.run.summary.cost_usd]);""")
     assert state == [8, 10, "pass:a", 2]
     page = _show("resultsView()", ONE_PASS)
-    assert "Operon passes 8 of 10 desktop tasks|OSWorld-Verified, December 25." in page
-    assert "Dec 25, Gemini, pixels only, 8 of 10, 1 task has no score yet|80%" in page
+    assert page.startswith("Benchmarks|Latest main run|Passed|Run cost|OSWorld-Verified|")
+    assert "Full list, Dec 25, M1. 1 task not scored yet.|8 of 10|80%|$2.00+" in page
     assert "full list, in parts" not in page and "Older in-house" not in page
 
 
 def test_a_pass_with_every_task_scored_says_nothing_about_missing_ones() -> None:
     page = _show("resultsView()", LIST + 'use(part("a", "20261225T160000Z", outcomes(1, 10, "p")));')
-    assert "10 of 10|" in page and "no score yet" not in page
+    assert "10 of 10|" in page and "not scored yet" not in page
 
 
 def test_a_resume_on_a_newer_commit_joins_the_pass_and_a_repeat_starts_a_new_one() -> None:
@@ -80,13 +80,6 @@ def test_an_older_part_with_no_profile_joins_a_profiled_part_of_the_same_model()
     const b = part("b", "20261202T000000Z", { t2: "p" }, { model, model_profile: model, backend: "model" });
     out(passes([a, b]));""")
     assert found == [[2, 2, 10, ["b", "a"]]]
-
-
-@pytest.mark.parametrize(("suite", "judged"), [("browser", True), ("desktop", True), ("hybrid", True), ("webgames", False)])
-def test_only_an_in_house_page_has_a_judge_check(suite: str, judged: bool) -> None:
-    page = _show(f'detailView("{suite}/{suite}")', f"""
-    state.runs = [run("a", "20261201T000000Z", 1, 1, {{}}, {{}}, "{suite}")]; state.tasks = [];""")
-    assert ("Judge check" in page) is judged
 
 
 @pytest.mark.parametrize("flag", ["partial: 1 of 10 tasks", "partial: 2 of 10 tasks"])
@@ -121,9 +114,9 @@ def test_a_pass_with_a_flagged_part_is_no_score_and_says_why(flag: str) -> None:
     use(a, b, small);"""
     assert _run(setup + "out([osworld().score.hit, osworld().score.total]);") == [22, 25]
     page = _show('detailView("osworld/osworld")', setup)
-    assert "OSWorld-Verified: 22 of 25" in page and f"was flagged: {flag}" in page
+    assert "Score|22 of 25|" in page and f"was flagged: {flag}" in page
     alone = _show("resultsView()", setup + "state.runs = [a, b];")
-    assert f"Full list: flagged: {flag}" in alone and "passes 10 of 10" not in alone
+    assert f"Full list: flagged: {flag}" in alone and "100%" not in alone
 
 
 def test_a_part_whose_every_task_broke_down_does_not_split_the_pass() -> None:
@@ -166,9 +159,9 @@ def test_a_half_done_list_is_not_the_score_but_is_still_listed() -> None:
     const small = run("s", "20261201T120000Z", 22, 25, { harness_profile: "thin" });
     use(a, small); state.open = new Set(["parts-pass:a"]);"""
     assert _run(setup + "out([osworld().score.hit, osworld().score.total]);") == [22, 25]
-    page = _show('(() => { const v = detailView("osworld/osworld"); for (const f of pending.splice(0)) f(); return v; })()', setup)
-    assert "OSWorld-Verified: 22 of 25" in page and "The full list" in page and "8 of 10 tasks have a score" in page
-    assert "8 of 8" in page and "Earlier runs, 25 tasks each" in page
+    page = _show('opened("osworld/osworld")', setup)
+    assert "Score|22 of 25|" in page and "8 of 10 tasks have a score" in page
+    assert "8 of 8" in page and "Smaller runs, 25 tasks each" in page
     alone = _show("resultsView()", LIST + 'use(part("a", "20261225T160000Z", outcomes(1, 8, "p")));')
     assert "8 of 10 tasks have a score" in alone
 
@@ -182,48 +175,26 @@ def test_while_the_task_results_load_no_25_task_score_is_flashed() -> None:
     page = _show("resultsView()", ONE_PASS + "state.tasks = null;")
     assert "full list is loading" in page and "22 of 25" not in page and "88%" not in page
     detail = _show('detailView("osworld/osworld")', ONE_PASS + "state.tasks = null;")
-    assert "22 of 25 desktop" not in detail and "OSWorld-Verified: 22 of 25" not in detail
+    assert "22 of 25" not in detail.split("The rest")[0]
 
 
 @pytest.mark.parametrize("broken", ["state.tasks = []; state.tasksFailed = true;", "state.tasks = tasks.filter((t) => t.run_key !== 'b');"])
 def test_without_every_parts_task_results_the_parts_are_not_added_up(broken: str) -> None:
     assert _run(ONE_PASS + broken + "out(osworld().score.total);") == 25
-    page = _show('detailView("osworld/osworld")', ONE_PASS + broken)
+    page = _show('opened("osworld/osworld")', ONE_PASS + broken + 'state.open = new Set(["parts"]);')
     assert "Task results could not be loaded, so the parts are not added up." in page
-    assert "8 of 10" not in page and "4 of 4" in page
+    assert "8 of 10|" not in page and "4 of 4" in page
     alone = _show("resultsView()", ONE_PASS + broken + "state.runs = [a, b];")
-    assert "Full list: task results could not be loaded" in alone and "No run yet|–|›" not in alone
+    assert "Full list: task results could not be loaded" in alone and "OSWorld-Verified|No run yet" not in alone
 
 
 def test_the_detail_page_shows_the_full_list_and_the_old_address_opens_it() -> None:
     setup = ONE_PASS + 'state.open = new Set(["parts-pass:a"]);'
-    page = _show('(() => { const v = detailView("osworld/osworld"); for (const f of pending.splice(0)) f(); return v; })()', setup)
-    assert "OSWorld-Verified: 8 of 10" in page and "The full list" in page
-    assert "4 of 5" in page and "4 of 4" in page  # each part: passed of scored
-    assert "Earlier runs, 25 tasks each" in page and "Every run" not in page and "from last run" not in page
+    page = _show('opened("osworld/osworld")', setup)
+    assert "OSWorld-Verified, full list" in page and "Score|8 of 10|" in page
+    assert page.count("4 of 5|$1.00") == 2  # each part: passed of started
+    assert "Smaller runs, 25 tasks each" in page and "Every run" not in page and "from last run" not in page
     assert _run('process.stdout.write(JSON.stringify(routeFor("#osworldfull/osworldfull", null).suite));') == "osworld/osworld"
-
-
-def test_tasks_to_fix_uses_the_pass_and_keeps_the_25_task_history() -> None:
-    setup = ONE_PASS + """
-    const older = run("o", "20261201T000000Z", 0, 2, { harness_profile: "thin", model: "m1" });
-    tasks.push(task("o", "t1", "failure"), task("o", "t5", "success"));
-    use(a, b, older);"""
-    page = _show('detailView("osworld/osworld")', setup)
-    fixes = page.split("Tasks to fix")[1]
-    assert "t5" in fixes and "passed 1 of 2, flaky" in fixes
-    # t1 was passed by the pass; t10 only broke down, so it has no score yet.
-    assert "t1|" not in fixes and "t10" not in fixes
-
-
-def test_a_newer_25_task_run_supersedes_the_pass_for_the_tasks_it_ran() -> None:
-    setup = ONE_PASS + """
-    const newer = run("n", "20261228T000000Z", 1, 2, { harness_profile: "thin", model: "m1" });
-    tasks.push(task("n", "t1", "failure"), task("n", "t5", "success"));
-    use(a, b, newer);"""
-    fixes = _show('detailView("osworld/osworld")', setup).split("Tasks to fix")[1]
-    assert "t5" not in fixes  # the pass failed it, the newer run passes it
-    assert "t1|Failed|passed 1 of 2, flaky" in fixes
 
 
 def test_a_task_passed_in_an_earlier_part_is_not_a_miss() -> None:
@@ -243,17 +214,16 @@ state.runs = [w]; state.tasks = [];
 
 def test_a_partial_run_is_shown_as_a_sample_and_never_as_a_score() -> None:
     page = _show("resultsView()", SAMPLE)
-    assert "WebArena-Verified|Dec 26, Gemini|4 of 5 (sample)" in page
-    assert "None of the five benchmarks" in page
+    assert "WebArena-Verified|Dec 26, Gemini|4 of 5|sample|" in page
     detail = _show('detailView("webarena/webarena")', SAMPLE)
-    assert "WebArena-Verified: 4 of 5 (sample)" in detail and "4 of 5 (sample)" in detail.split("Every run")[1]
-    assert _run(SAMPLE + "process.stdout.write(JSON.stringify([counts(w), latestByConfig([w]).length]));") == [False, 0]
+    assert "Score|4 of 5|A sample of 5, too small to count as the benchmark's score." in detail and "%" not in detail
+    assert _run(SAMPLE + "process.stdout.write(JSON.stringify([counts(w), perModel([w].filter(counts)).length]));") == [False, 0]
 
 
 @pytest.mark.parametrize("flag", ["stopped at its cost cap", "ungraded: no grader key; imported for its cost only"])
 def test_a_run_flagged_for_another_reason_is_no_sample(flag: str) -> None:
     page = _show("resultsView()", SAMPLE + f"w.config.flagged = '{flag}';")
-    assert "(sample)" not in page
+    assert "|sample|" not in page
 
 
 @pytest.mark.parametrize(("tasks", "flag", "text"), [
@@ -278,24 +248,22 @@ def test_an_older_claude_run_without_a_profile_is_shown_with_the_profiled_runs_l
     found = _run(CLAUDE + """
     const haiku = run("h", "20261203T000000Z", 1, 1, { backend: "claude_computer_use", model: "claude-haiku-5-5" });
     process.stdout.write(JSON.stringify([isShownRun(old), isShownRun(haiku), configLabel(old), configLabel(now),
-      modelLabel(old), modelLabel(now), setupText(old),
-      setupText({ ...old, mode: "grounding", config: { ...old.config, harness_profile: "grounding" } })]));""")
-    label = "Claude Opus 5.5 · thin"
+      setupText(old), setupText({ ...old, mode: "grounding", config: { ...old.config, harness_profile: "grounding" } }),
+      perModel([old, now]).map((m) => m.name)]));""")
     assert found[:2] == [True, False]
     assert found[2] == found[3] and found[2].startswith("Claude Opus 5.5")
-    assert found[4] == found[5] and found[4].startswith(label.split(" · ")[0])
-    assert found[6:] == ["Claude Opus 5.5, pixels only", "Claude Opus 5.5"]
+    assert found[4:] == ["Claude Opus 5.5", "Claude Opus 5.5", ["Claude Opus 5.5"]]
 
 
 def test_dates_are_shown_in_chicago_time() -> None:
     found = _run("""
     process.stdout.write(JSON.stringify([
-      dateFmt.format(parseStamp("20261226T011154Z")), longDateFmt.format(parseStamp("20261226T011154Z")),
-      timeFmt.format(parseStamp("20261226T011154Z")), timeFmt.format(parseStamp("20260715T040000Z")),
+      dateFmt.format(parseStamp("20261226T011154Z")),
+      cityTime(parseStamp("20261226T011154Z")), cityTime(parseStamp("20260715T040000Z")),
       monthKey(parseStamp("20261201T030000Z")), monthKey(parseStamp("20261201T060000Z")),
       new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(monthStart("2026-12")),
       monthLongFmt.format(monthStart("2026-12")), billMonthName("2026-12")]));""")
-    assert found == ["Dec 25", "December 25", "Dec 25, 7:11 PM CST", "Jul 14, 11:00 PM CDT",
+    assert found == ["Dec 25", "Dec 25, 7:11 PM Chicago", "Jul 14, 11:00 PM Chicago",
                      "2026-11", "2026-12", "December", "December", "December 2026"]
 
 
@@ -336,7 +304,7 @@ def test_a_chart_day_starts_at_chicago_midnight_on_both_sides_of_a_clock_change(
 
 def test_spend_per_day_is_per_chicago_day() -> None:
     found = _run("""
-    const e = (at) => ({ at: new Date(at), judge: 1, run: null });
+    const e = (at) => ({ at: new Date(at), judge: 1, run: { summary: { judge_cost_usd: 1 } } });
     const host = new Node("div"); host.clientWidth = 900;
     document.getElementById = (id) => (id === "ch-models" ? host : new Node("div"));
     renderByModel([e("2026-11-01T04:30:00Z"), e("2026-11-01T05:30:00Z"), e("2026-11-02T05:30:00Z"), e("2026-11-02T06:30:00Z")]);
@@ -345,8 +313,11 @@ def test_spend_per_day_is_per_chicago_day() -> None:
     assert found == ["Oct 31", "Nov 1", "Nov 2"]
 
 
-def test_the_compare_section_has_no_run_plan_and_no_full_harness_column() -> None:
-    page = _show("body", """
-    state.runs = [run("a", "20261201T000000Z", 1, 1, {}, {}, "browser")];
-    const body = new Node("div"); document.getElementById = () => new Node("div"); compareModels(body);""")
-    assert "Run plan" not in page and "Full harness" not in page and "Configurations by suite" in page
+def test_the_compare_section_has_one_table_per_benchmark_and_one_row_per_model() -> None:
+    page = _show("(() => { const body = new Node('div'); compareModels(body); return body; })()", LIST + """
+    state.runs = [run("a", "20261201T000000Z", 20, 25, { harness_profile: "thin", model: "gemini-3.5-flash" }),
+      run("h", "20261201T010000Z", 24, 25, { harness_profile: "thin-hybrid", model: "gemini-3.5-flash" })];""")
+    assert "OSWorld-Verified, smaller test of 25 tasks|Model|Passed|Run cost|Per pass|Gemini 3.5 Flash|Nov 30|20 of 25|" in page
+    assert page.count("Gemini 3.5 Flash|") == 1 and "24 of 25" not in page.split("Not run yet")[0]
+    assert "Not run yet: GPT-6.3 Astra, GPT-6.1 Sol, Claude Sonnet 5.5, Claude Opus 5.5." in page
+    assert "Run plan" not in page and "Full harness" not in page

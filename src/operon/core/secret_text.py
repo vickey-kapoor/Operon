@@ -240,6 +240,8 @@ class Needles(list[str]):
     combined: re.Pattern[str] | None
     # Short typed values (KAN-553): masked only as a whole text or a whole quoted string.
     short: frozenset[str] = frozenset()
+    # The card number shape rule applies to records and views, never to text the model or the loop reads.
+    cards: bool = True
     short_quoted: re.Pattern[str] | None = None
 
     def __init__(
@@ -429,16 +431,31 @@ def build_needles(values: Iterable[str]) -> Needles:
     return Needles(ordered, sorted(patterns.values(), key=lambda p: len(p.pattern), reverse=True), combined)
 
 
-def secret_needles(stored: list[str] | None = None, *, strict: bool = False) -> Needles:
+def _record_forms(values: Iterable[str]) -> set[str]:
+    """Typed values as records may also hold them: a saved loop signature is lower-cased, and a subgoal's has each
+    run of punctuation as one ``_``."""
+    forms: set[str] = set()
+    for value in values:
+        forms.add(value)
+        if _is_short_typed(value):
+            continue
+        for form in (value.lower(), "_".join(re.findall(r"[^\W_]+", value.lower()))):
+            if not _is_short_typed(form):
+                forms.add(form)
+    return forms
+
+
+def secret_needles(stored: list[str] | None = None, *, strict: bool = False, typed: bool = True) -> Needles:
     """Every literal value to mask: the vault's (read from disk unless ``stored`` has them) and the secret settings'.
 
     ``strict`` raises ``SecretError`` when a stored value cannot be read, instead of leaving it out."""
     from operon.core import vault
 
     values = vault.stored_secret_values(strict=strict) if stored is None else stored
-    typed = default_masker().typed_values()
-    needles = build_needles([*values, *_env_secret_values(), *(v for v in typed if not _is_short_typed(v))])
-    needles.set_short(v for v in typed if _is_short_typed(v))
+    known = _record_forms(default_masker().typed_values()) if typed else set()
+    needles = build_needles([*values, *_env_secret_values(), *(v for v in known if not _is_short_typed(v))])
+    needles.set_short(v for v in known if _is_short_typed(v))
+    needles.cards = typed
     return needles
 
 
@@ -486,8 +503,10 @@ def clean_text(text: str, needles: Iterable[str]) -> str:
     text = _BASIC.sub(lambda m: m.group(1) + REDACTED, text)
     text = _USERINFO.sub(lambda m: m.group(1) + REDACTED + "@", text)
     text = _JWT.sub(REDACTED, text)
-    text = mask_cards(_KEY_SHAPES.sub(REDACTED, text))
-    return needles.mask_short(text) if isinstance(needles, Needles) else text
+    text = _KEY_SHAPES.sub(REDACTED, text)
+    if not isinstance(needles, Needles):
+        return mask_cards(text)
+    return needles.mask_short(mask_cards(text) if needles.cards else text)
 
 
 def _numeric_needles(wanted: set[str]) -> set[float]:
@@ -603,7 +622,11 @@ class Masker:
     vault and the run log withholds every line: a permanently corrupt entry withholds the whole log until it is fixed or
     removed."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, typed: bool = True) -> None:
+        # ``model`` masks what the model or a loop decision reads: the same, without the typed values and the card
+        # number rule, which only records and views get (KAN-553).
+        self._with_typed = typed
+        self.model: Masker = type(self)(typed=False) if typed else self
         self._lock = threading.Lock()
         self._local = threading.local()  # set while this thread is inside needles()
         self._key: object = None
@@ -655,7 +678,7 @@ class Masker:
         from operon.core import vault
 
         if stored is not None:
-            return secret_needles(stored)
+            return secret_needles(stored, typed=self._with_typed)
         if getattr(self._local, "reading", False):
             raise vault.SecretError("the secrets are already being read on this thread")
         self._local.reading = True
@@ -669,18 +692,19 @@ class Masker:
 
         signature = vault.signature()
         # taken before the read: a write (or a typed value registered) during it rebuilds next time
-        key = (signature, tuple(_env_secret_values()), default_masker().typed_version)
+        typed_version = default_masker().typed_version if self._with_typed else None
+        key = (signature, tuple(_env_secret_values()), typed_version)
         readable = all(isinstance(entry[3], str) for entry in signature)  # a file the signature could not read
         with self._lock:
             if key == self._key:
                 return self._needles
             try:
-                built = secret_needles(strict=True)
+                built = secret_needles(strict=True, typed=self._with_typed)
             except vault.SecretError:
                 self._key = None  # never keep what was built around a gap
                 if strict:
                     raise
-                return secret_needles()
+                return secret_needles(typed=self._with_typed)
             self._needles = built
             self._key = key if readable else None  # a key made around a read error equals nothing, so it is not kept
             return built
@@ -713,9 +737,9 @@ def register_typed_secret(value: str) -> None:
 
 def typed_needles() -> Needles:
     """The needles for the typed values alone, for rewriting records written before they were known."""
-    typed = default_masker().typed_values()
-    needles = build_needles(v for v in typed if not _is_short_typed(v))
-    needles.set_short(v for v in typed if _is_short_typed(v))
+    known = _record_forms(default_masker().typed_values())
+    needles = build_needles(v for v in known if not _is_short_typed(v))
+    needles.set_short(v for v in known if _is_short_typed(v))
     return needles
 
 
@@ -781,10 +805,45 @@ def saved_json(value: object, *, indent: int | None = None) -> str:
     return json.dumps(masked, indent=indent)
 
 
+def loop_text(text: str) -> str:
+    """Like ``saved_text`` for text the model or a loop decision reads: stored secrets and secret shapes masked, or
+    ``WITHHELD``, and nothing for what was typed into a password or card field (KAN-553)."""
+    from operon.core import vault
+
+    try:
+        return default_masker().model.mask(text)
+    except (vault.SecretError, OSError):
+        return WITHHELD
+
+
+def _typed_spans(text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds a typed value or a card number. Short values are too short to be left half."""
+    needles = typed_needles()
+    spans = [m.span() for m in _CARD.finditer(text) if _is_card(m.group())]
+    if needles.combined is not None:
+        spans.extend(m.span() for m in needles.combined.finditer(text))
+    return spans
+
+
+def safe_end(text: str, limit: int) -> int:
+    """``limit``, moved back to the start of a typed value or card number that a cut there would leave half: no record
+    of the cut text could mask a half. Nothing is rewritten."""
+    limit = max(0, min(limit, len(text)))
+    typed = default_masker().typed_values()
+    window = text[: limit + 10 * max(map(len, typed), default=0) + 40]  # 10: a value as entities
+    for start, end in sorted(_typed_spans(window), reverse=True):
+        if start < limit < end:
+            limit = start
+    return limit
+
+
 def mask_then_cut(text: str, limit: int) -> str:
     """``text`` cut to ``limit``: unchanged when it fits, else masked before the cut, so a secret across the
     cut leaves no fragment the masker would no longer match (``WITHHELD`` when the secrets cannot be read)."""
-    return text if len(text) <= limit else saved_text(text)[:limit]
+    if len(text) <= limit:
+        return text
+    masked = loop_text(text)
+    return masked[: safe_end(masked, limit)]
 
 
 # How much past its limit a guest sends of a text ``cut_without_fragment`` would cut there.
@@ -822,13 +881,16 @@ def cut_without_fragment(text: str, limit: int) -> str:
     marker = deferred_cut("plain", text, limit, len(text), limit + PLAIN_CUT_MARGIN)
     if marker is not None:
         return marker
-    return text if len(text) <= limit else masked_for_model(text)[:limit]
+    if len(text) <= limit:
+        return text
+    masked = masked_for_model(text)
+    return masked[: safe_end(masked, limit)]
 
 
 def masked_for_model(text: str) -> str:
     """``text`` masked for a caller about to cut what the model reads: as it is, never the withheld line, when
     the secrets cannot be read."""
-    masked = saved_text(text)
+    masked = loop_text(text)
     return text if masked == WITHHELD else masked
 
 
@@ -837,7 +899,7 @@ def _readable_needles() -> Needles:
     from operon.core import vault
 
     try:
-        return default_masker().needles()
+        return default_masker().model.needles()
     except (vault.SecretError, OSError):
         return Needles()
 
@@ -881,11 +943,11 @@ def masked_head(
     longer one. ``needles`` are the ones ``clean`` masks with, when the caller already holds them."""
     partial = total is not None and len(text) < total
     text = collapse_padded_entities(text, needles)  # so the margin can bound an encoded secret
-    margin = max(margin, longest_secret(needles))
+    margin = max(margin, longest_secret(needles), max(map(len, default_masker().typed_values()), default=0))
     window = text[: limit + margin]
     masked = clean(window)
     end = limit
     if partial or len(window) < len(text):
         # A secret across the window's own end is left half, unmasked, in its last characters: never show those.
         end = min(limit, max(0, len(masked) - margin))
-    return masked[:end]
+    return masked[: safe_end(masked, end)]

@@ -30,6 +30,9 @@ from operon.core.paths import (
 LOG_FILE_NAME = "operon.log"
 TRACE_LOGGER_NAME = "operon.trace"
 _WITHHELD_LINE = "[log line withheld: the secret vault could not be read]"
+# Held by every direct append to a run's files, and by the rewrite that masks typed values in them (KAN-553), so no
+# line lands between its read and its truncate.
+append_lock = threading.RLock()
 
 _run_id: ContextVar[str | None] = ContextVar("operon_log_run_id", default=None)
 _run_dir: ContextVar[Path | None] = ContextVar("operon_log_run_dir", default=None)
@@ -129,7 +132,7 @@ class RunLogFileHandler(logging.Handler):
             return
         try:
             text = _redact_secrets(self.format(record))
-            with (Path(run_dir) / LOG_FILE_NAME).open("a", encoding="utf-8") as fh:
+            with append_lock, (Path(run_dir) / LOG_FILE_NAME).open("a", encoding="utf-8") as fh:
                 fh.write(text + "\n")
         except Exception:  # a log line must never break the run
             return

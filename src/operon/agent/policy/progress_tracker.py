@@ -15,7 +15,7 @@ from pathlib import Path
 
 from operon.agent.done_proof import ran_leaves
 from operon.core.held_keys import held_keys_label
-from operon.core.secret_text import saved_text
+from operon.core.secret_text import loop_text
 from operon.core.settings import get_settings
 from operon.core.vault import mask_outside_placeholders
 from operon.models.common import FailureCategory, LoopStage, StopReason
@@ -54,7 +54,7 @@ def _without_secrets(raw: str) -> str:
     its text, so a stored secret could not be recognised there later: mask it here. The keyed tag keeps two
     different secrets two different signatures (and, unreadable secrets, two different texts). The key is new in
     each process, so after a restart the repeat count of such an action starts over."""
-    masked = mask_outside_placeholders(raw, saved_text)
+    masked = mask_outside_placeholders(raw, loop_text)
     if masked == raw:
         return raw
     tag = hmac.new(_SIGNATURE_KEY, raw.strip().lower().encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]

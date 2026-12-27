@@ -133,6 +133,7 @@ from operon.core.held_keys import held_key_refusal, held_keys_label
 from operon.core.logging_utils import url_origin_for_log
 from operon.core.paths import safe_run_dir
 from operon.core.run_logging import (
+    append_lock,
     run_dir_in,
     run_log_scope,
     set_log_step,
@@ -149,7 +150,9 @@ from operon.core.secret_text import (
     WITHHELD,
     default_masker,
     intent_for_api,
+    loop_text,
     mask_then_cut,
+    safe_end,
     saved_json,
     saved_text,
 )
@@ -686,7 +689,7 @@ def _remember_person_instruction(state: AgentState, said: str) -> None:
     text = said.strip()
     if not text:
         return
-    masked = _masked_or_withheld(text)
+    masked = loop_text(text)  # the checker reads it: what was typed into a field is masked by the record writers only
     # Text holding a secret is not cut in memory: a part of it would slip past the mask on the saved prompt.
     own = _cut_instruction(text) if masked == text else text
     entry_id = uuid4().hex
@@ -2466,10 +2469,10 @@ class AgentLoop:
     def _keep_report(planner: SubtaskPlannerState, words: str) -> None:
         # Masked before the cut, as every saved text is (KAN-426): as written, since a secret may hold a line break
         # or two spaces, and again on one line.
-        line = one_line(_masked_or_withheld(words))
+        line = one_line(loop_text(words))  # the planner model reads the report
         report = SubtaskReport(
             subtask=planner.subtask or "the whole task",
-            report=_masked_or_withheld(line)[:MAX_REPORT_CHARS],
+            report=(masked := loop_text(line))[: safe_end(masked, MAX_REPORT_CHARS)],
         )
         planner.reports = [*planner.reports, report][-KEPT_ITEMS:]
 
@@ -3080,7 +3083,7 @@ class AgentLoop:
             actions, steps = read_run_rows(rows)
             proof_steps = ctx.decision.action.proof_steps
             findings = check_proof(closing, actions, steps, ctx.step_index, proof_steps)
-            if masked_to_compare(closing) != closing:
+            if masked_to_compare(closing, typed=False) != closing:
                 findings = unquoted(findings)  # KAN-433: the findings are saved and sent back to the model
             # KAN-364: the typed field is the source; the prose parser is a fallback whose use is logged, to be measured.
             cited_by = steps_cited(closing, proof_steps)[1]
@@ -3832,7 +3835,7 @@ class AgentLoop:
         if root is None:
             return
         try:
-            with (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
+            with append_lock, (safe_run_dir(root, run_id) / "trust_gate_urls.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"url": url_origin_for_log(url)}) + "\n")
         except OSError as exc:
             self._recovered(run_id, "trust_gate_url_log", exc, level=logging.DEBUG)

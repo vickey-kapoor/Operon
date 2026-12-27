@@ -478,9 +478,10 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.
         stack.enter_context(patch("operon.agent.loop.asyncio.sleep", _no_sleep))
-        # A pause must not reach the desktop, a webhook or a background timer.
+        # A run must not reach the desktop, a webhook, a phone or a background timer.
         stack.enter_context(patch("operon.agent.hitl.notify_desktop", lambda **_: None))
         stack.enter_context(patch("operon.agent.hitl.post_hitl_webhook", _no_sleep))
+        stack.enter_context(patch("operon.agent.hitl.send_phone_notice", lambda *_a, **_k: None))
         stack.enter_context(patch("operon.agent.hitl.start_escalation_timer", _no_sleep))
         world = _World(scenario, root / "frames")
         loop, executor, model_client = _build_loop(scenario, world, root)

@@ -8,6 +8,8 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
@@ -178,6 +180,27 @@ async def start_escalation_timer(
 WITHHELD_TEXT = "(withheld: a stored secret could not be read)"
 
 
+# The webhook and phone topic addresses are secrets, and httpx logs each request's whole URL at INFO: drop that line
+# while sending to one of them.
+_sending_to_secret_url: ContextVar[bool] = ContextVar("operon_sending_to_secret_url", default=False)
+
+
+def _not_a_secret_url_request(record: logging.LogRecord) -> bool:
+    return not _sending_to_secret_url.get()
+
+
+logging.getLogger("httpx").addFilter(_not_a_secret_url_request)
+
+
+@contextmanager
+def _address_not_logged() -> Iterator[None]:
+    token = _sending_to_secret_url.set(True)
+    try:
+        yield
+    finally:
+        _sending_to_secret_url.reset(token)
+
+
 async def _outbound_needles() -> Needles | None:
     """What to mask in text that leaves the machine (webhook, phone notice), or None when a stored secret cannot be
     read: the caller then withholds every free text (KAN-414), as the run log does."""
@@ -249,12 +272,13 @@ async def post_hitl_webhook(
     # The webhook URL is itself a secret (it often carries a token): log only its host.
     target = site_of(webhook_url) or "the webhook"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                webhook_url,
-                content=json.dumps(payload),
-                headers={"Content-Type": "application/json"},
-            )
+        with _address_not_logged():
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    webhook_url,
+                    content=json.dumps(payload),
+                    headers={"Content-Type": "application/json"},
+                )
         if resp.is_success:
             logger.info("HITL webhook delivered to %s (status %s)", target, resp.status_code)
         else:
@@ -268,17 +292,6 @@ async def post_hitl_webhook(
 PHONE_TIMEOUT_S = 10.0
 _PHONE_TASK_CHARS = 120
 _PHONE_MESSAGE_CHARS = 300
-
-# The topic address is the secret, and httpx logs each request's whole URL at INFO: drop that line while sending.
-_sending_notice: ContextVar[bool] = ContextVar("operon_sending_phone_notice", default=False)
-
-
-def _not_a_phone_request(record: logging.LogRecord) -> bool:
-    return not _sending_notice.get()
-
-
-logging.getLogger("httpx").addFilter(_not_a_phone_request)
-
 
 async def post_phone_notice(title: str, intent: str, message: str | None = None) -> None:
     """POST one plain-text notice to the phone topic, if set. ``title`` is fixed ASCII; the task and the pause
@@ -300,12 +313,9 @@ async def post_phone_notice(title: str, intent: str, message: str | None = None)
             return "\n".join(lines)
 
         body = await asyncio.to_thread(build_body)
-        token = _sending_notice.set(True)
-        try:
+        with _address_not_logged():
             async with httpx.AsyncClient(timeout=PHONE_TIMEOUT_S) as client:
                 resp = await client.post(topic_url, content=body.encode("utf-8", "replace"), headers={"Title": title})
-        finally:
-            _sending_notice.reset(token)
         if resp.is_success:
             logger.info("phone notice delivered to %s (status %s)", target, resp.status_code)
         else:

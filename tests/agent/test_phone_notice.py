@@ -6,14 +6,19 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from evals import harness
+from evals.replay import loop_environment
+from evals.scenarios import cu_click_then_done
 from operon.agent import hitl
 from operon.agent.policy.thin import OwnDoneVerifier, ThinRecovery
 from operon.api.runtime.events import mark_run_failed
 from operon.api.runtime.loops import close_built_runtime
 from operon.core import secret_text, vault
+from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.policy import ActionType, AgentAction
 from tests.fixtures.frontdoor import CLICK_SAVE, PURCHASE, build_loop
@@ -156,3 +161,36 @@ async def test_shutdown_waits_for_a_notice_being_sent(ntfy) -> None:
     await close_built_runtime()
 
     assert [title for _, title, _ in ntfy.received] == ["Operon finished"]
+
+
+async def test_the_webhook_address_is_not_logged(ntfy, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("HITL_WEBHOOK_URL", f"http://127.0.0.1:{ntfy.server_port}/hook-token-1a2b3c")
+    await hitl.post_hitl_webhook(run_id="r", intent="i", page_hint="p", message="m", url=None)
+
+    assert [path for path, _, _ in ntfy.received] == ["/hook-token-1a2b3c"]
+    assert "HITL webhook delivered to 127.0.0.1" in caplog.text
+    assert "hook-token-1a2b3c" not in caplog.text
+
+
+async def test_shutdown_waits_for_a_notice_started_while_closing(ntfy) -> None:
+    async def aclose() -> None:
+        hitl.send_phone_notice("Operon failed", "Save the form")
+
+    current_runtime().browser_loop = SimpleNamespace(executor=SimpleNamespace(aclose=aclose))
+    await close_built_runtime()
+
+    assert [title for _, title, _ in ntfy.received] == ["Operon failed"]
+
+
+async def test_a_replayed_run_sends_no_notice(ntfy) -> None:
+    with loop_environment(real_time=True):
+        hitl.send_phone_notice("Operon finished", "Save the form")
+        assert not current_runtime().notice_tasks
+
+
+async def test_a_scripted_scenario_sends_no_notice(ntfy) -> None:
+    result = await harness.run_scenario(cu_click_then_done())
+
+    assert result.status == RunStatus.SUCCEEDED.value
+    assert await _sent(ntfy) == []

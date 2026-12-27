@@ -337,7 +337,7 @@ def run_key(report: dict) -> str:
 
 
 def grounding_as_run(report: dict) -> dict:
-    """A grounding report in the shape of a benchmark run, so its spend is stored too.
+    """A grounding report in the shape of a benchmark run, so its spend reaches the Cost tab.
 
     It is stored with mode and suite ``grounding``, which the Results tab
     leaves out; its samples are not stored as tasks (only the totals)."""
@@ -578,7 +578,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
 
     An ungraded report (the agent ran and spent, the grader failed or never ran) is imported for its cost only: it is
     flagged, so it stays out of pass rates and trends, and its tasks have no pass or fail (outcome ``error``), but the
-    spend is still stored. Only ``graded`` exactly true is a scored run.
+    spend still reaches the Cost tab. Only ``graded`` exactly true is a scored run.
     The Gemini run is backend ``computer_use`` so the Leaderboard counts it, a registry profile keeps its name.
     A run of fewer than the suite's tasks is flagged, so it never replaces the full run."""
     graded = report.get("graded") is True

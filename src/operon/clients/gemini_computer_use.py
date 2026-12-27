@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
+from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.usage import ModelUsage, estimate_usage_cost
@@ -213,7 +214,10 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         payload_bytes = json.dumps(payload).encode("utf-8")
         last_error: GeminiComputerUseError | None = None
 
+        attempt = 0
         while True:
+            attempt += 1
+            call = ModelCallAttempt("gemini", self.model, attempt)
             try:
                 # Hard timeout: a slow-drip response never trips httpx's per-read timeout.
                 response = await asyncio.wait_for(
@@ -239,6 +243,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                         if retryable
                         else None
                     )
+                    call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
                     if delay is None:
                         raise last_error
                     logger.warning(
@@ -248,16 +253,20 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     )
                 else:
                     try:
-                        return response.json()
+                        body = response.json()
                     except ValueError as exc:
+                        call.record("unusable", status=200)
                         raise GeminiComputerUseError(
                             f"Gemini Computer Use returned a response that is not JSON: {exc}"
                         ) from exc
+                    call.record(self._reply_outcome(body), status=200)
+                    return body
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
                 last_error = GeminiComputerUseError(
                     f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds."
                 )
                 delay = schedule.next_delay()
+                call.record("timeout", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Gemini Computer Use request after timeout in %.1fs.", delay)
@@ -266,10 +275,24 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
                 last_error = GeminiComputerUseError(f"Gemini Computer Use connection failed: {exc!r}")
                 delay = schedule.next_delay()
+                call.record("connection", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Gemini Computer Use request after connection error in %.1fs.", delay)
+            except BaseException as exc:  # a cancel, or an error nothing above names
+                call.failed(exc)
+                raise
             await pause(delay)
+
+    def _reply_outcome(self, body: dict[str, Any]) -> Outcome:
+        """Whether a reply can be read; ``generate_turn`` reads it again and raises what is wrong with it."""
+        try:
+            self._normalize_response(body)
+        except GeminiPromptBlockedError:
+            return "refused"
+        except Exception:
+            return "unusable"
+        return "ok"
 
     @staticmethod
     def _normalize_response(payload: dict[str, Any]) -> dict[str, Any]:

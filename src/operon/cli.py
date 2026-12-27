@@ -903,6 +903,21 @@ def _console_logging(command: str) -> None:
 
         ensure_installed()  # KAN-257: every record gets run_tag, as for `operon serve`
         logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(run_tag)s%(message)s")
+        if command in ("run", "resume"):
+            _keep_run_log_warnings()
+
+
+def _keep_run_log_warnings() -> None:
+    """KAN-544: operon's loggers pass warnings on to each run's operon.log; the console still shows errors only."""
+    import logging
+
+    def console(record: logging.LogRecord) -> bool:
+        ours = record.name == "operon" or record.name.startswith("operon.")
+        return not ours or record.levelno >= logging.ERROR
+
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(console)
+    logging.getLogger("operon").setLevel(logging.WARNING)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -15,6 +15,7 @@ import httpx
 from PIL import Image
 
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
+from operon.core.model_calls import ModelCallAttempt, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
 
 try:
@@ -196,7 +197,10 @@ class GeminiHttpClient(GeminiClient):
         # that never trigger httpx's per-chunk read timeout.
         hard_timeout = self.timeout_seconds + 30.0
 
+        attempt = 0
         while True:
+            attempt += 1
+            call = ModelCallAttempt("gemini", self.model, attempt)
             try:
                 response = await asyncio.wait_for(
                     client.post(
@@ -219,6 +223,7 @@ class GeminiHttpClient(GeminiClient):
                         if retryable
                         else None
                     )
+                    call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
                     if delay is None:
                         raise last_error
                     self._log_retry(delay, f"http {response.status_code}")
@@ -228,6 +233,7 @@ class GeminiHttpClient(GeminiClient):
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
                 last_error = GeminiClientError(f"Gemini request timed out after {hard_timeout} seconds.")
                 delay = schedule.next_delay()
+                call.record("timeout", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 self._log_retry(delay, f"timeout after {hard_timeout} seconds")
@@ -236,10 +242,14 @@ class GeminiHttpClient(GeminiClient):
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
                 last_error = GeminiClientError(f"Gemini connection failed: {exc!r}")
                 delay = schedule.next_delay()
+                call.record("connection", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 self._log_retry(delay, f"connection error: {exc}")
             except GeminiClientError:
+                raise
+            except BaseException as exc:  # a cancel, or an error nothing above names
+                call.failed(exc)
                 raise
 
             await pause(delay)
@@ -247,20 +257,29 @@ class GeminiHttpClient(GeminiClient):
         try:
             response_payload = json.loads(response_body)
         except json.JSONDecodeError as exc:
+            call.record("unusable", status=200)
             raise GeminiClientError("Gemini response was not valid JSON.") from exc
-        self._last_usage = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
-        if self._last_usage is not None:
-            logger.info(
-                "gemini_usage kind=%s model=%s in=%s out=%s total=%s cost_usd=%s vertex=%s",
-                request_kind,
-                self.model,
-                self._last_usage.input_tokens,
-                self._last_usage.output_tokens,
-                self._last_usage.total_tokens,
-                f"{self._last_usage.estimated_cost_usd:.6f}" if self._last_usage.estimated_cost_usd else "n/a",
-                self.use_vertex,
-            )
-        return self.extract_text(response_payload)
+        try:
+            self._last_usage = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
+            if self._last_usage is not None:
+                logger.info(
+                    "gemini_usage kind=%s model=%s in=%s out=%s total=%s cost_usd=%s vertex=%s",
+                    request_kind,
+                    self.model,
+                    self._last_usage.input_tokens,
+                    self._last_usage.output_tokens,
+                    self._last_usage.total_tokens,
+                    f"{self._last_usage.estimated_cost_usd:.6f}" if self._last_usage.estimated_cost_usd else "n/a",
+                    self.use_vertex,
+                )
+            text = self.extract_text(response_payload)
+        except Exception:
+            feedback = response_payload.get("promptFeedback") if isinstance(response_payload, dict) else None
+            blocked = isinstance(feedback, dict) and feedback.get("blockReason")
+            call.record("refused" if blocked else "unusable", status=200)
+            raise
+        call.record("ok", status=200)
+        return text
 
     @staticmethod
     def _is_retryable_http_error(status_code: int) -> bool:

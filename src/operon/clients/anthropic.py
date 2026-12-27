@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from operon.clients.retry import RetrySchedule, pause
+from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import get_settings
 from operon.models.usage import ModelUsage, estimate_usage_cost
 
@@ -145,7 +146,10 @@ class AnthropicHttpClient:
         schedule = RetrySchedule(max_retries=self.max_retries, backoff_seconds=self.retry_backoff_seconds)
         last_error: AnthropicClientError | None = None
 
+        attempt = 0
         while True:
+            attempt += 1
+            call = ModelCallAttempt("anthropic", self.model, attempt)
             try:
                 response = await client.post(
                     self.api_base_url,
@@ -168,11 +172,17 @@ class AnthropicHttpClient:
                         if retryable
                         else None
                     )
+                    call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
                     if delay is None:
                         raise last_error
                     logger.warning("Retrying Anthropic request after http %s in %.1fs.", response.status_code, delay)
                 else:
-                    response_payload = response.json()
+                    try:
+                        response_payload = response.json()
+                    except ValueError:
+                        call.record("unusable", status=200)
+                        raise
+                    call.record(_reply_outcome(response_payload, request_kind), status=200)
                     self._last_usage = _extract_usage(payload=response_payload, model=self.model, request_kind=request_kind)
                     return response_payload
             except httpx.TimeoutException as exc:
@@ -180,17 +190,37 @@ class AnthropicHttpClient:
                     f"Anthropic request timed out after {self.timeout_seconds} seconds."
                 )
                 delay = schedule.next_delay()
+                call.record("timeout", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Anthropic request after timeout in %.1fs.", delay)
             except httpx.TransportError as exc:
                 last_error = AnthropicClientError(f"Anthropic connection failed: {exc}")
                 delay = schedule.next_delay()
+                call.record("connection", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Anthropic request after connection error in %.1fs.", delay)
+            except BaseException as exc:  # a cancel, or an error nothing above names
+                call.failed(exc)
+                raise
 
             await pause(delay)
+
+
+def _reply_outcome(response_payload: Any, request_kind: str) -> Outcome:
+    """Whether a reply can be used: a computer use turn needs a content list, any other request a text."""
+    if not isinstance(response_payload, dict):
+        return "unusable"
+    if response_payload.get("stop_reason") == "refusal":
+        return "refused"
+    if request_kind == "computer_use":
+        return "ok" if isinstance(response_payload.get("content"), list) else "unusable"
+    try:
+        _extract_text(response_payload)
+    except (AnthropicClientError, AttributeError, TypeError):
+        return "unusable"
+    return "ok"
 
 
 def _extract_text(response_payload: dict[str, Any]) -> str:

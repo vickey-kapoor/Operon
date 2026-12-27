@@ -139,6 +139,8 @@ class AgentState(StrictModel):
     # KAN-575: the model's own question (masked) while the run waits on the answer; None otherwise. Apart from
     # ``pause_reason``, which a restart overwrites.
     model_question: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-580: the person pressed Stop on the Run room page (a CLI or API stop leaves it False).
+    stopped_by_person: bool = Field(default=False, json_schema_extra={"ending": True})
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 

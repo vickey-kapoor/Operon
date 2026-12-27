@@ -38,7 +38,7 @@ from operon.agent.running_plan import (
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
-from operon.api import step_feed
+from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
@@ -559,8 +559,9 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     environment = feed.environment  # resolved in the thread already
+    evidence = await asyncio.to_thread(_state_evidence, loop, record, environment)
+    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     return {
         "run_id": record.run_id,
         "intent": mask_for_api(record.intent),
@@ -575,6 +576,8 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "outcome": outcome_label(record),
         "done_checked": done_checked(record),
         "done": record.status in TERMINAL,
+        **run_state.state_fields(
+            record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None),
         "step_count": record.step_count,
         "max_steps": record.max_steps,
         "permission_mode": resolve_permission_mode(getattr(record, "permission_mode", None)).value,
@@ -586,6 +589,12 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "files": [mask_for_api(Path(path).name) for path in getattr(record, "task_files", [])],
         "work_folder": mask_for_api(getattr(record, "work_folder", None)),
     }
+
+
+def _state_evidence(loop, record, environment: str) -> run_state.Evidence:
+    """What says whether the run is still going. Reads the disk: run it in a worker thread."""
+    root = getattr(getattr(loop, "run_store", None), "root_dir", None)  # None: a run kept only in memory
+    return run_state.gather(record, root, environment=environment, cost_of=_usage_cost)
 
 
 def _check_environment(loop, record) -> None:
@@ -877,7 +886,8 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     return await run_status(run_id)
 
 
-async def stop(run_id: str) -> dict[str, Any]:
+async def stop(run_id: str, *, by_person: bool = False) -> dict[str, Any]:
+    """``by_person``: the person pressed Stop on the page (KAN-580), saved with the run."""
     # A live desktop run waits while a billed start is in flight in this process (something this process launched,
     # including a retry that begins after the first wait), then is re-read from a fresh view and, if it has not
     # finished, cancelled through the driving loop. A browser run, a finished run and an unknown run never wait. A failed
@@ -886,6 +896,8 @@ async def stop(run_id: str) -> dict[str, Any]:
         run_id, drive_if=lambda r: r.status not in TERMINAL and not _loops.nothing_started_here(),
         check_environment=False, wait_for_start=True)
     was_live = record.status not in TERMINAL
+    if was_live:
+        record.stopped_by_person = by_person  # saved by the write below
     if was_live and isinstance(loop, _loops._StoredDesktopRuns):
         # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
         with run_scope_for_store(loop.run_store, run_id):  # KAN-257
@@ -1000,6 +1012,7 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             continue
         if state.run_id != run_dir.name:
             continue  # a state copied or hand-edited under another folder name
+        shown = run_state.state_fields(state, run_state.gather(state, root))
         runs.append({
             "run_id": state.run_id,
             "intent": mask_for_api(state.intent),
@@ -1007,6 +1020,9 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             "outcome": outcome_label(state),
             "done_checked": done_checked(state),
             "done": state.status in TERMINAL,
+            "state": shown["state"],
+            "state_label": shown["state_label"],
+            "over": shown["over"],
             "step_count": state.step_count,
             "cost_usd": _usage_cost(state.run_id),  # None when usage is missing: a gap is not $0 (KAN-177)
             "updated_at": state_path.stat().st_mtime,
@@ -1131,6 +1147,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
+    evidence = await asyncio.to_thread(_state_evidence, loop, record, feed.environment)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1175,6 +1192,8 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "status": status.value,
         "outcome": outcome,
         "done_checked": done_checked(record),
+        **run_state.state_fields(
+            record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None),
         "summary": summary,
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,

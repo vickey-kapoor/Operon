@@ -21,6 +21,7 @@ ENDED_VALUES: dict[str, object] = {
     "pause_reason": "Approve to go on",
     "interrupted_from": RunStatus.RUNNING,
     "model_question": "Which account?",
+    "stopped_by_person": True,
 }
 
 
@@ -50,6 +51,7 @@ EXPECTED_ENDING_FIELDS = {
     "pause_reason",
     "interrupted_from",
     "model_question",
+    "stopped_by_person",
 }
 
 

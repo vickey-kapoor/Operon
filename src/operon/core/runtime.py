@@ -102,6 +102,9 @@ class StreamState:
 class OperonRuntime:
     """Everything this process holds between requests."""
 
+    # When this process started serving: a run saved before then was not saved by it (KAN-580).
+    started_at: float = field(default_factory=time.time)
+
     # The agent loops, built on first use (``api/runtime/loops.py``).
     browser_loop: Any = None
     desktop_loop: Any = None

@@ -52,7 +52,7 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             expect(card).to_be_visible(timeout=30_000)
             expect(card.locator(".approve-title")).to_have_text("Operon wants to take a risky step")
             expect(card.locator(".approve-why")).to_contain_text("Approval needed")
-            expect(page.locator("#status-pill")).to_have_text("Waiting for you")
+            expect(page.locator("#status-pill")).to_have_text("Needs you")
             expect(page.get_by_placeholder("Type a message, or press Stop")).to_be_visible()
             assert model.turns == 1  # the model has planned the first action, nothing has run yet
 

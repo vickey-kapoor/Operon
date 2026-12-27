@@ -673,8 +673,12 @@ class OpenAIComputerUseBackend(AgentBackend):
             else:
                 items.append({"type": "function_call_output", "call_id": call.get("call_id"), "output": outcome})
         extra = "\n\n".join(p for p in ((outcome if outcome != "OK" else ""), notes) if p)
-        if extra:
-            items.append({"role": "user", "content": [{"type": "input_text", "text": extra}]})
+        content: list[dict[str, Any]] = [{"type": "input_text", "text": extra}] if extra else []
+        if conv.asked and not any(call.get("type") == "computer_call" for call in conv.pending):
+            # KAN-575: the person may have changed the screen while answering, and no call output shows it.
+            content.append(screenshot_part)
+        if content:
+            items.append({"role": "user", "content": content})
         return items, advice
 
     def _outcome(self, conv: _Conversation, state: AgentState) -> str:

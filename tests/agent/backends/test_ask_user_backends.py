@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
@@ -219,3 +222,60 @@ def test_a_wait_naming_another_tool_drops_it() -> None:
 
     action = translate_computer_use_action({"action_type": "wait_for_user", "text": "q", "tool": "run_shell"})
     assert action.action_type is ActionType.WAIT_FOR_USER and action.tool is None
+
+
+@pytest.mark.parametrize("fmt", ["openai", "claude", "chat"])
+async def test_the_request_after_a_lone_question_shows_the_new_screen(monkeypatch, tmp_path, fmt) -> None:
+    monkeypatch.setenv("OPERON_ASK_USER", "on")
+    if fmt == "openai":
+        client: Any = Responses([{"id": "r1", "output": [
+            {"type": "function_call", "call_id": "b", "name": "ask_user", "arguments": json.dumps({"question": QUESTION})},
+        ]}, {"id": "r2", "output": []}])
+        backend: Any = OpenAIComputerUseBackend(
+            profile=ModelProfile(name="o", adapter="openai_native", model="gpt-6.1-sol"), client=client,
+            environment="browser", task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+        )
+    elif fmt == "claude":
+        client = Claude([
+            {"stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "b", "name": "ask_user", "input": {"question": QUESTION}}]},
+            {"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]},
+        ])
+        backend = _claude(client)
+    else:
+        client = Chat([_chat_reply(("b", "ask_user", {"question": QUESTION})), _chat_reply(("c", "wait", {"seconds": 1}))])
+        backend = ModelAdapterBackend(
+            profile=ModelProfile(name="m", adapter="openai_compat", model="m", parser="neutral_tools"), client=client,
+            environment="browser", task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+        )
+    state = _state()
+    await _step(backend, tmp_path, state, "s1")
+    # The person signs in: the screen the next step captures is a different one.
+    step = tmp_path / "s2"
+    step.mkdir()
+    Image.new("RGB", (1280, 800), "black").save(step / "frame.png")
+    await backend.perceive(CaptureFrame(artifact_path=str(step / "frame.png"), width=1280, height=800), state)
+
+    request = client.requests[1]
+    newest = (
+        request["input_items"] if fmt == "openai" else request[-1] if fmt == "claude" else request["messages"][-1]
+    )
+    assert _colours(newest) == [(0, 0, 0)]
+
+
+def _colours(value: Any) -> list[tuple]:
+    """The top-left colour of every image in a request."""
+    if isinstance(value, dict):
+        if value.get("type") == "base64":
+            return [_colour(value["data"])]
+        return [c for v in value.values() for c in _colours(v)]
+    if isinstance(value, list):
+        return [c for v in value for c in _colours(v)]
+    if isinstance(value, str) and value.startswith("data:image"):
+        return [_colour(value.split(",", 1)[1])]
+    return []
+
+
+def _colour(data: str) -> tuple:
+    with Image.open(io.BytesIO(base64.b64decode(data))) as image:
+        return tuple(min(255, round(c / 8) * 8) for c in image.convert("RGB").getpixel((0, 0)))

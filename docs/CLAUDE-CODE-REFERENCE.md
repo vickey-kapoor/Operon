@@ -117,6 +117,7 @@ Approve), `~/.operon` and a local `.env`.
   Check for $0, Paid step. A story with no $0 check is not ready to build. Plain titles (paid stories are recognised by
   the `paid-run` label, not a title prefix). Start each Claude comment with "(from Claude)". No
   "deferred" stories: cancel with a comment, Done and label `cancelled`.
+- The weekly summary lists every spec and epic waiting for her approval in one place (Vickey, 2026-12-27).
 - Inbox (Vickey, 2026-12-27): the weekly summary lists the `inbox` stories grouped by theme, and she answers yes, no or
   later. One that has waited a month is cancelled the same way, with a comment saying it can be reopened.
 - Don't propose new in-house eval tasks or seasons without asking (see "Direction").
@@ -164,7 +165,7 @@ Approve), `~/.operon` and a local `.env`.
   are timed for early mornings, evenings and weekends). Urgent alerts above still go right away. The weekly
   summary (Sundays 6:34 PM Chicago) is a report only: what got done, the pipeline's state, spend, coming tech debt,
   flaky results, and the Substack and LinkedIn drafts. It lists no
-  open threads and nothing waiting on her. The daily 7 AM check is no longer scheduled, and no
+  open threads and nothing waiting on her except those specs and epics. The daily 7 AM check is no longer scheduled, and no
   other report lists everything that needs her; when to message her is the "Only bug me for paid runs" rule above. The check's
   rules, if she asks for it back: "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
   "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that

@@ -40,7 +40,7 @@ const BENCHMARKS = [
 
 const state = {
   runs: null,     // shown runs (Gemini and the OSWorld model profiles): Results; null until /api/runs answers
-  allRuns: null,  // every focus benchmark run, for spend on the Cost tab
+  allRuns: null,  // every focus benchmark and sanity test run, for spend on the Cost tab
   vmRuns: null,   // every stored run, in-house ones too: only to share a workflow run's VM time
   runsError: null,
   runCosts: null, // /api/runcosts by workflow run id (KAN-543); null until it answers
@@ -245,7 +245,8 @@ function byNewest(a, b) {
 }
 
 // Only paid runs of the five focus benchmarks are on the site (KAN-543 point 11): OSWorld-Verified is its 25-task
-// and full-list runs, ScreenSpot-Pro the grounding runs. The database and the API keep the rest.
+// and full-list runs, ScreenSpot-Pro the grounding runs. The database and the API keep the rest. The Cost tab also
+// counts the sanity test's spend.
 const FOCUS_MODES = new Set(["osworld", "osworldfull", "osworld2", "mind2web", "webarena", "grounding"]);
 function loadRuns(index) {
   const stored = withoutRepeatedNotes(index.runs || []);
@@ -253,7 +254,8 @@ function loadRuns(index) {
   const shown = focus.filter(isShownRun);
   noteModels(shown);
   state.vmRuns = stored;
-  state.allRuns = focus;
+  // The sanity test (KAN-543) is only a cost: the Cost tab counts it, Results never shows it.
+  state.allRuns = stored.filter((run) => FOCUS_MODES.has(run.mode) || run.mode === "sanity");
   state.runs = shown;
 }
 // A run known only from notes (KAN-543): a score in the lists, never compared, charted or a baseline.
@@ -535,7 +537,7 @@ function routeFor(hash, stored) {
 // ---------- what a run cost ----------
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
-const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames"]);
+const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "sanity"]);
 const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
@@ -1728,10 +1730,10 @@ function legendItems(host, items) {
 // ---------- cost ----------
 // Test run spend is counted across every environment and suite, flagged runs included: a broken run still cost money.
 
-const MODE_NAMES = { grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena" };
+const MODE_NAMES = { grounding: "Grounding", osworld: "OSWorld", osworld2: "OSWorld 2.0", osworldfull: "OSWorld full", mind2web: "Mind2Web", webarena: "WebArena", sanity: "Sanity test" };
 // Fixed colors per environment and suite, so a suite keeps its color as runs come in.
 // Any other suite is grey; add a slot with a new suite.
-const SUITE_SLOTS = { "grounding|grounding": 9, "osworld|osworld": 12, "mind2web|mind2web": 13, "webarena|webarena": 14, "osworld2|osworld2": 15, "osworldfull|osworldfull": 16 };
+const SUITE_SLOTS = { "grounding|grounding": 9, "osworld|osworld": 12, "mind2web|mind2web": 13, "webarena|webarena": 14, "osworld2|osworld2": 15, "osworldfull|osworldfull": 16, "sanity|sanity": 17 };
 function hasCost(run) {
   return run.summary && run.summary.cost_usd !== undefined && run.summary.cost_usd !== null;
 }
@@ -2067,7 +2069,8 @@ function renderTopTasks(runs) {
       : el("tr", {}, el("td", { class: "empty", colspan: 7 }, "No per-task cost recorded yet."))));
 }
 // Spend that bought no pass: every task in a flagged run, and failed tasks elsewhere. A healthy part of the OSWorld full
-// list is flagged only because it is not the whole list (KAN-524), so it counts like any other run.
+// list is flagged only because it is not the whole list (KAN-524), so it counts like any other run. So does a sanity run,
+// which is always flagged as no score (KAN-543).
 function renderWaste(runs) {
   const host = document.getElementById("cost-waste");
   if (state.tasks === null) { host.replaceChildren(el("div", { class: "empty" }, "Loading…")); return; }
@@ -2082,7 +2085,7 @@ function renderWaste(runs) {
   for (const t of costTasks(runs)) {
     const spend = taskSpend(t);
     const flag = t.run.config && t.run.config.flagged;
-    if (flag && !String(flag).startsWith("part ")) add("Flagged runs", spend, "var(--series-6)");
+    if (flag && !String(flag).startsWith("part ") && t.run.mode !== "sanity") add("Flagged runs", spend, "var(--series-6)");
     else if (t.outcome !== "success") {
       const why = t.run.mode === "osworldfull" && unscoredFail(t) ? "no score" : taskOutcome(t);
       add(OUTCOME_LABELS[why] || why, spend, OUTCOME_COLORS[why] || "var(--soft)");
@@ -2212,9 +2215,9 @@ function spendCharts(body) {
     ...chart("Spend by model", "Per day: the agent's models and the judge.", legend("lg-models"), host("ch-models")),
     ...chart("Cache hit rate", "Share of input tokens read from the prompt cache. Higher is cheaper.", host("ch-cache")),
     ...chart("Most expensive tasks", "Average spend per attempt.", table("cost-top-tasks")),
-    ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs (a part of the OSWorld full list counts as a normal run).", el("div", { id: "cost-waste" })),
+    ...chart("Wasted spend", "Money spent on tasks that did not pass, and on flagged runs (a part of the OSWorld full list and a sanity test count as normal runs).", el("div", { id: "cost-waste" })),
     ...chart("By suite", "Where the money went.", table("cost-suites")),
-    soft("Counts model calls by benchmark runs and grounding evals. Local runs and idle VM hours are left out."));
+    soft("Counts model calls by benchmark runs, grounding evals and sanity tests. Local runs and idle VM hours are left out."));
   renderCumulative(entries);
   renderPerRun(runs);
   renderByModel(entries);

@@ -57,6 +57,7 @@ from evals.bench_runner import (
     current_gemini_model,
     merge_usage,
     run_prices,
+    write_atomically,
 )
 from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
@@ -74,6 +75,7 @@ OUTCOMES = ("hit", "miss", "no_click", "error")
 BACKEND = "computer_use"
 DEFAULT_PER_SET = 100
 DEFAULT_MAX_COST_USD = 5.0
+SAVE_EVERY = 10  # samples between saves of the report (KAN-543)
 BUDGET_EXIT_CODE = 3
 SEED = "operon-grounding-v1"
 CACHE_DIR = Path(".var/grounding/cache")
@@ -587,7 +589,46 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
     out_dir = Path(args.out_dir)
     work_dir = Path(".var/grounding") / started_at
 
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"grounding-{started_at}.json"
+
+    def save(results: list[SampleResult], stopped: dict | None, *, complete: bool) -> dict:
+        summary = summarize(results)
+        # "samples", not "results": the dashboard importer takes any JSON with both
+        # "summary" and "results" for a live benchmark report.
+        report = {
+            "kind": "grounding",
+            "suite": "grounding",
+            "started_at": started_at,
+            "version": checkout_version(),
+            "backend": BACKEND,
+            "model": model,
+            "effort": effort,
+            "zoom": {"mode": zoom.mode, "min_side": zoom.min_side, "factor": zoom.factor},
+            "per_set": args.per_set,
+            "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION},
+            "budget_stop": stopped,
+            # KAN-543: saved as it goes, so a killed run keeps what it spent. Only a complete report has a score.
+            "complete": complete,
+            "samples_planned": len(samples),
+            "summary": summary,
+            "prices": run_prices([{"usage": summary["usage"]}], started_at),
+            "samples": [asdict(r) for r in results],
+        }
+        if season_run is not None:
+            from evals.leaderboard.season import report_block
+
+            report["season"] = report_block(season_run)
+        write_atomically(path, json.dumps(report, indent=2))
+        return report
+
+    done_so_far: list[SampleResult] = []
+    save(done_so_far, None, complete=False)
+
     def progress(result: SampleResult, done: int, total: int) -> None:
+        done_so_far.append(result)
+        if done % SAVE_EVERY == 0:
+            save(done_so_far, None, complete=False)
         if not args.json:
             print(f"[{done}/{total}] {result.id}: {result.outcome}", flush=True)
 
@@ -595,32 +636,8 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         samples, dataset, make_backend, work_dir,
         concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,
     )
-    summary = summarize(results)
-    # "samples", not "results": the dashboard importer takes any JSON with both
-    # "summary" and "results" for a live benchmark report.
-    report = {
-        "kind": "grounding",
-        "suite": "grounding",
-        "started_at": started_at,
-        "version": checkout_version(),
-        "backend": BACKEND,
-        "model": model,
-        "effort": effort,
-        "zoom": {"mode": zoom.mode, "min_side": zoom.min_side, "factor": zoom.factor},
-        "per_set": args.per_set,
-        "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION},
-        "budget_stop": stopped,
-        "summary": summary,
-        "prices": run_prices([{"usage": summary["usage"]}], started_at),
-        "samples": [asdict(r) for r in results],
-    }
-    if season_run is not None:
-        from evals.leaderboard.season import report_block
-
-        report["season"] = report_block(season_run)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"grounding-{started_at}.json"
-    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    report = save(results, stopped, complete=True)
+    summary = report["summary"]
     if not args.keep:
         shutil.rmtree(work_dir, ignore_errors=True)
     if args.json:

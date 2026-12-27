@@ -3,7 +3,8 @@ run-name: Sanity test (manual)
 
 # Five tiny tasks of our own (evals/sanity.py, KAN-526; Vickey, 2026-12-24) on the OSWorld docker desktop of a free
 # GitHub runner, run by the real `operon run` with the real models (Gemini, claude-sonnet-5-5, gpt-6.2-sol) and checked
-# by plain code. A stop sign before a paid benchmark, not a score: it is never imported to the dashboard. Every run
+# by plain code. A stop sign before a paid benchmark, not a score: "Save run results to dashboard" records what it cost
+# (KAN-543) and the dashboard never shows it as a result. Every run
 # spends model credits, so nothing starts it for you: it is started by hand. The three models share max_cost_usd.
 #
 # check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
@@ -139,6 +140,11 @@ jobs:
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6.2-sol --osworld-repo OSWorld \
             --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
 
+      # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir "$RUNNER_TEMP/sanity-out"
+
       # always(), so a cancelled job or one at its time limit still says what it spent.
       - name: Results table
         if: ${{ always() && steps.setup.outcome == 'success' }}
@@ -149,8 +155,8 @@ jobs:
           cd "$RUNNER_TEMP"
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-out --models "$models" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow does not
-      # import these.
+      # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow imports
+      # the reports for their cost (KAN-543).
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

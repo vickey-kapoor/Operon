@@ -253,6 +253,10 @@ jobs:
           if [ -n "$PLANNER" ]; then args+=(--planner "$PLANNER"); fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); elif [ "$LIMIT" != "0" ]; then args+=(--limit "$LIMIT"); fi
           OPERON_DESKTOP_PLATFORM=linux "$HOME/osw-venv/bin/python" -m evals.osworld --videos "${args[@]}" | tee osworld.log
+      # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir .var/bench
       - name: Summary
         if: always()
         run: |

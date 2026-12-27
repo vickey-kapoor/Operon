@@ -4,8 +4,8 @@
     python -m evals.sanity run [--model PROFILE] --out DIR --total-cost-usd 1 --osworld-repo ~/OSWorld
     python -m evals.sanity table DIR --models gemini,claude,gpt
 
-A stop sign before a paid benchmark, not a score: never on the dashboard or a leaderboard, never compared with
-OSWorld numbers. The real ``operon run --desktop --env osworld`` drives the desktop and plain code checks the end
+A stop sign before a paid benchmark, not a score: the dashboard keeps what it cost and never shows it as a result, it
+is on no leaderboard and is never compared with OSWorld numbers. The real ``operon run --desktop --env osworld`` drives the desktop and plain code checks the end
 state, never a model. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
 Python, so it imports no ``operon`` and nothing third-party at module level. Paid: it needs Vickey's OK.
 ``python -m evals.sanity_free`` is the $0 check of the same path with scripted answers.
@@ -467,7 +467,10 @@ def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[s
               "tasks_planned": len(tasks), "suite_size": len(TASKS), "complete": True,
               "budget_stop": {"limit_usd": limit, "spent_usd": round(spent, 6), "tasks_run": 0,
                               "tasks_planned": len(tasks)},
-              "gemini_base_url": args.gemini_base_url or None}
+              "gemini_base_url": args.gemini_base_url or None,
+              # KAN-543: the dashboard records every sanity report's cost ($0 here), so it needs the run's stamp.
+              "started_at": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "git_sha": bench_runner.checkout_commit(),
+              "version": bench_runner.checkout_version()}
     target = out / f"sanity-{time.strftime('%Y%m%dT%H%M%S')}-no-money-left.json"
     target.write_text(json.dumps(report, indent=1), encoding="utf-8")
 

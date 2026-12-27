@@ -42,7 +42,7 @@ file cannot be brought back, so only a list a person approved is ever deleted. `
 For OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena and WebGames the tokens and calls each task saved (``usage``, KAN-521) go into the
 task's token columns and ``usage`` column, and their sums, by model and by kind of call, with the report's list
 ``prices``, into the run's summary. ``import-run-cost`` saves one ``run_costs`` row per workflow run, report or not
-(``dashboard-data.yml`` does not follow the sanity test; a row holds its machine time and the model cost of the reports imported from it).
+(the sanity test too: its reports are stored as mode ``sanity``, flagged, for their cost only; a row holds its machine time and the model cost of the reports imported from it).
 
 ``--alert`` posts to a Slack incoming webhook (``SLACK_WEBHOOK_URL``) only for critical
 problems: a run that stopped at its cost cap, or an OSWorld, OSWorld full, OSWorld 2.0, Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold (KAN-258). (The workflow adds the other critical one: a
@@ -227,8 +227,16 @@ def is_webgames_report(data: object) -> bool:
     )
 
 
+def is_sanity_report(data: object) -> bool:
+    """A report from ``evals.sanity`` (KAN-526): one model's run of our own five tasks, kept for its cost."""
+    return (
+        isinstance(data, dict) and data.get("benchmark") == "operon-sanity"
+        and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
+    )
+
+
 def is_report(data: object) -> bool:
-    if (is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
+    if (is_sanity_report(data) or is_grounding_report(data) or is_osworld_report(data) or is_osworld_v2_report(data)
             or is_osworld_full_report(data) or is_mind2web_report(data) or is_webarena_report(data) or is_webgames_report(data)):
         return True
     return isinstance(data, dict) and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
@@ -260,7 +268,7 @@ def find_reports(paths: list[Path], include_partial: bool = True) -> list[Path]:
 BENCHMARK_REPORTS: dict[str, Callable[[object], bool]] = {
     "grounding": is_grounding_report, "osworld": is_osworld_report, "osworld2": is_osworld_v2_report,
     "osworldfull": is_osworld_full_report, "mind2web": is_mind2web_report, "webarena": is_webarena_report,
-    "webgames": is_webgames_report,
+    "webgames": is_webgames_report, "sanity": is_sanity_report,
 }
 PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no benchmark's check knows
 # The one kind of report each artifact that the dashboard-data workflow downloads may give, by the start of its name; the
@@ -268,6 +276,7 @@ PLAIN = "plain"  # a report of our own old suites (evals.live_bench), which no b
 ARTIFACT_GIVES = {
     "bench-": PLAIN, "grounding-": "grounding", "osworld-report": "osworld", "osworld-report-v2": "osworld2",
     "osworld-report-full": "osworldfull", "mind2web-": "mind2web", "webarena-report": "webarena", "webgames-": "webgames",
+    "sanity-": "sanity",
 }
 
 
@@ -364,7 +373,11 @@ def grounding_as_run(report: dict) -> dict:
         **({"version": report["version"]} if report.get("version") else {}),
         **(report.get("config") or {}),
     }
-    if not samples or s.get("error") == samples:  # every sample broke down: its spend counts, its 0% does not
+    if report.get("complete") is False:  # KAN-543: a run that was killed; its spend counts, its accuracy does not
+        planned = report.get("samples_planned")
+        config["flagged"] = f"incomplete: the run ended after {samples}" + (f" of {planned}" if planned else "") + " samples"
+        summary["success_rate"] = None
+    elif not samples or s.get("error") == samples:  # every sample broke down: its spend counts, its 0% does not
         config["flagged"] = no_score_flag("sample")
         summary["success_rate"] = None
     return {
@@ -373,6 +386,7 @@ def grounding_as_run(report: dict) -> dict:
         "started_at": report["started_at"],
         "judge_model": None,
         "budget_stop": report.get("budget_stop"),
+        **({"complete": report["complete"]} if "complete" in report else {}),
         "config": config,
         "summary": summary,
         "results": [],
@@ -390,9 +404,19 @@ class UnusableReport(ValueError):
     with a warning; any other error in a report fails the import, as it did before KAN-287 (KAN-306)."""
 
 
-def _drop_score(config: dict, summary: dict) -> None:
-    """Flag a run in which every task broke down and take its score away. Its spend is still imported."""
-    config["flagged"] = no_score_flag()
+def _killed_before_a_task_finished(report: dict) -> bool:
+    """A run saved as incomplete with no finished task (KAN-543): none yet, or only the one it was stopped on."""
+    return report.get("complete") is False and all(r.get("cut_off") for r in report["results"])
+
+
+# A killed run has no task that broke down, only none that finished (KAN-543). "no score:" is what the readers match.
+UNFINISHED_FLAG = "no score: incomplete, the run ended before any task finished"
+
+
+def _drop_score(report: dict, config: dict, summary: dict) -> None:
+    """Flag a run in which every task broke down, or none finished, and take its score away. Its spend is still
+    imported."""
+    config["flagged"] = UNFINISHED_FLAG if _killed_before_a_task_finished(report) else no_score_flag()
     summary.update({"passed": None, "success_rate": None})
     if "mean_score" in summary:
         summary["mean_score"] = None
@@ -493,7 +517,7 @@ def osworld_as_run(report: dict, stamp: str | None = None) -> dict:
     }
     full = report.get("suite_size") or len(load_subset())  # what the run was scored against; else today's subset
     if no_score(report["results"]):
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     # For a run not flagged here, prepare() flags a budget_stop or complete=False; check_alerts sends the Slack
@@ -537,7 +561,7 @@ def osworld_full_as_run(report: dict, stamp: str | None = None) -> dict:
     part = report.get("part")
     listed = report.get("suite_size") or len(load_list()["tasks"])
     scored = sum(is_osworld_full_score(r) for r in report["results"])
-    if scored < listed and config.get("flagged") != no_score_flag():  # every task broke down keeps "no score"
+    if scored < listed and not str(config.get("flagged")).startswith("no score:"):  # a run with no score keeps that
         where = f"part {str(part).replace('/', ' of ')}" if part else "partial"
         config["flagged"] = f"{where}: {scored} of {listed} tasks"
     if part:
@@ -595,7 +619,7 @@ def mind2web_as_run(report: dict, stamp: str | None = None) -> dict:
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     run = {"suite": "mind2web", "mode": "mind2web", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -634,7 +658,7 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
     }
     full = report.get("suite_size") or 52
     if no_score(report["results"]):
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     run = {"suite": "webgames", "mode": "webgames", "started_at": started_at, "judge_model": None,
@@ -642,6 +666,34 @@ def webgames_as_run(report: dict, stamp: str | None = None) -> dict:
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
     plain_budget_stop(run, report, results)
     return run
+
+
+SANITY_FLAG = "sanity test: not a benchmark score"
+
+
+def sanity_as_run(report: dict) -> dict:
+    """One model's sanity test report as a run (mode and suite ``sanity``, KAN-543), so its cost is on record. It is
+    always flagged: never a score, a baseline or a drop alert."""
+    started_at = report.get("started_at")
+    if not started_at or not re.fullmatch(r"\d{8}T\d{6}Z", started_at):
+        raise UnusableReport("a sanity report needs a started_at")
+    results = [{**r, "task": f"sanity/{r['id']}", "category": r.get("domain"), "outcome": result_outcome(r)}
+               for r in report["results"]]
+    finished, s = _finished_summary(report["summary"], results)
+    profile = report.get("model") or None
+    config = {
+        "backend": "computer_use",
+        "model": profile or report.get("model_id"),
+        "harness_profile": "thin",
+        "label": report.get("label"),
+        **({"model_profile": profile} if profile else {}),
+        **({"version": report["version"]} if report.get("version") else {}),
+        "flagged": SANITY_FLAG,
+    }
+    return {"suite": "sanity", "mode": "sanity", "started_at": started_at, "judge_model": None, "config": config,
+            "summary": {**s, **outcome_counts(finished), "judge_cost_usd": 0.0}, "results": results,
+            "git_sha": report.get("git_sha"),
+            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
 
 
 def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
@@ -691,7 +743,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
     elif s.get("tasks", 0) < full and not report.get("budget_stop") and report.get("complete") is not False:
         config["flagged"] = f"partial: {s.get('tasks', 0)} of {full} tasks"
     if no_score(report["results"]):  # says more than "ungraded" or "partial"
-        _drop_score(config, summary)
+        _drop_score(report, config, summary)
     run = {"suite": "webarena", "mode": "webarena", "started_at": started_at, "judge_model": None,
            "config": config, "summary": summary, "results": results, "git_sha": report.get("git_sha"),
            **{k: report[k] for k in ("budget_stop", "complete", "tasks_planned") if k in report}}
@@ -700,7 +752,7 @@ def webarena_as_run(report: dict, stamp: str | None = None) -> dict:
 
 
 # The benchmarks whose tasks carry ``usage`` (KAN-521); the others' reports have their own token fields.
-USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames")
+USAGE_MODES = ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames", "sanity")
 MAX_INTEGER_COLUMN = 2**31 - 1
 
 
@@ -775,6 +827,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         report = webarena_as_run(report, stamp)
     elif is_webgames_report(report):
         report = webgames_as_run(report, stamp)
+    elif is_sanity_report(report):
+        report = sanity_as_run(report)
     report = dict(report)
     report.setdefault("mode", next((m for m in ("desktop", "hybrid") if report["suite"].startswith(f"{m}-")), "browser"))
     config = dict(report.get("config") or {})
@@ -800,7 +854,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     for field, value in overrides.items():
         if value is not None:
             config[field] = value
-    if report["mode"] in ("osworld", "osworld2", "osworldfull", "mind2web", "webarena", "webgames"):
+    if report["mode"] in USAGE_MODES:
         # The import's commit is the ref the workflow was started from, which is not always the code that ran
         # (osworld-bench.yml checks out the default branch). Record the commit the run itself reported, or none (KAN-306).
         config["git_sha"] = report.get("git_sha")
@@ -845,6 +899,8 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         add_usage(report, prices)
     if report.get("complete") is False:  # kept in the summary: another flag may be the one shown
         report["summary"] = {**report["summary"], "incomplete": True}
+        if _killed_before_a_task_finished(report):  # KAN-543: a cost, never a 0% score
+            report["summary"]["success_rate"] = None
     if report.get("partial") and not config.get("flagged"):
         config["flagged"] = "partial run (--only / --category)"
     unpriced = (report.get("summary") or {}).get("unpriced_calls")
@@ -1478,7 +1534,9 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
     Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
     ``add_change``; OSWorld 2.0 needs at least two tasks' worth).
 
-    Other score and cost changes are not critical, so they are not sent."""
+    Other score and cost changes are not critical, so they are not sent. Nor is anything of a sanity run (KAN-543)."""
+    if report.get("mode") == "sanity":
+        return []
     problems = []
     drop = (report.get("summary") or {}).get("drop")
     if drop:

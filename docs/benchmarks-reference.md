@@ -6,7 +6,8 @@ all five on Gemini (gemini-3.6-flash) by default (runs since 2026-10-08 saved as
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526): five tiny tasks of our
 own (`evals/sanity.py`), run with Gemini, claude-sonnet-5-5 and gpt-6.2-sol on a free GitHub runner and checked by plain
-code. It is a stop sign before a paid benchmark, not a score: never on the dashboard or leaderboard, never compared with
+code. It is a stop sign before a paid benchmark, not a score: the dashboard records only what it cost (mode `sanity`,
+flagged, never a result), it is on no leaderboard and never compared with
 OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 
 ```
@@ -339,7 +340,7 @@ failed or blocked Gemini request that raises.
     another model; `summary.cost_corrected` counts the three kinds. An added amount leaves
     task rows and `by_model` alone, and the four GPT reports have no `by_model`, so the Cost tab shows their whole cost
     as "Unattributed". Judge costs are left as stored.
-- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test (never imported) result has `usage` (`bench_runner.run_usage`:
+- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test result has `usage` (`bench_runner.run_usage`:
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
   (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,
@@ -347,8 +348,17 @@ failed or blocked Gemini request that raises.
 - **In the database** (not WAA, which has no import): `bench_task_results.usage` and its token columns (output includes
   thinking); `bench_runs.summary` sums, `by_model`, `by_kind`, `unpriced_calls`, `calls_without_tokens`, `calls_without_count`, `tasks_without_usage`
   and `prices` (grounding too, from its report's `summary.usage`). A task cut off by Ctrl+C leaves a row with what it
-  spent (it is also left out of the pass rate, on every one of these benchmarks, WebGames included, and the OSWorld full list); a killed process leaves none (a cancelled workflow most likely kills it, not checked).
-- **Per workflow run**, report or not (except the sanity test, which `dashboard-data.yml` does not follow): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
+  spent (it is also left out of the pass rate, on every one of these benchmarks, WebGames included, and the OSWorld full list).
+- **A killed run** (KAN-543: SIGKILL, or a cancel or job time limit that runs no code). Every runner saves its report
+  before the first task and after each one, and notes the running task beside its run folders (`now_running.json`).
+  The workflow step "Keep the cost of a task that was cut off" (`python3 -m evals.stopped_cost --bench-dir DIR`,
+  standard library only) then adds that task's cut-off row before the upload. OSWorld 2.0 needs no such step: its
+  parent saves the running task's spend as it polls. Grounding saves its report every 10 samples, with `complete`
+  false until the end; an incomplete one is imported for its cost, never as a score, and up to 9 finished samples
+  (and those in flight) are missing from it (`summary.incomplete`). If the machine dies and nothing is uploaded, the
+  `run_costs` row has the VM's cost and a null model cost with the gap `no_report`.
+- **Per workflow run**, report or not (the sanity test too, KAN-543: its job owes one report for each model step that
+  ran, and its VM cost is $0, GitHub's machine): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing). `run_costs.model_cost_usd` does not include the

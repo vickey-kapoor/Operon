@@ -11,6 +11,8 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # Each run's summary gets its score with a 95% range and the change against the
 # previous run of the same grid cell (KAN-60); for a /bench run the same table is
 # posted as a comment on the pull request.
+# The five-task sanity test is followed too (KAN-543): one row per model, mode "sanity", always flagged, so only its
+# cost counts; a failed task there is no failed benchmark and sends no Slack message.
 # The nightly free score (KAN-248): a schedule (04:23 and 05:23 UTC, after the 02:23 nightly "Check code (tests, lint, types)"
 # run on main, which takes about 12-17 minutes) makes the "free-score" job look up the newest completed scheduled run of
 # ci.yml on main and save its scorecard and better-or-worse line to the free_scores table. The second cron catches a slow
@@ -35,7 +37,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our five sanity tasks with the real models (paid)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"
@@ -132,7 +134,7 @@ jobs:
         run: |
           # Artifacts go outside the workspace ($RUNNER_TEMP), so nothing in them can shadow the checked-out code.
           dir="$RUNNER_TEMP/artifacts/$RUN_ID"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --dir "$dir" || true
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --dir "$dir" || true
           RID="$RUN_ID"
           # A Mind2Web run whose grade job never uploaded a report (it failed before grading, or its Approve was
           # rejected) still spent money: import that cell's ungraded report as a flagged, cost-only run (KAN-263). It goes in a
@@ -156,7 +158,7 @@ jobs:
       - name: Alert Slack that the test run failed
         # Critical: the run crashed or timed out. A cancelled run was stopped by a person, so no alert.
         # Skipped when its cost-cap alert already went out.
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && env.SLACK_WEBHOOK_URL != ''
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && env.SLACK_WEBHOOK_URL != '' && github.event.workflow_run.name != 'Run our five sanity tasks with the real models (paid)'
         continue-on-error: true  # a Slack hiccup is not an import failure
         env:
           RUN_NAME: ${{ github.event.workflow_run.display_title }}
@@ -196,7 +198,7 @@ jobs:
             { [ "$event" = "issue_comment" ] || [ "$workflow" = "Run Operon on test tasks (paid)" ]; } && head_sha=""
             # A run with no matching artifact is fine (a Mind2Web run may have only mind2web-run*); any other
             # download error fails the step, as before KAN-263.
-            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
+            if ! out=$(gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'bench-*' --pattern 'grounding-*' --pattern 'osworld-report*' --pattern 'mind2web-report*' --pattern 'webarena-report*' --pattern 'webgames-report*' --pattern 'sanity-report*' --dir "$RUNNER_TEMP/artifacts/$run_id" 2>&1); then
               if ! printf '%s' "$out" | grep -qE 'no valid artifacts found|no artifact matches'; then echo "$out" >&2; exit 1; fi
               # Not an error (a Mind2Web run may have only mind2web-run*), but say so: expired artifacts look the same.
               echo "::warning::Run $run_id has no report artifact to download (none matched, or they expired)."
@@ -235,7 +237,7 @@ jobs:
           python3 -m evals.dashboard import backfill/dashboard/data/reports
 
       - name: Save what the run cost
-        # KAN-521: one record per followed run (not the sanity test), report or not, also when the import above failed.
+        # KAN-521: one record per followed run, report or not, also when the import above failed.
         # It only warns when it fails.
         if: always() && (github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.run_ids != ''))
         env:

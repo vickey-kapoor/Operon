@@ -702,3 +702,14 @@ def test_a_grounding_records_requests_are_all_counted() -> None:
     usage = br.call_usage(record)
     assert (usage["calls"], usage["calls_without_count"]) == (2, 0)
     assert (br.call_usage(None)["calls"], br.call_usage(None)["calls_without_count"]) == (1, 1)
+
+
+def test_a_machine_that_died_with_nothing_uploaded_costs_an_unknown_amount_on_models_never_zero() -> None:
+    """KAN-543: the run_costs row keeps the VM's cost; the model cost is unknown, with the reason."""
+    conn = _Conn()
+    write_run_cost(conn, _record([_start(), _job("Run the OSWorld tasks", "10:03:00", "10:59:00", conclusion="failure",
+                                                 steps=[("Run the tasks", "failure")],
+                                                 labels=["operon-osworld-77-1-x"]), _stop()]))
+    row = conn.calls[-1][1]
+    assert row["vm_cost_usd"] > 0 and row["model_cost_usd"] is None
+    assert json.loads(row["model_cost_gaps"]) == ["no_report"]

@@ -190,9 +190,26 @@ def _is_card(number: str) -> bool:
     return total % 10 == 0
 
 
+def _card_end(match: re.Match[str]) -> int:
+    """How much of a ``_CARD`` match is a card number (0: none). Four groups and a short fifth one that together
+    are no card may be a card with other digits, such as its CVV, after a space: then only the four groups are."""
+    number = match.group()
+    if _is_card(number):
+        return len(number)
+    # 19 characters are the four groups. After a dash the rest reads as part of an id, as everywhere in ``_CARD``.
+    if match.group(1) == " " and len(number) > 19 and _is_card(number[:19]):
+        return 19
+    return 0
+
+
 def mask_cards(text: str) -> str:
     """``text`` with every payment card number replaced by ``[secret]``."""
-    return _CARD.sub(lambda m: REDACTED if _is_card(m.group()) else m.group(), text)
+
+    def replace(match: re.Match[str]) -> str:
+        end = _card_end(match)
+        return REDACTED + match.group()[end:] if end else match.group()
+
+    return _CARD.sub(replace, text)
 
 
 def _is_short_typed(value: str) -> bool:
@@ -327,12 +344,10 @@ class Needles(list[str]):
         # The closing quote may be escaped (a JSON string inside a JSON string). Bounded, so linear.
         self.short_quoted = re.compile(r"""(?<=["'])(?:""" + alternation + r""")(?=\\{0,8}["'])""")
 
-    def mask(self, text: str) -> str:
-        """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so
-        no value hides another's overlap (``ab`` and ``bcdefgh`` in ``abcdefgh`` leave nothing), as a longest-first
-        replace did. The common text with no match costs one scan."""
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """Where ``text`` holds a needle, overlapping matches too. The common text with no match costs one scan."""
         if self.combined is None or self.combined.search(text) is None:
-            return text
+            return []
         spans = [m.span() for m in self.combined.finditer(text)]
         for needle in self:
             spans.extend(self._occurrences(text, needle))
@@ -343,7 +358,15 @@ class Needles(list[str]):
                 while found is not None:
                     spans.append(found.span())
                     found = pattern.search(text, found.start() + 1)
-        spans.sort()
+        return spans
+
+    def mask(self, text: str) -> str:
+        """``text`` with every occurrence of every needle masked: the union of all matches, overlapping ones merged, so
+        no value hides another's overlap (``ab`` and ``bcdefgh`` in ``abcdefgh`` leave nothing), as a longest-first
+        replace did."""
+        spans = sorted(self.spans(text))
+        if not spans:
+            return text
         out: list[str] = []
         last = 0
         start, end = spans[0]
@@ -818,11 +841,8 @@ def loop_text(text: str) -> str:
 
 def _typed_spans(text: str) -> list[tuple[int, int]]:
     """Where ``text`` holds a typed value or a card number. Short values are too short to be left half."""
-    needles = typed_needles()
-    spans = [m.span() for m in _CARD.finditer(text) if _is_card(m.group())]
-    if needles.combined is not None:
-        spans.extend(m.span() for m in needles.combined.finditer(text))
-    return spans
+    spans = [(m.start(), m.start() + end) for m in _CARD.finditer(text) if (end := _card_end(m))]
+    return spans + typed_needles().spans(text)
 
 
 def safe_end(text: str, limit: int) -> int:

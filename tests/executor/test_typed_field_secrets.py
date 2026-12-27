@@ -256,3 +256,39 @@ async def test_a_typed_password_field_control_is_registered(tmp_path: Path) -> N
     assert (await runner.run("act_on_controls", args, "r1", allow)).ok
 
     assert secret_text.default_masker().mask(WORD) == "[secret]"
+
+
+def test_a_cut_leaves_no_part_of_overlapping_typed_values() -> None:
+    secret_text.register_typed_secret("abcde")
+    secret_text.register_typed_secret("cdefg")
+    assert secret_text.mask_then_cut("abcdefg", 6) == ""
+
+
+@pytest.mark.parametrize("tail", [" 1", " 12", " 123"])
+def test_a_card_with_other_digits_after_a_space_is_masked(tail: str) -> None:
+    assert secret_text.mask_cards(CARD + tail) == "[secret]" + tail
+    assert secret_text.safe_end(CARD + tail, 10) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_value_typed_into_a_linux_password_control_is_registered(tmp_path: Path) -> None:
+    from operon.agent.structure.backend import RawControl
+    from operon.agent.structure.fake import FakeStructureBackend
+    from operon.agent.structure.runner import StructureRunner
+    from operon.executor import atspi_helper
+
+    node = SimpleNamespace(
+        states=lambda: {"showing", "visible", "enabled", "editable"}, raw_role=lambda: "password-text",
+        ident=lambda: "i", value=lambda: "", options=lambda: (), bounds=lambda: (0, 0, 10, 10),
+    )
+    found = atspi_helper._control(node, [0], "textbox", "Password")
+    control = RawControl(**{**found, "states": tuple(found["states"]), "options": ()})
+    runner = StructureRunner(lambda: FakeStructureBackend([control]))
+    await runner.run("read_controls", {}, "r1")
+
+    async def allow(_ref) -> None:
+        return None
+
+    args = {"actions": [{"id": "a1", "op": "type", "value": WORD}]}
+    assert (await runner.run("act_on_controls", args, "r1", allow)).ok
+    assert secret_text.default_masker().mask(WORD) == "[secret]"

@@ -77,6 +77,8 @@ def _control(node: Any, path: list[int], role: str, name: str) -> dict[str, Any]
     if "enabled" not in st:
         states.append("disabled")
     password = node.raw_role() == "password-text"
+    if password:
+        states.append("password")  # KAN-553: what is typed into it is masked in every record
     value = None if password else node.value()
     options = list(node.options()) if role in ("combobox", "listitem") or node.raw_role() == "list" else []
     b = node.bounds()

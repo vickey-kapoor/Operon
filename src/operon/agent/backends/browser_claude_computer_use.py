@@ -166,17 +166,24 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         self._last_debug_artifacts: ModelDebugArtifacts | None = None
         self._advisory_hints: dict[str, list[tuple[str, str]]] = {}
         self._conversations: dict[str, _ConversationState] = {}
-        if ask_user_on():
-            # The name is read from the replies whatever the client is (a replay's client declares nothing).
-            self.custom_tool_names = self.custom_tool_names | {ASK_USER}
-            tools = getattr(client, "custom_tools", None)
-            if isinstance(tools, tuple) and not any(tool.get("name") == ASK_USER for tool in tools):
-                client.custom_tools = (*tools, CLAUDE_TOOL)
+        self._sync_ask_user()
+
+    def _sync_ask_user(self) -> None:
+        """Declare ask_user, and read its calls, only while ``OPERON_ASK_USER`` is on (KAN-575)."""
+        on = ask_user_on()
+        # The name is read from the replies whatever the client is (a replay's client declares nothing).
+        names = type(self).custom_tool_names
+        self._reply_tool_names = names | {ASK_USER} if on else names
+        tools = getattr(self.client, "custom_tools", None)
+        if isinstance(tools, tuple):
+            others = tuple(tool for tool in tools if tool.get("name") != ASK_USER)
+            self.client.custom_tools = (*others, CLAUDE_TOOL) if on else others
 
     def _instructions(self) -> str:
         return self.system_prompt + batch_instruction() + give_up_instruction() + ask_user_instruction()
 
     def prompt_texts(self) -> dict[str, str]:
+        self._sync_ask_user()
         toolset = COMPUTER_TOOLSET_WITH_ZOOM if getattr(self.client, "zoom", False) else COMPUTER_TOOLSET
         return {
             "template": self._prompt_template,
@@ -198,6 +205,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         # A step that fails before this ends must not report the previous step's files.
         self._last_debug_artifacts = None
         self._last_frames[state.run_id] = screenshot
+        self._sync_ask_user()
         step_dir = Path(screenshot.artifact_path).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
         prompt_path = step_dir / "computer_use_prompt.txt"
@@ -274,7 +282,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             calls = [
                 block for block in content
                 if block.get("type") == "tool_use"
-                and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self.custom_tool_names)
+                and (block.get("toolset_name") == TOOLSET_NAME or block.get("name") in self._reply_tool_names)
             ]
             # A turn of only zooms is answered here with crops of this screenshot, and
             # Claude goes on in the same step; nothing on the screen changes meanwhile.
@@ -299,7 +307,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
         # A call to a tool that doesn't exist (Claude sometimes invents one) is
         # answered with an error next turn; the rest of its batch still runs.
         # KAN-575: a question runs alone, so every other call of its turn is left out.
-        asked = next((call for call in calls if ASK_USER in self.custom_tool_names and call.get("name") == ASK_USER), None)
+        asked = next((call for call in calls if ASK_USER in self._reply_tool_names and call.get("name") == ASK_USER), None)
         conversation.asked = asked is not None
         runnable = [] if asked else [call for call in calls if call.get("name") in CLAUDE_COMPUTER_CALLS]
         conversation.unknown_call_ids = (

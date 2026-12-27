@@ -194,3 +194,28 @@ def test_only_ask_user_may_name_a_tool_on_a_wait() -> None:
     for bad in ({"tool": "run_shell"}, {"tool": "ask_user", "tool_args": {}}):
         with pytest.raises(ValueError):
             AgentAction(action_type=ActionType.WAIT_FOR_USER, text="q", **bad)
+
+
+async def test_claude_reads_the_setting_each_turn(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("OPERON_ASK_USER", raising=False)
+    ask = {"stop_reason": "tool_use", "content": [
+        {"type": "tool_use", "id": "a", "name": "ask_user", "input": {"question": QUESTION}},
+    ]}
+    client = Claude([ask, {"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}])
+    backend, state = _claude(client), _state()
+    assert client.custom_tools == ()
+
+    monkeypatch.setenv("OPERON_ASK_USER", "on")
+    _assert_question(await _step(backend, tmp_path, state, "s1"))
+    assert [t["name"] for t in client.custom_tools] == ["ask_user"]
+
+    monkeypatch.setenv("OPERON_ASK_USER", "off")
+    await _step(backend, tmp_path, state, "s2")
+    assert client.custom_tools == () and "ask_user" not in client.system
+
+
+def test_a_wait_naming_another_tool_drops_it() -> None:
+    from operon.agent.actions.translation import translate_computer_use_action
+
+    action = translate_computer_use_action({"action_type": "wait_for_user", "text": "q", "tool": "run_shell"})
+    assert action.action_type is ActionType.WAIT_FOR_USER and action.tool is None

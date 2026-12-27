@@ -109,7 +109,7 @@ SPEC = BenchSpec(prog="osworld_v2", benchmark="osworld-v2.1-subset", title="OSWo
 # The only words the public report and the public lines may hold.
 STATUSES = ("passed", "failed", "timed_out", "error", "cost_capped")
 # RunFailureCause (tests/evals/test_osworld_v2.py keeps this in step with the enum; no operon import here).
-CAUSES = ("max_steps", "model_gave_up", "model_only_talked", "api_error", "environment_error", "model_blocked",
+CAUSES = ("max_steps", "cost_limit", "time_limit", "model_gave_up", "model_only_talked", "api_error", "environment_error", "model_blocked",
           "perception_failed", "run_crashed", "needs_user", "cancelled", "interrupted", "timeout", "bench_error",
           "wrong_result", "other")
 RUN_STATUSES = ("pending", "running", "waiting_for_user", "succeeded", "failed", "cancelled")

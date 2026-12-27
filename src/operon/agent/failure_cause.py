@@ -32,6 +32,8 @@ DETAIL_LIMIT = 500
 
 _CAUSE_BY_STOP_REASON: dict[str, RunFailureCause] = {
     StopReason.MAX_STEP_LIMIT_REACHED.value: RunFailureCause.MAX_STEPS,
+    StopReason.COST_LIMIT_REACHED.value: RunFailureCause.COST_LIMIT,
+    StopReason.TIME_LIMIT_REACHED.value: RunFailureCause.TIME_LIMIT,
     # Only the thin harness's "gave up" verdict ends a run with this reason.
     StopReason.COMPLETION_UNVERIFIED.value: RunFailureCause.MODEL_GAVE_UP,
     StopReason.MODEL_BLOCKED.value: RunFailureCause.MODEL_BLOCKED,

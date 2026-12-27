@@ -64,6 +64,11 @@ Approve), `~/.operon` and a local `.env`.
   verifier and Fable all stay where they apply; only her "merge" is gone. The gate does not merge these, so the story thread does it by hand, and right before that it must
   post a one-line comment on the PR that quotes Vickey's standing OK ("needs-vickey can be merged too without me", 2026-12-21) and links the verifier PASS, the Fable PASS and the green run for that head (KAN-336; the two PASS links only where those reviews run). Only a PR that weakens the paid-run Approve step or the no-paid-run rule, or raises a cost cap, still waits for her own "merge". The conditions for that hand merge are listed in `docs/merging.md`. Never enable GitHub's own auto-merge (off
   repo-wide).
+- **Small reviews and suggestions, for now (Vickey, 2026-12-27, spoken: "add all four").** The project chat says yes to
+  them for her; they still show in the app. Small means no money, no change to security, secrets or the merge gate, and
+  no data deleted. Specs, epics and anything paid stay hers: this never stands in for a spec or epic approval or a
+  "merge", and never adds `spec-approved`. The chat notes each such yes in one line in
+  `/mnt/project-files/weekly/chat-approvals.md`, the weekly summary lists them, and she can undo any with one word.
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.

@@ -1156,13 +1156,14 @@ function everyTask(run) {
   if (state.tasksFailed) return soft("Task results could not be loaded.");
   const rows = runTasks(run);
   if (!rows.length) return soft("No task results for this run.");
-  return table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], rows.map((t) => {
+  const costs = table("Tasks", ["Task", "Result", "Steps", "Time", "Model cost"], rows.map((t) => {
     const outcome = isUngraded(run) ? "not graded" : t.outcome;
     const about = [TASK_KINDS[t.category], ["success", "not graded"].includes(outcome) ? "" : failedWhy(t)].filter(Boolean).join(". ");
     return [[`Task ${shortId(t.task)}`, about ? under(about) : null], RESULT_WORDS[outcome] || outcome,
       t.steps == null ? "–" : String(t.steps), t.seconds == null ? "–" : `${Math.round(t.seconds)} s`,
-      t.cost_usd == null ? NOT_LOGGED : `$${t.cost_usd.toFixed(3)}`];
+      t.cost_usd == null ? NOT_LOGGED : `${t.cost_estimated ? "about " : ""}$${t.cost_usd.toFixed(3)}`];
   }), null, "tasks");
+  return el("div", {}, costs, estimatedTasks(run));
 }
 
 // ---------- the score ----------

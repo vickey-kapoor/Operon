@@ -249,3 +249,13 @@ def test_an_estimated_task_cost_reads_about_and_is_counted_under_by_task() -> No
     assert ("2 task costs are estimates, because their tokens were not saved. 1 could not be repriced, so the tasks "
             "may not add up to the run's cost exactly.") in left
     assert "estimate" not in _show("costPanel(r)", setup + "delete r.summary.cost_corrected;").split("By task")[1].split("|")[1]
+
+
+def test_every_task_table_marks_an_estimated_cost_and_says_how_many() -> None:
+    setup = """
+    const r = run("a", "20261101T000000Z", 1, 2, {}, { cost_usd: 1, cost_corrected: { tasks_estimated: 1 } }, "webarena");
+    state.tasks = [{ run_key: "a", task: "t1", outcome: "success", cost_usd: 0.12, cost_estimated: true },
+      { run_key: "a", task: "t2", outcome: "success", cost_usd: 0.5 }];"""
+    page = _show("everyTask(r)", setup)
+    assert "about $0.120" in page and "about $0.500" not in page
+    assert page.endswith("1 task cost is an estimate, because its tokens were not saved.")

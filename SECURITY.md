@@ -61,7 +61,9 @@ The security boundary is the host, not the agent. Operon does not sandbox itself
   still show a plain (unmasked) field, and on Linux/macOS the vault is not encrypted at rest.
 - **Prefer a VM or dedicated machine** for desktop runs. There is no undo.
 - **Run artifacts contain full screenshots** of whatever was on screen, written
-  under `.var/runs/<run_id>/`. Treat them as sensitive and scrub before sharing.
+  under `.var/runs/<run_id>/`. Treat them as sensitive and scrub before sharing. Operon deletes the
+  screenshots and recordings of password, card and saved-secret steps when the run ends, and all others
+  after 7 days (`OPERON_SCREENSHOTS_RETAIN_DAYS`); it cannot spot private data shown any other way.
 
 ## Automated checks
 

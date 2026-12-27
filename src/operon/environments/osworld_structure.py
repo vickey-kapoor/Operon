@@ -196,6 +196,8 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
     if screen is not None and not (0 <= x + w // 2 < screen[0] and 0 <= y + h // 2 < screen[1]):
         return None
     states = []
+    if tag == "password-text":
+        states.append("password")  # its role reads "textbox": what is typed here is private (KAN-552)
     if attrs.get("focused") == "true":
         states.append("focused")
     if attrs.get("checked") == "true":

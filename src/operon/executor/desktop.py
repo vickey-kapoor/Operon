@@ -52,7 +52,10 @@ from operon.core.key_names import (
 )
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir, safe_run_dir
-from operon.core.secret_text import register_typed_secret
+from operon.core.secret_text import (
+    note_step_frame,
+    register_typed_secret,
+)
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_for_type
 from operon.executor import dpi, screen_grab, sendinput
@@ -1940,6 +1943,7 @@ class DesktopExecutor(Executor):
                     **batch_blocked_fields(child_action, blocked, index),
                 )
             result = await self.execute(child_action)
+            note_step_frame(result.artifact_path)  # KAN-552
             completed.append(f"{child_action.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return ExecutedAction(

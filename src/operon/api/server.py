@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
@@ -12,12 +12,24 @@ from fastapi.responses import JSONResponse
 
 from operon import __version__
 from operon.core.code_version import code_version
-from operon.core.paths import browser_artifacts_dir, dotenv_file, runs_dir
+from operon.core.paths import dotenv_file, runs_dir
 from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
-from operon.core.settings import check_startup_settings, get_settings
+from operon.core.settings import Settings, check_startup_settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+_SWEEP_EVERY_S = 24 * 60 * 60.0
+
+
+async def _sweep_daily(settings: Settings) -> None:
+    """The retention sweep once a day while the server runs, off the event loop (KAN-552)."""
+    from operon.store.cleanup import retention_sweep
+
+    while True:
+        await asyncio.sleep(_SWEEP_EVERY_S)
+        await asyncio.to_thread(retention_sweep, settings, ended_only=True)
 
 
 @asynccontextmanager
@@ -31,33 +43,11 @@ async def _lifespan(app: FastAPI):
     # KAN-566: run stores are built on the first request, so read the running code's commit now.
     await asyncio.to_thread(code_version)
 
-    # 2. Retention sweep — runs/ would otherwise grow forever.
-    # Disable with OPERON_RUNS_RETAIN_DAYS=-1; default 14 days.
-    retain_days = settings.runs_retain_days
-    if retain_days >= 0:
-        try:
-            from operon.store.cleanup import cleanup_browser_recordings
+    # 2. Retention sweep — runs/ would otherwise grow forever. OPERON_RUNS_RETAIN_DAYS (14) for run
+    # folders, OPERON_SCREENSHOTS_RETAIN_DAYS (7) for screenshots and recordings; -1 disables each.
+    from operon.store.cleanup import retention_sweep
 
-            removed = cleanup_browser_recordings(browser_artifacts_dir(), runs_dir(), retain_days)
-            if removed:
-                logger.info("retention_sweep: removed %d old browser recording(s)", removed)
-        except OSError as exc:
-            logger.warning("browser recording retention sweep skipped: %s", exc)
-        try:
-            from operon.store.cleanup import cleanup_old_runs
-            deleted, freed = cleanup_old_runs(
-                root_dir=runs_dir(),
-                keep_days=retain_days,
-                delete=True,
-            )
-            if deleted:
-                logger.info(
-                    "retention_sweep: removed %d old run dir(s) (%.1f MB) older than %d days",
-                    len(deleted), freed / (1024 * 1024), retain_days,
-                )
-        except Exception as exc:
-            # Cleanup failure must never block server startup.
-            logger.warning("retention_sweep skipped: %s", exc)
+    retention_sweep(settings)
 
     # 2b. Runs the last process left in flight are flagged interrupted (KAN-80). Never
     # resumed here: the screen may have changed, and a desktop run would take the mouse.
@@ -82,7 +72,11 @@ async def _lifespan(app: FastAPI):
             # The API still serves browser tasks; desktop tasks report this error.
             logger.error("environment %r did not start: %s", environment_name(), exc)
 
+    daily = asyncio.create_task(_sweep_daily(settings))
     yield
+    daily.cancel()
+    with suppress(asyncio.CancelledError):
+        await daily
 
     # Shutdown: release executor-held OS resources so they don't outlive the
     # server — the browser executor's persistent Chromium + Playwright, and the

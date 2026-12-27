@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import time
+from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -1267,3 +1271,51 @@ async def test_without_a_terminal_an_interrupted_run_is_left_to_resume() -> None
     assert (code, report, client.sent) == (2, None, [])
     assert "Left paused: resume it with `operon resume run-1 --request`, or in the Run room." in said
     assert not any("approve" in line for line in said)
+
+
+def test_a_local_run_sweeps_old_screens_first(monkeypatch) -> None:
+    from operon.store import cleanup
+
+    order: list[str] = []
+
+    async def drive(*_args, **_kwargs):
+        order.append("run")
+        return 0, None
+
+    monkeypatch.setattr(cleanup, "retention_sweep", lambda _settings, **_kwargs: order.append("sweep"))
+    monkeypatch.setattr(cli, "drive", drive)
+    monkeypatch.setattr(cli, "LocalClient", lambda: type("Client", (), {"close": lambda self: asyncio.sleep(0)})())
+
+    assert asyncio.run(cli._run(cli.build_parser().parse_args(["run", "x"]))) == 0
+    assert order == ["sweep", "run"]
+
+
+def test_a_local_run_sweep_keeps_run_folders_and_unfinished_runs(monkeypatch, tmp_path) -> None:
+    for name in ("RUNS", "BROWSER_ARTIFACTS", "DESKTOP_ARTIFACTS"):
+        monkeypatch.setenv(f"OPERON_{name}_ROOT", str(tmp_path / name.lower()))
+    old = time.time() - 30 * 86400
+
+    def run(status: str) -> Path:
+        run_dir = tmp_path / "runs" / str(uuid4())
+        (run_dir / "step_1").mkdir(parents=True)
+        (run_dir / "files").mkdir()
+        (run_dir / "files" / "mine.txt").write_text("x")
+        (run_dir / "step_1" / "private_screen").write_text("")
+        (run_dir / "step_1" / "after.png").write_text("x")
+        (run_dir / "state.json").write_text(json.dumps({"status": status}))
+        os.utime(run_dir / "state.json", (old, old))
+        return run_dir
+
+    ended, paused, unowned = run("succeeded"), run("waiting_for_user"), run("running")
+
+    async def drive(*_args, **_kwargs):
+        return 0, None
+
+    monkeypatch.setattr(cli, "drive", drive)
+    monkeypatch.setattr(cli, "LocalClient", lambda: type("Client", (), {"close": lambda self: asyncio.sleep(0)})())
+
+    assert asyncio.run(cli._run(cli.build_parser().parse_args(["run", "x"]))) == 0
+
+    assert all((folder / "state.json").exists() and (folder / "files" / "mine.txt").exists() for folder in (ended, paused, unowned))
+    assert not (ended / "step_1" / "after.png").exists()
+    assert (paused / "step_1" / "after.png").exists() and (unowned / "step_1" / "after.png").exists()

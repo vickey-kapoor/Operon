@@ -410,6 +410,16 @@ back into a run.
 
 Browser session videos are written under `.var/browser-artifacts/` by default. Desktop artifacts use `.var/desktop-artifacts/`. Set `OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`, `OPERON_BROWSER_ARTIFACTS_ROOT`, or `OPERON_DESKTOP_ARTIFACTS_ROOT` to override these locations. Screenshots capture the whole screen, so review a run folder before sharing it.
 
+Retention (KAN-552). The server sweeps at startup and once a day: screenshots and recordings older than
+`OPERON_SCREENSHOTS_RETAIN_DAYS` (7) go, and run folders older than `OPERON_RUNS_RETAIN_DAYS` (14) go whole.
+A local `operon run` (not `--request`) sweeps before it starts, but never removes a run folder, and deletes private
+screens only of runs that ended. In a run folder only the top level and the `step_N` folders are swept.
+A step that typed a saved secret, typed into a password or card field (marked by an empty
+`step_N/private_screen` file) or typed a card number is hidden from every view and export. When its run ends,
+those screenshots (and the next step's non-after ones) and the run's recordings are deleted from disk.
+A paused or interrupted run can be resumed, so it keeps them (hidden) until they expire. A screen hidden only
+because a saved decision could not be masked is not deleted early.
+
 ## Observability
 
 See [Logging and diagnostics](logging.md) for the logging layers, data locations,
@@ -452,6 +462,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 
 | Flag | Default | Effect |
 |---|---|---|
+| `OPERON_SCREENSHOTS_RETAIN_DAYS` | 7 (-1 off) | Days screenshots and recordings are kept; text logs follow `OPERON_RUNS_RETAIN_DAYS` (14) (KAN-552) |
 | `OPERON_PARALLEL_RUNS` | 1 | Batch browser runs that may step at once, each with its own Chromium |
 | `OPERON_SETTLE_DETECT` / `OPERON_SETTLE_MAX_S` | off / 3.0 | Wait for the screen to stop changing instead of a fixed sleep |
 | `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207) |

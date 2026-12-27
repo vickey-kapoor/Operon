@@ -335,7 +335,9 @@ failed or blocked Gemini request that raises.
     `<mode>@<started_at>` for a run with no workflow run; `estimate: true` marks a figure that is not measured.
   - Gemini 3.5 Flash runs from 2026-10-08 that were priced at 1.50/0.15/9.00 are repriced from their own tokens at the
     3.6 Flash price; a run whose stored cost that old price does not explain is left alone.
-  - Task rows are scaled with a repriced or set cost, unless the run also paid another model. An added amount leaves
+  - With a repriced or set cost, each task is priced from its own tokens (its row and `result.cost_usd`). A task
+    without usable tokens is scaled with the run and marked `cost_estimated`, or left as stored when the run also paid
+    another model; `summary.cost_corrected` counts the three kinds. An added amount leaves
     task rows and `by_model` alone, and the four GPT reports have no `by_model`, so the Cost tab shows their whole cost
     as "Unattributed". Judge costs are left as stored.
 - **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test result has `usage` (`bench_runner.run_usage`:

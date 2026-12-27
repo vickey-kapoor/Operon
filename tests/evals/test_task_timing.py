@@ -224,6 +224,7 @@ def test_an_unfinished_osworld_2_task_has_its_start_and_calls(tmp_path: Path) ->
     assert row["timing"]["model_calls"] == 3 and row["timing"]["error_step"] == 2
     (row,) = osworld_v2.unfinished_rows(tmp_path, ["001"], [])  # still running: nothing has ended
     assert row["timing"]["finished_at"] is None and row["timing"]["error_at"] is None
+    assert row["timing"]["error_step"] is None
 
 
 def test_the_dashboard_import_keeps_cleaned_timing() -> None:

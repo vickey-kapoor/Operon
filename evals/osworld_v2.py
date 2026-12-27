@@ -909,7 +909,6 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
                                           error_at=ended)
         if ended is None:
             timing["finished_at"] = None
-        timing["error_step"] = bench_runner.last_step(root, folders)
         rows.append({**row, "error": "run ended early", "error_type": None, "timing": timing})
     return rows
 

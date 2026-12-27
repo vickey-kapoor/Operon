@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import os
 import zipfile
 
@@ -352,3 +353,22 @@ async def test_kan_544_a_crashed_or_cancelled_run_says_when_it_ended(tmp_path, m
     (path,) = (tmp_path / "out").glob("grounding-*.json")
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["complete"] is False and report["finished_at"] and report["timing"]["error_at"]
+
+
+async def test_kan_544_operon_warnings_still_reach_stderr_in_a_script_without_logging(tmp_path, monkeypatch,
+                                                                                    capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])  # as the script has it; put back after the test
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
+    samples = [Sample("s", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app")]
+
+    class Logging(FakeBackend):
+        async def choose_action(self, state, perception):
+            logging.getLogger("operon.clients.test").warning("made-up warning")
+            logging.getLogger("operon.clients.test").error("made-up error")
+            return await super().choose_action(state, perception)
+
+    await grounding.run(args, make_backend=lambda s: Logging(s, None), dataset=FakeDataset(samples))
+
+    err = capsys.readouterr().err
+    assert "made-up warning" in err and "made-up error" in err

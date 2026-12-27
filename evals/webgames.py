@@ -580,7 +580,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebGames",
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "gemini_base_url": args.gemini_base_url or None, "complete": complete, "budget_stop": stopped,
-                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at), "finished_at": utc_text() if ended else None}
+                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
+                  "finished_at": utc_text() if ended else None}
         write_atomically(target, json.dumps(report, indent=1))
 
     spent, finished = 0.0, False

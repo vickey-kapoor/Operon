@@ -64,7 +64,7 @@ from evals.bench_runner import (
 )
 from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
-from operon.core.run_logging import run_log_scope
+from operon.core.run_logging import ensure_console_tag, run_log_scope
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
 from operon.models.policy import AgentAction
@@ -658,6 +658,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         if not args.json:
             print(f"[{done}/{total}] {result.id}: {result.outcome}", flush=True)
 
+    ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
     try:
         with run_log_scope("grounding", calls_dir):
             results, stopped = await run_samples(

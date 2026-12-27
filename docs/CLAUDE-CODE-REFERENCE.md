@@ -66,7 +66,8 @@ Approve), `~/.operon` and a local `.env`.
   repo-wide).
 - **The project chat's role (Vickey, 2026-12-27)** is on one Confluence page, the
   [Project chat role card](https://vickeykapoor11.atlassian.net/wiki/spaces/OPERON/pages/20480245), the one exception to
-  "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her.
+  "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her. It decides the rest, including
+  extra review rounds and when to merge, without skipping any check (her spoken yes, 2026-12-27).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
 - Never close or resolve a thread without her OK, and confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.

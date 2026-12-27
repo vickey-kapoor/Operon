@@ -21,6 +21,11 @@
     return node;
   }
 
+  // For a line a screen reader announces and a timer redraws: writing the same words again would say them again.
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
   // ---- the API key: arrives once in the URL fragment, lives in localStorage, never in a query ----
   function readFragmentKey() {
     var hash = window.location.hash.replace(/^#/, "");
@@ -138,7 +143,7 @@
   function setPill(text, kind) {
     var pill = $("status-pill");
     pill.hidden = !text;
-    pill.textContent = text || "";
+    setText(pill, text || "");
     pill.className = "pill" + (kind ? " " + kind : "");
   }
 
@@ -202,9 +207,9 @@
     var n = waiting.length;
     $("waiting").hidden = !n;
     $("home").classList.toggle("has-waiting", !!n);
-    $("waiting-text").textContent = !n ? "" : n === 1 ? "1 task needs you: " + waiting[0].intent : n + " tasks need you";
+    setText($("waiting-text"), !n ? "" : n === 1 ? "1 task needs you: " + waiting[0].intent : n + " tasks need you");
     $("waiting-count").hidden = !n;
-    $("waiting-count").textContent = !n ? "" : n + (n === 1 ? " needs you" : " need you");
+    setText($("waiting-count"), !n ? "" : n + (n === 1 ? " needs you" : " need you"));
   }
 
   // Redrawn only when something changed; keyboard focus stays on the same task.
@@ -782,9 +787,9 @@
     $("schedule-fields").hidden = !later;
     if (!$("send").disabled) $("send").textContent = sendLabel();
     $("schedule-line").hidden = !later;
-    $("schedule-line").textContent = !later ? "" : !at ? "Pick a date and time in Options."
+    setText($("schedule-line"), !later ? "" : !at ? "Pick a date and time in Options."
       : "This task will run on " + whenText(at) + ($("schedule-weekly").checked ? " and every week after that" : "")
-        + ". Operon must be running then.";
+        + ". Operon must be running then.");
     $("desktop-label").textContent = desktopLabel();
     // Rebuilt only when the words change: this runs with every refresh, and a press in progress must not be lost.
     var parts = $("options").hidden ? changedOptions() : null;
@@ -1735,7 +1740,7 @@
 
   function showHeldNote() {
     var note = $("message-note");
-    note.textContent = "The run ended while you were typing. Press Start follow-up again to send this as a new task.";
+    setText(note, "The run ended while you were typing. Press Start follow-up again to send this as a new task.");
     note.hidden = false;
   }
 
@@ -2119,7 +2124,7 @@
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done && !lastRun.over); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
 
-  function controlError(text) { $("control-error").textContent = text || ""; }
+  function controlError(text) { setText($("control-error"), text || ""); }
 
   function updateControl(run) {
     var btn = $("control-btn");
@@ -2137,11 +2142,11 @@
     $("live-box").classList.toggle("drivable", drive);
     keys.tabIndex = drive ? 0 : -1;
     keys.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "Type into the live view");
-    $("control-hint").textContent = run.live_view
+    setText($("control-hint"), run.live_view
       ? "Click and type in the live view. Press Ctrl+Escape to leave the live view, then Hand back when you are done."
       : run.environment === "desktop"
         ? "Use your own mouse and keyboard. Press Hand back when you are done."
-        : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.";
+        : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.");
     if (on && !control.was && drive && !img.hidden) keys.focus();
     if (!drive) { keys.blur(); keys.value = ""; }
     if (!on) controlError("");

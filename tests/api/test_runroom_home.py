@@ -21,7 +21,8 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  var SAMPLES", "  function $(id)")
+const code = between("  function setText(", "  // ---- the API key")
+  + between("  var SAMPLES", "  function $(id)")
   + between("  function ApiError", "  function detailText")
   + between("  // ---- task list ----", "  // ---- runs a restart interrupted")
   + between("  // ---- runs a restart interrupted", "  // ---- files or a folder")
@@ -239,6 +240,24 @@ const followUp = () => ctx.startFollowUp("again");
   ctx.renderMode();
   out.button_kept.push($("options-btn").children[0] === span, button().includes("Plan first"));
 
+  // The announced lines: a refresh that changes nothing does not write them again.
+  const writes = [];
+  for (const id of ["waiting-text", "waiting-count", "schedule-line"]) {
+    const node = $(id);
+    const real = Object.getOwnPropertyDescriptor(node, "textContent");
+    Object.defineProperty(node, "textContent", { get: real.get, set(v) { writes.push(id); real.set.call(this, v); } });
+  }
+  $("schedule-on").checked = true;
+  await refresh([row("a", "needs_you")]);
+  ctx.renderMode();
+  writes.length = 0;
+  await refresh([row("a", "needs_you")]);
+  ctx.renderMode();
+  out.unchanged_writes = writes.slice();
+  await refresh([row("a", "needs_you"), row("b", "needs_you")]);
+  out.changed_writes = writes.slice();
+  $("schedule-on").checked = false;
+
   // A sample only fills the box.
   went.length = 0;
   posts.length = 0;
@@ -302,4 +321,5 @@ def test_home_says_what_a_task_will_do_and_the_list_says_who_waits(tmp_path: Pat
         assert pressed.startswith("a|")
     assert out["resuming"] == "b|open"
     assert out["button_kept"] == [True, False, True]
+    assert out["unchanged_writes"] == [] and out["changed_writes"] == ["waiting-text", "waiting-count"]
     assert out["samples"] == [3, "Search Wikipedia for the Eiffel Tower and tell me its height", 0, 0]

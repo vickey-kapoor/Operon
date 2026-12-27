@@ -24,7 +24,8 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  function setPill(", "  function setHeaderForHome")
+const code = between("  function setText(", "  // ---- the API key")
+  + between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")
   + between("  function pillFor(", "  // ---- step log")
   + between("  function renderPlan(", "  function toolCard(")

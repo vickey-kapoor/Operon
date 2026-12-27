@@ -24,7 +24,8 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  var NAMED_KEYS", "  // ---- wiring ----");
+const code = between("  function setText(", "  // ---- the API key")
+  + between("  var NAMED_KEYS", "  // ---- wiring ----");
 const listeners = {};
 const keyListeners = {};
 const sent = [];

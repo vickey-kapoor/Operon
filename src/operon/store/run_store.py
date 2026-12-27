@@ -239,6 +239,16 @@ class FileBackedRunStore(RunStore):
         data["harness_profile_resolved"] = profile
         path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    def record_prompt_fingerprint(self, run_id: str, fingerprint: str | None) -> None:
+        """Add the fingerprint of the run's prompts (KAN-578) to its settings.json; null when unknown."""
+        path = self._ensure_run_dir(run_id) / "settings.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        data["prompt_fingerprint"] = fingerprint
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
     def _write_settings(self, run_id: str) -> None:
         """Record the settings this run started with (KAN-157), secrets left out."""
         path = self._ensure_run_dir(run_id) / "settings.json"

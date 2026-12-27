@@ -13,7 +13,8 @@ as a warning. `python -m operon.api.runtime_config` prints the same checks. Each
 settings it started with in `settings.json` in its run folder, with keys shown only as
 `"<set>"`. It also holds `operon_version`, `code_commit` (the git commit of the running code, or null
 when it cannot be told) and `code_modified` (true when `src/` had uncommitted or untracked changes,
-null when unknown). A new setting is a field on `Settings` plus a line in `.env.example`;
+null when unknown) and `prompt_fingerprint` (a short hash of the model's instruction texts and tool
+declarations, so a changed prompt shows; null when unknown). A new setting is a field on `Settings` plus a line in `.env.example`;
 `tests/test_settings.py` checks both.
 
 ## Model keys

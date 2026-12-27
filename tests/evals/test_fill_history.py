@@ -114,6 +114,22 @@ def test_a_skipped_azure_start_is_no_vm_at_all() -> None:
     assert (record["vm"], record["vm_seconds"], record["vm_cost_usd"]) == (None, 0, 0.0)
 
 
+@pytest.mark.parametrize("labels", [("some-box",), ("operon-osworld-9-1-x",)])
+def test_a_runner_that_is_not_githubs_is_an_unknown_machine_even_without_the_self_hosted_label(labels: tuple) -> None:
+    record = _record([_task(labels)])
+    assert (record["vm"], record["vm_seconds"], record["vm_cost_usd"]) == ("self-hosted runner", None, None)
+
+
+@pytest.mark.parametrize("job", [
+    _job("Run the puzzles", 1, 60, labels=()),
+    _job("Run the puzzles", 1, 1, labels=("some-box",), conclusion="skipped"),
+    {**_job("Run the puzzles", 1, 60, labels=("some-box",), conclusion="cancelled"), "steps": []},
+])
+def test_a_job_that_never_got_a_runner_is_no_unknown_machine(job: dict) -> None:
+    record = _record([_job("Check", 0, 1), job])
+    assert (record["vm"], record["vm_cost_usd"]) == (None, 0.0)
+
+
 class _Conn:
     """A database that keeps what it is told and answers the queries of fill-history by their start."""
 

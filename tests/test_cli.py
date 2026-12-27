@@ -419,6 +419,7 @@ def test_run_output_keeps_library_warnings_out(monkeypatch) -> None:
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", [])
     monkeypatch.setattr(root, "level", logging.WARNING)
+    monkeypatch.setattr(logging.getLogger("operon"), "level", logging.NOTSET)  # "run" sets it; put it back
     cli._console_logging("run")
     try:
         assert root.level == logging.ERROR and root.handlers
@@ -429,6 +430,47 @@ def test_run_output_keeps_library_warnings_out(monkeypatch) -> None:
 
     cli._console_logging("serve")
     assert root.handlers == []
+
+
+def test_run_keeps_operon_warnings_in_the_run_log_and_off_the_console(monkeypatch, tmp_path, capsys) -> None:
+    """KAN-544: under `operon run` a retry warning was never created, so no run log held it."""
+    import logging
+
+    from operon.core.run_logging import run_log_scope
+
+    root, operon = logging.getLogger(), logging.getLogger("operon")
+    levels = root.level, operon.level
+    monkeypatch.setattr(root, "handlers", [])
+    try:
+        operon.setLevel(logging.NOTSET)
+        cli._console_logging("run")
+        with run_log_scope("run-1", tmp_path):
+            logging.getLogger("operon.clients.gemini").warning("Retrying the request")
+            logging.getLogger("operon.clients.gemini").info("quiet detail")
+            logging.getLogger("operon.clients.gemini").error("it failed")
+        logging.getLogger("other.library").warning("library noise")
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        root.setLevel(levels[0])
+        operon.setLevel(levels[1])
+
+    log = (tmp_path / "operon.log").read_text(encoding="utf-8")
+    assert "Retrying the request" in log and "it failed" in log and "quiet detail" not in log
+    console = capsys.readouterr().err
+    assert "it failed" in console
+    assert "Retrying" not in console and "library noise" not in console
+
+
+def test_run_leaves_a_host_that_set_up_logging_alone(monkeypatch) -> None:
+    import logging
+
+    handler = logging.NullHandler()
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    operon = logging.getLogger("operon")
+    monkeypatch.setattr(operon, "level", logging.NOTSET)
+    cli._console_logging("run")
+    assert operon.level == logging.NOTSET and handler.filters == []
 
 
 class _FakeClient:

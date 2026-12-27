@@ -54,12 +54,15 @@ from evals.bench_runner import (
     parse_run_id,
     record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
     run_lost,
     run_prices,
     run_state,
     run_usage,
     run_usage_gaps,
+    task_timing,
+    utc_text,
     write_atomically,
     write_task_log,
 )
@@ -445,8 +448,9 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
         timed_out = True
     except Exception as exc:  # one task's failure must not stop the others
         error = hide(f"{type(exc).__name__}: {exc}")[:300]
+    ended = time.time()
     write_task_log(str(out / "logs"), task["task_id"], hide(f"timed_out={timed_out} error={error}"),
-                   hide(out_text), hide(err_text))
+                   hide(out_text), hide(err_text), wall)
     run_id = run_id or find_run_since(runs_root, wall)
     steps = m.read_steps(Path(runs_root) / run_id) if run_id else []
     run_status, stop_reason = run_state(run_id, runs_root)
@@ -480,7 +484,11 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             "run_status": run_status, "failure_cause": cause, "error": why,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
-            **run_lost(runs_root, run_id)}
+            **run_lost(runs_root, run_id),
+            # The puzzle page needs no setup to speak of, and the password match is no grading phase.
+            "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
+                                  error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
+                                                        runs_root, passed=passed))}
 
 
 def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -567,14 +575,15 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     results: list[dict[str, Any]] = []
     stopped = False
 
-    def save(complete: bool = False) -> None:
+    def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
                   "source_commit": SOURCE_COMMIT, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "run_uid": run_uid,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebGames",
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "gemini_base_url": args.gemini_base_url or None, "complete": complete, "budget_stop": stopped,
-                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at)}
+                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
+                  "finished_at": utc_text() if ended else None}
         write_atomically(target, json.dumps(report, indent=1))
 
     spent, finished = 0.0, False
@@ -599,7 +608,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             print(f"{result['status'].upper()} {task['task_id']} ${result['cost_usd']:.3f} {result['seconds']}s", flush=True)
         finished = True
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     if no_score(results):
         print(f"::error::{no_score_line(results)}")

@@ -363,6 +363,11 @@ GPT computer use (KAN-543): each answer is capped at 25,000 output tokens, and e
 (`step_N/model_retries.json`, `model_retries` per task). A call that may have been billed with no usage counts in
 `lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
 process killed while a call is in flight still leaves no record of that call's attempts.
+Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model
+calls, retries, timeouts, rate limits and waits from each run's `model_calls.jsonl`, and for a bench error, a timeout or
+a failure the run saved that is not the model's (`evals/failure_cause.py`) when the runner saw it and at which step), and every report `finished_at`. Null means that phase did not happen, the
+runner has none, or the run has no call file (never 0). A task whose process was killed is stamped by the step that
+adds its row, so its finish and error times are that step's, not the kill's.
 
 - **Corrections to past runs** (KAN-543): every `evals.dashboard import` ends by correcting stored costs, once per run
   (`apply_cost_corrections`; the old and new figure are kept in `summary.cost_corrected`, and

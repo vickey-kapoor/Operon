@@ -263,8 +263,8 @@ def out(tmp_path_factory: pytest.TempPathFactory) -> dict:
 def test_the_headline_says_what_is_happening(out: dict) -> None:
     next_step = "Working on the next step"
     assert out["doing"] == [
-        "Searching for Eiffel Tower", "Think about it", "Clicking", "Opening a.com", next_step, next_step,
-        next_step, "Hovering over", "Typing text", "Getting started",
+        "Searching for Eiffel Tower", "Think about it", "Clicking on the page", "Opening a.com", next_step, next_step,
+        next_step, "Hovering over the page", "Typing text", "Getting started",
     ]
     assert "hunter2" not in json.dumps(out["doing"])
     assert out["asks"] == ["Operon needs your OK", "Check the plan", "Operon has a question",
@@ -374,3 +374,83 @@ def test_a_new_card_out_of_view_is_scrolled_to_once_without_taking_the_keyboard(
         "scrolls": [[{"block": "nearest", "behavior": "smooth"}], [{"block": "nearest", "behavior": "auto"}], []],
         "focused": 0,
     }
+
+
+HEADLINES = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const a = src.indexOf("  function pillFor("), b = src.indexOf("  // ---- step log", a);
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(src.slice(a, b), ctx);
+console.log(JSON.stringify(JSON.parse(process.argv[3]).map(
+  (label) => ctx.headlineFor({ state: "working" }, [{ label }]))));
+"""
+
+
+def _controls(*ops: str) -> str:
+    ids = {"a1": ("button", "Go"), "a2": ("textbox", "Name"), "a3": ("combobox", "Size"),
+           "a4": ("button", "Save and Clicked, then; close"), "a5": ("control", "")}
+    actions = [{"id": i, "op": op, **({"text": "x"} if op != "click" else {})}
+               for i, op in (item.split(":") for item in ops)]
+    return step_label(AgentAction(action_type=ActionType.TOOL, tool="act_on_controls",
+                                  tool_args={"actions": actions}), ids)
+
+
+def _tool(name: str, **args: object) -> str:
+    return step_label(AgentAction(action_type=ActionType.TOOL, tool=name, tool_args=args))
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_every_single_action_label_reads_as_a_headline(tmp_path: Path) -> None:
+    next_step = "Working on the next step"
+    kind = ActionType
+    cases = [
+        (_label(kind.CLICK, x=1, y=2), "Clicking on the page"),
+        (_label(kind.DOUBLE_CLICK, x=1, y=2), "Double-clicking on the page"),
+        (_label(kind.TRIPLE_CLICK, x=1, y=2), "Triple-clicking on the page"),
+        (_label(kind.RIGHT_CLICK, x=1, y=2), "Right-clicking on the page"),
+        (_label(kind.HOVER, x=1, y=2), "Hovering over the page"),
+        (_label(kind.DRAG, x=1, y=2, x_end=3, y_end=4), "Dragging on the page"),
+        (_label(kind.SELECT, x=1, y=2, text="v"), "Choosing an option"),
+        (_label(kind.WAIT, wait_ms=5), "Waiting"),
+        (_label(kind.WAIT_FOR_USER, text="v"), next_step),
+        (_label(kind.STOP, text="v"), next_step),
+        (_label(kind.LAUNCH_APP, text="v"), "Opening an app"),
+        (_label(kind.READ_CLIPBOARD), "Reading the clipboard"),
+        (_label(kind.WRITE_CLIPBOARD, text="v"), "Copying text"),
+        (_label(kind.SCREENSHOT_REGION, x=1, y=2, x_end=3, y_end=4), "Looking closer at the screen"),
+        (_label(kind.UPLOAD_FILE, x=1, y=2, text="v"), "Uploading a file"),
+        (_label(kind.UPLOAD_FILE_NATIVE, x=1, y=2, text="v"), "Uploading a file"),
+        (_label(kind.READ_TEXT), "Reading text on the screen"),
+        (_label(kind.TYPE, x=1, y=2, text="v"), "Typing text"),
+        (_label(kind.TYPE, x=1, y=2, text="v", press_enter=True), "Typing text and pressing Enter"),
+        (_label(kind.PRESS_KEY, key="Enter"), "Pressing Enter"),
+        (_label(kind.HOTKEY, key="ctrl+a"), "Pressing ctrl+a"),
+        (_label(kind.NAVIGATE, url="https" + "://a.com"), "Opening a.com"),
+        (_label(kind.SCROLL, x=1, y=2, scroll_amount=3), "Scrolling up"),
+        (_label(kind.SCROLL, x=1, y=2, scroll_amount=-3), "Scrolling down"),
+        (_tool("read_controls"), "Reading the controls on screen"),
+        (_tool("read_file", path="a"), "Reading a file"),
+        (_tool("list_dir", path="a"), "Listing a folder"),
+        (_tool("write_file", path="a", content="v"), "Writing a file"),
+        (_tool("run_shell", command="ls"), "Running a command"),
+        (_tool("http_get", url="https" + "://a.com"), "Fetching a.com"),
+        (_tool("other"), "Using the other tool"),
+        (_controls("a1:click"), "Clicking the 'Go' button"),
+        (_controls("a2:type"), "Typing into the 'Name' field"),
+        (_controls("a3:select"), "Choosing an option in the 'Size' field"),
+        (_controls("a4:click"), "Clicking the 'Save and Clicked, then; close' button"),
+        (_controls("a5:click"), "Clicking a control"),
+        (_controls("a2:type", "a1:click"), next_step),
+        (_controls("a2:type", "a3:select", "a1:click"), next_step),
+    ]
+    driver = tmp_path / "headlines.js"
+    driver.write_text(HEADLINES, encoding="utf-8")
+    done = subprocess.run(
+        ["node", str(driver), str(ROOM / "runroom.js"), json.dumps([label for label, _ in cases])],
+        capture_output=True, text=True, timeout=60, encoding="utf-8", check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert list(zip([label for label, _ in cases], json.loads(done.stdout))) == cases

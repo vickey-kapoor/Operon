@@ -1008,6 +1008,25 @@
   };
   var NEXT_STEP = "Working on the next step";
 
+  // These say nothing about where, so the headline says "on the page".
+  var ALONE = {
+    "Clicked": "Clicking on the page", "Double-clicked": "Double-clicking on the page",
+    "Triple-clicked": "Triple-clicking on the page", "Right-clicked": "Right-clicking on the page",
+    "Hovered over": "Hovering over the page", "Dragged": "Dragging on the page"
+  };
+
+  function doingLabel(label) {
+    // A control's own name is in quotes and may hold "and", commas or semicolons: look past it.
+    var bare = label.replace(/'.*?' ([a-z_]+)(?=$|, | and |; | \(\+)/g, "'' $1");
+    if (/, then |;|\(\+\d+ more\)|(?: and |, )(?=Clicked |Typed |Chose )|^(Tried to|Done not accepted|Waiting for you)/.test(bare)) {
+      return NEXT_STEP;
+    }
+    var plain = plainLabel(label);
+    if (Object.prototype.hasOwnProperty.call(ALONE, plain)) return ALONE[plain];
+    if (plain === "Typed text and pressed Enter") return "Typing text and pressing Enter";
+    return Object.prototype.hasOwnProperty.call(DOING, plain.split(" ")[0]) ? doingWords(plain) : NEXT_STEP;
+  }
+
   // Only the first word changes; a line that starts with a word not in the table is shown as it is.
   function doingWords(line) {
     var first = line.split(" ")[0];
@@ -1029,9 +1048,7 @@
     if (now) return doingWords(String(now.text));
     var done = rows.filter(function (row) { return row.checked_by !== "retried"; });
     var label = done.length ? String(done[done.length - 1].label || "") : "";
-    if (!label) return "Getting started";
-    if (/, then |;|\(\+\d+ more\)|^(Tried to|Done not accepted|Waiting for you)/.test(label)) return NEXT_STEP;
-    return doingWords(plainLabel(label));
+    return label ? doingLabel(label) : "Getting started";
   }
 
   function stepData(run) {

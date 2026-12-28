@@ -96,6 +96,7 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             # Settings takes the focus and gives it back
             page.set_viewport_size({"width": 1280, "height": 800})
             settings = page.locator("#settings-btn")
+            expect(settings).to_be_visible()  # the list comes back a frame after the resize; press() does not wait
             settings.press("Enter")
             expect(page.locator("#set-mode")).to_be_focused()
             expect(page.locator("#set-mode")).to_have_value("risky")

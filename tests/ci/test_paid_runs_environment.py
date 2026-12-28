@@ -748,24 +748,47 @@ def test_only_a_planner_run_may_cap_above_two_dollars(planner: str, cap: str, ok
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
-@pytest.mark.parametrize("planner", ["none", "claude-sonnet-5-5"])
-def test_only_a_planner_run_has_a_time_to_stop_starting_tasks(tmp_path: Path, planner: str) -> None:
-    from evals import sanity
-
+def _stop_at(tmp_path: Path, uptime: str | None, planner: str) -> tuple[subprocess.CompletedProcess, float]:
+    """The step on a VM up ``uptime`` seconds: its result and the minutes from now to STOP_AT."""
     run = _workflows()["sanity.yml"]["jobs"]["run"]
     steps = {step.get("name"): step for step in run["steps"]}
-    env_file = tmp_path / "env"
+    up, env_file = tmp_path / "uptime", tmp_path / "env"
+    if uptime is not None:
+        up.write_text(f"{uptime} 12.34\n", encoding="utf-8")
     done = _bash(steps["Note when to stop starting tasks"]["run"],
-                 {"PLANNER": planner, "GITHUB_ENV": str(env_file), "PATH": "/usr/bin:/bin"})
+                 {"PLANNER": planner, "GITHUB_ENV": str(env_file), "UPTIME_FILE": str(up), "PATH": "/usr/bin:/bin"})
+    if not env_file.exists():
+        return done, 0.0
+    return done, (int(env_file.read_text(encoding="utf-8").strip().removeprefix("STOP_AT=")) - time.time()) / 60
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("planner", ["none", "claude-sonnet-5-5"])
+@pytest.mark.parametrize(("uptime", "minutes"), [
+    ("240.00", 940), ("1200.00", 940), ("1201.00", 939), ("7200.00", 840), ("61200.00", -60),
+])
+def test_both_arms_stop_starting_tasks_before_google_stops_the_vm(tmp_path: Path, planner: str, uptime: str,
+                                                                  minutes: int) -> None:
+    done, left = _stop_at(tmp_path, uptime, planner)
     assert done.returncode == 0, done.stdout + done.stderr
-    stop_at = int(env_file.read_text(encoding="utf-8").strip().removeprefix("STOP_AT="))
-    if planner == "none":
-        assert stop_at == 0
-        return
-    # Inside the job's limit, with time left to save and upload.
-    assert 0 < (stop_at - time.time()) / 60 <= run["timeout-minutes"] - 20
-    assert sanity.job_minutes(sanity.TASKS, planner=planner) * 3 > run["timeout-minutes"]  # why it is needed
+    assert minutes - 1 < left <= minutes  # never 0, which the runner reads as no limit
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("uptime", ["soon", None])
+def test_an_unreadable_uptime_runs_no_sanity_task(tmp_path: Path, uptime: str | None) -> None:
+    done, _ = _stop_at(tmp_path, uptime, "none")
+    assert done.returncode != 0
+
+
+def test_the_sanity_stop_time_uses_the_vms_own_limit() -> None:
+    run = _workflows()["sanity.yml"]["jobs"]["run"]
+    step = next(s for s in run["steps"] if s.get("name") == "Note when to stop starting tasks")["run"]
+    main = (WORKFLOWS.parents[1] / "infra" / "gcp" / "main.tf").read_text(encoding="utf-8")
+    vm_minutes = int(re.search(r"max_run_duration \{\s+seconds = (\d+)", main).group(1)) // 60
+    assert f"left=$(( {vm_minutes} - 60 - " in step and '"${UPTIME_FILE:-/proc/uptime}"' in step
+    assert 940 <= run["timeout-minutes"] - 20 and "UPTIME_FILE:" not in (WORKFLOWS / "sanity.yml").read_text(
+        encoding="utf-8").replace("${UPTIME_FILE:-", "")
 
 
 def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_every_task_at_its_limit() -> None:

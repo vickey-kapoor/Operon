@@ -31,8 +31,9 @@ What `infra/gcp` makes:
   runs the one-job runner script the workflow puts on the metadata key `operon-jit-script`.
 - **Sign-in**: workload identity pool `github`, provider `operon-repo` (GitHub's OIDC issuer). Only repository
   id 1177308224 on `refs/heads/main` gets a token. Service account `operon-osworld-ci` may be used only by
-  jobs written in `osworld-vm-start.yml` or `osworld-vm-stop.yml`, on `refs/heads/main`. The three benchmark
-  workflows call those two and sign in nowhere else.
+  jobs written in `osworld-vm-start.yml` or `osworld-vm-stop.yml`, on `refs/heads/main`. The benchmark workflows
+  (`osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`) and `sanity.yml` call
+  those two and sign in nowhere else.
 - **Permissions** of `operon-osworld-ci`: custom role `operonOsworldOperator` (`compute.instances.get`,
   `start`, `stop`, `setMetadata`, `getSerialPortOutput`) on the VM only, and `operonZoneOpsReader`
   (`compute.zoneOperations.get`, so gcloud can wait for its own calls) on the project. Nothing else.

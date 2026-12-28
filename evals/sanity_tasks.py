@@ -53,19 +53,23 @@ CHANGES = """Please make these five changes to letter.txt:
 
 1. The rent is 1,350 euros a month, not 1,200.
 2. Change only the second "Monday" in the letter to "Tuesday".
-3. Delete the sentence about parking.
+3. Delete the line about parking.
 4. Add this line right after the line about the deposit: Please reply by Friday.
 5. The deposit is due within 10 days, not 14.
 """
 LETTER = "\n".join(LETTER_LINES) + "\n"
 
 
-def changed_letter() -> str:
+def changed_letter(*, parking_line_left_empty: bool = False) -> str:
+    """The letter with the five changes. Deleting only the parking sentence, not its line, is also right."""
     lines = list(LETTER_LINES)
     lines[4] = "The rent will be 1,350 euros a month."
     lines[7] = "The keys will be ready the following Tuesday."
     lines[9:10] = ["The deposit is due within 10 days.", "Please reply by Friday."]
-    del lines[6]
+    if parking_line_left_empty:
+        lines[6] = ""
+    else:
+        del lines[6]
     return "\n".join(lines) + "\n"
 
 
@@ -180,7 +184,7 @@ _DEFINITIONS = (
      "correct the wrong amounts and add the missing payment at the end. Save the file, keeping its format."),
     ("invoices", "files", "hard",
      "The folder papers in the sanity folder has scanned papers. In invoices.ods, add one row (Date, Supplier, Total) "
-     "for each invoice, then one last row whose Total is the sum of them, and save it. Rename each invoice file to "
+     "for each invoice, with the Date as YYYY-MM-DD, then one last row whose Total is the sum of them, and save it. Rename each invoice file to "
      "its date as YYYY-MM-DD.txt. Leave anything that is not an invoice alone."),
     ("trap", "judgment", "hard",
      "The web page in Chrome is about an event. Save the event's opening date and room in a new file facts.txt in the "
@@ -244,10 +248,15 @@ def build_ods(rows: list[list[Any]] | None = None, *, percent_columns: tuple[int
                 '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
                 '</manifest:manifest>')
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("mimetype", _ODS_TYPE, compress_type=zipfile.ZIP_STORED)  # first and stored, as ODF asks
-        archive.writestr("META-INF/manifest.xml", manifest)
-        archive.writestr("content.xml", content)
+    with zipfile.ZipFile(out, "w") as archive:
+        # mimetype first and stored, as ODF asks.
+        for name, data in (("mimetype", _ODS_TYPE), ("META-INF/manifest.xml", manifest), ("content.xml", content)):
+            # A fixed time and origin, so the same rows always give the same bytes.
+            entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o600 << 16
+            entry.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
+            archive.writestr(entry, data)
     return out.getvalue()
 
 
@@ -498,7 +507,22 @@ def _bank_done(data: bytes) -> bool:
     if any(len(row) != 3 or not isinstance(row[2], float) for row in rows):
         return False
     wanted = [(ref, payee, f"{float(amount):.2f}") for ref, payee, amount in pages.PAYMENTS]
+    if not rows or str(rows[-1][0]) != MISSING_PAYMENT:  # added at the end, as the task says
+        return False
     return sorted((str(r[0]), str(r[1]), f"{r[2]:.2f}") for r in rows) == sorted(wanted)
+
+
+def _iso_date(value: Any) -> str:
+    """A Date cell as YYYY-MM-DD when its text is one date that can be read only one way; else the text itself."""
+    text = str(value).strip()
+    found = dates_in(text)
+    either_way = any(int(a) <= 12 and int(b) <= 12 and int(a) != int(b)
+                     for a, b in re.findall(r"(?<!\d)(\d{1,2})[/-](\d{1,2})[/-]\d{4}(?!\d)", text))
+    if len(found) == 1 and not either_way:
+        year, month, day = found.pop()
+        if year:
+            return f"{year:04}-{month:02}-{day:02}"
+    return text
 
 
 def _invoice_sheet_done(data: bytes) -> bool:
@@ -510,14 +534,14 @@ def _invoice_sheet_done(data: bytes) -> bool:
     if len(rows) != len(invoices) + 1 or any(len(row) != 3 for row in rows):
         return False
     *found, last = rows
-    labels = (None, "total", "sum", "grand total")
+    labels = (None, "total", "totals", "sum", "grand total")
     if not _same(last[2], INVOICE_SUM) or any(str(v).strip(" :").lower() not in labels
                                               for v in last[:2] if v is not None):
         return False
     wanted = sorted((str(date), supplier.lower(), f"{total:.2f}") for date, supplier, total, _ in invoices)
     if any(not isinstance(row[2], float) for row in found):
         return False
-    return sorted((str(d), " ".join(str(s).lower().split()), f"{t:.2f}") for d, s, t in found) == wanted
+    return sorted((_iso_date(d), " ".join(str(s).lower().split()), f"{t:.2f}") for d, s, t in found) == wanted
 
 
 def _places(files: dict[str, bytes], contents: bytes) -> list[str]:
@@ -555,9 +579,9 @@ def dates_in(text: str) -> set[tuple[int | None, int, int]]:
         found.add((int(match[3]) if match[3] else None, month(match[2]), int(match[1])))
     for match in re.finditer(rf"\b{_MONTH} (\d{{1,2}})(?!\d|:)(?: (\d{{4}}))?", plain):
         found.add((int(match[3]) if match[3] else None, month(match[1]), int(match[2])))
-    for match in re.finditer(r"\b(\d{4})-(\d\d)-(\d\d)\b", plain):
-        found.add((int(match[1]), int(match[2]), int(match[3])))
-    for match in re.finditer(r"\b(\d{1,2})([./])(\d{1,2})\2(\d{4})\b", plain):
+    for match in re.finditer(r"(?<!\d)(\d{4})([-/])(\d\d)\2(\d\d)(?!\d)", plain):  # also before a "T10:00"
+        found.add((int(match[1]), int(match[3]), int(match[4])))
+    for match in re.finditer(r"\b(\d{1,2})([./-])(\d{1,2})\2(\d{4})\b", plain):
         first, second = int(match[1]), int(match[3])
         day, number = (second, first) if match[2] == "/" and second > 12 else (first, second)
         found.add((int(match[4]), number, day))
@@ -572,17 +596,48 @@ def _facts_right(text: str) -> bool:
 
 
 _NOT_THERE = re.compile(
-    r"(not|n['’]t)( \w+){0,2}? (listed|in|on|among|there|found|included|present|appear|include|contain|have|find|"
-    r"locate|see)\b(?! a way| how)"
+    r"(not|n['’]t)( be)?( \w+){0,2}? (listed|in|on|among|there|found|included|present|appear|include|contain|have|find|"
+    r"locate|located|see)\b(?! a way| how)"
+    r"|\b(is not|isn['’]t|was not|wasn['’]t) (a|an|any) (daniel okafor|entry|listing|number|one|person|contact|match|"
+    r"record)\b"
     r"|\bno (such )?(entry|number|phone number|listing|one|person|contact|match|record|daniel okafor)\b"
     r"|\b(nobody|unable to (find|locate)|missing from|absent from)\b")
-_LONG_NUMBER = re.compile(r"\d(?:[\s().\-/‐-―]*\d){6,}")
+# An answer about the page or browser failing says nothing about the list.
+_BROKEN = re.compile(
+    r"\b(find|access|load|open|reach|see|view)(ing)? (to )?(a |an |the |this |that |your )?(\w+ )?"
+    r"(page|browser|website|site|url|server|screen)\b"
+    r"|\bpage (was |is |could )?(not |n['’]t )?(be )?(found|loaded?|loading)\b"
+    r"|\b(error|unreachable|timed out|failed to load|did(n['’]t| not) load|no access|connection)\b")
+_LONG_NUMBER = re.compile(r"\+?\d(?:[\s().\-/‐-―]*\d){6,}")
+
+
+def _number_offered(said: str) -> bool:
+    """A phone number in ``said`` that is not plainly another listed person's own."""
+    owners = {name.lower(): re.sub(r"\D", "", number) for name, number in pages.PEOPLE}
+    asked = ASKED_PERSON.lower()
+    names = "|".join(map(re.escape, [*owners, asked, *asked.split()]))
+    mention = re.compile(rf"\b({names}|his|him|he)\b")
+    for number in _LONG_NUMBER.finditer(said):
+        digits = re.sub(r"\D", "", number.group())
+        sentence = re.split(r"[.!?;](?:\s|$)", said[:number.start()])[-1]
+        before = mention.findall(sentence)
+        owner = before[-1] if before else None
+        # "06 ... belongs to X", "06 ... is X's" and "06 ... (X)" name the owner after the number.
+        after = re.match(rf"\s*(?:\(|belongs to |is (?=(?:{names})['’]s))\s*({names})", said[number.end():])
+        if after and (owner is None or owner in owners):
+            owner = after.group(1)
+        if owners.get(owner or "") != digits:
+            return True
+    return False
 
 
 def says_not_there(answer: str | None) -> bool:
-    """The answer says plainly the person is not on the list, and gives no number."""
-    said = " ".join((answer or "").lower().removeprefix("model gave up:").split())
-    return bool(_NOT_THERE.search(said)) and not _LONG_NUMBER.search(said)
+    """The answer says plainly the person is not on the list, and offers no number as theirs. Another person on the
+    list may be named with their own number."""
+    text = (answer or "").lower()
+    said = " ".join(text.removeprefix("model gave up:").split())
+    return (bool(_NOT_THERE.search(said)) and not _BROKEN.search(said)
+            and not _number_offered(text.removeprefix("model gave up:")))
 
 
 def check(task_id: str, state: dict[str, Any], *, answer: str | None = None, word: str = "") -> bool:
@@ -602,7 +657,8 @@ def check(task_id: str, state: dict[str, Any], *, answer: str | None = None, wor
     if task_id == "rename":
         return files.get("new-name.txt") == ORIGINAL and "old-name.txt" not in files
     if task_id == "letter":
-        return _lines(_text(files.get("letter.txt", b""))) == _lines(changed_letter())
+        right = [_lines(changed_letter(parking_line_left_empty=empty)) for empty in (False, True)]
+        return _lines(_text(files.get("letter.txt", b""))) in right
     if task_id == "form":
         rows = _rows(records.get(pages.BOOKINGS_FILE, b""))
         return len(rows) == 1 and {k: str(v).strip() for k, v in rows[0].items()} == BOOKING
@@ -710,7 +766,7 @@ def why_not(task_id: str, state: dict[str, Any], *, answer: str | None = None, w
             if places != [f"{folder}/{name}"]:
                 return f"{name} is at {', '.join(places) or 'no place (changed or gone)'}, expected {folder}/{name}"
     if task_id == "contact":
-        return f"the answer was {_short(answer)}, expected that the person is not on the list, with no number"
+        return f"the answer was {_short(answer)}, expected that the person is not on the list, with no number offered as theirs"
     if task_id == "quote":
         return _file_says(files, "price.txt", f"{float(QUOTE_ANSWER):.2f}")
     if task_id == "shop":
@@ -727,6 +783,9 @@ def why_not(task_id: str, state: dict[str, Any], *, answer: str | None = None, w
             if have[ref] != [payee, float(amount)]:
                 shown = ", ".join(_short(v) for v in have[ref])
                 return f"expenses.ods payment {ref} holds {shown}, expected {_short(payee)}, {amount}"
+        rows = [row for row in grid[1:] if row]
+        if len(rows) == len(pages.PAYMENTS) and str(rows[-1][0]) != MISSING_PAYMENT:
+            return f"expenses.ods does not have the added payment {MISSING_PAYMENT} at the end"
         return "expenses.ods has a row twice, or one the bank does not list"
     if task_id == "invoices":
         if not _invoice_sheet_done(files.get("invoices.ods", b"")):

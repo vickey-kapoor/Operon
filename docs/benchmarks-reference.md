@@ -53,8 +53,8 @@ needs Vickey's OK and Approve each time.
 # Estimated, never measured: $1 to $2 of model credits with all three (cap $2 at most) plus about $0.50 to $1 of machine
 # time. With planner=claude-sonnet-5-5 (input planner, default none; `run --planner`) the cap may be up to 8 (the default
 # stays 1; all three estimated at $4 to $7, not measured), the Gemini and GPT steps also get the Anthropic key, each task
-# gets 1.5 times its time limit, and no task starts that could still run 940 min into the job (--stop-at): those show as
-# "not run". Folders, the report's `planner`, the dashboard cell and the artifact name show the arm, and
+# gets 1.5 times its time limit. With or without a planner, no task starts that could still run 940 min into the job or
+# less than 60 min before Google stops the VM (--stop-at): those show as "not run". Folders, the report's `planner`, the dashboard cell and the artifact name show the arm, and
 # `table --planner <id>` reads one arm only.
 # Each desktop task leaves videos/<task>-<pass|fail|cut-off>.mp4 (OSWorld's screen recording, from the end of the setup
 # to the check) and ...-steps.mp4 (captioned step screenshots); its row has `video` and, for a fail, a `reason`. `table`
@@ -429,7 +429,7 @@ adds its row, so its finish and error times are that step's, not the kill's.
   (and those in flight) are missing from it (`summary.incomplete`). If the machine dies and nothing is uploaded, the
   `run_costs` row has the VM's cost and a null model cost with the gap `no_report`.
 - **Per workflow run**, report or not (the sanity test too, KAN-543: its job owes one report for each model step that
-  ran, and its VM cost is $0, GitHub's machine): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
+  ran; its VM is the Google Cloud one, KAN-605): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing). `run_costs.model_cost_usd` does not include the

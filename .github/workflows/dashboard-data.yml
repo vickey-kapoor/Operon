@@ -155,7 +155,7 @@ jobs:
       - name: Alert Slack that the test run failed
         # Critical: the run crashed or timed out. A cancelled run was stopped by a person, so no alert.
         # Skipped when its cost-cap alert already went out.
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && env.SLACK_WEBHOOK_URL != '' && github.event.workflow_run.name != 'Run our five sanity tasks with the real models (paid)'
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && env.SLACK_WEBHOOK_URL != '' && github.event.workflow_run.name != 'Run our sanity tasks with the real models (paid)'
         continue-on-error: true  # a Slack hiccup is not an import failure
         env:
           RUN_NAME: ${{ github.event.workflow_run.display_title }}

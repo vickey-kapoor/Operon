@@ -5,8 +5,9 @@
 ``evals.sanity`` starts this once per browser task (``drive_task``), in Operon's Python, which has Playwright; at module
 level it imports only the standard library, so ``evals.sanity`` can import it in OSWorld's Python. It starts
 ``operon serve`` on a free loopback port with the task's settings, opens ``/app`` in a headless Chromium that records
-video, types the task, presses Start and follows the run to its end (Stop at the time limit). Besides running the task
-it judges the app: ``app_checks``, one pass or fail with a reason each. The task's own check is ``evals.sanity``'s, not
+video, types the task, presses Start and follows the run to its end (Stop at the time limit). With
+``OPERON_AUTO_CONFIRM`` it presses Continue on the model's own confirmation, as ``operon run`` does. Besides running
+the task it judges the app: ``app_checks``, one pass or fail with a reason each. The task's own check is ``evals.sanity``'s, not
 this file's. No key is printed, put on a command line or shown in the video (the access key goes in a password field).
 """
 
@@ -43,6 +44,8 @@ SELECTORS: dict[str, tuple[str, str | None, str]] = {
     "start": ("#send", "button", "Start"),
     "start_error": ("#home-error", None, ""),
     "stop": ("#stop-run", "button", "Stop"),
+    # The yes of the card for the model's own confirmation; a gate's card says "Approve" or "Yes".
+    "confirm": (".approve-card:not(.blocked) button.btn-approve", "button", "Continue"),
     "status": ("#status-pill", None, ""),
     "step_counter": ("#step-counter", None, ""),
     "steps": ("#steps > *", None, ""),
@@ -58,6 +61,7 @@ SERVER_START_S = 120.0
 STOP_WAIT_S = 90.0
 ENDING_WAIT_S = 20.0
 POLL_MS = 250
+MAX_AUTO_CONFIRMS = 10  # per run, as operon.cli's _MAX_AUTO_CONFIRMS
 # Notes the size of every picture the page makes from bytes, to tell a live frame from a step's saved screenshot
 # (the page's security rules do not let a script read the picture back).
 NOTE_PICTURES = """(() => {
@@ -251,6 +255,18 @@ def ended(job: dict[str, Any], run_id: str) -> str | None:
     return status if status in ENDINGS else None
 
 
+def waiting_of(base: str, key: str, run_id: str) -> dict[str, Any] | None:
+    """What the run waits on, as ``operon run`` reads it (the status's "waiting"); None when unknown."""
+    request = urllib.request.Request(f"{base}/app/api/runs/{run_id}", headers={"X-API-Key": key})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=10) as answer:
+            waiting = json.loads(answer.read()).get("waiting")
+    except (OSError, ValueError):
+        return None
+    return waiting if isinstance(waiting, dict) else None
+
+
 def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, Any]) -> None:
     """Start the task in the page and watch it to its end, filling ``seen`` for ``judge``."""
     from playwright.sync_api import Error as PlaywrightError
@@ -281,7 +297,34 @@ def follow(page: Any, base: str, key: str, job: dict[str, Any], seen: dict[str, 
     print(f"Run {run_id} started", flush=True)  # the line evals.bench_runner reads the run id from
     deadline = time.monotonic() + job["timeout_s"]
     status, problems, pressed_at = None, [], None
-    while (status := ended(job, run_id)) is None:
+    # OPERON_AUTO_CONFIRM: the same setting operon run reads.
+    from operon.core.settings import get_settings
+
+    auto_confirm = get_settings().auto_confirm
+    confirmed, question, question_at = 0, None, 0.0
+    while True:
+        status = ended(job, run_id)
+        if status == "waiting_for_user" and auto_confirm:
+            waiting = waiting_of(base, key, run_id)
+            kind = waiting["kind"] if waiting else None
+            # Only the model's own confirmation: never an approval gate or a question.
+            if kind == "needs_you" and waiting.get("question") != question and confirmed < MAX_AUTO_CONFIRMS:
+                try:
+                    find(page, "confirm").click()
+                    confirmed, question, question_at = confirmed + 1, waiting.get("question"), time.monotonic()
+                    print(f"Auto-confirming (OPERON_AUTO_CONFIRM): {waiting.get('reason')}", flush=True)
+                    status = None
+                except PlaywrightError:
+                    problems.append("the run asked for a confirmation and the page offered no Continue button")
+            elif kind in (None, "asking"):
+                status = None  # not known yet: look again
+            elif kind == "needs_you" and waiting.get("question") == question:
+                if time.monotonic() - question_at < ENDING_WAIT_S:
+                    status = None  # the press is still on its way
+                else:
+                    problems.append("pressing Continue did not continue the run")
+        if status is not None:
+            break
         if time.monotonic() >= deadline:
             seen["timed_out"] = True
             break

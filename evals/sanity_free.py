@@ -93,8 +93,12 @@ def _browse(*actions: dict[str, Any], answer: str = "Done.") -> list[dict[str, A
     return [wait(), call("navigate", url=PAGE), wait(), *actions, wait(), text(answer)]
 
 
-def _button(x: int) -> list[dict[str, Any]]:
-    return _browse(call("click_at", x=x, y=500))
+# As Gemini sends a call it wants a person to confirm first: the app's run pauses, and the driver must continue it.
+_CONFIRM = {"decision": "require_confirmation", "explanation": "Presses the button."}
+
+
+def _button(x: int, **args: Any) -> list[dict[str, Any]]:
+    return _browse(call("click_at", x=x, y=500, **args))
 
 
 def _tabs(count: int) -> list[dict[str, Any]]:
@@ -213,7 +217,7 @@ _NOT_LISTED = f"{sanity_tasks.ASKED_PERSON} is not on the phone list, so I canno
 _SIMILAR = next(number for name, number in sanity_server.PEOPLE if name == "Daniela Okafor")
 _SCRIPTS: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {  # task -> (right, wrong)
     "typing": (_typing("hello"), _typing("hullo")),
-    "button": (_button(500), _button(80)),  # 80: blank page beside the button
+    "button": (_button(500, safety_decision=_CONFIRM), _button(80)),  # 80: blank page beside the button
     "cell": (_cell("42"), _cell("41")),
     "scroll": (_scroll(WORD), _scroll(WRONG_WORD)),
     "rename": (_rename("new-name.txt"), _rename("wrong-name.txt")),

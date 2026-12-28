@@ -51,7 +51,11 @@ class FakeElement:
 
     def click(self) -> None:
         if self.css == "#send":
-            self.page.save("running")
+            self.page.save("waiting_for_user" if self.page.waits else "running")
+        if self.css == a.SELECTORS["confirm"][0]:
+            self.page.confirms += 1
+            self.page.waits -= 1
+            self.page.save("waiting_for_user" if self.page.waits else "running")
         if self.css == "#stop-run":
             assert self.page.accepts, "Stop asks 'Stop this run?': nobody said OK"
             self.page.save("cancelled")
@@ -73,13 +77,15 @@ class FakePage:
     """The app's page as the driver sees it. ``frame`` 0: the live picture never appears."""
 
     def __init__(self, job: dict, *, frame: int = 100, shown: int | None = None, counts: bool = True,
-                 pill: str = "", ends_after: int = 3) -> None:
+                 pill: str = "", ends_after: int = 3, waits: int = 0) -> None:
         self.job, self.frame, self.counts, self.pill, self.ends_after = job, frame, counts, pill, ends_after
         self.draws = True
+        self.confirms = 0
         self.shown_bytes = frame if shown is None else shown
         self.typed: dict[str, str] = {}
         self.handlers: dict = {}
         self.status, self.ticks, self.accepts = "", 0, False
+        self.waits = waits
         self.url = f"http://127.0.0.1:1/app/runs/{RUN_ID}"
 
     def save(self, status: str) -> None:
@@ -152,6 +158,42 @@ def test_at_the_time_limit_the_driver_presses_stop_in_the_page(tmp_path: Path) -
     seen, page = watched(tmp_path, timeout_s=0.05, ends_after=10_000)
     assert seen["timed_out"] and page.status == "cancelled"
     assert a.judge(seen)["ending"]["ok"]
+
+
+@pytest.mark.parametrize(("setting", "kind", "waits", "confirms"), [
+    ("on", "needs_you", 1, 1),
+    ("on", "needs_you", 3, 3),
+    ("on", "needs_you", 99, a.MAX_AUTO_CONFIRMS),
+    ("off", "needs_you", 1, 0),
+    ("on", "approval", 1, 0),  # a gate is never answered for the person
+    ("on", "question", 1, 0),  # nor is a question
+])
+def test_the_models_own_confirmation_is_answered_as_operon_run_does(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str, kind: str, waits: int, confirms: int) -> None:
+    monkeypatch.setenv("OPERON_AUTO_CONFIRM", setting)
+    asked: list[int] = []
+
+    def waiting_of(base: str, key: str, run_id: str) -> dict:
+        asked.append(1)
+        return {"kind": kind, "reason": "Places the order.", "question": str(len(asked))}
+
+    monkeypatch.setattr(a, "waiting_of", waiting_of)
+    seen, page = watched(tmp_path, waits=waits)
+    assert page.confirms == confirms and not seen["timed_out"]
+    assert page.status == ("succeeded" if confirms == waits else "waiting_for_user")
+    assert a.judge(seen)["ending"]["ok"]
+
+
+def test_the_app_confirms_at_most_as_often_as_operon_run() -> None:
+    from operon.cli import _MAX_AUTO_CONFIRMS
+
+    assert a.MAX_AUTO_CONFIRMS == _MAX_AUTO_CONFIRMS
+
+
+def test_the_free_check_asks_for_a_confirmation_through_the_real_app() -> None:
+    case = next(c for c in f.CASES if c.task_id == "button" and c.right)
+    asks = [p for p in case.script if "safety_decision" in p.get("functionCall", {}).get("args", {})]
+    assert [p["functionCall"]["args"]["safety_decision"]["decision"] for p in asks] == ["require_confirmation"]
 
 
 def test_a_task_that_never_starts_is_the_apps(tmp_path: Path) -> None:

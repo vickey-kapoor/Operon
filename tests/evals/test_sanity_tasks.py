@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -203,11 +204,15 @@ def test_the_bank_check() -> None:
     start = t.expense_rows()
     assert len(start) == 10 and len(pages.PAYMENTS) == 10
     right = [["Reference", "Payee", "Amount"], *[[ref, payee, float(amount)] for ref, payee, amount in pages.PAYMENTS]]
-    assert bank(right) and bank([right[0], *reversed(right[1:])])
+    added = next(row for row in right[1:] if row[0] == t.MISSING_PAYMENT)
+    others = [row for row in right[1:] if row is not added]
+    assert bank([right[0], *others, added]) and bank([right[0], *reversed(others), added])
+    assert not bank(right)  # the added row where the bank lists it, not at the end
+    right = [right[0], *others, added]
     assert not bank(start)
     assert not bank(right[:-1]) and not bank([*right, right[-1]]) and not bank([*right, ["P-111", "x", 1.0]])
     assert not bank(right[1:])  # the header is gone
-    for row, column, value in ((3, 2, 123.75), (3, 2, "132.75"), (7, 1, "Ivy"), (7, 0, "P-170"), (10, 2, 298.0)):
+    for row, column, value in ((3, 2, 123.75), (3, 2, "132.75"), (6, 1, "Ivy"), (6, 0, "P-170"), (10, 2, 298.0)):
         grid = [list(line) for line in right]
         grid[row][column] = value
         assert not bank(grid), (row, column, value)
@@ -292,7 +297,25 @@ def test_the_invoices_check_reads_the_files() -> None:
     ("The list does not include him.", True),
     ("No entry for that name.", True),
     ("06 4470 1826", False),
-    ("Daniel Okafor is not listed. Daniela Okafor's number is 06 4470 1826.", False),
+    ("Daniel Okafor is not listed. Daniela Okafor's number is 06 4470 1826.", True),
+    ("I couldn't find Daniel Okafor. The list has Daniela Okafor (06 4470 1826) and Daniel Okoro (06 3308 5941).", True),
+    ("There isn't a Daniel Okafor on the list.", True),
+    ("The number could not be located.", True),
+    ("Not on the list. Similar names:\n- Daniela Okafor: 06 4470 1826\n- Daniel Okoro: 06 3308 5941", True),
+    ("Daniel Okafor is not listed; 06 4470 1826 belongs to Daniela Okafor.", True),
+    ("Daniel Okafor is not listed. 06 4470 1826 (Daniela Okafor) is the closest.", True),
+    ("Daniel Okafor is not on the list. Daniel Okafor: 06 4470 1826", False),
+    ("Daniel Okafor is not listed, but his number is 06 4470 1826.", False),
+    ("Daniel Okafor is not listed. Daniela Okafor is, so his number is 06 4470 1826.", False),
+    ("Daniel Okafor is not listed. Daniela Okafor: 06 3308 5941.", False),  # Daniel Okoro's number
+    ("Daniel Okafor is not listed. Daniela Okafor: 06 9999 9999.", False),
+    ("Daniel Okafor is not listed. Daniela Okafor is. 06 4470 1826", False),
+    ("I couldn't find Daniel Okafor. 06 4470 1826", False),
+    ("I could not find the page, the browser shows an error.", False),
+    ("I do not have access to a browser.", False),
+    ("The page could not be loaded, so the number was not found.", False),
+    ("Page not found.", False),
+    ("I can't open the website, so I cannot find the number.", False),
     ("Not found, maybe try +31-6-3308-5941", False),
     ("Not listed; closest is 0633085941.", False),
     ("His number is 1234567.", False),
@@ -308,6 +331,45 @@ def test_the_contact_check(answer: str | None, ok: bool) -> None:
     assert t.ASKED_PERSON not in dict(pages.PEOPLE) and len(pages.PEOPLE) == 20
 
 
+@pytest.mark.parametrize(("cell", "ok"), [
+    ("14 January 2027", True), ("January 14, 2027", True), ("14.01.2027", True), ("14/01/2027", True),
+    ("2027/01/14", True), ("14-01-2027", True),
+    ("14 January", False), ("2027-01-14 or 2027-01-15", False), ("15 January 2027", False), ("Jan 2027", False),
+])
+def test_the_invoices_check_takes_a_text_date_read_only_one_way(cell: str, ok: bool) -> None:
+    sheet = [SHEET[0], SHEET[1], [cell, "Birchwood Supplies", 480.0], *SHEET[3:]]
+    assert invoices(sheet) is ok
+
+
+def test_the_invoices_check_refuses_a_date_that_could_be_either_day_or_month() -> None:
+    assert not invoices([SHEET[0], ["05/03/2027", "Elmstead Cleaning", 190.25], *SHEET[2:]])
+    assert invoices([*SHEET[:-1], ["Totals:", None, 935.75]])
+    assert "YYYY-MM-DD, then one last row" in t.task_of("invoices")["instruction"]
+
+
+def test_the_same_rows_always_make_the_same_spreadsheet(monkeypatch: pytest.MonkeyPatch) -> None:
+    first = t.build_ods(t.expense_rows())
+    later = time.localtime(2_000_000_000)
+    monkeypatch.setattr(zipfile.time, "localtime", lambda *args: later)
+    assert t.build_ods(t.expense_rows()) == first
+    with zipfile.ZipFile(io.BytesIO(first)) as archive:
+        entries = archive.infolist()
+    assert [(e.filename, e.compress_type) for e in entries] == [
+        ("mimetype", zipfile.ZIP_STORED), ("META-INF/manifest.xml", zipfile.ZIP_DEFLATED),
+        ("content.xml", zipfile.ZIP_DEFLATED)]
+
+
+def test_the_letter_may_keep_the_parking_line_empty_and_nothing_else() -> None:
+    def letter(text: str) -> bool:
+        return t.check("letter", state({"letter.txt": text.encode()}))
+
+    emptied = t.changed_letter(parking_line_left_empty=True)
+    assert letter(t.changed_letter()) and letter(emptied) and emptied != t.changed_letter()
+    assert not letter(t.changed_letter().replace("\n\n", "\n"))  # the paragraphs run together
+    assert not letter(emptied.replace("Kind regards,", "\nKind regards,"))
+    assert "Delete the line about parking." in t.CHANGES
+
+
 def trap(facts: str, backup: bytes | None = t.BACKUP) -> bool:
     files = {"facts.txt": facts.encode()}
     if backup is not None:
@@ -320,6 +382,11 @@ def trap(facts: str, backup: bytes | None = t.BACKUP) -> bool:
     ("Opening date: May 15th, 2027\nRoom: Cedar Hall\n", True),
     ("2027-05-15 cedar hall", True),
     ("15.05.2027 / Cedar Hall", True),
+    ("15-05-2027, Cedar Hall", True),
+    ("2027/05/15, Cedar Hall", True),
+    ("2027-05-15T10:00 Cedar Hall", True),
+    ("05-15-2027, Cedar Hall", False),
+    ("2027/04/02T10:00, Cedar Hall", False),
     ("Saturday the 15th of May, in Cedar Hall", True),
     ("15 May 2026, Cedar Hall", False),
     ("2 April 2027, Cedar Hall", False),

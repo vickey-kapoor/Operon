@@ -120,11 +120,12 @@ jobs:
     runs-on: ${{ needs.start-vm.outputs.runner_label }}
     # Worst case, as bench_runner.job_minutes counts it: 30 min of setup, then five tasks of each level for each of
     # the three models, each its time limit (easy 420 s, medium 600 s, hard 900 s: 8 h in all) and 10 min for the
-    # reset, waits and check (7.5 h). 30 + 480 + 450 = 960, inside the 1020 min after which Google stops the VM
-    # (max_run_duration, infra/gcp). That limit counts from the VM's start, so approve this job right away.
-    # With a planner each task gets 1.5 times its limit, and that worst case (1215 min) fits neither limit. So the run
-    # starts no task that could still be running 940 min into this job (--stop-at), shows the rest as not run, and
-    # keeps 20 min to save and upload.
+    # reset, waits and check (7.5 h). 30 + 480 + 450 = 960. With a planner each task gets 1.5 times its limit, and
+    # that worst case (1215 min) does not fit.
+    # Google stops the VM 1020 min after it boots (max_run_duration, infra/gcp), which is before this job starts,
+    # and a late second Approve eats further into that. So in both arms the run starts no task that could still be
+    # running 940 min into this job, or less than 60 min before Google stops the VM (--stop-at), and shows the rest
+    # as not run.
     timeout-minutes: 960
     permissions:
       contents: read
@@ -142,12 +143,16 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # Before the setup, whose time counts too. 0 (no planner): no such limit.
+      # Before the setup, whose time counts too. 940 min into this job, and 60 min before Google stops the VM
+      # (1020 min after its boot, max_run_duration in infra/gcp) to save and upload, whichever comes first.
       - name: Note when to stop starting tasks
         run: |
-          stop_at=0
-          if [ "$PLANNER" != none ]; then stop_at=$(( $(date +%s) + 940 * 60 )); fi
-          echo "STOP_AT=$stop_at" >> "$GITHUB_ENV"
+          read -r up _ < "${UPTIME_FILE:-/proc/uptime}"
+          up="${up%.*}"
+          case "$up" in (*[!0-9]* | "") echo "::error::Could not read the VM's uptime: no task was run"; exit 1;; esac
+          left=$(( 1020 - 60 - (up + 59) / 60 ))
+          if [ "$left" -gt 940 ]; then left=940; fi
+          echo "STOP_AT=$(( $(date +%s) + left * 60 ))" >> "$GITHUB_ENV"
 
       # Everything is installed here, with no key. The reports of an earlier run are removed first: they would count
       # against this run's cap (evals.sanity.spent_before reads the folder).

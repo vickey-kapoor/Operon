@@ -177,7 +177,8 @@ function draw(waiting, extra) {
   // The model, in words.
   const model = (models) => { vm.runInContext("server.models = " + JSON.stringify(models), ctx); ctx.renderMode();
     return $("model-line").textContent; };
-  out.models = [model(null), model({ browser: "m1", desktop: "m1" }), model({ browser: "m1", desktop: "m2" })];
+  out.models = [model(null), model({ browser: "m1", desktop: "m1" }), model({ browser: "m1", desktop: "m2" }),
+    model({ browser: "m1" }), model({ desktop: "m2" }), model({ browser: 5, desktop: "m2" }), model({ browser: {} })];
   console.log(JSON.stringify(out));
 })();
 """
@@ -277,4 +278,6 @@ def test_a_follow_up_says_how_often_it_will_ask_and_the_model_is_named(out: dict
     assert follow["unknown"][:2] == [False, "Ask me: not known yet. Change it in Settings."]
     assert follow["server"] == [False, "Ask me: before risky steps. Change it in Settings.", ""]
     assert follow["never"] == [False, "Ask me: never. Change it in Settings.", "warn"]
-    assert out["models"] == ["Not known yet", "m1", "In a browser: m1\nOn a desktop: m2"]
+    desktop_only = "In a browser: not known\nOn a desktop: m2"
+    assert out["models"] == ["Not known yet", "m1", "In a browser: m1\nOn a desktop: m2",
+                             "In a browser: m1\nOn a desktop: not known", desktop_only, desktop_only, "Not known yet"]

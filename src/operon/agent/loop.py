@@ -2186,7 +2186,7 @@ class AgentLoop:
             record.pause_reason = (
                 f"Resumed after a restart. {waiting_on}"
                 if waiting_on
-                else "Resumed after a restart. Approve to continue from the current screen."
+                else "Resumed after a restart. Say yes to continue from the current screen."
             )
             if record.plan_review == "waiting":
                 record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
@@ -3819,7 +3819,7 @@ class AgentLoop:
             raised = children[child_index]
         from_tool = _holds_tool(raised)
         then = "accept it; the tool call is not run again" if from_tool else "accept it and run the action again"
-        gate_text = f"{question} Resume to {then}, or correct/stop."
+        gate_text = f"{question} Say yes to {then}, or correct/stop."
         self._note_not_executed(
             ctx.run_id,
             f"the page's {kind} dialog was cancelled and the person was asked",
@@ -4544,7 +4544,7 @@ class AgentLoop:
                         f"Coordinate thrashing detected: the target at ({thrash_x}, {thrash_y}) "
                         f"has failed {times} times this run. The element may have shifted, be obscured, "
                         "or be unreachable at these coordinates. Please manually verify the target "
-                        "location and click Resume when ready. "
+                        "location and say yes when it is ready. "
                         f"{_yes_runs(self._named_actions(record.run_id, decision.action))}"
                     ),
                 )

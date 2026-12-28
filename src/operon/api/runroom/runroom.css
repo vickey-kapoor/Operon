@@ -293,6 +293,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .plan-review .plan-edit { width: 100%; padding: 10px 12px; font-size: 17px; line-height: 1.7; resize: vertical; }
 /* The headline is the question while the server waits on the person: never cut it off. */
 .run:has(.approve-card) .headline-text { display: block; overflow: visible; -webkit-line-clamp: unset; line-clamp: unset; }
+.run-headline { scroll-margin-top: 12px; }
 .follow-mode { margin: 0; padding: 0 4px; font-size: 13px; color: var(--text2); }
 .follow-mode .warn { color: #8F3A0B; font-weight: 700; }
 

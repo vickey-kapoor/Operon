@@ -309,6 +309,7 @@
     side.hidden = hide;
     $("sidebar-toggle").setAttribute("aria-expanded", !wide && open ? "true" : "false");
     setText($("toggle-text"), !wide && open ? "Close" : "Your tasks");
+    if (!open) showUnseenCard();
   }
 
   // Settings is a page in the work area. Home or the run stay as they are underneath, hidden by CSS only.
@@ -328,9 +329,10 @@
     if (open) {
       loadDefaults();
       $("set-mode").focus();
-    } else if (back) {
-      $(isWide() ? "settings-btn" : "sidebar-toggle").focus(); // on a phone the button went with the list
+      return;
     }
+    if (back) $(isWide() ? "settings-btn" : "sidebar-toggle").focus(); // on a phone the button went with the list
+    showUnseenCard(); // after the old scroll position is back
   }
 
   // ---- runs a restart interrupted (KAN-558): listed on the home page; one resumes only on a click ----
@@ -805,9 +807,12 @@
   }
 
   function modelWords() {
-    var m = server.models;
-    if (!m || !m.browser || !m.desktop) return "Not known yet";
-    return m.browser === m.desktop ? String(m.browser) : "In a browser: " + m.browser + "\nOn a desktop: " + m.desktop;
+    var m = server.models || {};
+    var browser = typeof m.browser === "string" ? m.browser : "";
+    var desktop = typeof m.desktop === "string" ? m.desktop : "";
+    if (!browser && !desktop) return "Not known yet";
+    if (browser === desktop) return browser;
+    return "In a browser: " + (browser || "not known") + "\nOn a desktop: " + (desktop || "not known");
   }
 
   // Under the follow-up box: a follow-up is a new task, so it says how often that one will ask.
@@ -2002,14 +2007,26 @@
     return card;
   }
 
-  // A new card can be drawn above what the person has scrolled to. Only the page moves, never the keyboard.
+  // A new card can be drawn above what the person has scrolled to. The headline holds its question, so the
+  // headline is what comes into view. Only the page moves, never the keyboard.
+  // A card drawn while the run is not shown (Settings, or the list on a phone) cannot scroll: it waits here.
+  var unseenCard = null;
+
+  function showUnseenCard() {
+    var card = unseenCard;
+    unseenCard = null;
+    if (card && stepLog && stepLog.tail.firstChild === card) bringIntoView(card);
+  }
+
   function bringIntoView(card) {
     if (!card.getBoundingClientRect) return;
     setTimeout(function () { // the header above it is drawn after the card in the same poll
-      var box = card.getBoundingClientRect(), main = $("main").getBoundingClientRect();
-      if (box.top >= main.top && box.bottom <= main.bottom) return;
+      var headline = $("run-headline");
+      if (headline.getClientRects && !headline.getClientRects().length) { unseenCard = card; return; }
+      var main = $("main").getBoundingClientRect();
+      if (headline.getBoundingClientRect().top >= main.top && card.getBoundingClientRect().bottom <= main.bottom) return;
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      card.scrollIntoView({ block: box.height > main.height ? "start" : "nearest", behavior: still ? "auto" : "smooth" });
+      headline.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
     }, 0);
   }
 

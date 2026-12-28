@@ -468,7 +468,8 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         (root / "frames").mkdir(parents=True, exist_ok=True)
         # The done check and the planner call a real model: off unless the scenario turns them on, never
         # inherited from the shell.
-        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off", "OPERON_PLANNER": "off", **scenario.env}
+        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off", "OPERON_PLANNER": "off",
+               "OPERON_STUCK_MODEL": "", **scenario.env}
         if scenario.intent_check is None:
             # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
             env["OPERON_INTENT_CHECK"] = "off"

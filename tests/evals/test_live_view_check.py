@@ -58,3 +58,21 @@ async def test_the_check_refuses_a_server_that_keeps_lessons(tmp_path, monkeypat
     with pytest.raises(SystemExit, match="OPERON_LESSONS=off"):
         await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
     assert posted == []
+
+
+@pytest.mark.parametrize("stuck", ["on", None])
+async def test_the_check_refuses_a_server_with_a_second_model(tmp_path, monkeypatch, stuck) -> None:
+    """KAN-574: as evals.live_bench, the check runs on one model."""
+    posted: list[str] = []
+    settings = {"browser_profile": "off", "lessons": "off"} | ({"stuck_model": stuck} if stuck else {})
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posted.append(request.url.path)
+        return httpx.Response(200, json=settings)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
+    with pytest.raises(SystemExit, match="OPERON_STUCK_MODEL"):
+        await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
+    assert posted == []

@@ -462,6 +462,19 @@ async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_PROFILE=off for benchmarks.")
 
 
+async def require_no_stuck_model(client: httpx.AsyncClient) -> None:
+    """The report names one model, so no step may go to another (``OPERON_STUCK_MODEL``, KAN-574). As with the
+    browser profile, only the running server's own "off" lets a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("stuck_model") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "sends some steps to another model" if value == "on" else "did not say whether it uses a second model"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_STUCK_MODEL= (empty) for benchmarks.")
+
+
 async def require_no_lessons(client: httpx.AsyncClient) -> None:
     """One task must not learn from another (KAN-572). The running server holds OPERON_LESSONS, so ask it.
     Only its own "off" lets a run start, as for the browser profile."""
@@ -1364,6 +1377,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
             if args.mode == "browser":
                 await require_no_browser_profile(client)
             await require_no_lessons(client)
+            await require_no_stuck_model(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":

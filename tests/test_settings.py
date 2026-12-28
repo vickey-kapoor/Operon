@@ -197,6 +197,7 @@ _EXPERIMENTAL_OFF = [
     ("smart_capture", False),
     ("running_plan", False),
     ("loop_flag", False),
+    ("stuck_model", ""),
     ("structure", False),
     ("structure_read", False),
     ("focus_guard", False),

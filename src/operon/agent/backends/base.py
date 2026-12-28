@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from operon.agent.perception.smart_capture import ExtraImage
 from operon.agent.short_context import PersonNote, SummaryCache
@@ -149,8 +150,17 @@ class AgentBackend(ABC):
         self.note_not_executed(run_id, reason)
         self.discard_held_actions(run_id, f"Not executed: {reason}")
 
+    def use_stronger_model(self, run_id: str, on: bool) -> str | None:
+        """Ask the stronger model for this run's next turn, or not (KAN-574, OPERON_STUCK_MODEL). The loop calls
+        this every step. The model to be asked; None when this backend cannot change its model. Optional hook."""
+        return None
+
+    def take_stronger_call(self, run_id: str) -> dict[str, Any] | None:
+        """``{"model": ..., "fell_back": ...}`` when this step asked the stronger model, once; else None."""
+        return None
+
     # Per-run caches the backends keep, keyed by run_id.
-    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches", "_step_images")
+    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches", "_step_images", "_stronger", "_stronger_calls", "_failed_usage")
 
     def release_run(self, run_id: str) -> None:
         """The run finished: drop everything kept for it (conversation, last frame,

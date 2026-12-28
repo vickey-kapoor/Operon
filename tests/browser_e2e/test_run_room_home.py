@@ -54,7 +54,9 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             _fits(page, "home")
             page.evaluate("document.fonts.ready")
             page.wait_for_function(
-                "() => document.fonts.check('15px Inter') && document.fonts.check('500 46px \"Space Grotesk\"')"
+                # One word with no space: a space is also in the latin-ext files, which this page has no need to load.
+                "() => document.fonts.check('15px Inter', 'Operon')"
+                " && document.fonts.check('500 46px \"Space Grotesk\"', 'Operon')"
                 " && [...document.fonts].filter(f => f.status === 'loaded').length >= 2")
             assert any(url.endswith("/app/static/inter-latin.woff2") for url in asked)
             assert all(url.startswith((server, "data:", "blob:")) for url in asked), asked

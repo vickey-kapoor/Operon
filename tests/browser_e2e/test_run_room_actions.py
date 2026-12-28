@@ -54,7 +54,7 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             expect(card.locator(".approve-title")).to_have_text("Operon wants to take a risky step")
             expect(card.locator(".approve-why")).to_contain_text("Approval needed")
             expect(page.locator("#status-pill")).to_have_text("Needs you")
-            expect(page.get_by_placeholder("Type a message, or press Stop")).to_be_visible()
+            expect(page.get_by_placeholder("For example: use metres")).to_be_visible()
             assert model.turns == 1  # the model has planned the first action, nothing has run yet
 
             hold.append(1.5)
@@ -83,7 +83,7 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
 
             # 4. Stop ends the run and the composer takes a follow-up task (KAN-554).
             page.once("dialog", lambda dialog: dialog.accept())
-            page.locator("#composer-stop").click()
+            page.locator("#stop-run").click()
             expect(page.locator("#status-pill")).to_have_text("Stopped", timeout=20_000)
             expect(page.locator("#message-input")).to_be_enabled()
             expect(page.locator("#message-input")).to_have_attribute("placeholder", "Now also do this...")

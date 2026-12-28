@@ -1747,7 +1747,7 @@ class AgentLoop:
         if getattr(record, "in_takeover", False):
             # A resume would put the agent back in charge with the person's dialog rule (they
             # answer their own dialogs) still on; only hand_back ends a takeover.
-            raise TakeoverActiveError(f"Run {run_id!r} is under the user's control; hand it back instead")
+            raise TakeoverActiveError(f"Run {run_id!r} is under the user's control; give control back instead")
         if self._peek(run_id).opening_start_url:
             # An approval is already opening the start page (KAN-197); that resume finishes the job.
             raise ValueError(f"Run {run_id!r} is already resuming: its start page is opening")

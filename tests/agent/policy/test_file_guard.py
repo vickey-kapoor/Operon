@@ -374,3 +374,46 @@ def test_writing_in_the_lessons_folder_is_refused_even_when_named_or_allowed(
     beside = f"{tmp_path}/memory/lessons-notes.md"
     assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None
 
+
+@pytest.mark.parametrize("linked", ["memory", "memory/lessons"])
+def test_a_symlinked_lessons_folder_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    runs, elsewhere = tmp_path / "runs", tmp_path / "elsewhere"
+    link = runs / linked
+    link.parent.mkdir(parents=True)
+    elsewhere.mkdir()
+    try:
+        link.symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks cannot be created here")
+    store = elsewhere / "lessons" if linked == "memory" else elsewhere  # "lessons" is not made yet
+    for path in (f"{runs}/memory/lessons/new.md", f"{store}/new.md"):
+        assert blocked_file_path(_write(path), intent="x", run_dir=runs / "run") == path
+    beside = f"{tmp_path}/elsewhere-notes.md"
+    assert blocked_file_path(_write(beside), intent="x", run_dir=runs / "run") is None
+
+
+@pytest.mark.parametrize("linked", ["file", "lock"])
+@pytest.mark.parametrize("name, lock", [("schedules.json", "schedules.json.lock"),
+                                        ("remote-access.json", "remote-access.lock")])
+def test_a_symlinked_state_file_leaves_its_lock_and_target_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, lock: str, linked: str
+) -> None:
+    from operon.store import schedules
+
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "rt"))
+    monkeypatch.setattr(schedules, "default_path", lambda: tmp_path / "rt" / "schedules.json")
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    (tmp_path / "rt").mkdir()
+    link, elsewhere = tmp_path / "rt" / (name if linked == "file" else lock), tmp_path / "elsewhere"
+    elsewhere.touch()
+    try:
+        link.symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("symlinks cannot be created here")
+    # The paths the store opens, and where the link leads.
+    for path in (f"{tmp_path}/rt/{name}", f"{tmp_path}/rt/{lock}", str(elsewhere)):
+        assert blocked_file_path(_write(path), intent="x", run_dir=tmp_path / "run") == path
+

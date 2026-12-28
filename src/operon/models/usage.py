@@ -52,9 +52,10 @@ class UsageAggregate(StrictModel):
     cache_read_input_tokens: int = Field(default=0, ge=0)
     estimated_cost_usd: float = Field(default=0.0, ge=0)
     # Calls the cost above could not count (KAN-177): a step with a saved model response but no usage
-    # file, and a usage file that could not be read.
+    # file, a usage file that could not be read, and a call with no known price (KAN-597).
     steps_without_usage: int = Field(default=0, ge=0)
     unreadable_usage_files: int = Field(default=0, ge=0)
+    unpriced_calls: int = Field(default=0, ge=0)
     by_model: dict[str, "UsageAggregate"] = Field(default_factory=dict)
 
 

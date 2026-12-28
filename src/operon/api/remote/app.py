@@ -376,6 +376,6 @@ def create_remote_app() -> FastAPI:
     @app.post(run + "/decline", dependencies=paired)
     async def decline(run_id: str, body: DeclineBody) -> dict[str, Any]:
         await _same_question(await _phone_run(run_id), body.question)
-        return await _act(frontdoor.decline, run_id, body.note, body.question)
+        return await _act(frontdoor.decline, run_id, body.note, body.question, same_question=True)
 
     return app

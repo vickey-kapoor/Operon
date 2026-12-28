@@ -821,6 +821,9 @@ def _serve(args: argparse.Namespace) -> int:
     else:
         print("Authentication is off")
     _configure_server_logging(args.log_level)
+    from operon.core.runtime import current_runtime
+
+    current_runtime().api_port = args.port  # KAN-557: the phone port must not take it
     uvicorn.run("operon.api.server:app", host=args.host, port=args.port, log_level=args.log_level)
     return 0
 

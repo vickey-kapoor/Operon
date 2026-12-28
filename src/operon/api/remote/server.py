@@ -11,6 +11,7 @@ from collections.abc import Iterator
 
 import uvicorn
 
+from operon.core.runtime import current_runtime
 from operon.core.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,9 @@ async def start_remote_server(settings: Settings) -> RemoteServer | None:
     if not settings.remote:
         return None
     reason = blocked_reason(settings)
+    if reason is None and settings.remote_port == current_runtime().api_port:
+        # This runs before the main server binds, so taking the port here would stop the main API.
+        reason = f"OPERON_REMOTE_PORT ({settings.remote_port}) is the main API's port; set another one"
     if reason is not None:
         logger.error("remote: the phone port is not opened: %s", reason)
         return None

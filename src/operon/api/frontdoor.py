@@ -780,11 +780,14 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     ]
 
 
-async def decline(run_id: str, hint: str | None = None, question: str | None = None) -> dict[str, Any]:
+async def decline(
+    run_id: str, hint: str | None = None, question: str | None = None, *, same_question: bool = False
+) -> dict[str, Any]:
     """Refuse the paused action; the model gets the person's correction instead.
 
     Words are kept as the person's newest instruction, so they count only for the ``question`` they were
-    written for (KAN-473). A bare no is always accepted.
+    written for (KAN-473). A bare no is always accepted, except with ``same_question`` (the phone, KAN-557):
+    then it too counts only for ``question``, checked again where the run resumes.
 
     At the model's own question (KAN-575) there is no action to refuse: a note is the answer, and no note
     continues without one."""
@@ -799,13 +802,14 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
     _refuse_cut_off(record)
+    bound = question if same_question else None
     if record.model_question:
         if note:
             return await answer(run_id, note, question)
-        await _resume(loop, record, approve=False)
+        await _resume(loop, record, approve=False, question=bound)
         _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
         return await run_status(run_id)
-    if note:
+    if note or same_question:
         try:
             check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind
         except QuestionChangedError as exc:
@@ -816,7 +820,7 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
         text += f"{run_control.DECLINE_INSTEAD}{note}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
-        await _resume(loop, record, approve=False)
+        await _resume(loop, record, approve=False, question=bound)
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
 

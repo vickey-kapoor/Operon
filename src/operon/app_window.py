@@ -176,7 +176,9 @@ def run_app(port: int | None = None) -> int:
     chosen = sock.getsockname()[1]
 
     from operon.api.server import app as api_app
+    from operon.core.runtime import current_runtime
 
+    current_runtime().api_port = chosen  # KAN-557: the phone port must not take it
     server = uvicorn.Server(uvicorn.Config(api_app, host=_HOST, port=chosen, log_level="warning"))
     errors: list[BaseException] = []
 

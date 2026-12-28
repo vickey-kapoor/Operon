@@ -1722,7 +1722,8 @@ class AgentLoop:
         action, so the next step may run it once. Pass False when resuming with a
         correction instead (override).
 
-        ``question``: the ``question_id`` the person answered. A yes for another question, or one given
+        ``question``: the ``question_id`` the person answered. A yes (or a no that names one, KAN-557) for another
+        question, or one given
         while the question is being written, is refused with nothing changed (KAN-473).
 
         ``answer``: the person's reply to the model's own question (KAN-575). It is never an approval.
@@ -1744,7 +1745,7 @@ class AgentLoop:
             if not asked:
                 raise ValueError(f"Run {run_id!r} is not waiting on a question")
             approve_gated_action = False
-        if approve_gated_action or answer is not None:
+        if approve_gated_action or answer is not None or question is not None:
             check_question(self, record, question)
         self._set_person_driving(run_id, False)
         self.check_resume_environment(record)

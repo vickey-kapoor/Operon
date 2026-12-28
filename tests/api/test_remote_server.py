@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import signal
 import socket
+import sys
 
 import httpx
 import pytest
+import uvicorn
 
+from operon import cli
 from operon.api import server as main_server
 from operon.api.remote import server as remote_server
 from operon.core.settings import get_settings
 from tests.fixtures.remote import LOGIN
+from tests.test_app_window import FakeWebview
 
 API_VALUE = "a-main-port-value"
 
@@ -94,3 +99,37 @@ async def test_the_main_apps_lifespan_opens_and_closes_it(port) -> None:
     async with main_server._lifespan(main_server.app):
         assert _listening(port)
     assert not _listening(port)
+
+
+def test_operon_serve_on_the_phone_port_keeps_the_main_api(monkeypatch, port, caplog) -> None:
+    bindable: list[bool] = []
+
+    def run(*_args, **kwargs) -> None:
+        async def start() -> None:
+            async with main_server._lifespan(main_server.app):
+                with socket.socket() as main_socket:  # what uvicorn does next
+                    main_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    main_socket.bind(("127.0.0.1", kwargs["port"]))
+                    main_socket.listen()
+                bindable.append(True)
+
+        asyncio.run(start())
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    with caplog.at_level(logging.ERROR):
+        assert cli.main(["serve", "--port", str(port)]) == 0
+    assert bindable == [True]
+    assert "main API's port" in caplog.text
+
+
+def test_the_app_window_on_the_phone_port_still_opens(monkeypatch, port, caplog) -> None:
+    seen: list[int] = []
+
+    def while_open(_fake) -> None:
+        seen.append(httpx.get(f"http://127.0.0.1:{port}/health", timeout=5, trust_env=False).status_code)
+
+    monkeypatch.setitem(sys.modules, "webview", FakeWebview(while_open))
+    with caplog.at_level(logging.ERROR):
+        assert cli.main(["app", "--port", str(port)]) == 0
+    assert seen == [200]
+    assert "main API's port" in caplog.text

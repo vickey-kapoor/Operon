@@ -8,6 +8,7 @@ from operon.agent import control
 from operon.agent.phone_limits import phone_refusal
 from operon.agent.policy.trust_gate import TrustGate
 from operon.api import frontdoor
+from operon.api.runtime import tasks
 from operon.core.runtime import current_runtime
 from operon.models.common import RunStatus, StepRequest
 from operon.models.policy import ActionType, AgentAction
@@ -422,3 +423,24 @@ async def test_a_blocked_step_is_approved_on_the_pc_only(monkeypatch, tmp_path) 
         no = await c.post(f"/api/runs/{run_id}/decline", json={"question": waiting["question"]})
         assert no.status_code == 200
     assert executor.executed == []
+
+
+async def test_a_no_for_an_older_question_does_not_land_on_a_newer_one(monkeypatch, tmp_path) -> None:
+    loop, executor = _setup(monkeypatch, tmp_path, [PURCHASE])
+    resume = tasks.resume_and_schedule
+
+    async def another_pause_lands_first(a_loop, run_id, **kwargs):
+        record = await a_loop.run_store.get_run(run_id)
+        record.pause_reason = "A newer question"
+        record.pending_approval = record.pending_approval.model_copy(update={"reason": "A newer question"})
+        return await resume(a_loop, run_id, **kwargs)
+
+    async with client(pair_device()) as c:
+        run_id = await _start(c)
+        await _step(loop, run_id)
+        question = (await _status(c, run_id))["waiting"]["question"]
+        monkeypatch.setattr(tasks, "resume_and_schedule", another_pause_lands_first)
+        no = await c.post(f"/api/runs/{run_id}/decline", json={"question": question})
+    assert no.status_code == 409, no.text
+    assert (await loop.run_store.get_run(run_id)).status is RunStatus.WAITING_FOR_USER
+    assert control.peek_override_hint(run_id) is None and executor.executed == []

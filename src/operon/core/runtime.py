@@ -105,6 +105,9 @@ class OperonRuntime:
     # When this process started serving: a run saved before then was not saved by it (KAN-580).
     started_at: float = field(default_factory=time.time)
 
+    # The port the main API will serve on, set by the launchers that know it (``operon serve``, ``operon app``),
+    # so the phone's port (KAN-557) never takes it first. None under plain uvicorn.
+    api_port: int | None = None
     # The agent loops, built on first use (``api/runtime/loops.py``).
     browser_loop: Any = None
     desktop_loop: Any = None

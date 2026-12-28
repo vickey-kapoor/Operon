@@ -72,7 +72,8 @@ async def _lifespan(app: FastAPI):
             # The API still serves browser tasks; desktop tasks report this error.
             logger.error("environment %r did not start: %s", environment_name(), exc)
 
-    # KAN-557: the phone's own port, only with OPERON_REMOTE on. It never stops the main API starting.
+    # KAN-557: the phone's own port, only with OPERON_REMOTE on. It runs before the main port is bound, so it stays
+    # closed on the port the launcher named (runtime.api_port); plain uvicorn names none.
     remote = None
     if settings.remote:
         from operon.api.remote.server import start_remote_server

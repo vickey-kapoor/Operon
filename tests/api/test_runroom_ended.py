@@ -28,11 +28,16 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")
   + between("  function renderGiven()", "  function addFiles()")
+  + between("  function sendLabel()", "  function initSchedule()")
+  + between("  function submitTask(ev)", "  // ---- files or a folder")
+  + between("  function sendTask(ev)", "  // ---- run page")
   + between("  var MODE_WORDS", "  function desktopLabel()")
   + between("  function pillFor(", "  // ---- step log")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
   + between("  function setComposer(", "  function stopRun()")
-  + between("  // ---- finished run", "  // ---- live view ----");
+  + between("  // ---- finished run", "  // ---- live view ----")
+  + between("  var SAMPLES", "  function $(id)")
+  + between("    SAMPLES.forEach", '    $("set-max").value');
 
 const doc = { title: "", body: null, activeElement: null };
 let writes = {};
@@ -58,8 +63,12 @@ function el(tag, cls, text) {
 }
 const ids = {};
 const $ = (id) => ids[id] || (ids[id] = Object.assign(el("div"), { name: id }));
-const radios = { browser: el("input"), desktop: el("input") };
-doc.querySelector = (q) => radios[/value="(\w+)"/.exec(q)[1]];
+const radios = {}; // one is checked at a time, as in a browser
+let checked = "browser";
+for (const value of ["browser", "desktop"]) {
+  radios[value] = { value, get checked() { return checked === value; }, set checked(on) { if (on) checked = value; } };
+}
+doc.querySelector = (q) => radios[(/value="(\w+)"/.exec(q) || [0, checked])[1]];
 const calls = [], asked = [], went = [], confirms = [];
 let answer = false;
 const ctx = {
@@ -70,7 +79,7 @@ const ctx = {
     asked.push({ path, resolve, reject });
   }),
   getKey: () => "k", settings: { maxSteps: 25, mode: "" }, server: { mode: "risky" },
-  given: { on: true, files: [], folder: null }, fileChip: (t) => el("li", "file-chip", t), renderOptions() {},
+  given: { on: true, files: [], folder: null }, fileChip: (t) => el("li", "file-chip", t), renderOptions() {}, setOptions() {},
   currentRunId: "r1", lastRun: null, stepLog: null, view: { picked: null, you: null }, recentRuns: [],
   navigate: (to) => went.push(to), showPicture() {}, syncRow: () => false, renderSidebar() {}, renderRunFiles() {},
   renderPlan() {}, renderTail() {}, updateLiveView() {}, updateControl() {}, showHeldNote() {},
@@ -262,6 +271,59 @@ const render = (r) => ctx.renderRun(r);
   ctx.fillAgainFolder(true);
   out.no_folder = [confirms.length - asks, ctx.given.folder, shown("again-note")];
 
+  // Start waits for the folder, and is normal again once it is known there will be none.
+  const note = () => shown("again-note");
+  const press = (how) => {
+    calls.length = 0; $("home-error").hidden = true;
+    how();
+    return [calls.filter((c) => c[1] !== "GET").map((c) => c[0]), shown("home-error")];
+  };
+  const inFolder = run("finished", { environment: "desktop", review_plan: true, work_folder: "/home/me/work" });
+  const fresh = (on) => {
+    ctx.clearAgain(); ctx.given.on = on; ctx.given.files = []; ctx.given.folder = null; $("task-input").value = "";
+    radios.browser.checked = true; $("review-plan").checked = false; open(); render(inFolder);
+  };
+  fresh(false);
+  ctx.runAgain();
+  out.waiting = [note().indexOf("The folder is still being filled in: /home/me/work.") >= 0,
+    press(() => ctx.sendTask({ preventDefault() {} })), press(() => ctx.scheduleTask("Find the tower"))];
+  ctx.fillAgainFolder(false);
+  out.missed = [note().indexOf("could not be filled in") >= 0, press(() => ctx.sendTask({ preventDefault() {} }))[0]];
+  $("send").disabled = false;
+  fresh(true);
+  ctx.runAgain();
+  out.at_once = [ctx.given.folder, note().indexOf("still being") < 0];
+  ctx.given.on = false; ctx.given.folder = null; // the server answers that it takes no folders now
+  ctx.fillAgainFolder(true);
+  out.turned_off = note().indexOf("could not be filled in") >= 0;
+
+  // A sample or an emptied box takes back what "Run again" set, and nothing the person changed since.
+  const options = () => [checked, $("review-plan").checked, ctx.given.folder && ctx.given.folder.path];
+  ctx.initEnded();
+  fresh(true); ctx.runAgain();
+  $("samples").children[0].on.click(); // a sample is picked
+  out.dropped = [options(), $("again-note").hidden];
+  fresh(true); ctx.runAgain();
+  $("task-input").value = "  "; $("task-input").on.input(); // the box is emptied
+  out.emptied = [options(), $("again-note").hidden];
+  fresh(true); ctx.runAgain();
+  radios.browser.checked = true; ctx.given.folder = { path: "/mine" };
+  $("samples").children[0].on.click();
+  out.own = options();
+  fresh(true); radios.desktop.checked = true; ctx.runAgain(); ctx.runAgain(); $("samples").children[0].on.click();
+  out.own_env = options()[0];
+
+  // Cut words say so in the report.
+  const words = (why, said) => {
+    open();
+    const box = el("div");
+    ctx.unfinishedWords(box, "couldnt_finish", { why, final_answer: said });
+    return box.textContent.split("\n").filter((line) => line.indexOf("This is only") === 0);
+  };
+  const dots = (n, c) => c.repeat(n - 1) + "\u2026";
+  out.cut_words = [words(dots(400, "e"), dots(4000, "s")), words("short\u2026", "and so on\u2026"),
+    words(dots(400, "e"), "")];
+
   // The follow-up box warns when nothing will be asked.
   open(); render(run("finished"));
   out.hint = [shown("follow-hint")];
@@ -372,3 +434,23 @@ def test_the_follow_up_box_says_when_nothing_will_be_asked(out: dict) -> None:
     usual, never, working = out["hint"]
     assert usual == "Starts a new task right away. It knows what this one did."
     assert never.startswith(usual + " Ask me is set to never.") and working == ""
+
+
+def test_start_waits_for_the_folder_run_again_is_filling_in(out: dict) -> None:
+    held = "The folder is still being filled in. Try again in a moment."
+    assert out["waiting"] == [True, [[], held], [[], held]]  # nothing is sent by Start or Schedule
+    assert out["missed"] == [True, ["/app/api/runs"]]
+    assert out["at_once"] == [{"path": "/home/me/work"}, True]
+    assert out["turned_off"] is True
+
+
+def test_a_sample_takes_back_only_what_run_again_set(out: dict) -> None:
+    assert out["dropped"] == [["browser", False, None], True]
+    assert out["emptied"] == [["browser", False, None], True]
+    assert out["own"] == ["browser", False, "/mine"]
+    assert out["own_env"] == "desktop"  # it was the person's before "Run again"
+
+
+def test_cut_words_in_the_report_say_they_are_only_the_start(out: dict) -> None:
+    download = "This is only the start. Download the report to see all of it."
+    assert out["cut_words"] == [["This is only the start.", download], [], ["This is only the start."]]

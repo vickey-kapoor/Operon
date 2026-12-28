@@ -1,5 +1,5 @@
-"""KAN-394: what the Run room shows when a run ends: banner, final answer, summary card, and the
-past-run list with steps and cost. Offline: a real front door over a scripted loop, no model."""
+"""KAN-394, KAN-583: what the server gives the Run room about a run that ended, or that nothing runs
+any more: the summary card, the fields "Run again" reads, and the past-run list with steps and cost. Offline: a real front door over a scripted loop, no model."""
 
 from __future__ import annotations
 

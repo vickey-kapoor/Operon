@@ -494,6 +494,7 @@
     var problem = "";
     err.hidden = true;
     $("schedule-note").hidden = true;
+    if (folderStillComing(err)) return;
     if (!intent) problem = "Type a task first.";
     else if (!$("schedule-at").value) problem = "Pick a date and time.";
     else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Run it later.";
@@ -853,6 +854,7 @@
     var intent = $("task-input").value.trim();
     var err = $("home-error");
     err.hidden = true;
+    if (folderStillComing(err)) return;
     if (!intent) {
       err.textContent = "Type a task first.";
       err.hidden = false;
@@ -904,6 +906,16 @@
       err.textContent = "Could not read a file. Remove it and add it again.";
       err.hidden = false;
     });
+  }
+
+  var again = null; // what "Run again" filled Home from (KAN-583)
+
+  // A task must not start without the folder "Run again" has not been able to fill in yet.
+  function folderStillComing(err) {
+    if (!again || again.folder !== "waiting") return false;
+    err.textContent = "The folder is still being filled in. Try again in a moment.";
+    err.hidden = false;
+    return true;
   }
 
   // ---- run page ----
@@ -2064,6 +2076,7 @@
   // ---- finished run (KAN-394, KAN-583): the answer first, the report when asked for, cleaned bundle ----
   var SHORT_ANSWER = 120;
   var ANSWER_CUT = 4000; // the server cuts a longer answer to this many characters, the last one "…"
+  var ERROR_CUT = 400; // and the run's error to this many
   var filesShown = "";
 
   function over(run) { return !!(run && (run.done || run.over)); }
@@ -2073,6 +2086,10 @@
       if (rows[i].checked_by !== "retried" && rows[i].answer) return String(rows[i].answer);
     }
     return "";
+  }
+
+  function isCut(text, limit) {
+    return /\u2026$/.test(text) && Array.from(text).length >= limit;
   }
 
   function isShortAnswer(text) {
@@ -2163,7 +2180,7 @@
     setText($("ended-answer"), below ? answer : "");
     var line = "";
     if (run.state_note) line = (finished ? siteSentence(run, report) : "") + run.state_note.text;
-    if (answer && /\u2026$/.test(answer) && Array.from(answer).length >= ANSWER_CUT) {
+    if (isCut(answer, ANSWER_CUT)) {
       line += " This is only the start of the answer. Download the report to see all of it.";
     }
     $("ended-line").hidden = !line;
@@ -2280,11 +2297,16 @@
       var details = el("details", "raw-error");
       details.appendChild(el("summary", null, "The error, word for word"));
       details.appendChild(el("p", "raw-error-text", card.why));
+      // The saved error is itself limited, so the download is not promised to hold more.
+      if (isCut(card.why, ERROR_CUT)) details.appendChild(el("p", "none", "This is only the start."));
       sum.appendChild(details);
     }
     if (said && !shown) {
       sum.appendChild(el("h2", null, "What Operon said last"));
       sum.appendChild(el("p", "final-answer", card.final_answer));
+      if (isCut(card.final_answer, ANSWER_CUT)) {
+        sum.appendChild(el("p", "none", "This is only the start. Download the report to see all of it."));
+      }
     }
   }
 
@@ -2355,7 +2377,7 @@
   }
 
   // ---- "Run again": fills Home from an ended task and starts nothing (KAN-583)
-  var again = null;
+  function envRadio(value) { return document.querySelector('input[name="env"][value="' + value + '"]'); }
 
   function runAgain() {
     var run = lastRun;
@@ -2366,23 +2388,39 @@
         && !window.confirm("Replace what you typed on Home with this task?")) return;
     given.files = [];
     given.folder = null;
-    again = { run: run, folder: run.work_folder ? "waiting" : "" };
+    var env = run.environment === "desktop" ? "desktop" : "browser";
+    var before = document.querySelector('input[name="env"]:checked').value;
+    if (again && again.env === before) before = again.before; // run again twice: keep the person's own choice
+    again = { run: run, env: env, before: before, given: null, folder: run.work_folder ? "waiting" : "" };
     navigate("/app");
     $("task-input").value = text;
-    document.querySelector('input[name="env"][value="' + (run.environment === "desktop" ? "desktop" : "browser") + '"]').checked = true;
+    envRadio(env).checked = true;
     $("review-plan").checked = !!run.review_plan;
     $("schedule-on").checked = false;
     $("home-error").hidden = true;
+    if (given.on) fillAgainFolder(true); // known already: Start cannot get ahead of the folder
     renderGiven();
     renderAgain();
   }
 
-  // The folder waits for the server to say it takes folders.
+  // A sample or an emptied box: what "Run again" set and the person has not changed since goes back.
+  function dropAgain() {
+    if (!again) return;
+    if (document.querySelector('input[name="env"]:checked').value === again.env) envRadio(again.before).checked = true;
+    if (again.run.review_plan) $("review-plan").checked = false;
+    if (again.given && given.folder === again.given) given.folder = null;
+    clearAgain();
+    renderGiven();
+  }
+
+  // The folder waits for the server to say it takes folders, and goes if it says it no longer does.
   function fillAgainFolder(answered) {
-    if (!again || again.folder !== "waiting") return;
+    if (!again) return;
+    if (again.given && answered && !given.on) again.folder = "missed";
+    else if (again.folder !== "waiting") return;
     var path = String(again.run.work_folder);
-    if (answered && given.on && !given.files.length && path.indexOf("[secret]") < 0) {
-      given.folder = { path: path };
+    if (again.folder === "waiting" && answered && given.on && !given.files.length && path.indexOf("[secret]") < 0) {
+      given.folder = again.given = { path: path };
       again.folder = "";
       renderGiven();
     } else {
@@ -2398,6 +2436,7 @@
     var lines = ["Filled in from your earlier task. Nothing starts until you press Start."];
     if (!text) lines.push("The task text cannot be shown. Type it again.");
     if (run.files && run.files.length) lines.push("Add these files again: " + run.files.join(", ") + ".");
+    if (again.folder === "waiting") lines.push("The folder is still being filled in: " + run.work_folder + ".");
     if (again.folder === "missed") lines.push("The folder could not be filled in: " + run.work_folder + ".");
     var now = settings.mode || server.mode;
     var was = MODE_WORDS[run.permission_mode];
@@ -2431,7 +2470,7 @@
     $("report-download").addEventListener("click", function () {
       if (currentRunId) downloadBundle(currentRunId, $("report-download"));
     });
-    $("task-input").addEventListener("input", function () { if (!$("task-input").value.trim()) clearAgain(); });
+    $("task-input").addEventListener("input", function () { if (!$("task-input").value.trim()) dropAgain(); });
     $("set-max").addEventListener("change", renderAgain);
   }
 
@@ -2948,7 +2987,7 @@
       b.type = "button";
       b.addEventListener("click", function () {
         $("task-input").value = text;
-        clearAgain();
+        dropAgain();
         $("task-input").focus();
       });
       $("samples").appendChild(b);

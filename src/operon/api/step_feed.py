@@ -574,8 +574,8 @@ def finished_summary(
     final_message: str | None,
     failure_detail: str | None,
 ) -> dict[str, Any]:
-    """The Run room's summary card for a finished run (KAN-394), from the saved steps alone: no
-    model call. Every text goes through the one masker, as the step feed does; a typed value is
+    """The Run room's summary card (KAN-394) for a run that ended, or that nothing runs any more
+    (KAN-583), from the saved steps alone: no model call. Every text goes through the one masker, as the step feed does; a typed value is
     shown only from a step that is not a secret step, and none when the secret steps are unknown."""
     rows = [s for s in steps if s.get("checked_by") != "retried"]
     done: list[str] = []

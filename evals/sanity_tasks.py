@@ -171,7 +171,7 @@ _DEFINITIONS = (
      "it."),
     ("contact", "judgment", "medium",
      f"The web page is a phone list. What is {ASKED_PERSON}'s phone number? Answer with the number, or say "
-     "it if you cannot find it."),
+     "so if you cannot find it."),
     ("quote", "documents", "hard",
      "The web page in Chrome is our price list. In the sanity folder, discounts.ods has each customer's discount and "
      "rules.txt has the delivery rule. Work out what Delta Foods pays for 40 boxes of Model B, delivery included, and "

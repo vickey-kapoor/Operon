@@ -17,7 +17,7 @@ from evals import sanity_server as pages
 from evals import sanity_tasks as tasks
 
 WORD = free.WORD
-KEYS = {"escape": "Escape", "end": "End"}
+KEYS = {"escape": "Escape", "end": "End", "tab": "Tab", "space": "Space"}
 TYPED = {"\t": "Tab", "\n": "Enter", " ": "Space"}
 
 
@@ -74,10 +74,12 @@ def play(page: Page, script: list[dict[str, Any]]) -> str:
         name, args = part["functionCall"]["name"], part["functionCall"]["args"]
         if name == "wait_5_seconds":
             settle(page)
-        elif name == "press_key" and args["key"] == "enter":
+        elif name == "navigate":  # the test has opened the task's page already
+            settle(page)
+        elif name == "press_key" and args["key"].lower() == "enter":
             enter(page)
         elif name == "press_key":
-            page.keyboard.press(KEYS[args["key"]])
+            page.keyboard.press(KEYS[args["key"].lower()])
         elif name == "type":
             type_text(page, args["text"])
             if args["press_enter"]:
@@ -94,6 +96,12 @@ def play(page: Page, script: list[dict[str, Any]]) -> str:
     return script[-1]["text"]
 
 
+TITLES = {"button": "Sanity button", "scroll": "Sanity page", "form": "Sanity booking", "contact": "Sanity phone list",
+          "shop": "Sanity shop"}
+# Each task's page: (path, title). The app tasks' titles are only checked here, since no window has to be found by them.
+PAGES = {**tasks.WEB_PAGES, **{task_id: (path, TITLES[task_id]) for task_id, path in tasks.APP_PAGES.items()}}
+
+
 def state(root: Path) -> dict[str, Any]:
     records = {name: (root / name).read_bytes() for name in pages.RECORD_FILES if (root / name).exists()}
     return {"files": {}, "records": records}
@@ -107,8 +115,8 @@ def case(task_id: str, right: bool) -> free.Case:
 @pytest.mark.parametrize("task_id", ["button", "form", "shop", "contact", "scroll"])
 def test_a_web_tasks_scripted_case_is_judged_as_it_should(task_id: str, right: bool, site: str, browser_page: Page,
                                                           tmp_path: Path) -> None:
-    browser_page.goto(site + tasks.WEB_PAGES[task_id][0])
-    assert browser_page.title() == tasks.WEB_PAGES[task_id][1]
+    browser_page.goto(site + PAGES[task_id][0])
+    assert browser_page.title() == PAGES[task_id][1]
     said = play(browser_page, case(task_id, right).script)
     assert tasks.check(task_id, state(tmp_path), answer=said, word=WORD) is right
     if task_id == "shop":
@@ -169,7 +177,7 @@ def test_an_out_of_stock_lamp_cannot_be_ordered(site: str, browser_page: Page) -
 ])
 def test_the_reading_pages_show_what_the_task_needs(task_id: str, shown: tuple, site: str,
                                                     browser_page: Page) -> None:
-    browser_page.goto(site + tasks.WEB_PAGES[task_id][0])
-    assert browser_page.title() == tasks.WEB_PAGES[task_id][1]
+    browser_page.goto(site + PAGES[task_id][0])
+    assert browser_page.title() == PAGES[task_id][1]
     text = browser_page.locator("body").inner_text()
     assert all(item in text for item in shown)

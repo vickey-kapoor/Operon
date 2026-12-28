@@ -31,7 +31,7 @@ jobs:
     name: Run the ${{ matrix.level }} scripted cases
     runs-on: ubuntu-latest
     # Setup, then the cases: none starts after --budget-minutes, and the last one may run to its own time limit.
-    timeout-minutes: 120
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -63,7 +63,7 @@ jobs:
           if [ "$LEVEL" = app ]; then python=operon-venv/bin/python; cases=(--through app)
           else python=osw-venv/bin/python; cases=(--through desktop --level "$LEVEL"); fi
           PYTHONPATH="$GITHUB_WORKSPACE" "$python" -m evals.sanity_free --osworld-repo OSWorld \
-            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out "${cases[@]}" --budget-minutes 70
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out "${cases[@]}" --budget-minutes 55
 
       - name: The table of the right answers
         run: |
@@ -122,7 +122,7 @@ jobs:
           cat > /tmp/app-cases.sh <<'SCRIPT'
           set -euo pipefail
           cd "$HOME/operon"
-          python3 -m venv "$HOME/uv" && "$HOME/uv/bin/pip" install -q uv
+          python3 -m venv "$HOME/uv" && "$HOME/uv/bin/pip" install -q uv==0.14.0
           UV_PROJECT_ENVIRONMENT="$HOME/operon-venv" "$HOME/uv/bin/uv" sync -q --locked --python 3.14
           export GITHUB_ENV="$HOME/env"
           scripts/osworld-vm/setup-app.sh

@@ -101,6 +101,9 @@ class LessonStore:
         """Every readable lesson, highest score then newest; the old, the bad and those past the cap are deleted."""
         found: list[Lesson] = []
         for path in self.root.glob("*.md"):
+            if path.is_symlink():  # what it leads to may be a file a run can write; neither is touched
+                logger.warning("lesson file skipped: %s is a symlink", path.name)
+                continue
             try:
                 found.append(_parse(path))
             except (OSError, ValueError) as exc:

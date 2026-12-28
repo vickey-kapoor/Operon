@@ -364,3 +364,21 @@ def test_old_bad_and_corrupt_lessons_and_the_cap(tmp_path: Path, caplog) -> None
     assert len(store.load()) == 100
     assert _seed(tmp_path, text="advice 102") and len(store.load()) == 100  # the same one is refreshed
 
+
+def test_a_symlinked_lesson_file_is_skipped_and_left_alone(tmp_path: Path, caplog) -> None:
+    lesson_id = _seed(tmp_path)
+    (path,) = _files(tmp_path)
+    elsewhere = tmp_path / "elsewhere.md"
+    path.rename(elsewhere)
+    try:
+        path.symlink_to(elsewhere)
+    except OSError:
+        pytest.skip("symlinks cannot be created here")
+    before = elsewhere.read_text(encoding="utf-8")
+
+    store = LessonStore(tmp_path)
+    store.score({lesson_id}, -2)
+
+    assert store.load() == []
+    assert "is a symlink" in caplog.text
+    assert path.is_symlink() and elsewhere.read_text(encoding="utf-8") == before

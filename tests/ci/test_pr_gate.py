@@ -3000,7 +3000,9 @@ def _free_modules() -> set[str]:
 # Eval modules that are still needs-vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
 # evals.waa (KAN-184) left this set when a paid workflow started running it (now waa-bench.yml).
-_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
+# evals.practice_screens (KAN-577) calls a paid model when run by hand, and evals.practice imports it: both stay
+# needs-vickey.
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench", "evals.practice", "evals.practice_screens"}
 
 
 def _helper_modules() -> set[str]:
@@ -3315,7 +3317,7 @@ def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
 
 
 def test_the_closure_seeds_only_from_entry_points() -> None:
-    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check"})
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING - {"evals.live_desktop_bench"})
     assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
 
 

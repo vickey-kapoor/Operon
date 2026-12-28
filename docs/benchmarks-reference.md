@@ -336,6 +336,23 @@ What it cannot see: the rules narrow the gap but do not close it. They are writt
 not hostile code. A library that is not on the check's lists, or a value handed from place to place, is not seen, and
 not every network call is checked. "Can run" is a shortlist that a real run has to confirm.
 
+## Practice set (KAN-577)
+
+Our own tasks shaped like the five benchmarks, never copied from one, run before a benchmark run to find problems
+early. `python -m evals.practice list` (free) shows each benchmark's tasks, its free check and the command that
+spends money (only with Vickey's OK for that run and its cost).
+
+- Online-Mind2Web shape: `--suite practice-mind2web` of `evals.live_bench`, 5 tasks on a busy events site (menu,
+  search, filters, pagination, cookie bar, promo pop-up).
+- WebArena-Verified shape: `--suite practice-webarena`, 6 tasks on a shop admin, two each of retrieve, mutate and
+  navigate. Retrieve is graded from the run's final answer (`run.jsonl`), navigate from the last page requested,
+  and all from the site's state. The sites are `evals/practice_sites.py`, the tasks `evals/practice_tasks.py`.
+- ScreenSpot-Pro shape: `python -m evals.practice_screens list|generate|run`, 12 targets on our own code editor,
+  spreadsheet and photo editor screens at 2560x1440; boxes come from the elements. `run` scores with
+  `evals.grounding` and stops at `--max-cost-usd` (default $1).
+- The free proof: `tests/evals/test_practice.py` and `tests/browser_e2e/test_practice_web.py` (scripted clicks in
+  Chromium, and the real server with `evals.gemini_stub`).
+
 ## Free evaluation (KAN-245, $0)
 
 The nightly free scorecard and better/worse line, replays, and OSWorld replays on a free desktop.

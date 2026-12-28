@@ -70,9 +70,10 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 | Order | Stage (`agent/loop.py`) | What it does |
 |---|---|---|
 | 0 | `_begin_step` | Refuses runs that are not PENDING or RUNNING; enforces `max_steps` (default 25, `models/common.py`) and the dollar and time limits (`OPERON_MAX_TASK_USD`, `OPERON_MAX_TASK_MINUTES`); builds the `StepContext` |
-| 1 | `_warmup_stage` | Step 1 only: a browser run without a start URL navigates to google.com if the trust gate allows it; 2.5 s settle, or with `OPERON_SETTLE_DETECT` on a wait until the screen is still (at least 1 s, because a new window may not have started drawing, KAN-264, and at most the larger of `OPERON_SETTLE_MAX_S` and 2.5 s, KAN-203; `OPERON_CHANGE_NOTE` alone keeps the fixed wait); skipped in test safe mode |
+| 1 | `_warmup_stage` | Step 1 only: a browser run without a start URL navigates to google.com if the trust gate allows it; 2.5 s settle, or with `OPERON_SETTLE_DETECT` on a wait until the screen is still (at least 1 s, because a new window may not have started drawing, KAN-264, and at most the larger of `OPERON_SETTLE_MAX_S` and 2.5 s, KAN-203; `OPERON_CHANGE_NOTE` alone keeps the fixed wait; `OPERON_SMART_CAPTURE` waits for a still screen too); skipped in test safe mode |
 | 1b | `_consume_force_fresh_perception` | When the run record has `force_fresh_perception` set, waits for the UI to settle (1.0 s in a browser, 0.5 s on the desktop; `OPERON_SETTLE_DETECT` swaps the fixed sleep for settle detection), then clears the flag |
 | 2 | `_capture_stage` | `ScreenCaptureService.capture` (`agent/perception/capture.py`) asks the executor for a frame and moves it to `step_N/before.png` |
+| 2b | `_smart_capture_stage` | With `OPERON_SMART_CAPTURE` on, hands the backend, for this screenshot only, the small frames of the last action and a close-up of what changed (`agent/perception/smart_capture.py`), and saves them in the step folder; a failure never fails the step (KAN-571) |
 | 3 | `_consume_override_hint`, `_add_task_note`, `_add_secrets_hint` | Queue advisory text hints for the model: a user correction, `OPERON_TASK_NOTE`, secret names |
 | 3b | `_planner_stage` | With `OPERON_SUBTASK_PLANNER` on, asks the planner model when due and queues the current subtask as a note |
 | 4 | `_perceive_stage` | `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation. Computer-use backends make the model call here and cache the decision |
@@ -472,6 +473,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SETTLE_DETECT` / `OPERON_SETTLE_MAX_S` | off / 3.0 | Wait for the screen to stop changing instead of a fixed sleep |
 | `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207) |
 | `OPERON_CHANGE_NOTE` | off | One text line about what changed while the screen settled |
+| `OPERON_SMART_CAPTURE` | off | Wait for a still screen, send small frames of what moved and a close-up of what changed (KAN-571) |
 | `OPERON_RUNNING_PLAN` | off | The model keeps a short plan in its own words; Operon only saves and shows it (KAN-388) |
 | `OPERON_BROWSER_PROFILE` | on | Browser runs share one persistent profile of Operon's own (KAN-406, KAN-573) |
 | `OPERON_LOOP_FLAG` | off | Record a loop the progress tracker finds (run state, `efficiency.json`, report, observer) and give the model one advisory note; never stops or changes its action (KAN-85) |

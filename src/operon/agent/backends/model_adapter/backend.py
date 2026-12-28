@@ -34,6 +34,7 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
 from operon.agent.follow_up import earlier_task_note
+from operon.agent.perception.smart_capture import LABEL
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.short_context import (
@@ -156,6 +157,10 @@ class ModelAdapterBackend(AgentBackend):
         saved_hints = snapshot_hints(self._hints, state.run_id)
         note, advice = await self._note(state.run_id)
         messages = self._messages(run, ctx, image, note, state.run_id)
+        if extra := self.step_images_for(state.run_id, screenshot.artifact_path):
+            # KAN-571: after the current screenshot, in this request only; the stored turns never hold them.
+            messages[-1]["content"] += [{"type": "text", "text": LABEL}]
+            messages[-1]["content"] += [{"type": "image_url", "image_url": {"url": i.data_url}} for i in extra]
         tools = self.format.tools(ctx)
         bg_writer.enqueue(prompt_path, saved_json({"messages": _without_images(messages), "tools": tools}, indent=2))
 

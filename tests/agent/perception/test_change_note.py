@@ -72,6 +72,7 @@ def _settings(change_note: bool, settle: bool = False):
     s = MagicMock()
     s.change_note = change_note
     s.settle_detect = settle
+    s.smart_capture = False
     s.settle_max_s = 3.0
     return s
 

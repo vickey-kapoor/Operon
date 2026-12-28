@@ -38,6 +38,7 @@ from operon.agent.backends.base import (
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.follow_up import earlier_task_note
+from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     plan_prompt_text,
@@ -100,6 +101,15 @@ def _with_recent_screenshots_only(
             parts = [p for p in content["parts"] if "inline_data" not in p]
         pruned.append({**content, "parts": parts or [{"text": "(earlier screenshot omitted)"}]})
     return pruned
+
+
+def _with_step_images(contents: list[dict], images: list[ExtraImage]) -> list[dict]:
+    """``contents`` with the step's extra pictures (KAN-571) after the last turn's parts, in a copy; ``contents``
+    itself when there are none."""
+    if not images:
+        return contents
+    extra = [{"text": LABEL}, *({"inline_data": {"mime_type": i.media_type, "data": i.b64}} for i in images)]
+    return [*contents[:-1], {**contents[-1], "parts": [*contents[-1]["parts"], *extra]}]
 
 
 @dataclass(slots=True)
@@ -653,10 +663,16 @@ class BrowserComputerUseBackend(AgentBackend):
         retry_prompt = prompt + self._retry_suffix
         first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
         try:
-            retry_payload = await self.client.run_step(
-                prompt=retry_prompt,
-                screenshot_path=screenshot.artifact_path,
-            )
+            images = self.step_images_for(state.run_id, screenshot.artifact_path)
+            if images:
+                # ``run_step`` builds its own request, which cannot carry the pictures: build the same one here.
+                first = self._build_user_content(prompt=retry_prompt, image_path=Path(screenshot.artifact_path))
+                retry_payload = await self.client.generate_turn(contents=_with_step_images([first], images))
+            else:
+                retry_payload = await self.client.run_step(
+                    prompt=retry_prompt,
+                    screenshot_path=screenshot.artifact_path,
+                )
         except (GeminiComputerUseError, BackendCompatibilityError):
             # The first turn's usage is already what the client holds unless the failed
             # retry recorded its own: then both were paid for and perceive sums them.
@@ -813,7 +829,8 @@ class BrowserComputerUseBackend(AgentBackend):
                     else conversation.contents
                 )
                 sent = self._short_context(sent, state.run_id)
-                response_payload = await self.client.generate_turn(contents=sent)
+                images = self.step_images_for(state.run_id, screenshot.artifact_path)
+                response_payload = await self.client.generate_turn(contents=_with_step_images(sent, images))
             except GeminiPromptBlockedError as blocked:
                 # An API-call retry, not a change to any model action: same turn, older
                 # screenshots dropped. The stored history is only replaced if it succeeds.
@@ -832,7 +849,7 @@ class BrowserComputerUseBackend(AgentBackend):
                     raise ModelBlockedError(blocked.block_reason) from blocked
                 first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
                 try:
-                    response_payload = await self.client.generate_turn(contents=pruned_view)
+                    response_payload = await self.client.generate_turn(contents=_with_step_images(pruned_view, images))
                 except GeminiPromptBlockedError as again:
                     raise ModelBlockedError(again.block_reason) from again
                 if isinstance(first_usage, ModelUsage):

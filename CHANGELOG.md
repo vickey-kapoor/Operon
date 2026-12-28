@@ -19,6 +19,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   model's file tools cannot open the profile folder (KAN-573).
 
 ### Added
+- A new switch, `OPERON_SMART_CAPTURE` (off by default), waits for a still screen and sends the model small
+  frames of what moved and a sharp close-up of what changed (KAN-571).
 - Start and follow browser tasks from your phone, off by default (`OPERON_REMOTE`): a second loopback port for
   a paired phone behind `tailscale serve`, `operon remote pair`, and no file or shell tools for those tasks.
   Typing a saved secret is approved on the PC only. See [docs/remote.md](docs/remote.md) (KAN-557).

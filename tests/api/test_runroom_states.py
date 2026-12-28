@@ -27,6 +27,7 @@ function between(a, b) {
 const code = between("  function setText(", "  // ---- the API key")
   + between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")
+  + between("  var CATEGORY_WORDS", "  function answer(")  // the headline's own words
   + between("  function pillFor(", "  // ---- step log")
   + between("  function renderPlan(", "  function toolCard(")
   + between("  // KAN-558: not answer()", "  function renderTail(")
@@ -66,7 +67,8 @@ const ctx = {
   getKey: () => "k",
   live: { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null },
   control: { was: false, busy: false, picture: null },
-  currentRunId: "r1", lastRun: null, recentRuns: [], answered: null,
+  currentRunId: "r1", lastRun: null, recentRuns: [], answered: null, settings: { maxSteps: 25, mode: "" },
+  server: { mode: "" },
   stepLog: { tail: el("div"), approvalSig: "" },
   view: { picked: null, you: null }, showPicture() {},
   renderSidebar: () => renders++, renderRunFiles() {}, renderSteps() {}, controlError() {}, openLive() {},
@@ -98,16 +100,16 @@ function report(state, card) {
 }
 
 function finish(state, card) {
-  $("finish").textContent = "";
+  $("report").textContent = "";
   ctx.renderFinish(report(state, card));
-  const nodes = all($("finish"));
+  const nodes = all($("report"));
   const byClass = (c) => nodes.filter((n) => n.className.split(" ").includes(c));
   return {
-    text: $("finish").textContent, banner: byClass("banner").map((n) => n.className),
-    why: byClass("banner-why").map((n) => n.textContent), answer: byClass("final-card").length,
+    text: $("report").textContent,
     details: byClass("raw-error").map((n) => [n.tag, !!n.open, n.textContent]),
   };
 }
+const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
 
 (async () => {
   const out = { list: {}, row: {}, pill: {}, counter: {} };
@@ -144,6 +146,13 @@ function finish(state, card) {
     final_answer: long.slice(15) });
   out.inside = finish("couldnt_finish", { why: "Timeout", final_answer: "I saw a timeout on the second page" });
 
+  // What the page says above the report, for each state that is over.
+  out.above = {};
+  for (const state of ["finished", "couldnt_finish", "stopped"]) {
+    ctx.renderRun(run(state, { recent_steps: [{ step: 3, answer: state === "finished" ? "All done" : "I could not" }] }));
+    out.above[state] = [shown("headline-text"), shown("ended-line"), shown("ended-answer")];
+  }
+
   // An abandoned run, then the same run working after all.
   ctx.clearFinish();
   ctx.stepLog.tail.appendChild(el("p", "answered-line", "You approved."));
@@ -152,8 +161,8 @@ function finish(state, card) {
   ctx.renderTail(ctx.lastRun, []);
   const snapshot = () => ({
     stop: $("stop-run").hidden, control: $("control-btn").hidden, composer: $("message-input").disabled,
-    send: $("message-send").disabled, finish: $("finish").hidden ? "" : $("finish").textContent,
-    tail: ctx.stepLog.tail.textContent,
+    send: $("message-send").disabled, line: shown("ended-line"), headline: $("headline-text").textContent,
+    report: !$("finish").hidden, again: !$("again-btn").hidden, tail: ctx.stepLog.tail.textContent,
   });
   out.abandoned = snapshot();
   ctx.renderRun(run("working"));
@@ -161,7 +170,7 @@ function finish(state, card) {
 
   // Each over state, then a poll that says it is working after all.
   const header = () => [$("status-pill").textContent, $("step-counter").textContent, $("stop-run").hidden,
-    !!$("finish").hidden, $("finish").textContent, $("message-input").placeholder];
+    !!$("finish").hidden, shown("ended-line"), $("message-input").placeholder];
   out.revived = {};
   for (const state of ["couldnt_finish", "never_started"]) {
     $("message-input").value = "typed while it ran";
@@ -173,7 +182,7 @@ function finish(state, card) {
   }
   $("message-input").value = "";
   ctx.renderRun(run("needs_you", { stop_reason: "interrupted" }));
-  out.interrupted = [$("status-pill").textContent, $("stop-run").hidden, $("finish").textContent,
+  out.interrupted = [$("status-pill").textContent, $("stop-run").hidden, shown("ended-line"),
     $("message-input").disabled];
 
   // Cut off before its first step: the server's "not over", so Stop and Resume stay beside the note.
@@ -183,24 +192,25 @@ function finish(state, card) {
   ctx.renderRun(cut);
   ctx.renderTail(cut, []);
   out.cut = [$("status-pill").textContent, $("step-counter").textContent, $("stop-run").hidden,
-    $("finish").hidden ? "" : $("finish").textContent, $("message-input").disabled, $("live-note").textContent,
+    shown("ended-line"), $("message-input").disabled, $("live-note").textContent,
     all(ctx.stepLog.tail).filter((n) => n.tag === "button").map((n) => n.textContent), ctx.statusLine(cut).text];
   ctx.renderRun(run("working"));
-  out.cut_back = [$("finish").textContent, $("status-pill").textContent];
+  out.cut_back = [shown("ended-line"), $("status-pill").textContent];
 
   // The limits, worded by the server, and the step table of a finished and an unfinished run.
   const table = { rows: [{ step: 1, label: "Clicked", seconds: 2, cost_usd: 0.5, models: ["m"] }], other: null,
     total: { seconds: 2, cost_usd: 0.5, models: ["m"] } };
   out.limits = {};
   for (const [name, limit] of Object.entries(JSON.parse(process.argv[3]))) {
-    $("finish").textContent = "";
+    ctx.renderRun(run("couldnt_finish", { state_note: limit.note }));
+    $("report").textContent = "";
     ctx.renderFinish(Object.assign(report("couldnt_finish", { why: limit.why }), { state_note: limit.note }));
-    out.limits[name] = $("finish").textContent;
+    out.limits[name] = [$("headline-text").textContent, shown("ended-line"), $("report").textContent].join("\n");
   }
   out.tables = ["finished", "couldnt_finish"].map((state) => {
-    $("finish").textContent = "";
+    $("report").textContent = "";
     ctx.renderFinish(Object.assign(report(state, {}), { step_table: table }));
-    return all($("finish")).filter((n) => n.className === "step-times").length;
+    return all($("report")).filter((n) => n.className === "step-times").length;
   });
 
   // The plan's current-step mark goes once the run is over, and comes back if it is working after all.
@@ -288,24 +298,28 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     assert out["synced"] == ["needs_you", 3, 1]
 
     finished, failed, same, stopped = (out[k] for k in ("finished", "failed", "same", "stopped"))
-    assert finished["banner"] == ["banner ok"] and finished["why"] == ["Text finished"]
-    assert finished["answer"] == 1 and finished["details"] == [] and "All done" in finished["text"]
-    assert finished["text"].count("Title finished") == 1
-    assert failed["banner"] == ["banner bad"] and failed["answer"] == 0
+    assert out["above"] == {
+        "finished": ["All done", "Text finished", ""],
+        "couldnt_finish": ["Title couldnt_finish", "Text couldnt_finish", ""],
+        "stopped": ["Title stopped", "Text stopped", ""],
+    }
+    assert finished["details"] == [] and "All done" not in finished["text"]  # the answer is not repeated
+    assert "How it was checked\nNothing was checked." in finished["text"]
     assert failed["details"] == [["details", False, "The error, word for word\nBoom happened"]]
     assert failed["text"].count("Boom happened") == 1
     assert "What Operon said last\nI could not do it" in failed["text"]
     assert same["text"].lower().count("boom") == 1 and "What Operon said last" not in same["text"]
-    assert stopped["banner"] == ["banner stopped"] and stopped["answer"] == 0 and stopped["details"] == []
+    assert stopped["details"] == []
     assert "Boom happened" not in stopped["text"]
     for shown in (finished, failed, same, stopped):
         assert "Model says done" not in shown["text"]
 
     assert out["abandoned"] == {
-        "stop": True, "control": True, "composer": True, "send": True,
-        "finish": "Title never_started\nText never_started", "tail": "",
+        "stop": True, "control": True, "composer": True, "send": True, "line": "Text never_started",
+        "headline": "Title never_started", "report": True, "again": True, "tail": "",
     }
-    assert out["back"] == {"stop": False, "control": False, "composer": False, "send": False, "finish": "", "tail": ""}
+    assert out["back"] == {"stop": False, "control": False, "composer": False, "send": False, "line": "",
+                           "headline": "Getting started", "report": False, "again": False, "tail": ""}
     for state, label in (("couldnt_finish", "Couldn't finish"), ("never_started", "Never started")):
         (ended, button, note_hidden), back, back_note_hidden = out["revived"][state]
         assert ended[0] == label and ended[1] == " \u00b7 3 steps" and ended[2] is True and ended[3] is False
@@ -315,7 +329,7 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
         assert back[5] == "For example: use metres" and back_note_hidden
     assert out["interrupted"] == ["Needs you", False, "", False]
     assert out["cut"] == [
-        "Never started", " \u00b7 0 steps", False, "Cut\nPress Resume to start it.", False,
+        "Never started", " \u00b7 0 steps", False, "Press Resume to start it.", False,
         "There is no picture for this task.", ["Resume"], "Never started \u00b7 you can resume it"]
     assert out["cut_back"] == ["", "Working"]
     assert "This task reached its dollar limit" in out["limits"]["cost"]

@@ -37,6 +37,14 @@ class PendingApproval(StrictModel):
     uses_secret: bool = False
 
 
+class PauseAction(StrictModel):
+    """The action a pause holds, in plain words for a page (KAN-584). Display only."""
+
+    do: str  # completes "Can I ...?"; masked, one line
+    yes: str | None = None  # completes "Yes, ..."
+    named: bool = False  # False when ``do`` is vague (a click by position, an Enter key)
+
+
 class AgentState(StrictModel):
     """Local typed state stored for a single agent run."""
 
@@ -141,6 +149,8 @@ class AgentState(StrictModel):
     approval_count: int = Field(default=0, ge=0)
     # Why the run is paused for the person (the gate's or the model's own words).
     pause_reason: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-584: the held action of that pause, for display; None when the pause holds none.
+    pause_action: PauseAction | None = Field(default=None, json_schema_extra={"ending": True})
     # KAN-575: the model's own question (masked) while the run waits on the answer; None otherwise. Apart from
     # ``pause_reason``, which a restart overwrites.
     model_question: str | None = Field(default=None, json_schema_extra={"ending": True})
@@ -158,6 +168,7 @@ class AgentState(StrictModel):
         """
         self.hitl_message = None
         self.pause_reason = None
+        self.pause_action = None
         self.model_question = None
         pending = self.pending_approval
         if pending is not None:

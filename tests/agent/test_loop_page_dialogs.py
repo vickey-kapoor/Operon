@@ -612,8 +612,8 @@ async def test_a_dialog_during_a_tool_call_is_never_replayed(monkeypatch: pytest
 
 @pytest.mark.parametrize(
     ("action", "says"),
-    [(PLAIN_TOOL, "Resume to accept it; the tool call is not run again,"),
-     (CLICK, "Resume to accept it and run the action again,")],
+    [(PLAIN_TOOL, "Say yes to accept it; the tool call is not run again,"),
+     (CLICK, "Say yes to accept it and run the action again,")],
     ids=["tool", "click"],
 )
 async def test_the_pause_says_whether_a_yes_runs_the_action_again(

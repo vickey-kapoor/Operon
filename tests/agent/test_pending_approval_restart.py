@@ -230,7 +230,7 @@ async def test_a_takeover_forgets_the_old_question_across_a_restart(
 
     assert kept.status is RunStatus.WAITING_FOR_USER
     record = await again.run_store.get_run(run_id)
-    assert record.pause_reason == "Resumed after a restart. Approve to continue from the current screen."
+    assert record.pause_reason == "Resumed after a restart. Say yes to continue from the current screen."
     assert executor.executed == []
 
 

@@ -10,6 +10,7 @@ press Start, watch the run, reload, find the run in the task list.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,7 +19,7 @@ import pytest
 
 from .harness import call, say
 from .run_room_server import KEY as _KEY
-from .run_room_server import open_options, serve_run_room
+from .run_room_server import fits, open_options, serve_run_room
 from .site import BOX, VIEWPORT, grid_point
 
 INTENT = "Click the button labelled B"
@@ -106,7 +107,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             expect(page.locator("#live-caption")).to_have_text("The screen after step 3", timeout=15_000)
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
-            expect(page.locator("#step-counter")).to_have_text("\u00b7 3 steps")
+            expect(page.locator("#step-counter")).to_contain_text("\u00b7 3 steps")  # the cost follows once the report is in
             assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
             expect(page.locator("#steps .step-row .step-answer")).to_have_text("Final answer: " + ANSWER)  # in the row, whole, not 80 characters
 
@@ -157,7 +158,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
 
             # the live toggle and the expand button work without a running run
             page.get_by_role("button", name="Expand live view").click()
-            expect(page.locator("#run")).to_have_class("run expanded")
+            expect(page.locator("#run")).to_have_class(re.compile(r"\bexpanded\b"))
             page.get_by_role("button", name="Hide picture", exact=True).click()
             expect(page.locator("#live-toggle")).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#live-img")).to_be_hidden()
@@ -176,7 +177,26 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             # a wrong key opens the Connect panel instead of failing quietly
             page.evaluate("localStorage.setItem('operon.apiKey', 'wrong')")
             page.goto(f"{server}/app")
-            expect(page.get_by_role("dialog", name="Connect")).to_be_visible()
+            connect = page.get_by_role("dialog", name="Connect to Operon")
+            expect(connect).to_be_visible()
+            field = connect.get_by_label("Access key")
+            expect(field).to_be_focused()
+            assert page.evaluate("document.getElementById('work').inert")
+            field.fill("half typed")
+            page.wait_for_timeout(5_500)  # the list is read again, and refused again
+            expect(field).to_have_value("half typed")
+            field.fill("")
+            connect.get_by_role("button", name="Connect").click()
+            expect(connect.get_by_role("alert")).to_have_text("Paste the access key first.")
+            expect(field).to_have_attribute("aria-invalid", "true")
+            fits(page, "connect")
+            field.fill("wrong again")
+            connect.get_by_role("button", name="Connect").click()
+            expect(connect.get_by_role("alert")).to_have_text("That access key is not right. Check it and try again.")
+            field.fill(_KEY)
+            connect.get_by_role("button", name="Connect").click()
+            expect(connect).to_be_hidden()
+            assert not page.evaluate("document.getElementById('work').inert")
             assert not problems or all("401" in text for text in problems), problems
         finally:
             browser.close()

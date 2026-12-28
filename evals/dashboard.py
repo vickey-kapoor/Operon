@@ -230,7 +230,7 @@ def is_webgames_report(data: object) -> bool:
 
 
 def is_sanity_report(data: object) -> bool:
-    """A report from ``evals.sanity`` (KAN-526): one model's run of our own five tasks, kept for its cost."""
+    """A report from ``evals.sanity`` (KAN-526): one model's run of our own small tasks, kept for its cost."""
     return (
         isinstance(data, dict) and data.get("benchmark") == "operon-sanity"
         and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)
@@ -686,11 +686,13 @@ def sanity_as_run(report: dict) -> dict:
                for r in report["results"]]
     finished, s = _finished_summary(report["summary"], results)
     profile = report.get("model") or None
+    planner = str(report.get("planner") or "")  # KAN-605: the planner arm is its own cell, never compared with the other
     config = {
         "backend": "computer_use",
         "model": profile or report.get("model_id"),
-        "harness_profile": "thin",
+        "harness_profile": "thin" + (f"-planner-{planner}" if planner else ""),
         "label": report.get("label"),
+        **({"planner": planner} if planner else {}),
         **({"model_profile": profile} if profile else {}),
         **({"version": report["version"]} if report.get("version") else {}),
         "flagged": SANITY_FLAG,

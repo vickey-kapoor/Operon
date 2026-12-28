@@ -35,7 +35,7 @@ from urllib.parse import unquote
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
-from evals import bench_runner, sanity
+from evals import bench_runner, sanity, sanity_tasks
 from evals.bench_runner import (
     add_list_flag,
     add_run_flags,
@@ -517,7 +517,7 @@ def _playlist(data: bytes) -> bool:
 
 
 def _number(files: dict[str, bytes], name: str, row: int, column: int) -> float | None:
-    return sanity.ods_number(files.get(name, b""), row, column)
+    return sanity_tasks.ods_number(files.get(name, b""), row, column)
 
 
 def _text(files: dict[str, bytes], name: str) -> str:

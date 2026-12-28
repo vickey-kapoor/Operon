@@ -125,7 +125,7 @@ const entry = (i) => ({ run_id: "r" + i, intent: "task " + i, environment: i ===
   // The person had approved this very question just before the server died.
   run("renderTail")({ run_id: "r1", status: "waiting_for_user", step_count: 3,
     waiting: { kind: "approval", gate: "trust", reason: "Buy?", question: "q1" } }, []);
-  buttons().find((b) => b.textContent === "Approve").on.click();
+  buttons().find((b) => b.textContent === "Yes").on.click();
   answer.res({}); await tick();
   run("renderTail")(interrupted, []);
   out.card = buttons().map((b) => b.textContent);
@@ -177,5 +177,5 @@ def test_interrupted_runs_are_listed_and_resumed_only_on_a_click(tmp_path: Path)
     assert out["pill"] == {"text": "Needs you", "kind": "waiting"}
     assert out["card"] == ["Resume"] and out["card_disabled"] is True and out["card_kept"] is True
     assert out["card_posts"] == ["/app/api/runs/r1/resume-interrupted"]
-    assert out["repaused"] == ["Approve", "Decline", "Send decline"]
+    assert out["repaused"] == ["Yes", "No", "Say no"]
     assert "may have resumed" in out["card_lost"][0] and out["card_lost"][1] is False

@@ -486,3 +486,12 @@ def test_the_table_counts_passes_by_level_per_model(tmp_path: Path, capsys) -> N
     assert "gemini passed 5 of 5 easy tasks." in out and "| trap |" not in out
     with pytest.raises(SystemExit):
         s.main(["table", str(tmp_path), "--level", "extreme"])
+
+
+@pytest.mark.parametrize("task_id", [task_id for task_id in t.WEB_PAGES if task_id not in t.APP_PAGES])
+def test_no_chrome_update_tab_can_cover_a_desktop_tasks_page(task_id: str) -> None:
+    launched = [step["parameters"]["command"] for step in s.osworld_config(task_id, "violin")["config"]
+                if step["type"] == "launch"]
+    [chrome] = [command for command in launched if command[0] == "google-chrome"]
+    assert {"--disable-background-networking", "--disable-component-update",
+            "--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT"} <= set(chrome)

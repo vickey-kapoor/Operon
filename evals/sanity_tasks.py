@@ -385,9 +385,14 @@ def _sleep(seconds: float) -> dict[str, Any]:
     return {"type": "sleep", "parameters": {"seconds": seconds}}
 
 
+# Without the last three flags the image's old Chrome opens a "New Chrome available" tab over our page (run 52271871220).
+CHROME = ("google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
+          "--disable-background-networking", "--disable-component-update",
+          "--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT")
+
+
 def _chrome(path: str) -> dict[str, Any]:
-    return _launch("google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
-                   "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}{path}")
+    return _launch(*CHROME, "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}{path}")
 
 
 def _app_steps(task_id: str) -> list[dict[str, Any]]:

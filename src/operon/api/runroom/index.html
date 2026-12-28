@@ -9,84 +9,89 @@
 <script src="/app/static/runroom.js" defer></script>
 </head>
 <body>
-<div id="app" class="app">
-  <header class="bar">
-    <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Show past runs" aria-controls="sidebar" aria-expanded="false">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    </button>
-    <button id="new-run" class="btn-text" type="button">New run</button>
-    <h1 id="run-title" class="run-title" hidden></h1>
-    <span id="status-pill" class="pill" aria-live="polite" hidden></span>
-    <span id="step-counter" class="step-counter" hidden></span>
-    <span class="spacer"></span>
-    <button id="stop-run" class="btn-stop" type="button" hidden>Stop</button>
-    <button id="bell" class="icon-btn" type="button" aria-label="Runs waiting for you">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 17h12l-1.5-2V11a4.5 4.5 0 0 0-9 0v4L6 17zm4 2a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span id="bell-count" class="badge" hidden>0</span>
-    </button>
-    <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings" aria-controls="settings-panel" aria-expanded="false">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    </button>
-  </header>
+<div id="app" class="app on-home">
+  <aside id="sidebar" class="sidebar" aria-label="Tasks" hidden>
+    <div class="side-head">
+      <p class="wordmark">Operon</p>
+      <button id="sidebar-close" class="btn-text side-close" type="button">Close</button>
+    </div>
+    <button id="new-run" class="btn-primary side-new" type="button">New task</button>
+    <nav id="recent" class="recent" aria-label="Your tasks"></nav>
+    <button id="settings-btn" class="btn-text side-settings" type="button" aria-controls="settings-panel" aria-expanded="false">Settings</button>
+  </aside>
 
-  <div class="shell">
-    <aside id="sidebar" class="sidebar" aria-label="Past runs" hidden>
-      <button id="sidebar-new" class="btn-primary side-new" type="button">New run</button>
-      <p class="side-label">Recent</p>
-      <nav id="recent" class="recent" aria-label="Recent runs"></nav>
-    </aside>
+  <div class="work">
+    <header class="bar">
+      <button id="sidebar-toggle" class="btn-text tasks-btn" type="button" aria-controls="sidebar" aria-expanded="false">Tasks <span id="waiting-count" class="waiting-count" hidden></span></button>
+      <h1 id="run-title" class="run-title" hidden></h1>
+      <span id="status-pill" class="pill" aria-live="polite" hidden></span>
+      <span id="step-counter" class="step-counter" hidden></span>
+      <span class="spacer"></span>
+      <button id="stop-run" class="btn-stop" type="button" hidden>Stop</button>
+    </header>
 
     <main id="main" class="main">
       <section id="home" class="home" hidden>
-        <h2 class="headline">What should Operon do?</h2>
-        <p class="subline">It asks before anything risky, and you can take over any time.</p>
+        <div id="waiting" class="waiting-bar" role="status" hidden>
+          <span id="waiting-text" class="waiting-text"></span>
+          <button id="waiting-open" class="btn-white" type="button">Take a look</button>
+        </div>
+        <h1 class="headline">What should Operon do?</h1>
         <form id="task-form" class="card" novalidate>
           <label for="task-input" class="sr-only">Task</label>
-          <textarea id="task-input" rows="4" maxlength="4000" placeholder="Type a task, or try a sample task"></textarea>
-          <div id="task-files" class="task-files" hidden>
-            <ul id="file-chips" class="file-chips" aria-label="Attached to this task" aria-live="polite" hidden></ul>
-            <button id="upload-btn" class="btn-text" type="button">Upload File</button>
-            <input id="file-input" type="file" multiple hidden>
-            <button id="folder-btn" class="btn-text" type="button">Work in Folder</button>
+          <textarea id="task-input" rows="3" maxlength="4000" placeholder="For example: find the opening hours of the Field Museum"></textarea>
+          <div class="start-row">
+            <button id="options-btn" class="btn-text options-btn" type="button" aria-controls="options" aria-expanded="false">Options</button>
+            <button id="send" class="btn-primary btn-send" type="submit">Start</button>
           </div>
-          <div class="card-row">
-            <div class="chips" role="radiogroup" aria-label="Where to run">
-              <label class="chip"><input type="radio" name="env" value="browser" checked><span>In the browser</span></label>
-              <label class="chip"><input type="radio" name="env" value="desktop"><span>On the desktop</span></label>
+          <p id="schedule-line" class="schedule-line" role="status" hidden></p>
+          <p id="schedule-note" class="schedule-line" role="status" hidden></p>
+          <p id="home-error" class="error-box" role="alert" hidden></p>
+          <div id="options" class="options" hidden>
+            <fieldset class="opt">
+              <legend class="field-label">Work in</legend>
+              <label class="check"><input type="radio" name="env" value="browser" checked> A hidden browser</label>
+              <label class="check"><input type="radio" name="env" value="desktop"> <span id="desktop-label">A desktop</span></label>
+            </fieldset>
+            <div class="opt">
+              <label for="mode-select" class="field-label">Ask me</label>
+              <select id="mode-select" class="mode-select wide" aria-describedby="mode-hint">
+                <option value="" disabled hidden>Not known yet</option>
+                <option value="risky">Before risky steps</option>
+                <option value="ask">Before every step</option>
+                <option value="auto">Never</option>
+              </select>
+              <p id="mode-hint" class="hint" hidden>Blocked actions still stop, and the intent check, if on, can still ask.</p>
             </div>
-            <label class="chip"><input type="checkbox" id="review-plan"><span>Show me the plan first</span></label>
-            <label for="mode-select" class="sr-only">Permission mode</label>
-            <select id="mode-select" class="mode-select">
-              <option value="">Server default</option>
-              <option value="ask">Ask before every action</option>
-              <option value="risky">Ask only before risky steps</option>
-              <option value="auto">Do not ask (blocked actions still stop; the intent check, if on, can ask)</option>
-            </select>
-            <button id="send" class="btn-send" type="submit">Send</button>
-          </div>
-          <div class="card-row">
-            <label class="chip"><input type="checkbox" id="schedule-on"><span>Schedule</span></label>
-            <div id="schedule-fields" class="card-row schedule-fields" hidden>
-              <label for="schedule-at" class="sr-only">Date and time</label>
-              <input id="schedule-at" class="mode-select" type="datetime-local">
-              <label class="chip"><input type="checkbox" id="schedule-weekly"><span>Every week</span></label>
-              <span class="cut-off-meta">Runs only while Operon is running. Files and folders cannot be scheduled.</span>
+            <div class="opt">
+              <label class="check"><input type="checkbox" id="review-plan"> Show me the plan first</label>
+              <label class="check"><input type="checkbox" id="schedule-on"> Run it later</label>
+            </div>
+            <div id="schedule-fields" class="opt" hidden>
+              <label for="schedule-at" class="field-label">Date and time</label>
+              <input id="schedule-at" class="text-input" type="datetime-local">
+              <label class="check"><input type="checkbox" id="schedule-weekly"> Every week</label>
+              <p class="hint">Runs only while Operon is running. Files and folders cannot be scheduled.</p>
+            </div>
+            <div id="task-files" class="opt task-files" hidden>
+              <ul id="file-chips" class="file-chips" aria-label="Attached to this task" aria-live="polite" hidden></ul>
+              <button id="upload-btn" class="btn-text" type="button">Add files</button>
+              <input id="file-input" type="file" multiple hidden>
+              <button id="folder-btn" class="btn-text" type="button">Use a folder</button>
             </div>
           </div>
-          <p id="schedule-note" class="cut-off-meta" role="status" hidden></p>
-          <p id="home-error" class="error-line" role="alert" hidden></p>
         </form>
         <section id="interrupted" class="cut-off" aria-labelledby="interrupted-title" hidden>
-          <h3 id="interrupted-title" class="try-label">Cut off by a restart</h3>
+          <h2 id="interrupted-title" class="try-label">Cut off by a restart</h2>
           <p id="interrupted-error" class="error-line" role="alert" hidden></p>
           <ul id="interrupted-list" class="cut-off-list"></ul>
         </section>
         <section id="scheduled" class="cut-off" aria-labelledby="scheduled-title" hidden>
-          <h3 id="scheduled-title" class="try-label">Scheduled</h3>
+          <h2 id="scheduled-title" class="try-label">Scheduled</h2>
           <p id="scheduled-error" class="error-line" role="alert" hidden></p>
           <ul id="scheduled-list" class="cut-off-list"></ul>
         </section>
-        <h3 class="try-label">Try one</h3>
+        <h2 class="try-label">Try one</h2>
         <div id="samples" class="samples"></div>
       </section>
 
@@ -129,21 +134,23 @@
         </div>
       </section>
     </main>
-  </div>
 
-  <footer class="footer">Operon can make mistakes. Watch it and step in if needed.</footer>
+    <footer class="footer">Operon can make mistakes. Watch it and step in if needed.</footer>
+  </div>
 
   <div id="settings-panel" class="panel" role="dialog" aria-label="Settings" hidden>
     <h2 class="panel-title">Settings</h2>
     <p class="field-label">Model</p>
     <p id="model-line" class="field-value">Set on the server</p>
-    <label for="set-mode" class="field-label">Permission mode for new runs</label>
-    <select id="set-mode" class="mode-select wide">
-      <option value="">Server default</option>
-      <option value="ask">Ask before every action</option>
-      <option value="risky">Ask only before risky steps</option>
-      <option value="auto">Do not ask (blocked actions still stop; the intent check, if on, can ask)</option>
+    <label for="set-mode" class="field-label">Ask me</label>
+    <select id="set-mode" class="mode-select wide" aria-describedby="set-mode-note set-mode-hint">
+      <option value="" disabled hidden>Not known yet</option>
+      <option value="risky">Before risky steps</option>
+      <option value="ask">Before every step</option>
+      <option value="auto">Never</option>
     </select>
+    <p id="set-mode-note" class="hint">Used for new tasks.</p>
+    <p id="set-mode-hint" class="hint" hidden>Blocked actions still stop, and the intent check, if on, can still ask.</p>
     <label for="set-max" class="field-label">Max steps (1 to 200)</label>
     <input id="set-max" class="text-input" type="number" min="1" max="200" value="25">
     <div class="panel-actions">
@@ -197,7 +204,7 @@
       <label for="connect-key" class="field-label">API key</label>
       <input id="connect-key" class="text-input" type="password" autocomplete="off" spellcheck="false">
       <p id="connect-error" class="error-line" role="alert" hidden></p>
-      <button class="btn-send" type="submit">Connect</button>
+      <button class="btn-primary btn-send" type="submit">Connect</button>
     </form>
   </div>
 </div>

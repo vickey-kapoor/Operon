@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from .run_room_server import KEY as _KEY
-from .run_room_server import serve_run_room
+from .run_room_server import open_options, serve_run_room
 
 
 @pytest.fixture
@@ -31,6 +31,7 @@ def test_schedule_a_task_and_remove_it(server: str) -> None:
             page.goto(f"{server}/app#key={_KEY}")
             expect(page.locator("#schedule-at")).to_be_hidden()
             page.fill("#task-input", "Read the news")
+            open_options(page)
             page.check("#schedule-on")
             page.fill("#schedule-at", "2999-01-04T08:00")
             page.check("#schedule-weekly")

@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from operon.agent import task_files
+from operon.agent.policy.trust_gate import default_permission_mode
 from operon.api import frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
 from operon.core.secret_text import error_for_api, mask_for_api
@@ -84,6 +85,12 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
+
+
+@router.get("/defaults")
+async def defaults() -> dict[str, Any]:
+    """What a task gets when it names nothing, so the Run room says the real value (KAN-581)."""
+    return {"permission_mode": default_permission_mode().value, "desktop": get_settings().environment}
 
 
 @router.get("/task-files")

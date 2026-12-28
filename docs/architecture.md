@@ -236,6 +236,7 @@ GET  /app/api/runs
 GET  /app/api/runs/{run_id}
 GET  /app/api/runs/{run_id}/report
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot
+GET  /app/api/defaults
 GET  /app/api/task-files
 GET  /app/api/folders
 POST /app/api/runs/{run_id}/approve

@@ -25,6 +25,12 @@ _ASSETS: dict[str, tuple[Path, str]] = {
     "runroom.js": (ASSET_DIR / "runroom.js", "text/javascript; charset=utf-8"),
 }
 
+# The page's own fonts, so it asks no other site for them. Their licence files ship beside them.
+_FONTS: dict[str, tuple[Path, str]] = {
+    f"{name}.woff2": (ASSET_DIR / "fonts" / f"{name}.woff2", "font/woff2")
+    for name in ("inter-latin", "inter-latin-ext", "space-grotesk-latin", "space-grotesk-latin-ext")
+}
+
 # Same-origin only. The live view is a same-origin WebSocket and blob images; nothing is inline.
 _HEADERS = {
     "Content-Security-Policy": (
@@ -38,7 +44,7 @@ _HEADERS = {
 
 
 def _asset(name: str) -> Response:
-    asset = _ASSETS.get(name)
+    asset = _ASSETS.get(name) or _FONTS.get(name)
     if asset is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     path, media_type = asset

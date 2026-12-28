@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, say
-from .run_room_server import KEY, serve_run_room
+from .run_room_server import KEY, open_options, serve_run_room
 from .site import grid_point
 
 NOTE = "prefer the second button please"
@@ -43,8 +43,9 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
 
             page.goto(f"{url}/app#key={KEY}")
             page.fill("#task-input", "Click the button labelled B")
+            open_options(page)
             page.select_option("#mode-select", "ask")
-            page.get_by_role("button", name="Send").click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
 
             # 1. The first action waits for approval: the card says what and why, with Approve and Decline.
@@ -126,8 +127,9 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
             page.route("**/app/api/runs/*", status_read)
             page.goto(f"{url}/app#key={KEY}")
             page.fill("#task-input", "Click the button labelled B")
+            open_options(page)
             page.select_option("#mode-select", "ask")
-            page.get_by_role("button", name="Send").click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
             card = page.locator(".approve-card")
             expect(card).to_be_visible(timeout=30_000)

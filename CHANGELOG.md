@@ -11,6 +11,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Changed
+- The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the
+  other choices under Options and the server's real "Ask me" setting (KAN-581).
 - You stay signed in to websites between tasks: browser runs, the chat page and app window included, now use
   Operon's own browser profile by default. Sign in once with `operon browser-profile open`. A kept sign-in
   means a task tricked by a web page could act as you there; `OPERON_BROWSER_PROFILE=off` turns it off. The
@@ -20,14 +22,14 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 - Start and follow browser tasks from your phone, off by default (`OPERON_REMOTE`): a second loopback port for
   a paired phone behind `tailscale serve`, `operon remote pair`, and no file or shell tools for those tasks.
   Typing a saved secret is approved on the PC only. See [docs/remote.md](docs/remote.md) (KAN-557).
-- Schedule a task to run later or every week: `operon schedule add`, or tick **Schedule** in the Run room. It runs
+- Schedule a task to run later or every week: `operon schedule add`, or tick **Run it later** under Options in the Run room. It runs
   while Operon is running, always with a dollar limit (KAN-556).
 - A notice on your phone when a task finishes, fails or needs you: set `OPERON_PHONE_NOTIFY_URL` to an ntfy
   topic address. Off by default (KAN-555).
 - CI runs the offline tests on macOS on every pull request, and the merge gate requires them.
 - A macOS test job that GitHub dropped because no Mac was free is re-run automatically, up to 3 times.
-- Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Upload File" and "Work in
-  Folder", the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
+- Give a task files or a folder: with `OPERON_TASK_FILES=on` the Run room has "Add files" and "Use a
+  folder" under Options, the model reads them with its file tools (PDFs as text) and the file guard keeps it to them. Uploaded
   files are left out of the cleaned run download. Off by default (KAN-397).
 - See and edit the model's plan before a run starts: the "Show me the plan first" box in the Run room,
   `operon run --review-plan`, or `review_plan` in the API. OKing a plan approves no action (KAN-393).

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, call_saying, say
-from .run_room_server import KEY, open_options, serve_run_room
+from .run_room_server import KEY, fits, open_options, serve_run_room
 from .site import grid_point
 
 PLAN = "PLAN:\n[>] Open the buttons page\n[ ] Click button B"
@@ -40,6 +40,8 @@ def test_edit_the_plan_then_start(tmp_path: Path, site, monkeypatch: pytest.Monk
 
             card = page.locator(".plan-review")
             expect(card).to_be_visible(timeout=30_000)
+            expect(page.locator("#headline-text")).to_have_text("Check the plan before Operon starts")
+            expect(page.locator("#control-btn")).to_be_hidden()
             box = card.locator("textarea.plan-edit")
             expect(box).to_have_value("Open the buttons page\nClick button B")
             assert model.turns == 1 and not list(tmp_path.glob("runs/*/step_1/after.png"))  # nothing ran
@@ -47,7 +49,9 @@ def test_edit_the_plan_then_start(tmp_path: Path, site, monkeypatch: pytest.Monk
             box.fill(f"Open the buttons page\n{ADDED}")
             page.wait_for_timeout(3_500)  # two polls: the typed text stays
             expect(box).to_have_value(f"Open the buttons page\n{ADDED}")
-            assert card.evaluate("el => el.scrollWidth <= el.clientWidth")
+            card.get_by_role("button", name="Ask for a new plan").click()
+            expect(card.get_by_label("What should change?")).to_be_focused()
+            fits(page, "plan")
             card.get_by_role("button", name="Start with this plan").click()
 
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)

@@ -41,6 +41,13 @@ def _fits(page, where: str) -> None:
     _resize(page, 1280, 800)
 
 
+def _fits_here(page, where: str) -> None:
+    """The page as it is, on a phone: no sideways scroll, and no button too small for a finger."""
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), where
+    assert page.evaluate("[...document.querySelectorAll('button')].filter(b => b.offsetParent)"
+                         ".every(b => b.getBoundingClientRect().height >= 44)"), where
+
+
 def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> None:
     from playwright.sync_api import expect, sync_playwright
 
@@ -89,16 +96,33 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             expect(page.locator("#recent a[aria-current='page']")).to_be_visible(timeout=30_000)
             _fits(page, "run")
 
-            # a narrow window: the list opens from "Tasks" and Escape gives the focus back
+            # a phone: the top bar's button swaps the page for the list, and Escape gives the focus back
             _resize(page, 360, 740)
-            tasks = page.locator("#sidebar-toggle")
+            tasks = page.get_by_role("button", name="Your tasks")
             expect(page.locator("#sidebar")).to_be_hidden()
             tasks.press("Enter")
             expect(page.locator("#sidebar")).to_be_visible()
+            expect(page.locator("#work")).to_be_hidden()
             expect(page.locator("#new-run")).to_be_focused()
+            toggle = page.locator("#sidebar-toggle")
+            expect(toggle).to_have_text("Close")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
             page.keyboard.press("Escape")
             expect(page.locator("#sidebar")).to_be_hidden()
-            expect(tasks).to_be_focused()
+            expect(toggle).to_be_focused()
+            expect(toggle).to_have_text("Your tasks")
+
+            # Settings on a phone: a page from its top, and Done gives the focus to the button that is still there
+            page.evaluate("document.getElementById('main').scrollTop = 10000")
+            tasks.press("Enter")
+            page.locator("#settings-btn").press("Enter")
+            expect(page.get_by_role("heading", name="Settings")).to_be_visible()
+            expect(page.locator("#sidebar")).to_be_hidden()
+            expect(page.locator("#set-mode")).to_be_focused()
+            expect(page.get_by_role("heading", name="Settings")).to_be_in_viewport()
+            _fits_here(page, "settings")
+            page.get_by_role("button", name="Done").click()
+            expect(toggle).to_be_focused()
 
             # Settings takes the focus and gives it back
             _resize(page, 1280, 800)
@@ -107,9 +131,20 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             settings.press("Enter")
             expect(page.locator("#set-mode")).to_be_focused()
             expect(page.locator("#set-mode")).to_have_value("risky")
+            expect(settings).to_have_attribute("aria-expanded", "true")
+            expect(page.locator("#run")).to_be_hidden()
+            expect(page.locator("#recent a[aria-current='page']")).to_have_count(0)
+            _fits(page, "settings")
             page.keyboard.press("Escape")
             expect(page.locator("#settings-panel")).to_be_hidden()
             expect(settings).to_be_focused()
+            expect(page.locator("#run")).to_be_visible()
+
+            # the browser's Back returns from Settings too
+            settings.press("Enter")
+            page.go_back()
+            expect(page.locator("#settings-panel")).to_be_hidden()
+            expect(page.locator("#home")).to_be_visible()
             assert problems == []
         finally:
             browser.close()

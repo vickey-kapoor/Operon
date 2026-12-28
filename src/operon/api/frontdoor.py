@@ -72,6 +72,7 @@ from operon.models.common import (
 from operon.models.logs import StepLog
 from operon.models.plan import PlanStep, RunningPlan
 from operon.models.policy import ActionType
+from operon.models.state import PauseAction
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
 from operon.store.run_store import stored_environment
@@ -547,6 +548,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         waiting["verdict"] = verdict  # "deny" is a hard policy block, "confirm" is approvable
     if isinstance(category, str) and category:
         waiting["category"] = category  # KAN-103: only present for a named risk category pause or the intent-check pause (KAN-407)
+    held = getattr(record, "pause_action", None)
+    if isinstance(held, PauseAction) and (do := mask_for_api(held.do)):  # KAN-584: absent when nothing is known
+        waiting["action"] = {"do": do, "yes": mask_for_api(held.yes) or None, "named": held.named}
     return waiting
 
 
@@ -890,6 +894,7 @@ async def pause(run_id: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to pause")
     record = await loop.pause_run(run_id)
     record.pause_reason = "Paused by you. Continue when you are ready."
+    record.pause_action = None
     await loop.run_store.save_state(record)
     _ws_stream.publish_event({"type": "control_ack", "action": "pause", "run_id": run_id})
     return await run_status(run_id)

@@ -58,6 +58,7 @@ from operon.agent.intent_check import (
     check_intent,
 )
 from operon.agent.loop_flag import loop_note, record_loop_flag
+from operon.agent.pause_words import pause_words
 from operon.agent.perception import (
     PerceptionLowQualityError,
     PerceptionService,
@@ -210,7 +211,7 @@ from operon.models.plan import SubtaskPlannerState, SubtaskReport
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
-from operon.models.state import AgentState, PendingApproval
+from operon.models.state import AgentState, PauseAction, PendingApproval
 from operon.models.usage import run_spend_usd
 from operon.models.verification import (
     VerificationResult,
@@ -673,6 +674,11 @@ def _one_line(text: str) -> str:
     page-derived string shown to the intent checker can never start a line of its own: a forged "Rules:" or
     "The person's later instructions" header stays inside the line it was shown on (KAN-407)."""
     return _LINE_BREAKS.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
+def _plain_line(text: str) -> str:
+    """``text`` masked, then on one line with nothing hidden in it."""
+    return _show_hidden(_one_line(_masked_or_withheld(text)))
 
 
 _INTENT_ARG_CAP = 8000
@@ -1376,6 +1382,7 @@ class AgentLoop:
             )
         _trace("START_RUN -> TRUST_GATE", f"{check.verdict.value} (matched {check.matched!r})")
         record.pause_reason = reason
+        record.pause_action = pause_words([probe], [], _plain_line)
         record.hitl_message = reason
         record.stop_reason = StopReason.WAITING_FOR_USER
         await self.run_store.save_state(record)
@@ -2165,9 +2172,10 @@ class AgentLoop:
         # words_only_streak and pause_reason too, which this path used to leave: a run that waited
         # resumes into resume_interrupted, which sets its own pause_reason next, and every other
         # origin goes on through resume_run, which cleared them both anyway.
-        asked = record.model_question
+        asked, held = record.model_question, record.pause_action
         record.reopen()
         if origin is RunStatus.WAITING_FOR_USER:
+            record.pause_action = held  # KAN-584: the same pause still holds the same action
             record.model_question = asked  # KAN-575: still unanswered; the resume that answers it clears it
         async with self._executor_lock:
             if hasattr(self.executor, "set_current_run_id"):
@@ -2206,7 +2214,7 @@ class AgentLoop:
             record.pause_reason = (
                 f"Resumed after a restart. {waiting_on}"
                 if waiting_on
-                else "Resumed after a restart. Approve to continue from the current screen."
+                else "Resumed after a restart. Say yes to continue from the current screen."
             )
             if record.plan_review == "waiting":
                 record.pause_reason = f"Resumed after a restart. {_plan_pause_reason(record)}"
@@ -3070,6 +3078,7 @@ class AgentLoop:
         pause_decision = await self._gate_pause_decision(
             ctx.record, ctx.state, ctx.decision, frame=ctx.frame, step_index=ctx.step_index, plan_now=ctx.plan_now
         )
+        held_words = None if pause_decision is None else self._held_words(ctx)
         if pause_decision is ctx.decision:  # the model's own question
             pause_decision = self._naming_held_actions(ctx, pause_decision)
         if pause_decision is None:
@@ -3102,6 +3111,7 @@ class AgentLoop:
             step_index=ctx.step_index,
             before_artifact_path=ctx.before_artifact_path,
             step_ctx=ctx,
+            held_words=held_words,
             # KAN-575: the question is the pause's message (every client shows it), so no model call words it.
             message=_question_shown(pause_decision.action) if pause_decision.action.tool == ASK_USER else None,
         )
@@ -3116,6 +3126,22 @@ class AgentLoop:
         # The model's words stay on one line, so they cannot draw a list of their own (KAN-486).
         text = f"{_one_line(_masked_or_withheld(decision.action.text or ''))} {_yes_runs(self._named_actions(ctx.run_id, held))}"
         return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
+
+    def _held_words(self, ctx: StepContext) -> PauseAction | None:
+        """KAN-584: the plain words for the action a gate pause holds: the step's action, or, when the model
+        itself asked, the calls its backend holds for a yes. Display only, so a failure says nothing."""
+        action: AgentAction | None = ctx.decision.action
+        if ctx.decision.action.action_type is ActionType.WAIT_FOR_USER:
+            action = self._held_action(ctx.run_id)
+        if action is None:
+            return None
+        try:
+            leaves = _leaf_actions(action)
+            controls = self._structure_call_controls(ctx.run_id, leaves[0]) if len(leaves) == 1 else []
+            return pause_words(leaves, controls, _plain_line)
+        except Exception as exc:  # the pause stands without the words
+            self._recovered(ctx.run_id, "pause_words", exc)
+            return None
 
     @staticmethod
     def _plan_needs_review(ctx: StepContext) -> bool:
@@ -4037,7 +4063,7 @@ class AgentLoop:
             raised = children[child_index]
         from_tool = _holds_tool(raised)
         then = "accept it; the tool call is not run again" if from_tool else "accept it and run the action again"
-        gate_text = f"{question} Resume to {then}, or correct/stop."
+        gate_text = f"{question} Say yes to {then}, or correct/stop."
         self._note_not_executed(
             ctx.run_id,
             f"the page's {kind} dialog was cancelled and the person was asked",
@@ -4775,7 +4801,7 @@ class AgentLoop:
                         f"Coordinate thrashing detected: the target at ({thrash_x}, {thrash_y}) "
                         f"has failed {times} times this run. The element may have shifted, be obscured, "
                         "or be unreachable at these coordinates. Please manually verify the target "
-                        "location and click Resume when ready. "
+                        "location and say yes when it is ready. "
                         f"{_yes_runs(self._named_actions(record.run_id, decision.action))}"
                     ),
                 )
@@ -5221,6 +5247,7 @@ class AgentLoop:
         log_step: bool = True,
         step_ctx: StepContext | None = None,
         message: str | None = None,
+        held_words: PauseAction | None = None,
     ) -> RunResponse:
         """Pause the run, generate an LLM explanation, notify the human, and start the escalation timer.
 
@@ -5251,6 +5278,7 @@ class AgentLoop:
                 reason = _masked_or_withheld(reason)
             # A model's own question may have several lines; nothing else hidden reaches the person (KAN-486).
             state.pause_reason = _show_hidden(reason or hitl_message, keep="\n\t")
+        state.pause_action = held_words  # KAN-584: every pause sets it, so none outlives its pause
         # KAN-575: every pause sets it, so only the pause that asks keeps a question.
         state.model_question = state.pause_reason if decision.action.tool == ASK_USER else None
 

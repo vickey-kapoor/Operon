@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import uuid
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -51,6 +52,12 @@ class Lesson:
     updated: datetime
     task: str
     text: str
+
+
+def rewrite_lock(path: Path) -> AbstractContextManager[object]:
+    """What a rewrite of ``path`` from outside the store holds: the store's lock for a lesson file, else nothing.
+    Take it before ``append_lock``, never while holding it: the store logs, and the log handler takes that one."""
+    return _LOCK if path.parts[-3:-1] == ("memory", "lessons") else nullcontext()
 
 
 def clean_line(text: str, limit: int) -> str | None:

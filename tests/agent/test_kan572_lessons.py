@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from operon.agent import lessons
+from operon.agent.backends.base import drop_replaced
 from operon.api.run_usage import summarize_run_usage
 from operon.core import secret_text
 from operon.core.contracts.perception import Environment
@@ -22,6 +23,7 @@ from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.usage import ModelUsage, run_spend_usd, step_missing_usage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store import lessons as lesson_files
+from operon.store import masked
 from operon.store.lessons import LessonStore
 from tests.agent.test_trust_gate_resume import _loop
 
@@ -482,3 +484,35 @@ def test_a_temp_file_older_than_a_day_is_removed(tmp_path: Path) -> None:
     assert len(LessonStore(tmp_path).load()) == 1
 
     assert not old.exists() and new.exists()
+
+
+def test_a_queued_lessons_note_is_replaced_not_stacked() -> None:
+    """KAN-572: a step cancelled before its model call leaves its note queued; the next step queues it again."""
+    bucket = [("old note", "lessons"), ("advice", "secrets")]
+    drop_replaced(bucket, "lessons")
+    assert bucket == [("advice", "secrets")]
+
+
+def test_the_late_scrub_of_a_lesson_holds_the_store_lock(monkeypatch, tmp_path: Path) -> None:
+    typed = "hunter2-Correct-Horse"
+    lesson_id = _seed(tmp_path, text=f"Type {typed} in the box.")
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())
+    secret_text.register_typed_secret(typed)
+    second = threading.Thread(target=LessonStore(tmp_path).score, args=({lesson_id}, 1))
+    waited: list[bool] = []
+    real_write = masked._write_file
+
+    def write(path: Path, data: bytes) -> None:
+        second.start()
+        second.join(timeout=2)  # without the lock it ends in milliseconds; with it, it cannot end here
+        waited.append(second.is_alive())
+        real_write(path, data)
+
+    monkeypatch.setattr(masked, "_write_file", write)
+
+    masked.scrub_typed_secrets(None, tuple(_files(tmp_path)), ended=False)
+    second.join(timeout=10)
+
+    assert waited == [True]
+    item = _only(tmp_path)
+    assert item.score == 1 and typed not in item.text

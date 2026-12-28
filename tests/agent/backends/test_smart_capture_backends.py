@@ -11,11 +11,15 @@ from PIL import Image
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
-from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
+from operon.agent.backends.browser_computer_use import (
+    BrowserComputerUseBackend,
+    _ConversationState,
+)
 from operon.agent.backends.model_adapter.backend import ModelAdapterBackend
 from operon.agent.backends.model_adapter.openai_native import OpenAIComputerUseBackend
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
+from operon.clients.gemini_computer_use import GeminiPromptBlockedError
 from operon.core.paths import prompts_dir
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
@@ -120,6 +124,32 @@ async def test_gemini_stronger_retry_sends_them_too(tmp_path: Path) -> None:
     await backend.perceive(frame, _state())
     assert len(client.sent) == 2
     assert _data(client.sent[1][-1]["parts"])[1:] == [FRAME_B64, CLOSE_B64]
+    assert FRAME_B64 not in repr(backend._conversations["run-1"].contents)
+
+
+class _BlockedOnceGemini(_Gemini):
+    async def generate_turn(self, *, contents: list[dict]) -> dict:
+        reply = await super().generate_turn(contents=contents)
+        if len(self.sent) == 1:
+            raise GeminiPromptBlockedError("blocked", block_reason="SAFETY")
+        return reply
+
+
+async def test_gemini_blocked_retry_sends_them_too(tmp_path: Path) -> None:
+    client = _BlockedOnceGemini()
+    backend = _gemini(client)
+    conversation = backend._conversations.setdefault("run-1", _ConversationState())
+    for i in range(5):  # earlier screenshots, so the retry has something to drop
+        conversation.contents.append({"role": "user", "parts": [{"text": "t"}, {"inline_data": {"data": f"s{i}"}}]})
+        conversation.contents.append({"role": "model", "parts": [{"text": "ok"}]})
+    frame = _frame(tmp_path)
+    backend.add_step_images(EXTRA, "run-1", frame.artifact_path)
+    await backend.perceive(frame, _state())
+
+    assert len(client.sent) == 2
+    retried = client.sent[1][-1]["parts"]
+    assert {"text": LABEL} in retried
+    assert _data(retried)[1:] == [FRAME_B64, CLOSE_B64]
     assert FRAME_B64 not in repr(backend._conversations["run-1"].contents)
 
 

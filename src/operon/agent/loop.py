@@ -2558,6 +2558,10 @@ class AgentLoop:
         except Exception as exc:
             self._recovered(ctx.run_id, "smart_close_up", exc)
         try:
+            # A step that was cancelled and runs again uses this folder again: drop what the first try saved.
+            folder = Path(path).parent
+            for old in [*folder.glob("smart_frame_*.jpg"), folder / "smart_closeup.png"]:
+                old.unlink(missing_ok=True)
             add(images, ctx.run_id, path)
             for image in images:
                 (Path(path).parent / image.name).write_bytes(image.data)

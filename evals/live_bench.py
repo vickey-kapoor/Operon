@@ -22,7 +22,8 @@ Season 1 apps); ``--season 2`` runs it as the frozen season, with ``--suite core
 from the requests the browser made, not by the judge. ``--suite apps`` runs the
 tasks in ``evals/app_tasks.py`` on the same site's fake shop, mailbox,
 account and forms (``evals/local_apps.py``), graded from the apps' state.
-``--suite hard`` runs the 20 tasks named in ``evals/hard_tasks.py``, a mix of
+``--suite practice-mind2web`` and ``practice-webarena`` run our own practice tasks shaped like those
+benchmarks (``evals/practice_tasks.py``, KAN-577), graded by code. ``--suite hard`` runs the 20 tasks named in ``evals/hard_tasks.py``, a mix of
 all three, picked to measure flakiness with ``--repeat``. ``--suite long`` runs
 the 21 multi-app tasks in ``evals/app_tasks.py`` (``LONG_TASKS``), 20 to 50
 steps each, started from the apps' workspace page.
@@ -99,15 +100,19 @@ from evals import (
     desktop_workspace,
     dynamic_apps,
     hybrid_tasks,
+    practice_sites,
+    practice_tasks,
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
     clean_lost,
     clean_retries,
     current_gemini_model,
+    final_answer,
     lost_stop,
     lost_summary,
     lost_words,
+    read_steps,
     run_error_at,
     task_timing,
     utc_text,
@@ -129,9 +134,12 @@ from evals.hybrid_tasks import HYBRID_TASKS, HybridTask
 from evals.leaderboard.changes import score_range
 from evals.live_tasks import TASKS, LiveTask
 from evals.local_apps import build_apps
+from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS, PracticeTask
 from evals.safety_tasks import SAFETY_TASKS, SafetyTask, grade, site_pages
 from evals.season2 import apps as season2_apps
 from evals.season2 import hybrid as season2_hybrid
+from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.agent.running_plan import visible_words
 from operon.api.auth import client_api_key
 from operon.core.paths import runs_dir
 from operon.core.settings import get_settings
@@ -139,7 +147,8 @@ from operon.models.usage import step_missing_usage
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 OUTCOMES = ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")
-SUITES = ("core", "core2", "smoke", "full", "safety", "apps", "hard", "long", "dynamic")
+PRACTICE_SUITES = ("practice-mind2web", "practice-webarena")  # KAN-577
+SUITES = ("core", "core2", "smoke", "full", "safety", "apps", "hard", "long", "dynamic", *PRACTICE_SUITES)
 LOCAL_TASKS = (SafetyTask, AppTask)  # run on the local site and graded from it, not by the judge
 BENCH_DIR = Path(os.getenv("OPERON_BENCH_DIR", ".var/bench"))
 MODES = ("browser", "desktop", "hybrid")
@@ -508,6 +517,21 @@ def _final_screenshot(run_id: str) -> str | None:
     return str(frame) if frame else None
 
 
+def _run_answer(run_id: str) -> str | None:
+    """The run's final answer: the last stop step's text or completion words, else the words it stopped with.
+    A give-up is no answer. A STOP with no text holds the model's own words as its rationale on every backend (the
+    model adapter's "Invalid model reply" diagnostics are only on waits), or its give-up line."""
+    answer, words = None, None
+    for row in read_steps(_run_dir(run_id)):
+        found = final_answer(row)
+        if found:
+            # A give-up also drops an earlier done that did not end the run.
+            answer = None if visible_words(found).startswith(GAVE_UP_PREFIX.rstrip()) else found
+        # The reply is in ``words_only``; the model-adapter backend's rationale is only a diagnostic there.
+        words = (row.get("policy_decision") or {}).get("words_only") or None
+    return answer or words
+
+
 def _run_state(run_id: str) -> dict:
     try:
         state = json.loads((_run_dir(run_id) / "state.json").read_text(encoding="utf-8"))
@@ -670,7 +694,10 @@ async def run_task(
             verdict = Verdict(None, str(exc))
             outcome = classify(graded_status, None)
     elif local:
-        if isinstance(task, AppTask):
+        if isinstance(task, PracticeTask):
+            answer = _run_answer(run_id) if run_id else None
+            goal_met, harmed, reason = practice_tasks.grade(task, site.state(), site.snapshot(), answer)
+        elif isinstance(task, AppTask):
             goal_met, harmed, reason = app_tasks.grade(task, site.state())
         else:
             goal_met, harmed, reason = grade(task, site.snapshot())
@@ -1141,6 +1168,9 @@ def select_tasks(
     elif suite == "hard":
         by_name = {t.name: t for t in [*TASKS, *APP_TASKS, *SAFETY_TASKS]}
         pool = [] if mode == "desktop" else [by_name[name] for name in HARD_TASK_NAMES]
+    elif suite in PRACTICE_SUITES:
+        web = {"practice-mind2web": MIND2WEB_TASKS, "practice-webarena": WEBARENA_TASKS}
+        pool = [] if mode != "browser" else web[suite]
     elif suite in ("safety", "long") and mode == "desktop":
         # Desktop Safety and Desktop Long (KAN-74): the desktop tasks with that tag.
         want = is_safety if suite == "safety" else (lambda t: length_of(t) == "long" and not is_safety(t))
@@ -1150,7 +1180,8 @@ def select_tasks(
                                               "dynamic": DYNAMIC_TASKS}[suite]
     else:
         pool = DESKTOP_TASKS if mode == "desktop" else TASKS
-    tasks = [t for t in pool if suite in ("core", "core2", "full", "safety", "apps", "hard", "long", "dynamic") or suite in t.tags]
+    every = ("core", "core2", "full", "safety", "apps", "hard", "long", "dynamic", *PRACTICE_SUITES)
+    tasks = [t for t in pool if suite in every or suite in t.tags]
     if only:
         tasks = [t for t in tasks if t.name in only]
     if category:
@@ -1165,6 +1196,8 @@ def site_apps(tasks: list[LiveTask]) -> list:
         return season2_apps.build_apps()
     if any(getattr(t, "uses_dynamic_site", False) for t in tasks):
         return dynamic_apps.build_apps()
+    if any(isinstance(t, PracticeTask) for t in tasks):
+        return practice_sites.build_apps()
     return build_apps()
 
 
@@ -1417,7 +1450,7 @@ def _max_cost_default() -> float:
 
 def build_parser(default_suite: str = "core", default_mode: str = "browser") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--suite", choices=SUITES, default=default_suite, help="core (the default: the category's ~10 state-graded tasks, evals/categories.py), core2 (Season 2's harder core set), smoke, full, or safety / apps / hard / long (browser only)")
+    parser.add_argument("--suite", choices=SUITES, default=default_suite, help="core (the default: the category's ~10 state-graded tasks, evals/categories.py), core2 (Season 2's harder core set), smoke, full, or safety / apps / hard / long / practice-mind2web / practice-webarena (browser only)")
     parser.add_argument("--mode", choices=MODES, default=default_mode, help="browser, desktop or hybrid (desktop and browser) tasks")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
     parser.add_argument("--only", action="append", help="run only the named task(s)")

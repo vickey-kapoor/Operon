@@ -112,6 +112,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_summary,
     lost_words,
+    read_steps,
     run_error_at,
     task_timing,
     utc_text,
@@ -517,16 +518,10 @@ def _final_screenshot(run_id: str) -> str | None:
 def _run_answer(run_id: str) -> str | None:
     """The run's final answer: the last stop step's text or completion words, else the words it stopped with."""
     answer, words = None, None
-    try:
-        for line in (_run_dir(run_id) / "run.jsonl").read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            answer = final_answer(row) or answer
-            decision = row.get("policy_decision")
-            if not decision:  # run_start, run_end and the like are not steps
-                continue
-            words = decision.get("rationale") if decision.get("words_only") else None
-    except (OSError, ValueError):
-        pass
+    for row in read_steps(_run_dir(run_id)):
+        answer = final_answer(row) or answer
+        # The reply is in ``words_only``; the model-adapter backend's rationale is only a diagnostic there.
+        words = (row.get("policy_decision") or {}).get("words_only") or None
     return answer or words
 
 

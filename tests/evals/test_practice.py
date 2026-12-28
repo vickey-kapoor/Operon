@@ -179,19 +179,35 @@ async def test_live_bench_grades_a_retrieve_task_from_the_runs_final_answer(tmp_
     assert result.outcome == "success" and "answer: '4'" in result.judge_reason, result
 
 
-def test_the_answer_falls_back_to_words_only(tmp_path, monkeypatch) -> None:
+def _words_row(words: str | None, rationale: str) -> dict:
+    """A words-only step as run.jsonl holds it: the backend's wait, with the reply in ``words_only``."""
+    return {"policy_decision": {"words_only": words, "rationale": rationale},
+            "executed_action": {"action": {"action_type": "wait", "wait_ms": 500}}}
+
+
+@pytest.mark.parametrize(
+    ("words", "rationale", "answer"),
+    [
+        ("There are 4.", "Invalid model reply: the reply has no tool call", "There are 4."),  # model adapter
+        ("There are 4.", "There are 4.", "There are 4."),  # Claude, Gemini, OpenAI
+        ("4\u2028pending", "4\u2028pending", "4\u2028pending"),
+        ("", "Invalid model reply: the reply has no tool call", None),
+        (None, "Invalid model reply: unknown tool", None),
+    ],
+)
+def test_the_answer_falls_back_to_words_only(tmp_path, monkeypatch, words, rationale, answer) -> None:
     monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path)
     assert live_bench._run_answer("x") is None
-    row = {"policy_decision": {"words_only": "4", "rationale": "There are 4."}}
-    (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-    assert live_bench._run_answer("x") == "There are 4."
+    row = json.dumps(_words_row(words, rationale), ensure_ascii=False)
+    (tmp_path / "run.jsonl").write_text(row + "\n", encoding="utf-8")
+    assert live_bench._run_answer("x") == answer
 
 
 async def test_the_words_only_answer_survives_the_run_end_row(tmp_path, monkeypatch) -> None:
     store = FileBackedRunStore(tmp_path)
     run_id = store.create_run("How many are pending?").run_id
     log = tmp_path / run_id / "run.jsonl"
-    row = {"policy_decision": {"words_only": "4", "rationale": "There are 4."}}
+    row = _words_row("There are 4.", "Invalid model reply: the reply has no tool call")
     with log.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(row) + "\n")
     await store.set_status(run_id, RunStatus.SUCCEEDED)

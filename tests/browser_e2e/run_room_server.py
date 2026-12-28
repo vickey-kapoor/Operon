@@ -81,6 +81,14 @@ def scripted_loop(
     return loop, executor
 
 
+def open_options(page: Any) -> None:
+    """Show Home's options (mode, files, schedule), which start closed (KAN-581)."""
+    options = page.locator("#options")
+    if options.is_hidden():
+        page.locator("#options-btn").click()
+    options.wait_for(state="visible")
+
+
 @contextmanager
 def serve_run_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list, tools: tuple[str, ...] = (), *, planner: Any = None

@@ -21,7 +21,8 @@ function between(a, b) {
   if (i < 0 || j < 0) throw new Error("missing " + a);
   return src.slice(i, j);
 }
-const code = between("  function ApiError", "  function detailText")
+const code = between("  function setText(", "  // ---- the API key")
+  + between("  function ApiError", "  function detailText")
   + between("  function setComposer(run)", "  function stopRun()")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};

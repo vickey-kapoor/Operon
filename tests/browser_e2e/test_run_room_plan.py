@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, call_saying, say
-from .run_room_server import KEY, serve_run_room
+from .run_room_server import KEY, open_options, serve_run_room
 from .site import grid_point
 
 PLAN = "PLAN:\n[>] Open the buttons page\n[ ] Click button B"
@@ -19,8 +19,9 @@ ADDED = "Click button C instead"
 def _start(page, url: str) -> None:
     page.goto(f"{url}/app#key={KEY}")
     page.fill("#task-input", "Click the button labelled B")
+    open_options(page)
     page.check("#review-plan")
-    page.get_by_role("button", name="Send").click()
+    page.get_by_role("button", name="Start", exact=True).click()
     page.wait_for_url("**/app/runs/*")
 
 

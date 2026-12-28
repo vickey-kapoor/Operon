@@ -13,7 +13,7 @@ import pytest
 from tests.fixtures.pdfs import pdf_bytes
 
 from .harness import call, calls, say
-from .run_room_server import KEY, serve_run_room
+from .run_room_server import KEY, open_options, serve_run_room
 
 TOOLS = ("read_file", "list_dir")
 
@@ -61,18 +61,19 @@ def test_upload_two_files_and_the_model_reads_them(tmp_path: Path, monkeypatch: 
         try:
             problems: list[str] = []
             page = _open(browser, url, problems)
-            expect(page.get_by_role("button", name="Upload File")).to_be_visible()
+            open_options(page)
+            expect(page.get_by_role("button", name="Add files")).to_be_visible()
             page.locator("#file-input").set_input_files([str(csv), str(extra)])
             page.locator("#file-input").set_input_files(str(pdf))
             chips = page.locator("#file-chips .file-chip-name")
             expect(chips).to_have_text([csv.name, "extra.txt", "report.pdf"])
-            expect(page.get_by_role("button", name="Work in Folder")).to_be_disabled()
+            expect(page.get_by_role("button", name="Use a folder")).to_be_disabled()
             page.get_by_role("button", name="Remove extra.txt").click()
             expect(chips).to_have_text([csv.name, "report.pdf"])
             _no_sideways_scroll(page)
 
             page.fill("#task-input", "Add up the totals")
-            page.get_by_role("button", name="Send", exact=True).click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
             expect(page.locator("#run-files .file-chip-name")).to_have_text([csv.name, "report.pdf"])
             expect(page.locator("#run-files button")).to_have_count(0)
@@ -86,7 +87,8 @@ def test_upload_two_files_and_the_model_reads_them(tmp_path: Path, monkeypatch: 
             assert "north,4711" not in model.requests[0]
             assert "north,4711" in model.requests[1] and "Quarterly total is 8123" in model.requests[1]
             assert "not wanted" not in model.requests[1]
-            page.get_by_role("button", name="New run").first.click()
+            page.get_by_role("button", name="Tasks").click()  # the list lies over a narrow page
+            page.get_by_role("button", name="New task").click()
             expect(page.locator("#file-chips .file-chip")).to_have_count(0)
             assert problems == []
         finally:
@@ -121,7 +123,8 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
         try:
             problems: list[str] = []
             page = _open(browser, url, problems)
-            page.get_by_role("button", name="Work in Folder").click()
+            open_options(page)
+            page.get_by_role("button", name="Use a folder").click()
             panel = page.get_by_role("dialog", name="Work in Folder")
             expect(panel.locator("#folder-path")).to_have_value(str(home))
             expect(panel.get_by_role("button", name="Use this folder")).to_be_disabled()  # the home folder
@@ -131,11 +134,11 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
             panel.get_by_role("button", name="Use this folder").press("Enter")
             expect(panel).to_be_hidden()
             expect(page.locator("#file-chips .file-chip-name")).to_have_text([str(work)])
-            expect(page.get_by_role("button", name="Upload File")).to_be_disabled()
+            expect(page.get_by_role("button", name="Add files")).to_be_disabled()
             _no_sideways_scroll(page)
 
             page.fill("#task-input", "Tell me the launch code word")
-            page.get_by_role("button", name="Send", exact=True).click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
             expect(page.locator("#run-files .file-chip-name")).to_have_text([f"Folder: {work}"])
             expect(page.locator(".approve-card")).to_be_visible(timeout=60_000)  # the read outside pauses
@@ -173,7 +176,8 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
         try:
             problems: list[str] = []
             page = _open(browser, url, problems)
-            button = page.get_by_role("button", name="Work in Folder")
+            open_options(page)
+            button = page.get_by_role("button", name="Use a folder")
             panel = page.get_by_role("dialog", name="Work in Folder")
 
             button.click()
@@ -203,7 +207,7 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
             expect(panel.locator("#folder-path")).to_have_value(str(home / "project"))
             panel.get_by_role("button", name="Use this folder").click()
             page.locator("#file-input").set_input_files(str(extra))
-            expect(page.locator("#home-error")).to_have_text("A folder is picked. Remove it to upload files.")
+            expect(page.locator("#home-error")).to_have_text("A folder is picked. Remove it to add files.")
             expect(page.locator("#file-chips .file-chip-name")).to_have_text([str(home / "project")])
 
             # a refused key inside the picker closes it, so the Connect panel is reachable

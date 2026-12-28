@@ -54,7 +54,7 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   scheduled run has a dollar limit (`max_cost_usd`, else `OPERON_MAX_TASK_USD`; with no limit, or a model Operon has no price for, it
   is refused). A
   desktop task on a billed environment is refused, and so is a task or start page holding a password or key: use
-  `{{secret:NAME}}`. Files and work folders cannot be scheduled. In the Run room, tick **Schedule**. On the command
+  `{{secret:NAME}}`. Files and work folders cannot be scheduled. In the Run room, tick **Run it later** under **Options**. On the command
   line: `operon schedule add|list|remove`.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
@@ -155,6 +155,7 @@ GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
 POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of}
+GET  /app/api/defaults                 # {permission_mode, desktop}: what a task that names none gets (KAN-581)
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC

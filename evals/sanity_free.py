@@ -61,8 +61,10 @@ def _save() -> list[dict[str, Any]]:
 
 
 def _terminal(command: str) -> list[dict[str, Any]]:
-    # A new terminal gets the keyboard; "exit" closes it, and the window before it has the keyboard again.
-    return [wait(), _combo("ctrl+alt+t"), wait(), _type(f"{command} && exit", enter=True), wait(), text("Done.")]
+    # A new terminal gets the keyboard; "exit" closes it, and the window before it has the keyboard again. Not the
+    # Ctrl+Alt+T shortcut: on a desktop just started it opened nothing (run 52275366185).
+    return [wait(), call("launch_app", app="terminal"), wait(), wait(), _type(f"{command} && exit", enter=True), wait(),
+            text("Done.")]
 
 
 def _goto(row: int, column: int) -> list[dict[str, Any]]:

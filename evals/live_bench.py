@@ -521,7 +521,9 @@ def _run_answer(run_id: str) -> str | None:
         for line in (_run_dir(run_id) / "run.jsonl").read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             answer = final_answer(row) or answer
-            decision = row.get("policy_decision") or {}
+            decision = row.get("policy_decision")
+            if not decision:  # run_start, run_end and the like are not steps
+                continue
             words = decision.get("rationale") if decision.get("words_only") else None
     except (OSError, ValueError):
         pass

@@ -30,6 +30,8 @@ from evals.practice_tasks import (
     grade,
 )
 from operon.core import run_logging
+from operon.models.common import RunStatus
+from operon.store.run_store import FileBackedRunStore
 from tests.evals.site_http import site_client
 
 TASKS = {t.name: t for t in [*MIND2WEB_TASKS, *WEBARENA_TASKS]}
@@ -183,6 +185,19 @@ def test_the_answer_falls_back_to_words_only(tmp_path, monkeypatch) -> None:
     row = {"policy_decision": {"words_only": "4", "rationale": "There are 4."}}
     (tmp_path / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
     assert live_bench._run_answer("x") == "There are 4."
+
+
+async def test_the_words_only_answer_survives_the_run_end_row(tmp_path, monkeypatch) -> None:
+    store = FileBackedRunStore(tmp_path)
+    run_id = store.create_run("How many are pending?").run_id
+    log = tmp_path / run_id / "run.jsonl"
+    row = {"policy_decision": {"words_only": "4", "rationale": "There are 4."}}
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+    await store.set_status(run_id, RunStatus.SUCCEEDED)
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["record_type"] == "run_end"
+    monkeypatch.setattr(live_bench, "_run_dir", lambda _: tmp_path / run_id)
+    assert live_bench._run_answer(run_id) == "There are 4."
 
 
 def test_practice_list_shows_all_five_parts_and_calls_no_model(capsys) -> None:

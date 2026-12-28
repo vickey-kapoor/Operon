@@ -826,7 +826,8 @@ def _instructions_for_checker(state: AgentState) -> list[str] | None:
 
 
 def _last_screen(state: AgentState) -> str:
-    """The page type the model last reported, "unknown" before its first look (KAN-572)."""
+    """The page type the model last reported, "unknown" before its first look (KAN-572). Today no backend
+    reports one, so it is always "unknown"."""
     return state.observation_history[-1].page_hint.value if state.observation_history else "unknown"
 
 
@@ -3355,14 +3356,14 @@ class AgentLoop:
                 self._recovered(record.run_id, "lessons_url", exc, level=logging.DEBUG)
         return site_of(url) or site_of(record.start_url)
 
-    def _used_lesson_ids(self, run_id: str) -> set[str]:
+    async def _used_lesson_ids(self, run_id: str) -> set[str]:
         """The lessons this run was sent, from ``lessons_used.json`` (so a restart keeps them)."""
         run_dir = self._run_dir(run_id)
         if run_dir is None:
             return set()
         try:
-            data = json.loads((run_dir / lessons.USED_FILE).read_text(encoding="utf-8"))
-            return {item for item in data["ids"] if isinstance(item, str)}
+            text = await asyncio.to_thread((run_dir / lessons.USED_FILE).read_text, encoding="utf-8")
+            return {item for item in json.loads(text)["ids"] if isinstance(item, str)}
         except FileNotFoundError:
             return set()
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -3381,7 +3382,8 @@ class AgentLoop:
             if not callable(add_hints) or site is None:
                 return
             state = ctx.record
-            found = lesson_store.LessonStore(self.run_store.root_dir).match(
+            found = await asyncio.to_thread(  # files: off the event loop
+                lesson_store.LessonStore(self.run_store.root_dir).match,
                 site=site,
                 screen=_last_screen(state),
                 task_type=state.benchmark or GENERIC_TASK,
@@ -3392,8 +3394,10 @@ class AgentLoop:
             add_hints([lessons.lessons_hint(found)], source="lessons", run_id=ctx.run_id)
             run_dir = self._run_dir(ctx.run_id)
             if run_dir is not None:
-                ids = self._used_lesson_ids(ctx.run_id) | {item.id for item in found}
-                (run_dir / lessons.USED_FILE).write_text(json.dumps({"ids": sorted(ids)}), encoding="utf-8")
+                ids = await self._used_lesson_ids(ctx.run_id) | {item.id for item in found}
+                await asyncio.to_thread(
+                    (run_dir / lessons.USED_FILE).write_text, json.dumps({"ids": sorted(ids)}), encoding="utf-8"
+                )
         except Exception as exc:
             self._recovered(ctx.run_id, "lessons_hint", exc)
 
@@ -3412,9 +3416,9 @@ class AgentLoop:
                 return
             store = lesson_store.LessonStore(self.run_store.root_dir)
             sent: set[str] = set()
-            if used := self._used_lesson_ids(run_id):
-                sent = {item.text for item in store.load() if item.id in used}
-                store.score(used, -1 if failed else 1)  # before this run's own lesson is written
+            if used := await self._used_lesson_ids(run_id):
+                sent = {item.text for item in await asyncio.to_thread(store.load) if item.id in used}
+                await asyncio.to_thread(store.score, used, -1 if failed else 1)  # before this run's own lesson
             if failed and site is not None:
                 await self._write_lesson(state, site, store, sent)
         except Exception as exc:
@@ -3459,7 +3463,8 @@ class AgentLoop:
         text = lesson_store.clean_line(result.lesson, lesson_store.MAX_LESSON_CHARS)
         saved_id = None
         if text and text not in sent:  # one the run already had did not help: not written anew
-            saved_id = store.add(
+            saved_id = await asyncio.to_thread(
+                store.add,
                 site=site,
                 screen=_last_screen(state),
                 task_type=state.benchmark or GENERIC_TASK,

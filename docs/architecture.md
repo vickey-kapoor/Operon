@@ -417,10 +417,16 @@ Memory is stored under the runs folder, in `.var/runs/memory/memory.jsonl`. The 
 back into a run.
 
 Lessons (KAN-572, `OPERON_LESSONS`, off by default) are one Markdown file each in `.var/runs/memory/lessons/`, masked,
-and tagged with the site (the page's host, or `desktop`), the last page type and the task type. After a run fails, one
-text call writes one (not after a limit, an API or environment error, or a crash). A run that matches gets at most
-three as notes, never as instructions, and lists them in `lessons_used.json`; success adds 1 to each score, a failure
-takes 1 away. A lesson at -2 or not touched for 30 days is deleted, and at most 100 are kept.
+and tagged with the site (the page's host, or `desktop`), the last page type and the task type. Today no backend reports
+a page type, so that tag is always `unknown` and matching is by site and task type; the task type is `generic_task`
+unless the caller sets a benchmark. In practice a browser run gets the lessons for its host. A desktop run must also
+share a word with the lesson's task; the words left out are an English list, so this match is looser in other languages.
+
+After a run fails, one text call writes a lesson; a run that ends at its step limit does too. A run that matches gets at
+most three as notes, never as instructions, and lists them in `lessons_used.json`; success adds 1 to each score, a
+failure takes 1 away. No lesson is written and no score changes when a run ends at a cost or time limit, on an API or
+environment error, because perception failed or the provider blocked it, in a crash, or cancelled. A lesson at -2 or not
+touched for 30 days is deleted, and at most 100 are kept.
 
 Browser session videos are written under `.var/browser-artifacts/` by default. Desktop artifacts use `.var/desktop-artifacts/`. Set `OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`, `OPERON_BROWSER_ARTIFACTS_ROOT`, or `OPERON_DESKTOP_ARTIFACTS_ROOT` to override these locations. Screenshots capture the whole screen, so review a run folder before sharing it.
 

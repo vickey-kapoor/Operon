@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -26,9 +27,13 @@ MAX_AGE_DAYS = 30
 MAX_LESSONS = 100
 DROP_SCORE = -2
 MAX_SENT = 3
+STALE_TMP = timedelta(days=1)
+# The loop uses the store from worker threads: one of them at a time reads, changes and deletes the files, so two
+# runs that end together cannot lose a score change. Reentrant: ``add`` and ``score`` call ``load``.
+_LOCK = threading.RLock()
 _ID_RE = re.compile(r"[0-9a-f]{12}")
 _FIELDS = ("site", "screen", "task_type", "score", "created", "updated", "task")
-# Words that say nothing about which desktop task is meant.
+# Words that say nothing about which desktop task is meant. English only, so the match is looser in other languages.
 _COMMON_WORDS = frozenset(
     "the and for with from into onto then than that this these those your you our its all any new not "
     "please open click type press select enter use using make app application window file folder".split()
@@ -94,28 +99,43 @@ class LessonStore:
         values.update(created=lesson.created.isoformat(), updated=lesson.updated.isoformat())
         front = "".join(f"{name}: {value}\n" for name, value in values.items())
         temp = self.root / f"{lesson.id}.{uuid.uuid4().hex}.tmp"
-        temp.write_text(f"---\n{front}---\n{lesson.text}\n", encoding="utf-8")
-        os.replace(temp, self._path(lesson.id))
+        try:
+            temp.write_text(f"---\n{front}---\n{lesson.text}\n", encoding="utf-8")
+            os.replace(temp, self._path(lesson.id))
+        finally:
+            temp.unlink(missing_ok=True)  # already gone unless the write or the swap failed
+
+    def _drop_stale_tmp(self) -> None:
+        """Delete what a process that died mid-write left. A newer one may still be in use."""
+        oldest = (datetime.now(UTC) - STALE_TMP).timestamp()
+        for path in self.root.glob("*.tmp"):
+            try:
+                if path.lstat().st_mtime < oldest:
+                    path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("old lesson temp file kept: %s (%s)", path.name, type(exc).__name__)
 
     def load(self) -> list[Lesson]:
         """Every readable lesson, highest score then newest; the old, the bad and those past the cap are deleted."""
-        found: list[Lesson] = []
-        for path in self.root.glob("*.md"):
-            if path.is_symlink():  # what it leads to may be a file a run can write; neither is touched
-                logger.warning("lesson file skipped: %s is a symlink", path.name)
-                continue
-            try:
-                found.append(_parse(path))
-            except (OSError, ValueError) as exc:
-                logger.warning("lesson file skipped: %s (%s)", path.name, type(exc).__name__)
-        oldest = datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS)
-        found.sort(key=lambda item: item.updated, reverse=True)
-        kept = [item for item in found if item.score > DROP_SCORE and item.updated >= oldest][:MAX_LESSONS]
-        keep = {item.id for item in kept}
-        for item in found:
-            if item.id not in keep:
-                self._path(item.id).unlink(missing_ok=True)
-        return sorted(kept, key=lambda item: (item.score, item.updated), reverse=True)
+        with _LOCK:
+            self._drop_stale_tmp()
+            found: list[Lesson] = []
+            for path in self.root.glob("*.md"):
+                if path.is_symlink():  # what it leads to may be a file a run can write; neither is touched
+                    logger.warning("lesson file skipped: %s is a symlink", path.name)
+                    continue
+                try:
+                    found.append(_parse(path))
+                except (OSError, ValueError) as exc:
+                    logger.warning("lesson file skipped: %s (%s)", path.name, type(exc).__name__)
+            oldest = datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS)
+            found.sort(key=lambda item: item.updated, reverse=True)
+            kept = [item for item in found if item.score > DROP_SCORE and item.updated >= oldest][:MAX_LESSONS]
+            keep = {item.id for item in kept}
+            for item in found:
+                if item.id not in keep:
+                    self._path(item.id).unlink(missing_ok=True)
+            return sorted(kept, key=lambda item: (item.score, item.updated), reverse=True)
 
     def add(self, *, site: str, screen: str, task_type: str, task: str, text: str) -> str | None:
         """Save one lesson, or refresh the same one for this site and task type. None when nothing was saved."""
@@ -123,20 +143,23 @@ class LessonStore:
         tags = [clean_line(value, MAX_TASK_CHARS) for value in (site, screen, task_type)]
         if not lesson_text or short_task is None or tags != [site, screen, task_type]:
             return None  # unreadable secrets, or a tag that holds one
-        now = datetime.now(UTC)
-        same = next(
-            (i for i in self.load() if (i.site, i.task_type, i.text) == (site, task_type, lesson_text)), None
-        )
-        lesson = Lesson(
-            same.id if same else uuid.uuid4().hex[:12], site, screen or UNKNOWN_SCREEN, task_type,
-            same.score if same else 0, same.created if same else now, now, short_task, lesson_text,
-        )
-        self._write(lesson)
-        self.load()  # keeps the cap
-        return lesson.id
+        with _LOCK:
+            now = datetime.now(UTC)
+            same = next(
+                (i for i in self.load() if (i.site, i.task_type, i.text) == (site, task_type, lesson_text)), None
+            )
+            lesson = Lesson(
+                same.id if same else uuid.uuid4().hex[:12], site, screen or UNKNOWN_SCREEN, task_type,
+                same.score if same else 0, same.created if same else now, now, short_task, lesson_text,
+            )
+            self._write(lesson)
+            self.load()  # keeps the cap
+            return lesson.id
 
     def match(self, *, site: str, screen: str, task_type: str, intent: str) -> list[Lesson]:
-        """The lessons a run at this site, screen and task type gets: at most ``MAX_SENT``."""
+        """The lessons a run at this site, screen and task type gets: at most ``MAX_SENT``.
+
+        Today no backend reports a page type, so every screen is "unknown" and the site and task type decide."""
         wanted = _words(intent)
         out = [
             item
@@ -150,9 +173,10 @@ class LessonStore:
         return out[:MAX_SENT]
 
     def score(self, ids: set[str], delta: int) -> None:
-        for item in self.load():
-            if item.id in ids:
-                item.score += delta
-                item.updated = datetime.now(UTC)
-                self._write(item)
-        self.load()  # drops a lesson that is now bad
+        with _LOCK:
+            for item in self.load():
+                if item.id in ids:
+                    item.score += delta
+                    item.updated = datetime.now(UTC)
+                    self._write(item)
+            self.load()  # drops a lesson that is now bad

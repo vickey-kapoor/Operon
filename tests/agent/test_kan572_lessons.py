@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -19,6 +21,7 @@ from operon.models.policy import ActionType, AgentAction
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.usage import ModelUsage, run_spend_usd, step_missing_usage
 from operon.models.verification import VerificationResult, VerificationStatus
+from operon.store import lessons as lesson_files
 from operon.store.lessons import LessonStore
 from tests.agent.test_trust_gate_resume import _loop
 
@@ -382,3 +385,100 @@ def test_a_symlinked_lesson_file_is_skipped_and_left_alone(tmp_path: Path, caplo
     assert store.load() == []
     assert "is a symlink" in caplog.text
     assert path.is_symlink() and elsewhere.read_text(encoding="utf-8") == before
+
+
+async def test_the_lesson_files_are_read_and_written_off_the_event_loop(monkeypatch, tmp_path: Path) -> None:
+    _seed(tmp_path)
+    on_loop = threading.get_ident()
+    seen: dict[str, set[bool]] = {}
+
+    def watch(owner, name: str, label: str, only: str | None = None) -> None:
+        real = getattr(owner, name)
+
+        def spy(self, *args, **kwargs):
+            if only is None or self.name == only:
+                seen.setdefault(label, set()).add(threading.get_ident() == on_loop)
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(owner, name, spy)
+
+    for name in ("match", "load", "score", "add"):
+        watch(LessonStore, name, name)
+    for name in ("read_text", "write_text"):
+        watch(Path, name, f"used {name}", only=lessons.USED_FILE)
+    run = Run(monkeypatch, tmp_path, writer=FakeWriter(json.dumps({"lesson": "Another way."})))
+
+    await run.step()
+
+    labels = ("match", "load", "score", "add", "used read_text", "used write_text")
+    assert seen == {label: {False} for label in labels}
+
+
+@pytest.mark.parametrize(
+    "operation, paused_in, score",
+    [("load", "parse", 1), ("add", "write", 1), ("score", "write", 2)],
+)
+def test_one_thread_at_a_time_changes_the_lessons(monkeypatch, tmp_path: Path, operation, paused_in, score) -> None:
+    lesson_id = _seed(tmp_path)
+    store = LessonStore(tmp_path)
+    second = threading.Thread(target=LessonStore(tmp_path).score, args=({lesson_id}, 1))
+    waited: list[bool] = []
+
+    def let_the_second_try() -> None:
+        if not waited and threading.current_thread() is not second:
+            waited.append(False)
+            second.start()
+            second.join(timeout=2)  # without the lock it ends in milliseconds; with it, it cannot end here
+            waited[0] = second.is_alive()
+
+    real_parse, real_write = lesson_files._parse, LessonStore._write
+
+    def parse(path: Path):
+        found = real_parse(path)
+        if paused_in == "parse":
+            let_the_second_try()
+        return found
+
+    def write(self, lesson) -> None:
+        if paused_in == "write":
+            let_the_second_try()
+        real_write(self, lesson)
+
+    monkeypatch.setattr(lesson_files, "_parse", parse)
+    monkeypatch.setattr(LessonStore, "_write", write)
+    calls = {
+        "load": store.load,
+        "add": lambda: store.add(site="shop.example.com", screen="unknown", task_type="generic_task",
+                                 task="Buy the item", text=ADVICE),
+        "score": lambda: store.score({lesson_id}, 1),
+    }
+
+    calls[operation]()
+    second.join(timeout=10)
+
+    assert waited == [True]
+    assert _only(tmp_path).score == score
+
+
+def test_a_failed_write_leaves_no_temp_file(monkeypatch, tmp_path: Path) -> None:
+    def full_disk(*_args) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(lesson_files.os, "replace", full_disk)
+    with pytest.raises(OSError, match="disk full"):
+        _seed(tmp_path)
+    assert not list((tmp_path / "memory" / "lessons").iterdir())
+
+
+def test_a_temp_file_older_than_a_day_is_removed(tmp_path: Path) -> None:
+    _seed(tmp_path)
+    root = tmp_path / "memory" / "lessons"
+    old, new = root / "0123456789ab.old.tmp", root / "0123456789ab.new.tmp"
+    old.write_text("half", encoding="utf-8")
+    new.write_text("half", encoding="utf-8")
+    two_days_ago = (datetime.now(UTC) - timedelta(days=2)).timestamp()
+    os.utime(old, (two_days_ago, two_days_ago))
+
+    assert len(LessonStore(tmp_path).load()) == 1
+
+    assert not old.exists() and new.exists()

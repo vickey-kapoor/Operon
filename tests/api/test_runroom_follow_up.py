@@ -26,11 +26,11 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function setComposer(run)", "  function stopRun()")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};
-["message-input", "message-send", "message-note", "message-label", "composer", "mode-select", "follow-mode"]
+["message-input", "message-send", "message-note", "message-label", "composer", "mode-select", "follow-hint"]
   .forEach((id) => { els[id] = { value: "", disabled: false, hidden: false, textContent: "", placeholder: "" }; });
 const calls = [], went = [];
 const ctx = {
-  currentRunId: "r1", lastRun: { done: true, environment: "desktop" }, settings: { maxSteps: 10 },
+  currentRunId: "r1", lastRun: { done: true, environment: "desktop" }, settings: { maxSteps: 10 }, server: { mode: "auto" },
   $: (id) => els[id],
   api(path, opts) { calls.push([path, opts.body]); return Promise.resolve({ run_id: "r2" }); },
   refreshRuns() {}, navigate(to) { went.push(to); }, inControl() { return false; }, toggleControl() {},
@@ -41,7 +41,8 @@ vm.runInContext(code, ctx);
 (async () => {
   vm.runInContext("setComposer", ctx)({ done: true });
   const shown = { button: els["message-send"].textContent, hint: els["message-input"].placeholder,
-    typing: !els["message-input"].disabled, label: els["message-label"].textContent, panel: !els.composer.hidden };
+    typing: !els["message-input"].disabled, label: els["message-label"].textContent, panel: !els.composer.hidden,
+    note: els["follow-hint"].hidden ? "" : els["follow-hint"].textContent };
   els["message-input"].value = "now also do this";
   vm.runInContext("sendMessage", ctx)({ preventDefault() {} });
   await new Promise((r) => setImmediate(r));
@@ -90,7 +91,9 @@ def test_an_ended_run_takes_a_follow_up_task(tmp_path: Path) -> None:
     out = json.loads(done.stdout)
 
     assert out["shown"] == {"button": "Start follow-up", "hint": "Now also do this...", "typing": True,
-                           "label": "Ask for something more", "panel": True}
+                           "label": "Ask for something more", "panel": True,
+                           "note": "Starts a new task right away. It knows what this one did. Ask me is set to never. "
+                                   "Blocked actions still stop, and the intent check, if on, can still ask."}
     assert out["calls"] == [["/app/api/runs", {
         "intent": "now also do this", "environment": "desktop", "max_steps": 10, "follow_up_of": "r1"}]]
     assert out["went"] == ["/app/runs/r2"]

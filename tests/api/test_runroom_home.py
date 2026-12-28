@@ -29,6 +29,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function renderGiven()", "  function addFiles()")
   + between("  // ---- what the server does when a task says nothing", "  // ---- run page")
   + between("  // A new run that is told what the ended one did", "  // ---- finished run")
+  + between("  // ---- finished run", "  function loadReportOnce(")
   + between("    SAMPLES.forEach", "    renderMode();");
 
 const doc = { activeElement: null };

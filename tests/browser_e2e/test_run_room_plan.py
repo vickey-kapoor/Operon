@@ -54,7 +54,7 @@ def test_edit_the_plan_then_start(tmp_path: Path, site, monkeypatch: pytest.Monk
             fits(page, "plan")
             card.get_by_role("button", name="Start with this plan").click()
 
-            expect(page.locator(".banner")).to_be_visible(timeout=60_000)
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             assert ADDED in model.requests[1]  # the next request holds the edited line
             [log] = tmp_path.glob("runs/*/run.jsonl")
             rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -79,7 +79,7 @@ def test_start_with_the_plan_as_it_is(tmp_path: Path, site, monkeypatch: pytest.
             card = page.locator(".plan-review")
             expect(card).to_be_visible(timeout=30_000)
             card.get_by_role("button", name="Start with this plan").click()
-            expect(page.locator(".banner")).to_be_visible(timeout=60_000)
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             assert model.turns == 3  # the held navigate ran with no second model call
         finally:
             browser.close()

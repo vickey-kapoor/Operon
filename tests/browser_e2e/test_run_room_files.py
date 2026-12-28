@@ -77,7 +77,7 @@ def test_upload_two_files_and_the_model_reads_them(tmp_path: Path, monkeypatch: 
             page.wait_for_url("**/app/runs/*")
             expect(page.locator("#run-files .file-chip-name")).to_have_text([csv.name, "report.pdf"])
             expect(page.locator("#run-files button")).to_have_count(0)
-            expect(page.locator(".banner")).to_be_visible(timeout=60_000)
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             _no_sideways_scroll(page)
 
             page.set_viewport_size({"width": 390, "height": 800})

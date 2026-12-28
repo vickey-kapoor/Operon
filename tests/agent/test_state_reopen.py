@@ -162,6 +162,8 @@ NOT_ENDING = {
     "hitl_message", "pending_approval",
     # Saved when a run ends and overwritten by its next ending, never read while it runs.
     "efficiency", "loop_flag",
+    # Which steps asked the stronger model (KAN-574): a log of the run, only ever added to.
+    "stuck_model_steps",
     # The model's own last plan (KAN-388): kept across a resume, so the model sees it again.
     "running_plan",
     # The planner model's plan position, reports and call count (KAN-396): a resumed run goes on from them.

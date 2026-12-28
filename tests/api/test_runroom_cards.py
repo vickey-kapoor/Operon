@@ -52,6 +52,7 @@ const sent = [];
 const ctx = {
   $, el, JSON, Object, String, encodeURIComponent, window: { alert() {} }, settings: { mode: "" }, getKey: () => "k",
   stepLog: { tail: el("div"), approvalSig: "" }, control: { busy: false, was: false }, followUpSending: false,
+  renderAgain() {}, renderFollowHint() {}, lastRun: null,
   composerRunning: false, draftHeld: false, showHeldNote() {}, controlError() {}, plainLabel: (s) => s,
   renderOptions() {}, refreshNow() {}, noGoodAnswer: () => false,
   api: (path, opts) => { sent.push([path.split("/").pop(), opts && opts.body]); return Promise.resolve({}); },
@@ -155,25 +156,6 @@ function draw(waiting, extra) {
   };
   out.control = [control("plan"), control("plan", true), control("approval"), control(null)];
 
-  // The follow-up line.
-  const line = () => [$("follow-mode").hidden, $("follow-mode").children.map((c) => c.textContent).join(""),
-    $("follow-mode").children.map((c) => c.className)[0]];
-  const follow = {};
-  ctx.setComposer({ done: false, over: false });
-  follow.running = $("follow-mode").hidden;
-  ctx.setComposer({ done: true, over: true });
-  ctx.renderMode();
-  follow.unknown = line();
-  vm.runInContext("server.mode = 'risky'", ctx);
-  ctx.renderMode();
-  follow.server = line();
-  ctx.settings.mode = "auto";
-  ctx.renderMode();
-  follow.never = line();
-  ctx.setComposer({ done: false, over: true });
-  follow.dead = $("follow-mode").hidden;
-  out.follow = follow;
-
   // The model, in words.
   const model = (models) => { vm.runInContext("server.models = " + JSON.stringify(models), ctx); ctx.renderMode();
     return $("model-line").textContent; };
@@ -272,12 +254,7 @@ def test_server_words_stay_text(out: dict) -> None:
     assert out["markup"] == [f"Can I {markup}?", markup, f"Yes, {markup}", False]
 
 
-def test_a_follow_up_says_how_often_it_will_ask_and_the_model_is_named(out: dict) -> None:
-    follow = out["follow"]
-    assert follow["running"] is True and follow["dead"] is True
-    assert follow["unknown"][:2] == [False, "Ask me: not known yet. Change it in Settings."]
-    assert follow["server"] == [False, "Ask me: before risky steps. Change it in Settings.", ""]
-    assert follow["never"] == [False, "Ask me: never. Change it in Settings.", "warn"]
+def test_the_model_is_named(out: dict) -> None:
     desktop_only = "In a browser: not known\nOn a desktop: m2"
     assert out["models"] == ["Not known yet", "m1", "In a browser: m1\nOn a desktop: m2",
                              "In a browser: m1\nOn a desktop: not known", desktop_only, desktop_only, "Not known yet"]

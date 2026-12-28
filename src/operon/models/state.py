@@ -218,3 +218,5 @@ class AgentState(StrictModel):
     # KAN-85 (OPERON_LOOP_FLAG): count, first_step, last_step and last pattern of the steps where the
     # progress tracker reported a loop. None when the flag is off or no loop was seen.
     loop_flag: dict[str, Any] | None = None
+    # KAN-574 (OPERON_STUCK_MODEL): one {step, model, reason, fell_back} per step that asked the stronger model.
+    stuck_model_steps: list[dict[str, Any]] | None = None

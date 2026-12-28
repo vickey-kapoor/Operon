@@ -827,6 +827,9 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
         raise UnusableReport("no dashboard import for Windows Agent Arena yet")
     if isinstance(report, dict) and report.get("benchmark") == "osworld-v2.1-demo":
         raise UnusableReport("the OSWorld 2.0 demo is a made-up task, not a benchmark result")
+    if isinstance(report, dict) and (report.get("benchmark") == "operon-practice-desktop"
+                                     or report.get("suite") in ("practice-mind2web", "practice-webarena")):
+        raise UnusableReport("a practice run (KAN-577) is our own tasks, not a benchmark result")
     prices = report.get("prices")
     if is_grounding_report(report):
         report = grounding_as_run(report)
@@ -1960,7 +1963,7 @@ def import_reports(
             try:
                 report = prepare(data, overrides, path.stem.removeprefix("osworld-").removeprefix("mind2web-")
                                  .removeprefix("webarena-").removeprefix("webgames-"))
-            except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena or WebGames report with no usable start time, or a WAA report (no import yet): skip it (any other error fails the import)
+            except UnusableReport as exc:  # an OSWorld, Mind2Web, WebArena or WebGames report with no usable start time, or a WAA, demo or practice report: skip it (any other error fails the import)
                 print(f"::warning::Skipping {path.name}: {exc}", file=sys.stderr)
                 continue
             screens = path.with_suffix("")

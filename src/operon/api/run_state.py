@@ -50,7 +50,7 @@ _CLOSED_EARLY = ("Operon closed before this task was done", "Start it again to f
 # A dead run is flagged for a resume only when the server next starts (OPERON_CHECKPOINTS).
 _RESTART_TO_RESUME = "Restart Operon to resume it, or start it again."
 _OTHER = ("Operon couldn't finish this task", "Try again, or word the task differently.")
-_OTHER_DETAILS = "Details are in the summary below."
+_OTHER_DETAILS = "Details are in the report below."
 # What went wrong and what to try, by failure cause. A cause not listed claims nothing: ``_OTHER``.
 _FAILURES: dict[str, tuple[str, str]] = {
     RunFailureCause.MAX_STEPS.value: (
@@ -84,11 +84,11 @@ _FAILURES: dict[str, tuple[str, str]] = {
         "limit (setting OPERON_MAX_TASK_MINUTES or OPERON_MAX_STEP_SECONDS) or split the task into smaller ones."),
     RunFailureCause.INTERRUPTED.value: _CLOSED_EARLY,
 }
-# What the summary below also holds, said only when the run saved its own words (``failure_detail``).
+# What the report below also holds, said only when the run saved its own words (``failure_detail``).
 _SEE_BELOW: dict[str, str] = {
-    RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the summary below.",
-    RunFailureCause.RUN_CRASHED.value: "The exact error is in the summary below.",
-    RunFailureCause.TIME_LIMIT.value: "The exact limit is in the summary below.",
+    RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the report below.",
+    RunFailureCause.RUN_CRASHED.value: "The exact error is in the report below.",
+    RunFailureCause.TIME_LIMIT.value: "The exact limit is in the report below.",
 }
 
 
@@ -211,7 +211,7 @@ def _note(
             detail = getattr(record, "failure_detail", None)
             if cause in _FAILURES:
                 below = _SEE_BELOW.get(cause) if detail else None
-            else:  # the summary also words a bare stop reason
+            else:  # the report also words a bare stop reason
                 below = _OTHER_DETAILS if detail or record.stop_reason else None
             if below:
                 text = f"{text} {below}"

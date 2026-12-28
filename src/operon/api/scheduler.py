@@ -62,6 +62,8 @@ def unpriced_model(environment: str) -> str | None:
         models.append(("gemini", settings.done_check_model))
     if settings.intent_check:
         models.append(("gemini", settings.intent_check_model))
+    if settings.lessons:
+        models.append(("gemini", settings.lesson_model))
     for provider, model in models:
         if catalog().price(provider, model.strip().lower(), price_date()) is None:
             return model

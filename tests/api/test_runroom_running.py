@@ -33,6 +33,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  var CATEGORY_WORDS", "  function answer(")  // the headline's own words
   + between("  function pillFor(", "  // ---- step log")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
+  + between("  // ---- finished run", "  function loadReportOnce(")
   + between("  // ---- live view ----", "  // ---- take control and hand back")
   + between("  function imageRatio(", "  function keyBody(");
 
@@ -94,7 +95,7 @@ const step = (n, label, extra) => Object.assign({ step: n, label, screenshot_url
     head({ in_takeover: true, state: "needs_you", waiting: { kind: "approval" } }),
     head({ state: "never_started", state_label: "Never started", over: false }),
     head({ state: "finished", done: true }),
-    head({ state: "never_started", over: true }),
+    head({ state: "never_started", over: true, state_note: { title: "This task never started", text: "t" } }),
   ];
 
   // An identical poll writes the headline once.
@@ -270,12 +271,13 @@ def test_the_headline_says_what_is_happening(out: dict) -> None:
     assert "hunter2" not in json.dumps(out["doing"])
     assert out["asks"] == ["Can I take this step?", "Check the plan before Operon starts", "Operon has a question",
                            "This run was cut off by a restart", "Operon needs you"]
-    assert out["others"] == ["You have control", "Never started", "Find the tower", "Find the tower"]
+    assert out["others"] == ["You have control", "Never started", "Operon finished this task",
+                             "This task never started"]
 
 
-def test_the_header_is_written_once_and_an_ended_task_shows_its_own_words(out: dict) -> None:
+def test_the_header_is_written_once_and_an_ended_task_keeps_its_own_words_above(out: dict) -> None:
     assert out["again"] == [0, "Opening a.com", False, False, " \u00b7 step 1", False]
-    assert out["ended"] == ["Find the tower", True, True, " \u00b7 3 steps"]
+    assert out["ended"] == ["Operon finished this task", False, True, " \u00b7 3 steps"]
 
 
 def test_positions_are_read_from_the_feeds_real_labels(out: dict) -> None:

@@ -994,6 +994,8 @@ class RunScratch:
     # the approval is used up once it gets through (or the policy picks another).
     pending_gate: tuple[str, str, str, str] | None = None
     approved_gate_action: tuple[str, frozenset[str]] | None = None
+    # KAN-602: this step's gate pause came from the file guard, so its held calls are dropped, not replayed.
+    file_guard_blocked: bool = False
     pending_audit: dict[str, str | int] | None = None
     # Host a person approved a secret type on (None: none known; KAN-103).
     secret_site_approved: str | None = None
@@ -1046,6 +1048,7 @@ class RunScratch:
         self.planner_fail_asked = False
         self.small_frames = []
         self.last_screen = None
+        self.file_guard_blocked = False
 
 
 def _planner_active(record) -> bool:
@@ -4557,6 +4560,7 @@ class AgentLoop:
             blocked_path = blocked_file_path(leaf, intent=intent, run_dir=run_dir, work_folder=folder)
             if blocked_path is not None:
                 _trace("  3 POLICY -> FILE_GUARD", f"blocked path {blocked_path!r}")
+                self._scratch(run_id).file_guard_blocked = True
                 if writes_run_record(leaf, run_dir=run_dir) is not None:
                     return (
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
@@ -4733,6 +4737,16 @@ class AgentLoop:
             self._peek(record.run_id).approved_gate_action = None  # approval used: the action runs now
             return None
         self._note_not_executed(record.run_id, gate_text)
+        scratch = self._peek(record.run_id)
+        if scratch.file_guard_blocked:
+            # KAN-602: no yes allows a refused path, so holding the calls would only make Resume repeat them.
+            scratch.file_guard_blocked = False
+            reason = f"Not executed: {gate_text}"
+            ran = self._ran_before_held_calls(record.run_id)
+            self._discard_held_actions(
+                record.run_id,
+                self._ran_before_text(ran, reason) if self._held_call_part_ran(record.run_id) else ran_first(ran, reason),
+            )
         return decision.model_copy(update={
             "action": AgentAction(action_type=ActionType.WAIT_FOR_USER, text=gate_text)
         })

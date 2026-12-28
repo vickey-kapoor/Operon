@@ -18,7 +18,7 @@ import pytest
 
 from .harness import call, say
 from .run_room_server import KEY as _KEY
-from .run_room_server import open_options, serve_run_room
+from .run_room_server import fits, open_options, serve_run_room
 from .site import BOX, VIEWPORT, grid_point
 
 INTENT = "Click the button labelled B"
@@ -176,7 +176,26 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             # a wrong key opens the Connect panel instead of failing quietly
             page.evaluate("localStorage.setItem('operon.apiKey', 'wrong')")
             page.goto(f"{server}/app")
-            expect(page.get_by_role("dialog", name="Connect")).to_be_visible()
+            connect = page.get_by_role("dialog", name="Connect to Operon")
+            expect(connect).to_be_visible()
+            field = connect.get_by_label("Access key")
+            expect(field).to_be_focused()
+            assert page.evaluate("document.getElementById('work').inert")
+            field.fill("half typed")
+            page.wait_for_timeout(5_500)  # the list is read again, and refused again
+            expect(field).to_have_value("half typed")
+            field.fill("")
+            connect.get_by_role("button", name="Connect").click()
+            expect(connect.get_by_role("alert")).to_have_text("Paste the access key first.")
+            expect(field).to_have_attribute("aria-invalid", "true")
+            fits(page, "connect")
+            field.fill("wrong again")
+            connect.get_by_role("button", name="Connect").click()
+            expect(connect.get_by_role("alert")).to_have_text("That access key is not right. Check it and try again.")
+            field.fill(_KEY)
+            connect.get_by_role("button", name="Connect").click()
+            expect(connect).to_be_hidden()
+            assert not page.evaluate("document.getElementById('work').inert")
             assert not problems or all("401" in text for text in problems), problems
         finally:
             browser.close()

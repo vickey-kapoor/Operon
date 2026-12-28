@@ -30,6 +30,7 @@ function between(a, b) {
 const code = between("  function setText(", "  // ---- the API key")
   + between("  function setPill(", "  function setHeaderForHome")
   + between("  function stepsText(", "  function stateText(")
+  + between("  var CATEGORY_WORDS", "  function answer(")  // the headline's own words
   + between("  function pillFor(", "  // ---- step log")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
   + between("  // ---- live view ----", "  // ---- take control and hand back")
@@ -267,8 +268,8 @@ def test_the_headline_says_what_is_happening(out: dict) -> None:
         next_step, "Hovering over the page", "Typing text", "Getting started",
     ]
     assert "hunter2" not in json.dumps(out["doing"])
-    assert out["asks"] == ["Operon needs your OK", "Check the plan", "Operon has a question",
-                           "Cut off by a restart", "Operon needs you"]
+    assert out["asks"] == ["Can I take this step?", "Check the plan before Operon starts", "Operon has a question",
+                           "This run was cut off by a restart", "Operon needs you"]
     assert out["others"] == ["You have control", "Never started", "Find the tower", "Find the tower"]
 
 

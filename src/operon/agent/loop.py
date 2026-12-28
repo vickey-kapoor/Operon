@@ -89,6 +89,7 @@ from operon.agent.policy.file_guard import (
     blocked_file_path,
     limit_message,
     reaches_browser_profile,
+    writes_remote_access,
     writes_run_record,
     writes_schedules,
 )
@@ -4338,6 +4339,12 @@ class AgentLoop:
                     return (
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
                         "is Operon's list of scheduled tasks, which a run may not change. "
+                        "Correct it to write to another file, or stop the run."
+                    )
+                if writes_remote_access(leaf) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is Operon's list of paired phones, which a run may not change. "
                         "Correct it to write to another file, or stop the run."
                     )
                 if reaches_browser_profile(leaf) is not None:

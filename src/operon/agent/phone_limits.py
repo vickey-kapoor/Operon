@@ -5,6 +5,7 @@ from the PC alike. Tools are an allow-list, so one added later is refused until 
 
 from __future__ import annotations
 
+from operon.agent.policy.file_guard import FILE_PATH_ACTIONS
 from operon.agent.structure import STRUCTURE_TOOL_NAMES
 from operon.agent.tools import HTTP_GET
 from operon.models.common import FailureCategory, LoopStage
@@ -12,7 +13,8 @@ from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.policy import ActionType, AgentAction
 
 PHONE_TOOLS = frozenset({HTTP_GET, *STRUCTURE_TOOL_NAMES})
-_FILE_ACTIONS = frozenset({ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE, ActionType.READ_TEXT})
+# Every action the file guard judges (so a new one is refused too); tools have the allow-list above.
+_FILE_ACTIONS = FILE_PATH_ACTIONS - {ActionType.TOOL}
 
 
 def _leaves(action: AgentAction) -> list[AgentAction]:

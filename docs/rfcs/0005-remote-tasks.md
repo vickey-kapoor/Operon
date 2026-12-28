@@ -58,6 +58,9 @@ Anything not listed here does not exist on the phone's port.
 Phone tasks always run in `risky` or `ask` mode, never `auto`. They keep the PC's cost and time limits ($1 a task by
 default) and cannot raise them. At most 10 tasks a day start from a phone.
 
+With no dollar limit in force (`OPERON_MAX_TASK_USD=0`, or a model Operon has no price for), the phone's port is not
+opened and no task starts from a phone.
+
 ## 6. What needs approval
 
 - Starting a task from a paired phone needs no second yes on the PC.

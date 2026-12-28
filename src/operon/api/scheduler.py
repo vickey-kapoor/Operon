@@ -41,7 +41,7 @@ GRACE = timedelta(hours=1)
 STILL_OPEN = "another run was still open"
 
 
-def _unpriced_model(environment: str) -> str | None:
+def unpriced_model(environment: str) -> str | None:
     """A model a run would call that Operon has no price for: its calls count as $0, so no dollar limit works."""
     settings = get_settings()
     config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
@@ -74,7 +74,7 @@ def refusal(environment: str, max_cost_usd: float | None) -> str | None:
     if not limit:
         return "A scheduled task needs a dollar limit: give one, or set OPERON_MAX_TASK_USD above 0."
     try:
-        unpriced = _unpriced_model(environment)
+        unpriced = unpriced_model(environment)
     except ModelRegistryError as exc:
         return error_for_api(exc)
     if unpriced is not None:

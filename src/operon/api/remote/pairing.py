@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 
 from pydantic import Field
 
-from operon.core.paths import runtime_dir
+from operon.core.paths import remote_access_file
 from operon.models.common import StrictModel
 
 CODE_TTL_S = 10 * 60
@@ -39,6 +39,7 @@ class PairingError(RuntimeError):
 
 
 class _Code(StrictModel):
+    salt: str = Field(pattern=r"^[0-9a-f]{32}$")
     digest: str
     expires: float
     tries: int = 0
@@ -70,11 +71,16 @@ class Device(NamedTuple):
 
 
 def state_file() -> Path:
-    return runtime_dir() / "remote-access.json"
+    return remote_access_file()
 
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _code_digest(salt: str, code: str) -> str:
+    """A short code is keyed with its own random salt, so no table made in advance finds it from the file."""
+    return hmac.new(bytes.fromhex(salt), code.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
 
 
 @contextmanager
@@ -146,7 +152,8 @@ def create_code(name: str | None) -> Code:
     with _locked():
         state = _read()
         name = name or _free_name(state.devices)
-        state.code = _Code(digest=_digest(raw), expires=time.time() + CODE_TTL_S, name=name)
+        salt = secrets.token_hex(16)
+        state.code = _Code(salt=salt, digest=_code_digest(salt, raw), expires=time.time() + CODE_TTL_S, name=name)
         _write(state)
     return Code(f"{raw[:4]}-{raw[4:]}", name)
 
@@ -164,7 +171,7 @@ def claim(code: str) -> Device | None:
             state.code = None
             _write(state)
             return None
-        if not hmac.compare_digest(_digest(typed), waiting.digest):
+        if not hmac.compare_digest(_code_digest(waiting.salt, typed), waiting.digest):
             waiting.tries += 1
             if waiting.tries >= CODE_TRIES:
                 state.code = None

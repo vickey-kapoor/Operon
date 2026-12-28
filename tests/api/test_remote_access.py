@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import sys
@@ -175,13 +176,14 @@ async def test_only_hashes_are_stored_owner_only_and_nothing_secret_is_logged(re
         assert os.stat(pairing.state_file()).st_mode & 0o077 == 0
 
 
-async def test_many_wrong_keys_are_limited(remote) -> None:
+async def test_wrong_keys_are_limited_and_never_lock_out_a_paired_phone(remote) -> None:
     token = pair_device()
     app = remote_app.create_remote_app()
     async with client("wrong", app=app) as c:
         codes = [(await c.get("/api/runs")).status_code for _ in range(12)]
     assert codes[:10] == [401] * 10 and codes[10:] == [429, 429]
-    assert await _runs(token, app=app) == 429
+    assert await _runs(token, app=app) == 200
+    assert len(app.state.wrong_keys) <= 11  # a flood does not grow without end
 
 
 @pytest.mark.parametrize("content", ["not json", "[]", '{"devices": {"a": {}}}', '{"extra": 1}'])
@@ -243,3 +245,24 @@ async def test_parallel_starts_cannot_pass_the_limit(remote) -> None:
     async with client(pair_device()) as c:
         answers = await asyncio.gather(*(c.post("/api/runs", json={"intent": "Save the form"}) for _ in range(14)))
     assert sorted(a.status_code for a in answers).count(202) == 10
+
+
+def test_the_waiting_code_is_hashed_with_a_random_salt(remote) -> None:
+    saved = []
+    for _ in range(2):
+        code = pairing.create_code("phone").code.replace("-", "")
+        waiting = json.loads(pairing.state_file().read_text(encoding="utf-8"))["code"]
+        assert waiting["digest"] == hmac.new(bytes.fromhex(waiting["salt"]), code.encode(), "sha256").hexdigest()
+        saved.append(waiting["salt"])
+    assert saved[0] != saved[1] and len(saved[0]) == 32
+
+
+@pytest.mark.parametrize("name, value", [("OPERON_MAX_TASK_USD", "0"), ("OPERON_BROWSER_MODEL", "gemini-9-unpriced")])
+async def test_no_phone_task_starts_without_a_dollar_limit(remote, monkeypatch, tmp_path, name, value) -> None:
+    token = pair_device()
+    monkeypatch.setenv(name, value)  # changed after the port was opened
+    async with client(token) as c:
+        response = await c.post("/api/runs", json={"intent": "Save the form"})
+    assert response.status_code == 409 and "dollar limit" in response.json()["detail"]
+    assert not list(tmp_path.glob("*/state.json"))
+    assert json.loads(pairing.state_file().read_text(encoding="utf-8"))["starts"] == []

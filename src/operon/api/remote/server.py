@@ -12,9 +12,26 @@ from collections.abc import Iterator
 import uvicorn
 
 from operon.core.runtime import current_runtime
+from operon.core.secret_text import error_for_api
 from operon.core.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+
+def no_limit_reason(settings: Settings) -> str | None:
+    """Why no dollar limit would stop a browser task, or None: the scheduler's rule for unattended runs."""
+    from operon.agent.backends.model_adapter.registry import ModelRegistryError
+    from operon.api.scheduler import unpriced_model
+
+    if not settings.max_task_usd:
+        return "there is no dollar limit (set OPERON_MAX_TASK_USD above 0)"
+    try:
+        unpriced = unpriced_model("browser")
+    except ModelRegistryError as exc:
+        return error_for_api(exc)
+    if unpriced is not None:
+        return f"Operon has no price for the model {unpriced!r}, so a dollar limit could not stop a run"
+    return None
 
 
 def blocked_reason(settings: Settings) -> str | None:
@@ -28,7 +45,7 @@ def blocked_reason(settings: Settings) -> str | None:
             "OPERON_ALLOW_UNAUTHENTICATED is on, so a phone task's own browser could drive the main API "
             "without a key"
         )
-    return None
+    return no_limit_reason(settings)
 
 
 class _Server(uvicorn.Server):
@@ -99,5 +116,9 @@ async def start_remote_server(settings: Settings) -> RemoteServer | None:
     task = asyncio.create_task(_serve(server, sock))
     while not server.started and not task.done():
         await asyncio.sleep(0.01)
+    if not server.started:
+        sock.close()
+        logger.error("remote: the phone port %s is not opened: its server ended while starting", settings.remote_port)
+        return None
     logger.info("remote: listening for a paired phone on 127.0.0.1:%s", settings.remote_port)
     return RemoteServer(server, task, sock)

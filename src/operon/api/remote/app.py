@@ -29,6 +29,7 @@ from operon.api.dependencies import (
     test_safe_mode_enabled,
 )
 from operon.api.remote import pairing
+from operon.api.remote.server import no_limit_reason
 from operon.api.runtime import loops
 from operon.core.secret_text import error_for_api
 from operon.core.settings import get_settings
@@ -112,7 +113,8 @@ class _Door:
 
 
 async def _device(request: Request) -> None:
-    """A paired device's key in ``Authorization: Bearer``. Too many wrong ones stop all keys for a minute."""
+    """A paired device's key in ``Authorization: Bearer``. A right key is always let in, so wrong ones from
+    anyone else cannot lock the phone out; wrong ones are slowed, and past the limit answered 429."""
     values = request.headers.getlist("authorization")
     if len(values) != 1 or not values[0].startswith("Bearer "):
         raise HTTPException(401, "Pair this phone first")
@@ -120,12 +122,12 @@ async def _device(request: Request) -> None:
     now = time.monotonic()
     while wrong and now - wrong[0] > 60:
         wrong.popleft()
-    if len(wrong) >= WRONG_KEYS_PER_MINUTE:
-        raise HTTPException(429, "Too many wrong keys; wait a minute")
     if await _paired(pairing.check_device, values[0][len("Bearer "):]) is None:
         wrong.append(now)
-        logger.warning("remote: refused a wrong device key (%s in the last minute)", len(wrong))
+        logger.warning("remote: refused a wrong device key")
         await _slow_down(1.0)
+        if len(wrong) > WRONG_KEYS_PER_MINUTE:
+            raise HTTPException(429, "Too many wrong keys; wait a minute")
         raise HTTPException(401, "Pair this phone first")
 
 
@@ -246,7 +248,7 @@ async def _same_question(record: AgentState, question: str) -> None:
 
 def create_remote_app() -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
-    app.state.wrong_keys = deque()
+    app.state.wrong_keys = deque(maxlen=WRONG_KEYS_PER_MINUTE + 1)
     app.add_middleware(_Door)
 
     @app.exception_handler(RequestValidationError)
@@ -302,6 +304,10 @@ def create_remote_app() -> FastAPI:
             )
         except ValueError:
             raise HTTPException(422, "That request is not accepted") from None
+        uncapped = no_limit_reason(get_settings())  # again here: a later change must not give an uncapped run
+        if uncapped is not None:
+            logger.warning("remote: start refused: %s", uncapped)
+            raise HTTPException(409, "Tasks from a phone need a dollar limit on the PC. Look at the PC.")
         if not await _paired(pairing.reserve_start):
             raise HTTPException(429, f"At most {pairing.STARTS_PER_DAY} tasks a day start from a phone")
         could_not = "Operon could not start that task. Look at the PC."

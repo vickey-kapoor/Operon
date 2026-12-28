@@ -339,3 +339,20 @@ def test_writing_the_scheduled_task_file_is_refused_even_when_named_or_allowed(
         assert blocked == path, action
     beside = f"{tmp_path}/notes-about-schedules.json"
     assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None
+
+
+# ── KAN-557: the paired phones: a write there could add a device or clear the daily count ──
+
+
+@pytest.mark.parametrize("name", ["remote-access.json", "remote-access.lock", "REMOTE-access.json"])
+def test_writing_the_paired_phones_file_is_refused_even_when_named_or_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    path = f"{tmp_path}/{name}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        blocked = blocked_file_path(action, intent=f"write {path}", run_dir=tmp_path / "run", work_folder=tmp_path)
+        assert blocked == path, action
+    beside = f"{tmp_path}/notes-about-remote-access.json"
+    assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None

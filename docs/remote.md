@@ -16,8 +16,9 @@ The design and its limits are in [RFC 0005](rfcs/0005-remote-tasks.md). Not yet 
 
    `OPERON_REMOTE_USER` is the login Tailscale shows for your account.
 3. Start Operon (`operon serve`). It now also listens on `127.0.0.1:8081`, for the phone only. The log says
-   why if it does not: an empty `OPERON_REMOTE_USER`, `OPERON_TRUST_GATE=off`, authentication off, or a
-   busy port (`OPERON_REMOTE_PORT`).
+   why if it does not: an empty `OPERON_REMOTE_USER`, `OPERON_TRUST_GATE=off`, authentication off, no
+   dollar limit (`OPERON_MAX_TASK_USD=0`, or a model Operon has no price for), or a busy port
+   (`OPERON_REMOTE_PORT`).
 4. In a PowerShell window on the PC:
 
    ```

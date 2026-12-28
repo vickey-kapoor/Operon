@@ -6,6 +6,7 @@ import pytest
 
 from operon.agent import control
 from operon.agent.phone_limits import phone_refusal
+from operon.agent.policy.file_guard import FILE_PATH_ACTIONS
 from operon.agent.policy.trust_gate import TrustGate
 from operon.api import frontdoor
 from operon.api.runtime import tasks
@@ -444,3 +445,11 @@ async def test_a_no_for_an_older_question_does_not_land_on_a_newer_one(monkeypat
     assert no.status_code == 409, no.text
     assert (await loop.run_store.get_run(run_id)).status is RunStatus.WAITING_FOR_USER
     assert control.peek_override_hint(run_id) is None and executor.executed == []
+
+
+def test_every_file_action_of_the_file_guard_is_refused_for_a_phone() -> None:
+    assert ActionType.TOOL in FILE_PATH_ACTIONS  # tools have their own allow-list
+    refused = {ActionType.READ_TEXT, ActionType.UPLOAD_FILE, ActionType.UPLOAD_FILE_NATIVE}
+    assert refused <= FILE_PATH_ACTIONS
+    for kind in FILE_PATH_ACTIONS - {ActionType.TOOL}:
+        assert phone_refusal(AgentAction(action_type=kind, x=1, y=2, text="/etc/passwd", selector="body")), kind

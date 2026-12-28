@@ -38,6 +38,8 @@ Naming the path or allowing its folder does not lift that either.
 And (KAN-556): ``write_file`` and ``read_text`` may not write Operon's scheduled-task file or its lock, so text on
 a page cannot plant a task that later runs with nobody watching. Naming the path does not lift it.
 
+The same for the paired phones' file and its lock (KAN-557): a write there could add a device or clear the daily count.
+
 Files a person attaches to a task (KAN-397) are saved in the run folder, so ``upload_file*`` may send
 them to a page without their path being named: attaching a file is naming it. Other gates still apply.
 
@@ -54,7 +56,7 @@ from pathlib import Path
 
 from operon.agent.task_files import TaskFilesError, inside, limit_folder, same_path
 from operon.agent.tools import FILE_TOOLS, WRITE_FILE, tool_path
-from operon.core.paths import browser_profile_dir
+from operon.core.paths import browser_profile_dir, remote_access_file
 from operon.core.settings import get_settings
 from operon.models.policy import ActionType
 from operon.store import schedules
@@ -142,20 +144,30 @@ def writes_run_record(action: object, *, run_dir: Path) -> str | None:
     return path if any(_is_record(target, root) for target in targets) else None
 
 
-def writes_schedules(action: object) -> str | None:
-    """Return the path if ``action`` would write the scheduled-task file or its lock (KAN-556), else None."""
+def _writes_one_of(action: object, own: tuple[Path, ...]) -> str | None:
+    """Return the path if ``action`` would write one of the files ``own``, else None."""
     written = _written(action)
     if written is None:
         return None
     path, targets = written
-    file = schedules.default_path().resolve()
-    own = (file, file.with_name(file.name + ".lock"))
     # The folder and the name apart, so the file is matched before it exists, also on a case-insensitive disk.
     reached = any(
         same_path(target, one) or (same_path(target.parent, one.parent) and target.name.casefold() == one.name.casefold())
         for target in targets for one in own
     )
     return path if reached else None
+
+
+def writes_schedules(action: object) -> str | None:
+    """Return the path if ``action`` would write the scheduled-task file or its lock (KAN-556), else None."""
+    file = schedules.default_path().resolve()
+    return _writes_one_of(action, (file, file.with_name(file.name + ".lock")))
+
+
+def writes_remote_access(action: object) -> str | None:
+    """Return the path if ``action`` would write the paired phones' file or its lock (KAN-557), else None."""
+    file = remote_access_file().resolve()
+    return _writes_one_of(action, (file, file.with_suffix(".lock")))
 
 
 def reaches_browser_profile(action: object) -> str | None:
@@ -257,7 +269,10 @@ def blocked_file_path(
 ) -> str | None:
     """Return the offending path if ``action`` uses a file path it may not, else None."""
     refused = (
-        writes_run_record(action, run_dir=run_dir) or writes_schedules(action) or reaches_browser_profile(action)
+        writes_run_record(action, run_dir=run_dir)
+        or writes_schedules(action)
+        or writes_remote_access(action)
+        or reaches_browser_profile(action)
     )
     if refused is not None:
         return refused  # before the intent and the allowed folders: neither lifts it

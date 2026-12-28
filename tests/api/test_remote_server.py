@@ -61,6 +61,8 @@ def test_the_default_port(monkeypatch) -> None:
     [
         ({"OPERON_REMOTE_USER": ""}, "OPERON_REMOTE_USER"),
         ({"OPERON_TRUST_GATE": "off"}, "OPERON_TRUST_GATE"),
+        ({"OPERON_MAX_TASK_USD": "0"}, "OPERON_MAX_TASK_USD"),
+        ({"OPERON_BROWSER_MODEL": "gemini-9-unpriced"}, "no price for the model"),
         ({"API_KEYS": "", "OPERON_ALLOW_UNAUTHENTICATED": "true"}, "OPERON_ALLOW_UNAUTHENTICATED"),
     ],
 )
@@ -133,3 +135,14 @@ def test_the_app_window_on_the_phone_port_still_opens(monkeypatch, port, caplog)
         assert cli.main(["app", "--port", str(port)]) == 0
     assert seen == [200]
     assert "main API's port" in caplog.text
+
+
+async def test_a_server_that_ends_before_starting_is_not_reported_as_listening(monkeypatch, port, caplog) -> None:
+    async def fails(*_args, **_kwargs) -> None:
+        raise RuntimeError("no start")
+
+    monkeypatch.setattr(uvicorn.Server, "serve", fails)
+    with caplog.at_level(logging.INFO):
+        assert await remote_server.start_remote_server(get_settings()) is None
+    assert "listening for a paired phone" not in caplog.text and "not opened" in caplog.text
+    assert not _listening(port)

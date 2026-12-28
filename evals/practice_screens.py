@@ -6,7 +6,9 @@
 
 The screens (a code editor, a spreadsheet, a photo editor) are our own HTML, rendered by Playwright at
 2560x1440, so small targets stay small. Each target's box is its element's bounding box at generation time.
-``run`` scores a model the way ``evals.grounding`` does, with its backend, scoring and summary.
+``run`` scores a model the way ``evals.grounding`` does, with its backend, scoring and summary. The report is
+saved before the first call and after each result, so a killed run keeps what it spent; its model calls are in
+``.var/practice/runs/<stamp>/model_calls.jsonl``. The cost cap stops new calls only: calls in flight can go over it.
 """
 
 from __future__ import annotations
@@ -17,16 +19,17 @@ import json
 import math
 import os
 import sys
-import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from evals import grounding
 from evals.bench_runner import current_gemini_model, write_atomically
+from operon.core.run_logging import ensure_console_tag, run_log_scope
 
 WIDTH, HEIGHT = 2560, 1440
 OUT_DIR = Path(".var/practice/screens")
+RUNS_DIR = Path(".var/practice/runs")
 TARGETS_NAME = "targets.json"
 DEFAULT_MAX_COST_USD = 1.0
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -196,7 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-cost-usd", type=float, default=None,
-                        help=f"stop once the run has spent this much; above 0 (default $MAX_RUN_COST_USD or {DEFAULT_MAX_COST_USD:g})")
+                        help="start no new call once the run has spent this much (calls in flight can go over it); above 0 "
+                             f"(default $MAX_RUN_COST_USD or {DEFAULT_MAX_COST_USD:g})")
     return parser
 
 
@@ -213,27 +217,43 @@ def cost_cap(flag: float | None) -> float:
 
 
 async def run(args: argparse.Namespace, make_backend=None) -> int:
-    """Render the screens into a temporary folder, ask the model once per target and save the report."""
+    """Render the screens, ask the model once per target and save the report as the results arrive."""
     cap = cost_cap(args.max_cost_usd)
     model = current_gemini_model(args.model or os.getenv("OPERON_BROWSER_MODEL") or DEFAULT_MODEL)
     effort = args.effort or os.getenv("OPERON_BROWSER_THINKING", "low") or None
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path(args.out_dir or grounding.BENCH_DIR)
-    with tempfile.TemporaryDirectory(prefix="practice-screens-") as work:
-        folder = Path(work)
-        rows = await asyncio.to_thread(generate, folder)
-        picked = [s for s in samples(rows) if not args.only or s.id in args.only]
-        results, stopped = await grounding.run_samples(
-            picked, _Screens(folder), make_backend or grounding.BackendFactory(model, effort), folder / "work",
-            concurrency=args.concurrency, max_cost_usd=cap,
-            on_result=lambda r, done, total: print(f"[{done}/{total}] {r.id}: {r.outcome}", flush=True))
-    summary = grounding.summarize(results)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"practice-screens-{started_at}.json"
-    # No "results" key: the dashboard import takes "summary" plus "results" for a live benchmark report.
-    write_atomically(path, json.dumps({
-        "kind": "practice-screens", "started_at": started_at, "model": model, "effort": effort, "budget_stop": stopped,
-        "summary": summary, "samples": [asdict(r) for r in results]}, indent=2))
+    # Kept after the run: the screenshots and model_calls.jsonl, the record of spend if the run is killed.
+    folder = RUNS_DIR / started_at
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def save(results: list[grounding.SampleResult], stopped: dict | None, *, complete: bool) -> dict:
+        summary = grounding.summarize(results)
+        # No "results" key: the dashboard import takes "summary" plus "results" for a live benchmark report.
+        write_atomically(path, json.dumps({
+            "kind": "practice-screens", "started_at": started_at, "model": model, "effort": effort,
+            "budget_stop": stopped, "complete": complete, "summary": summary,
+            "samples": [asdict(r) for r in results]}, indent=2))
+        return summary
+
+    done_so_far: list[grounding.SampleResult] = []
+
+    def progress(result: grounding.SampleResult, done: int, total: int) -> None:
+        done_so_far.append(result)
+        save(done_so_far, None, complete=False)
+        print(f"[{done}/{total}] {result.id}: {result.outcome}", flush=True)
+
+    rows = await asyncio.to_thread(generate, folder)
+    picked = [s for s in samples(rows) if not args.only or s.id in args.only]
+    save(done_so_far, None, complete=False)
+    ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
+    with run_log_scope("practice-screens", folder):
+        results, stopped = await grounding.run_samples(
+            picked, _Screens(folder), make_backend or grounding.BackendFactory(model, effort), folder,
+            concurrency=args.concurrency, max_cost_usd=cap, on_result=progress)
+    summary = save(results, stopped, complete=True)
     print()
     print(grounding.format_report(summary))
     if stopped:

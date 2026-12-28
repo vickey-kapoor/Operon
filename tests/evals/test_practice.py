@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
-from evals import dashboard, live_bench, practice, practice_desktop, practice_screens
+from evals import (
+    dashboard,
+    grounding,
+    live_bench,
+    practice,
+    practice_desktop,
+    practice_screens,
+)
 from evals.fixture_site import FixtureSite
 from evals.live_bench import run_task, select_tasks, site_apps
 from evals.practice_sites import ADMIN, CITY, build_apps
@@ -19,6 +29,7 @@ from evals.practice_tasks import (
     answer_matches,
     grade,
 )
+from operon.core import run_logging
 from tests.evals.site_http import site_client
 
 TASKS = {t.name: t for t in [*MIND2WEB_TASKS, *WEBARENA_TASKS]}
@@ -240,3 +251,73 @@ def test_the_refused_practice_suites_are_the_runners_own() -> None:
             dashboard.prepare({"suite": suite}, {})
     with pytest.raises(dashboard.UnusableReport):
         dashboard.prepare({"benchmark": practice_desktop.SPEC.benchmark}, {})
+
+
+def test_the_printed_desktop_commands_parse_and_name_a_cap_and_a_checkout() -> None:
+    commands = [part.paid for part in practice.parts() if "practice_desktop run" in part.paid]
+    assert len(commands) == 2
+    for command in commands:
+        args = practice_desktop.build_parser().parse_args(shlex.split(command)[3:])
+        assert args.max_cost_usd == 1 and args.osworld_repo and "<" not in command
+
+
+@pytest.mark.parametrize(("path", "fields"), [
+    ("save", {"id": "riverton-swing"}), ("book", {"id": "pottery-intro"}), ("contact", {"venue": "stone-barn"}),
+    ("newsletter", {"email": "a@example.com"}),
+])
+def test_the_cookie_bar_after_a_form_post_leads_to_a_page_that_exists(site, path: str, fields: dict) -> None:
+    site.reset()
+    with site_client(site.base_url, follow_redirects=True) as browser:
+        shown = browser.post(f"{CITY}/{path}", data=fields).text
+        bar = shown[shown.index('class="cookies"'):]
+        back = re.search(r'name="next" value="([^"]*)"', bar).group(1)
+        response = browser.post(f"{CITY}/consent", data={"choice": "necessary", "next": back})
+        assert response.status_code == 200, back
+
+
+class _Killed(BaseException):
+    pass
+
+
+async def test_a_killed_screens_run_keeps_its_spend_and_its_model_calls(tmp_path, monkeypatch) -> None:
+    def generate(folder):
+        (folder / "code.png").write_bytes(b"png")
+        return [{"id": t.id, "instruction": t.instruction, "image": "code.png", "bbox": [0, 0, 1, 1],
+                 "data_type": t.data_type, "screen": t.screen} for t in practice_screens.TARGETS]
+
+    seen: list[dict] = []
+    scopes: list = []
+
+    async def run_sample(sample, image, make_backend, work_dir):
+        [path] = (tmp_path / "out").glob("practice-screens-*.json")
+        seen.append(json.loads(path.read_text(encoding="utf-8")))
+        scopes.append(run_logging._run_dir.get())
+        if len(seen) == 3:
+            raise _Killed
+        return grounding.SampleResult(
+            id=sample.id, set=sample.set, data_type=sample.data_type, source=sample.source,
+            instruction=sample.instruction, outcome="hit", x=0, y=0, bbox=[0, 0, 1, 1], distance_px=0.0,
+            image_width=1, image_height=1, seconds=0.0, cost_usd=0.1, input_tokens=1, output_tokens=1,
+            cache_read_tokens=None, cache_write_tokens=None, detail="")
+
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    monkeypatch.setattr(practice_screens, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(practice_screens, "generate", generate)
+    monkeypatch.setattr(grounding, "run_sample", run_sample)
+    args = practice_screens.build_parser().parse_args(["run", "--out-dir", str(tmp_path / "out"), "--concurrency", "1"])
+    with pytest.raises(_Killed):
+        await practice_screens.run(args, make_backend=SimpleNamespace())
+    [path] = (tmp_path / "out").glob("practice-screens-*.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert seen[0]["samples"] == [] and report["complete"] is False
+    assert len(report["samples"]) == 2 and report["summary"]["cost_usd"] == pytest.approx(0.2)
+    [folder] = (tmp_path / "runs").iterdir()
+    assert scopes == [folder] * 3  # model_calls.jsonl goes into the log scope's folder
+
+
+def test_the_screens_and_desktop_help_say_the_cap_can_be_passed(capsys) -> None:
+    for main, sentence in ((practice_screens.main, "calls in flight can go over it"),
+                           (practice_desktop.main, "A task is not stopped midway")):
+        with pytest.raises(SystemExit):
+            main(["run", "--help"])
+        assert sentence in " ".join(capsys.readouterr().out.split())

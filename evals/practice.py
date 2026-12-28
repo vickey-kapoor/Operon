@@ -36,7 +36,8 @@ def _live(suite: str) -> tuple[str, str]:
 
 def _desktop(part: str) -> Part:
     return Part(part, tuple((t["id"], t["instruction"]) for t in DESKTOP_TASKS if t["part"] == part),
-                "python -m evals.practice_desktop_free", f"python -m evals.practice_desktop run --part {part}")
+                "python -m evals.practice_desktop_free",
+                f"python -m evals.practice_desktop run --part {part} --max-cost-usd 1 --osworld-repo ~/OSWorld")
 
 
 def parts() -> list[Part]:

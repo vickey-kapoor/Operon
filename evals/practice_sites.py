@@ -127,6 +127,11 @@ class CityApp(BaseApp):
 
     def _page(self, request: Request, title: str, body: str, *, notice: str = "", promo: bool = False) -> Reply:
         back = request.path + ("?" + urlencode(request.fields) if request.fields and request.method == "GET" else "")
+        # A form that only takes a POST has no page to come back to: use the page its form is on.
+        if request.method == "POST" and request.path in (CITY + "/save", CITY + "/book"):
+            back = f"{CITY}/event/{request.get('id')}"
+        elif request.method == "POST" and request.path == CITY + "/contact":
+            back = f"{CITY}/venue/{request.get('venue')}"
         hidden = f'<input type="hidden" name="next" value="{escape(back)}">'
         extra = ""
         if self.consent is None:

@@ -8,6 +8,8 @@ Run before a benchmark run to find problems early; not a score, and no task is c
 is the sanity test's (``evals.sanity``): the real ``operon run`` drives the desktop, plain code grades the end state
 (never a model) and a cut-off task counts the same reserve against the cap. It runs in OSWorld's Python, so it imports
 no ``operon`` and nothing third-party at module level. Paid: it needs Vickey's OK.
+A task is not stopped midway, so a run can end over the cap by up to one task, and with an expensive model that
+overshoot is large.
 ``python -m evals.practice_desktop_free`` is the $0 check of the same path with scripted answers.
 """
 
@@ -675,7 +677,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="evals.practice_desktop", description=(__doc__ or "").split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="print the tasks (free)")
-    runp = sub.add_parser("run", help="run one part's tasks with one model (paid)")
+    over = ("A task is not stopped midway, so a run can end over the cap by up to one task, and with an "
+            "expensive model that overshoot is large.")
+    runp = sub.add_parser("run", help=f"run one part's tasks with one model (paid). {over}", description=over)
     add_list_flag(runp)
     add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
                   job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")

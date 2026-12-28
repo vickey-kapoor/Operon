@@ -1,12 +1,13 @@
-"""Five tiny tasks of our own on the OSWorld docker desktop, with the real models (KAN-526; Vickey, 2026-12-24).
+"""Fifteen small tasks of our own on the OSWorld docker desktop, with the real models (KAN-526, KAN-605).
 
     python -m evals.sanity --list
     python -m evals.sanity run [--model PROFILE] --out DIR --total-cost-usd 1 --osworld-repo ~/OSWorld
     python -m evals.sanity table DIR --models gemini,claude,gpt
 
 A stop sign before a paid benchmark, not a score: the dashboard keeps what it cost and never shows it as a result, it
-is on no leaderboard and is never compared with OSWorld numbers. The real ``operon run --desktop --env osworld`` drives the desktop and plain code checks the end
-state, never a model. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
+is on no leaderboard and is never compared with OSWorld numbers. The real ``operon run --desktop --env osworld`` drives
+the desktop and plain code checks the end state, never a model. The tasks, five easy, five medium and five hard, are in
+``evals.sanity_tasks``. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
 Python, so it imports no ``operon`` and nothing third-party at module level. Paid: it needs Vickey's OK.
 ``python -m evals.sanity_free`` is the $0 check of the same path with scripted answers.
 """
@@ -15,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import io
 import json
 import math
 import os
@@ -24,13 +24,11 @@ import re
 import subprocess
 import sys
 import time
-import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 
-from evals import bench_runner
+from evals import bench_runner, sanity_server
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     BenchSpec,
@@ -50,6 +48,19 @@ from evals.failure_cause import (
     unusable_reply_cause,
 )
 from evals.osworld import make_env
+from evals.sanity_tasks import (
+    LEVELS,
+    LIMITS,
+    SERVER_DIR,
+    SERVER_PORT,
+    TASKS,
+    VM_DIR,
+    WORDS,
+    check,
+    limits,
+    osworld_config,
+    ready,
+)
 
 # A drawn desktop, by screenshot size: the blank screen after boot is about 9 KB. The benchmarks' 200 KB is too much
 # here: a plain web page or an empty sheet stays below it, and each such task waited 150 s for nothing.
@@ -63,8 +74,9 @@ MODELS: dict[str, str] = {
     "claude": "claude-haiku-5-5",
     "gpt": "gpt-6-luna",
 }
-MAX_STEPS = 15
-TASK_TIMEOUT_S = 420.0
+# The easy tasks' limits; each task has its level's (sanity_tasks.LIMITS).
+MAX_STEPS, TASK_TIMEOUT_S = LIMITS["easy"]
+ANSWER_TASKS = ("scroll", "contact")  # checked on what the run said
 SETTLE_S = 5.0
 READY_TIMEOUT_S = 90.0
 READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
@@ -85,175 +97,30 @@ TRANSPORT_ERRORS = frozenset({
     "RemoteProtocolError", "NetworkError", "HTTPStatusError", "EnvironmentUnavailableError", "UnidentifiedImageError",
 }) | OS_ERROR_NAMES
 
-# -- the tasks ------------------------------------------------------------------------------------
-
-VM_DIR = "/home/user/sanity"
-SERVER_PORT = 8765
-WORDS = ("harbor", "violin", "pumpkin", "glacier", "lantern", "walrus")
-ORIGINAL = b"Sanity test: keep these contents.\n"
-CLICKED = "pressed"
-
-TASKS: list[dict[str, str]] = [{"id": task_id, "domain": "sanity", "instruction": instruction} for task_id, instruction in (
-    ("typing", "A text editor is open on the empty file notes.txt. Type hello in it and save the file."),
-    ("button", "A web page is open in Chrome. Press the button labelled Press me, once."),
-    ("cell", "Put the number 42 in cell B2 of the open spreadsheet (sheet.ods) and save the file, keeping its format."),
-    ("scroll", "Scroll to the bottom of the open page and tell me the word at the end. Answer with only that word."),
-    ("rename", "In the open Files window, rename the file old-name.txt to new-name.txt."),
-)]
-
-# The page server on the VM (standard library only). It keeps its files next to itself; only a POST writes.
-SERVER_SCRIPT = """\
-import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent
-PORT, WORD = int(sys.argv[1]), sys.argv[2]
-STYLE = ("<style>html,body{margin:0;height:100%;font-family:sans-serif}"
-         "body{display:flex;align-items:center;justify-content:center}"
-         "form{width:70%;height:60%}button{width:100%;height:100%;font-size:80px}</style>")
-BUTTON = ("<!doctype html><title>Sanity button</title>" + STYLE +
-          '<form method="post" action="/click"><button type="submit">Press me</button></form>')
-LONG = ("<!doctype html><title>Sanity page</title><body style='font-size:24px'>"
-        + "".join(f"<p>Line {n} of a long page.</p>" for n in range(1, 151))
-        + f"<p>The word is {WORD}.</p>")
-
-
-class Handler(BaseHTTPRequestHandler):
-    def page(self, text, status=200):
-        data = text.encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_GET(self):
-        pages = {"/ping": "ok", "/button": BUTTON, "/scroll": LONG}
-        self.page(pages.get(self.path, "not found"), 200 if self.path in pages else 404)
-
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if self.path != "/click":
-            return self.page("not found", 404)
-        (ROOT / "clicked.txt").write_text(\"""" + CLICKED + """\", encoding="utf-8")
-        self.page("<!doctype html><title>Done</title><p>Pressed. Thank you.</p>")
-
-    def log_message(self, *args):
-        pass
-
-
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
-"""
-
-_TABLE = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-_OFFICE = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
-_ODS_TYPE = "application/vnd.oasis.opendocument.spreadsheet"
-
-
-def build_ods() -> bytes:
-    """A small spreadsheet with a header row and an empty B2, made with the standard library."""
-    def cell(text: str) -> str:
-        return f'<table:table-cell office:value-type="string"><text:p>{text}</text:p></table:table-cell>'
-
-    content = (f'<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="{_OFFICE}" '
-               f'xmlns:table="{_TABLE}" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
-               'office:version="1.2"><office:body><office:spreadsheet><table:table table:name="Sheet1">'
-               '<table:table-column table:number-columns-repeated="2"/>'
-               f'<table:table-row>{cell("Item")}{cell("Count")}</table:table-row>'
-               f'<table:table-row>{cell("Apples")}<table:table-cell/></table:table-row>'
-               '</table:table></office:spreadsheet></office:body></office:document-content>')
-    manifest = ('<?xml version="1.0" encoding="UTF-8"?><manifest:manifest '
-                'xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
-                f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{_ODS_TYPE}"/>'
-                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
-                '</manifest:manifest>')
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("mimetype", _ODS_TYPE, compress_type=zipfile.ZIP_STORED)  # first and stored, as ODF asks
-        archive.writestr("META-INF/manifest.xml", manifest)
-        archive.writestr("content.xml", content)
-    return out.getvalue()
-
-
-def ods_number(data: bytes, row: int, column: int) -> float | None:
-    """The numeric value of one cell of the first sheet (0-based); None when it is not a number or cannot be read."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            root = ElementTree.fromstring(archive.read("content.xml"))
-        table = next(root.iter(f"{{{_TABLE}}}table"))
-        row_end = 0
-        for line in table.iter(f"{{{_TABLE}}}table-row"):
-            row_end += int(line.get(f"{{{_TABLE}}}number-rows-repeated", "1"))
-            if row >= row_end:
-                continue
-            column_end = 0
-            for cell in line:
-                if cell.tag not in (f"{{{_TABLE}}}table-cell", f"{{{_TABLE}}}covered-table-cell"):
-                    continue
-                column_end += int(cell.get(f"{{{_TABLE}}}number-columns-repeated", "1"))
-                if column >= column_end:
-                    continue
-                if cell.get(f"{{{_OFFICE}}}value-type") != "float":
-                    return None
-                return float(cell.get(f"{{{_OFFICE}}}value", ""))
-            return None
-    except (OSError, KeyError, ValueError, StopIteration, zipfile.BadZipFile, ElementTree.ParseError):
-        return None
-    return None
-
-
-def _write_step(files: dict[str, bytes]) -> dict[str, Any]:
-    """An OSWorld setup step that makes VM_DIR afresh with these files."""
-    packed = {name: base64.b64encode(data).decode() for name, data in files.items()}
-    script = ("import base64, os, shutil\n"
-              f"d = {VM_DIR!r}\n"
-              "shutil.rmtree(d, ignore_errors=True)\n"
-              "os.makedirs(d)\n"
-              f"for name, data in {packed!r}.items():\n"
-              "    with open(os.path.join(d, name), 'wb') as f:\n"
-              "        f.write(base64.b64decode(data))\n")
-    return {"type": "execute", "parameters": {"command": ["python3", "-c", script]}}
-
-
-def _launch(*command: str) -> dict[str, Any]:
-    return {"type": "launch", "parameters": {"command": list(command)}}
-
-
-def _sleep(seconds: float) -> dict[str, Any]:
-    return {"type": "sleep", "parameters": {"seconds": seconds}}
-
-
-def osworld_config(task_id: str, word: str) -> dict[str, Any]:
-    """The task in OSWorld's format. The evaluator only has to name a real metric: OSWorld's evaluate is never called."""
-    if task_id in ("button", "scroll"):
-        steps = [_write_step({"server.py": SERVER_SCRIPT.encode()}),
-                 _launch("python3", f"{VM_DIR}/server.py", str(SERVER_PORT), word), _sleep(2),
-                 _launch("google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
-                         "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}/{task_id}")]
-    elif task_id == "typing":
-        steps = [_write_step({"notes.txt": b""}), _launch("gedit", f"{VM_DIR}/notes.txt")]
-    elif task_id == "cell":
-        steps = [_write_step({"sheet.ods": build_ods()}), _launch("soffice", "--calc", f"{VM_DIR}/sheet.ods")]
-    elif task_id == "rename":
-        steps = [_write_step({"old-name.txt": ORIGINAL}), _launch("nautilus", "--select", f"{VM_DIR}/old-name.txt")]
-    else:
-        raise ValueError(f"unknown task {task_id}")
-    instruction = next(t["instruction"] for t in TASKS if t["id"] == task_id)
-    return {"id": f"sanity-{task_id}", "instruction": instruction, "config": steps, "evaluator": {"func": "exact_match"}}
-
-
 # -- reading the VM -------------------------------------------------------------------------------
 
 PROBE_SCRIPT = f"""\
 import base64, json, os, subprocess, urllib.request
 d = {VM_DIR!r}
-files = {{}}
-for name in (os.listdir(d) if os.path.isdir(d) else []):
-    path = os.path.join(d, name)
+files, total = {{}}, 0
+for root, folders, names in os.walk(d):
+    folders.sort()
+    for name in sorted(names):
+        path = os.path.join(root, name)
+        if len(files) >= 200 or not os.path.isfile(path):
+            continue
+        size = os.path.getsize(path)
+        if size > 200000 or total + size > 2000000:
+            continue
+        total += size
+        with open(path, 'rb') as f:
+            files[os.path.relpath(path, d)] = base64.b64encode(f.read()).decode()
+records = {{}}
+for name in {sanity_server.RECORD_FILES!r}:
+    path = os.path.join({SERVER_DIR!r}, name)
     if os.path.isfile(path) and os.path.getsize(path) <= 200000:
         with open(path, 'rb') as f:
-            files[name] = base64.b64encode(f.read()).decode()
+            records[name] = base64.b64encode(f.read()).decode()
 server = False
 try:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
@@ -272,13 +139,15 @@ try:
             windows.append(parts[3])
 except (OSError, subprocess.SubprocessError) as exc:
     windows_error = '%s: %s' % (type(exc).__name__, exc)
-print(json.dumps({{'files': files, 'server': server, 'windows': windows, 'windows_error': windows_error}}))
+print(json.dumps({{'files': files, 'records': records, 'server': server, 'windows': windows,
+                  'windows_error': windows_error}}))
 """
 
 
 def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
-    """``{"files": {name: bytes}, "server": bool, "windows": [title]}`` read from the VM. A transport or guest error,
-    or windows that cannot be listed, raise: it is the setup's problem. A file that is not there is only missing."""
+    """``{"files": {path: bytes}, "records": {name: bytes}, "server": bool, "windows": [title]}`` read from the VM:
+    the task folder's files with their paths in it, and what the page server recorded. A transport or guest error, or
+    windows that cannot be listed, raise: it is the setup's problem. A file that is not there is only missing."""
     import httpx
 
     with httpx.Client(timeout=30, trust_env=False, transport=transport) as client:
@@ -290,35 +159,9 @@ def probe_vm(url: str, *, transport: Any = None) -> dict[str, Any]:
     state = json.loads(reply["output"])
     if state.get("windows_error"):
         raise RuntimeError(f"cannot list the windows on the VM (wmctrl -l): {state['windows_error']}")
-    return {"files": {name: base64.b64decode(data) for name, data in state["files"].items()},
+    return {**{key: {name: base64.b64decode(data) for name, data in state[key].items()}
+               for key in ("files", "records")},
             "server": bool(state["server"]), "windows": [str(title) for title in state["windows"]]}
-
-
-def ready(task_id: str, state: dict[str, Any]) -> bool:
-    """The setup is in place: the files are there, the page server (where used) answers and the app's window is open."""
-    needed = {"typing": "notes.txt", "button": "server.py", "cell": "sheet.ods", "scroll": "server.py",
-              "rename": "old-name.txt"}[task_id]
-    window = {"typing": "notes.txt", "button": "Sanity button", "cell": "sheet.ods", "scroll": "Sanity page",
-              "rename": "sanity"}[task_id]
-    return (needed in state["files"] and (task_id not in ("button", "scroll") or state["server"])
-            and any(window in title for title in state["windows"]))
-
-
-def check(task_id: str, state: dict[str, Any], *, answer: str | None = None, word: str = "") -> bool:
-    """Whether the task is done, by plain code. ``answer`` and ``word`` are the scroll task's."""
-    files = state["files"]
-    if task_id == "typing":
-        return files.get("notes.txt", b"").decode("utf-8", "replace").strip() == "hello"
-    if task_id == "button":
-        return files.get("clicked.txt", b"").decode("utf-8", "replace").strip() == CLICKED
-    if task_id == "cell":
-        return ods_number(files.get("sheet.ods", b""), 1, 1) == 42
-    if task_id == "scroll":
-        said = set(re.findall(r"[a-z]+", (answer or "").lower()))
-        return bool(word) and said & set(WORDS) == {word}
-    if task_id == "rename":
-        return files.get("new-name.txt") == ORIGINAL and "old-name.txt" not in files
-    raise ValueError(f"unknown task {task_id}")
 
 
 def final_words(run_dir: Path | None) -> str | None:
@@ -391,7 +234,7 @@ class SanityEnv:
     def evaluate(self) -> float:
         state = self.probe(self.url)
         answer = None
-        if self.task_id == "scroll":
+        if self.task_id in ANSWER_TASKS:
             run_id = bench_runner.find_run_since(self.runs_root, self.since)
             answer = final_words(Path(self.runs_root) / run_id if run_id else None)
         return 1.0 if check(self.task_id, state, answer=answer, word=self.word) else 0.0
@@ -509,8 +352,14 @@ def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str
 
 def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_factory: Callable[[Path], Any],
             run: Callable[..., subprocess.CompletedProcess], choose_word: Callable[[Sequence[str]], str]) -> int:
-    tasks = pick_tasks(args, TASKS)
-    if tasks is None:
+    listed, minutes = args.list, args.job_minutes
+    args.list = args.job_minutes = False
+    tasks = pick_tasks(args, TASKS) or []
+    if listed:
+        print_tasks(tasks)
+        return 0
+    if minutes:
+        print(job_minutes(tasks, args.task_timeout))
         return 0
     check_model_flags(parser, args)
     if args.done_check == "on":
@@ -551,11 +400,15 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 
     def run_task(env: SanityEnv, task: dict[str, str], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
         env.runs_root = runs_root
-        return bench_runner.run_one(
+        steps, seconds = limits(task["id"])
+        steps = args.max_steps if args.max_steps is not None else steps
+        seconds = args.task_timeout if args.task_timeout is not None else seconds
+        row = bench_runner.run_one(
             SPEC, env, task, {"id": task["id"]}, url=lambda: env.url,
             task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url),
-            max_steps=args.max_steps, timeout_s=args.task_timeout, python=args.operon_python, runs_root=runs_root,
+            max_steps=steps, timeout_s=seconds, python=args.operon_python, runs_root=runs_root,
             settle_s=SETTLE_S, logs_dir=logs_dir, run=run)
+        return {**row, "kind": task["kind"], "level": task["level"], "max_steps": steps, "timeout_s": seconds}
 
     # run_suite's cap counts recorded cost only, so a cut-off task's reserve is checked here before each later task.
     results: list[dict[str, Any]] = []
@@ -650,8 +503,9 @@ def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return reports, bad
 
 
-def table(folder: Path, names: list[str]) -> tuple[str, bool]:
-    """The markdown table, and whether every requested model passed every task."""
+def table(folder: Path, names: list[str], level: str = "") -> tuple[str, bool]:
+    """The markdown table, and whether every requested model passed every task (of ``level``, when given)."""
+    tasks = [t for t in TASKS if level in ("", t["level"])]
     reports, bad = load_reports(folder)
     cells: dict[tuple[str, str], str] = {}
     notes: list[str] = []
@@ -671,7 +525,7 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
                     continue
                 rows[row["id"]], folders[row["id"]] = row, report["folder"]
         stopped = any(r.get("budget_stop") for r in mine)
-        for task in TASKS:
+        for task in tasks:
             row = rows.get(task["id"])
             if row is None:
                 ok = False
@@ -695,9 +549,19 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
                     note, last = log_ending(folders[task["id"]] / f"{SPEC.prog}-logs" / f"{task['id']}.log")
                     reason = f"{note}: {last}" if last else error or str(row.get("note"))
                 notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}")
-    lines = ["## Sanity test (five tasks of our own; a stop sign, not a score)", "",
-             "| task | " + " | ".join(names) + " |", "|---" * (len(names) + 1) + "|"]
-    lines += [f"| {t['id']} | " + " | ".join(cells[n, t["id"]] for n in names) + " |" for t in TASKS]
+    lines = ["## Sanity test (fifteen tasks of our own; a stop sign, not a score)", "",
+             "| task | kind | level | " + " | ".join(names) + " |", "|---" * (len(names) + 3) + "|"]
+    lines += [f"| {t['id']} | {t['kind']} | {t['level']} | " + " | ".join(cells[n, t["id"]] for n in names) + " |"
+              for t in tasks]
+    lines.append("")
+    for name in names:
+        passed = []
+        for one in LEVELS:
+            ids = [t["id"] for t in tasks if t["level"] == one]
+            if ids:
+                good = sum(cells[name, task_id].startswith("pass ") for task_id in ids)
+                passed.append(f"{good} of {len(ids)} {one}")
+        lines.append(f"{name} passed {', '.join(passed)} tasks.")
     if notes:
         lines += ["", *notes]
     lines += ["", f"Total cost: ${total:.3f}"]
@@ -716,15 +580,28 @@ def table(folder: Path, names: list[str]) -> tuple[str, bool]:
 # -- the command line -----------------------------------------------------------------------------
 
 
+def job_minutes(tasks: Sequence[dict[str, str]], task_timeout: float | None = None) -> int:
+    """Minutes a CI job needs for one model to run ``tasks``, as ``bench_runner.job_minutes`` counts them, each task
+    with its own time limit unless ``task_timeout`` is given."""
+    setup = bench_runner.job_minutes(0)
+    return setup + sum(bench_runner.job_minutes(1, task_timeout or limits(t["id"])[1]) - setup for t in tasks)
+
+
+def print_tasks(tasks: Sequence[dict[str, str]]) -> None:
+    for t in tasks:
+        steps, seconds = limits(t["id"])
+        print(f"{t['id']:<9} {t['kind']:<13} {t['level']:<7} {steps} steps, {seconds:.0f} s  {t['instruction']}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="evals.sanity", description=(__doc__ or "").split("\n")[0])
     add_list_flag(parser)
     sub = parser.add_subparsers(dest="command")
-    runp = sub.add_parser("run", help="run one model on the five tasks (paid)")
+    runp = sub.add_parser("run", help="run one model on the fifteen tasks (paid)")
     add_list_flag(runp)
     add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
                   job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
-    runp.set_defaults(max_steps=MAX_STEPS, task_timeout=TASK_TIMEOUT_S)
+    runp.set_defaults(max_steps=None, task_timeout=None)  # None: each task's own (its level's)
     runp.add_argument("--total-cost-usd", type=float, help="the cap shared by every model's run into --out")
     runp.add_argument("--osworld-repo", default=os.environ.get("OSWORLD_REPO", ""), help="path to an OSWorld checkout")
     runp.add_argument("--gemini-base-url", default="", type=loopback_url,
@@ -733,6 +610,7 @@ def build_parser() -> argparse.ArgumentParser:
     tablep = sub.add_parser("table", help="print the results of the runs in a folder (free)")
     tablep.add_argument("folder")
     tablep.add_argument("--models", default=",".join(MODELS), help="which of " + ", ".join(MODELS) + " were run")
+    tablep.add_argument("--level", default="", help="only the tasks of this level: " + ", ".join(LEVELS))
     return parser
 
 
@@ -747,12 +625,13 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
         names = [n.strip() for n in args.models.split(",") if n.strip()]
         if not names or any(n not in MODELS for n in names):
             parser.error("--models takes " + ", ".join(MODELS))
-        text, ok = table(Path(args.folder), names)
+        if args.level not in ("", *LEVELS):
+            parser.error("--level takes " + ", ".join(LEVELS))
+        text, ok = table(Path(args.folder), names, args.level)
         print(text, end="")
         return 0 if ok else 1
     if args.list:
-        for t in TASKS:
-            print(f"{t['id']:<8} {t['instruction']}")
+        print_tasks(TASKS)
         return 0
     parser.error("choose run or table")
 

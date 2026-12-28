@@ -1,5 +1,5 @@
-# KAN-526: the five sanity tasks on OSWorld's docker desktop, real operon run, scripted model: a right answer must pass
-# and a wrong one must fail. $0, no secrets.
+# KAN-526, KAN-605: the fifteen sanity tasks on OSWorld's docker desktop, real operon run, scripted model: a right answer
+# must pass and a wrong one must fail. One job per level, ten cases each. $0, no secrets.
 name: Check the sanity tasks with scripted answers (free)
 
 on:
@@ -23,11 +23,17 @@ concurrency:
 
 jobs:
   check:
-    name: Run ten scripted cases on a free desktop
+    name: Run the ${{ matrix.level }} scripted cases on a free desktop
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Setup, then the cases: none starts after --budget-minutes, and the last one may run to its own time limit.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [easy, medium, hard]
     env:
       PYTHONUNBUFFERED: "1"
+      LEVEL: ${{ matrix.level }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,18 +48,18 @@ jobs:
       - name: Set up OSWorld, Operon and the desktop image
         run: scripts/sanity-setup.sh
 
-      - name: Run the ten cases
+      - name: Run the cases of this level
         env:
           GEMINI_API_KEY: fake-test-key
         run: |
           cd "$RUNNER_TEMP"
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity_free --osworld-repo OSWorld \
-            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out --budget-minutes 55
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out --level "$LEVEL" --budget-minutes 70
 
       - name: The table of the right answers
         run: |
           cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-free-out/right --models gemini
+          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-free-out/right --models gemini --level "$LEVEL"
 
       - name: Remove the desktop containers
         if: always()

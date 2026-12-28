@@ -89,13 +89,14 @@ async def observer_settings() -> dict:
     """Settings that change how runs behave, as this server sees them (env plus ``.env``).
     The benchmarks record ``trust_gate`` so a gate-on run is never compared with gate-off ones,
     and ``tools`` (RFC 0002) so a run with tools is never compared with one without. The live benchmark
-    refuses browser tasks when ``browser_profile`` is on (KAN-573)."""
+    refuses browser tasks when ``browser_profile`` is on (KAN-573), and any run when ``stuck_model`` is on (KAN-574)."""
     from operon.agent.tools import enabled_tools
 
     return {
         "trust_gate": "on" if make_trust_gate().enabled else "off",
         "tools": ",".join(enabled_tools()) or "off",
         "browser_profile": "on" if get_settings().browser_profile else "off",
+        "stuck_model": "on" if get_settings().stuck_model else "off",
     }
 
 

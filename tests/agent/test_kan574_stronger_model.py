@@ -11,6 +11,7 @@ import httpx
 import pytest
 from PIL import Image
 
+from operon.agent import control as run_control
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
 from operon.api.runtime_config import validate_modes
@@ -134,6 +135,29 @@ async def test_one_failed_check_between_passes_changes_nothing(monkeypatch, tmp_
     run_id = loop.run_store.create_run("Save the form").run_id
     state = await _drive(loop, run_id, 5)
     assert fake.models == [NORMAL] * 5 and state.stuck_model_steps is None
+
+
+@pytest.mark.parametrize("kind", ["correction", "message"])
+async def test_the_persons_words_start_the_failed_check_count_over(monkeypatch, tmp_path, kind) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 2)  # a stronger step is now due
+    if kind == "correction":
+        run_control.set_override_hint(run_id, "use the other button")
+    else:
+        run_control.queue_note(run_id, "use the other button")
+    state = await _drive(loop, run_id, 1)
+    assert fake.models == [NORMAL] * 3 and state.stuck_model_steps is None
+
+
+async def test_a_resume_starts_the_failed_check_count_over(monkeypatch, tmp_path) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 2)
+    await loop.run_store.set_status(run_id, RunStatus.WAITING_FOR_USER)
+    await loop.resume_run(run_id)
+    state = await _drive(loop, run_id, 1)
+    assert fake.models == [NORMAL] * 3 and state.stuck_model_steps is None
 
 
 async def test_off_by_default(monkeypatch, tmp_path) -> None:

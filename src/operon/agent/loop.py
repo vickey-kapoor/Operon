@@ -1895,6 +1895,7 @@ class AgentLoop:
                 hint_for = answered_hint if answer is not None else unanswered_hint
                 add_hints([hint_for(asked)], source=ASK_USER, run_id=run_id)
         self._peek(run_id).pause_requested = False
+        self._forget_failed_checks(run_id)
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         record.hitl_message = None  # KAN-473: answered; a later pause with no reason of its own must not show it
         if reviewing:
@@ -2413,7 +2414,8 @@ class AgentLoop:
         await self._consume_force_fresh_perception(ctx.record)
         await self._capture_stage(ctx)
         await self._smart_capture_stage(ctx)
-        self._consume_override_hint(ctx)
+        if self._consume_override_hint(ctx):
+            self._forget_failed_checks(ctx.run_id)
         self._add_task_note(ctx)
         self._add_secrets_hint(ctx)
         if (early := await self._planner_stage(ctx)) is not None:
@@ -2593,11 +2595,12 @@ class AgentLoop:
         frames = pop() if callable(pop) else None
         return frames if isinstance(frames, list) else []
 
-    def _consume_override_hint(self, ctx: StepContext) -> None:
+    def _consume_override_hint(self, ctx: StepContext) -> bool:
         """Hand the model any correction the user sent during a HITL pause.
 
-        Runs before perceive(): combined backends (Gemini) choose the action inside
-        perceive(), so a hint added after it would only reach the model a step late.
+        Returns whether the person's words were consumed. Runs before perceive(): combined
+        backends (Gemini) choose the action inside perceive(), so a hint added after it would
+        only reach the model a step late.
         """
         pending = run_control.pending_items(ctx.run_id)  # both read before anything is consumed
         arrived = run_control.pending_in_arrival_order(ctx.run_id)
@@ -2650,6 +2653,8 @@ class AgentLoop:
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
+            return True
+        return False
 
     @staticmethod
     def _planner_of(record) -> SubtaskPlannerState:
@@ -3418,6 +3423,13 @@ class AgentLoop:
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if callable(add_hints):
             add_hints([loop_note(progress_trace.no_progress_streak, pattern)], source="loop_flag", run_id=ctx.run_id)
+
+    def _forget_failed_checks(self, run_id: str) -> None:
+        """KAN-574: the person answered or corrected the run, so failures from before do not escalate. A stronger
+        step still replaying its approved calls stays the stronger one (``strong_step``)."""
+        scratch = self._peek(run_id)
+        scratch.failed_checks = 0
+        scratch.stuck_reason = None
 
     def _choose_step_model(self, run_id: str) -> None:
         """KAN-574: tell the backend, every step, whether this turn goes to the stronger model."""

@@ -9,6 +9,9 @@ Status: built behind `OPERON_STUCK_MODEL`, empty (off) by default. Not tried aga
 - 2 checks in a row did not pass, or
 - the progress tracker reports a new loop (no note is sent; `OPERON_LOOP_FLAG` is not needed).
 
+When a person answers or corrects the run (a resume, a correction or a message), the count of failed checks starts
+over and a stronger step still due is dropped.
+
 After that one step the run goes back to the normal model. The stronger step's own result is not counted, so two
 steps running never use it. The conversation is the same one; only the model id of the API call changes.
 

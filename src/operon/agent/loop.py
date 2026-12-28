@@ -2558,13 +2558,18 @@ class AgentLoop:
         except Exception as exc:
             self._recovered(ctx.run_id, "smart_close_up", exc)
         try:
+            # First, and on its own: a file problem below must not leave the backend with an earlier try's pictures.
+            add(images, ctx.run_id, path)
+        except Exception as exc:
+            self._recovered(ctx.run_id, "smart_capture", exc)
+            return
+        try:
             # A step that was cancelled and runs again uses this folder again: drop what the first try saved.
             folder = Path(path).parent
             for old in [*folder.glob("smart_frame_*.jpg"), folder / "smart_closeup.png"]:
                 old.unlink(missing_ok=True)
-            add(images, ctx.run_id, path)
             for image in images:
-                (Path(path).parent / image.name).write_bytes(image.data)
+                (folder / image.name).write_bytes(image.data)
         except Exception as exc:
             self._recovered(ctx.run_id, "smart_capture", exc)
 

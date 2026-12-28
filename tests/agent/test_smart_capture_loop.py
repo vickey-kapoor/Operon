@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -49,3 +50,24 @@ async def test_a_step_run_again_in_the_same_folder_drops_the_first_tries_picture
     assert (tmp_path / "smart_frame_1.jpg").read_bytes() == b"new"
     assert not old[1].exists() and not old[2].exists()
     assert (tmp_path / "before.png").exists()
+
+
+async def test_an_old_picture_that_cannot_be_deleted_still_gives_the_backend_this_tries_pictures(
+    tmp_path, monkeypatch
+) -> None:
+    loop, ctx, _, _ = _setup(tmp_path, monkeypatch, flag=False, action=CLICK, peek=None)
+    monkeypatch.setenv("OPERON_SMART_CAPTURE", "true")
+    add = Mock()
+    loop.perception_service = SimpleNamespace(add_step_images=add)
+    loop._recovered = Mock()
+    (tmp_path / "smart_closeup.png").write_bytes(b"first try")
+
+    def locked(self, missing_ok: bool = False) -> None:  # as a file another program holds open on Windows
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", locked)
+
+    await loop._smart_capture_stage(ctx)
+
+    add.assert_called_once_with([], "r1", ctx.frame.artifact_path)
+    loop._recovered.assert_called_once()

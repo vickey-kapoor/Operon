@@ -31,8 +31,9 @@ back. A click that runs and does nothing passes. Only the loop flag catches that
 
 ## When a call fails
 
-Only which model is asked changes here. After a timeout no other call is made: the timed-out call may be billed and
-is not counted against the dollar cap, so the step fails as it does without this feature.
+Only which model is asked changes here. When a call ends in a timeout, no other model is asked: the timed-out call
+may be billed and is not counted against the dollar cap, so the step fails as it does without this feature. (The HTTP
+client still retries a timeout itself. If a later try fails another way, the fallbacks below apply.)
 
 1. The stronger call fails with an API error (not a block or a timeout): the normal model is asked for that step.
 2. Later, a normal call fails with an HTTP 400 while the history holds a stronger model's turn: it is tried once

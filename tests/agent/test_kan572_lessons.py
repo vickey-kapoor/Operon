@@ -67,8 +67,9 @@ class Run:
 
     def __init__(self, monkeypatch, root: Path, *, ok: bool = False, writer=None, url: str = SHOP,
                  intent: str = "Buy the item", stop: StopReason = StopReason.REPEATED_ACTION_WITHOUT_PROGRESS,
-                 cause: RunFailureCause | None = None, benchmark: str | None = None, desktop: bool = False):
-        self.loop, _, self.state = _loop(monkeypatch, [CLICK] * 3)
+                 cause: RunFailureCause | None = None, benchmark: str | None = None, desktop: bool = False,
+                 action: AgentAction = CLICK):
+        self.loop, _, self.state = _loop(monkeypatch, [action] * 3)
         self.root = root
         self.loop.run_store.root_dir = str(root)
         self.loop.run_store.before_artifact_path = lambda run_id, i: str(root / run_id / f"step_{i}" / "before.png")
@@ -196,6 +197,34 @@ async def test_secrets_are_masked_in_the_lesson_file_and_the_calls_files(monkeyp
                     if p.is_file())
     assert "password box" in saved and typed not in saved
     assert typed not in writer.prompts[0]
+
+
+async def test_a_secret_with_odd_whitespace_is_masked_before_it_is_collapsed(monkeypatch, tmp_path: Path) -> None:
+    typed = "correct  horse\nbattery"
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())
+    monkeypatch.setattr(secret_text, "_env_secret_values", lambda: [typed])
+    writer = FakeWriter(json.dumps({"lesson": f"Type {typed} in the box first."}))
+    action = AgentAction(action_type=ActionType.TYPE, x=3, y=4, text=typed)
+    run = Run(monkeypatch, tmp_path, writer=writer, intent=f"Sign in with {typed} now", action=action)
+
+    await run.step()
+
+    saved = "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("*") if p.is_file())
+    assert "in the box first" in _only(tmp_path).text
+    assert "Last actions:" in writer.prompts[0]  # the history, which the task note puts on one line
+    for text in (writer.prompts[0], saved):
+        assert "horse" not in text and "battery" not in text
+
+
+def test_a_lesson_is_masked_before_its_whitespace_is_collapsed(monkeypatch, tmp_path: Path) -> None:
+    typed = "a1  b2"  # collapsed it is too short to have a masked form of its own
+    monkeypatch.setattr(secret_text, "_MASKER", secret_text.Masker())
+    monkeypatch.setattr(secret_text, "_env_secret_values", lambda: [typed])
+    _seed(tmp_path, task=f"Use {typed}", text=f"Type {typed} first.")
+    prompt = lessons.build_prompt(f"Use {typed}", "max_steps", f"saw {typed}", f"1. typed {typed}")
+
+    for text in (_files(tmp_path)[0].read_text(encoding="utf-8"), prompt):
+        assert "a1 b2" not in " ".join(text.split())
 
 
 @pytest.mark.parametrize(

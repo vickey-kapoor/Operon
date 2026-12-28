@@ -14,9 +14,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from operon.agent.intent_check import _latest_usage
-from operon.core.secret_text import loop_text
+from operon.agent.task_note import build_task_note
+from operon.core.secret_text import default_masker, loop_text
 from operon.core.untrusted import mark
 from operon.models.common import RunFailureCause
+from operon.models.execution import ExecutedAction
+from operon.models.state import AgentState
 from operon.models.usage import ModelUsage
 from operon.store.lessons import Lesson
 
@@ -71,13 +74,32 @@ class LessonResult:
     prompt: str | None = None
 
 
+def history_of(state: AgentState, plan_steps: list[str], max_items: int) -> str:
+    """The run's task note for the prompt. Its inputs are masked first: the note puts each text on one line, where a
+    secret with a double space or a line break would no longer match. Raises when the secrets cannot be read."""
+    masker = default_masker().model
+    actions = [
+        ExecutedAction.model_validate_json(json.dumps(masker.mask_json(item.model_dump(mode="json"))))
+        for item in state.action_history
+    ]
+    return build_task_note(
+        loop_text(state.intent),
+        state.step_count,
+        actions,
+        state.verification_history,
+        plan_steps=[loop_text(step) for step in plan_steps],
+        max_items=max_items,
+    )
+
+
 def build_prompt(intent: str, cause: str, detail: str | None, history: str) -> str:
     return loop_text(
         LESSON_PROMPT.format(
-            intent=" ".join((intent or "").split()) or "(none)",
+            # Each text is masked as it was written, before its whitespace is collapsed or anything is added.
+            intent=" ".join(loop_text(intent or "").split()) or "(none)",
             cause=cause,
-            detail=mark(detail) if detail else "",
-            history=mark(history) if history else "(nothing ran)",
+            detail=mark(loop_text(detail)) if detail else "",
+            history=mark(loop_text(history)) if history else "(nothing ran)",
         )
     )
 
@@ -91,7 +113,7 @@ def parse_lesson(raw: str) -> str | None:
     except (TypeError, ValueError):
         return None
     lesson = data.get("lesson") if isinstance(data, dict) else None
-    return " ".join(lesson.split()) if isinstance(lesson, str) else None
+    return lesson.strip() if isinstance(lesson, str) else None  # masked before its whitespace is collapsed
 
 
 async def write_lesson(client: Any, prompt: str) -> LessonResult:

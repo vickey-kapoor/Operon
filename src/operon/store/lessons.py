@@ -49,10 +49,12 @@ class Lesson:
 
 
 def clean_line(text: str, limit: int) -> str | None:
-    """``text`` on one line, masked and then cut; None when the stored secrets cannot be read."""
-    masked = saved_text(" ".join((text or "").split()))
+    """``text`` masked, then put on one line, then cut; None when the stored secrets cannot be read. The mask comes
+    first: a secret with a double space or a line break no longer matches once the whitespace is collapsed."""
+    masked = saved_text(text or "")
     if masked == WITHHELD:
         return None
+    masked = " ".join(masked.split())
     return masked[: safe_end(masked, limit)].strip()
 
 

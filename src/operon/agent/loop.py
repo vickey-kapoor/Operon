@@ -3380,14 +3380,7 @@ class AgentLoop:
             client = GeminiHttpClient(
                 model=settings.lesson_model, timeout_seconds=lessons.LESSON_DEADLINE_S - 2, max_retries=0
             )
-        history = build_task_note(
-            state.intent,
-            state.step_count,
-            state.action_history,
-            state.verification_history,
-            plan_steps=self._saved_plan_steps(run_id),
-            max_items=settings.task_note_max_items,
-        )
+        history = lessons.history_of(state, self._saved_plan_steps(run_id), settings.task_note_max_items)
         cause = state.failure_cause.value if state.failure_cause else "unknown"
         result = await lessons.write_lesson(
             client, lessons.build_prompt(state.intent, cause, state.failure_detail, history)

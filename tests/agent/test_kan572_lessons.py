@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -516,3 +517,47 @@ def test_the_late_scrub_of_a_lesson_holds_the_store_lock(monkeypatch, tmp_path: 
     assert waited == [True]
     item = _only(tmp_path)
     assert item.score == 1 and typed not in item.text
+
+
+async def test_a_cancel_during_the_call_is_reported_as_a_cost_gap(monkeypatch, tmp_path: Path) -> None:
+    sent = asyncio.Event()
+
+    class Hanging(FakeWriter):
+        async def generate_policy(self, prompt: str) -> str:
+            sent.set()
+            await asyncio.Event().wait()
+            return ""
+
+    run = Run(monkeypatch, tmp_path, writer=Hanging())
+    step = asyncio.create_task(run.step())
+    await asyncio.wait_for(sent.wait(), timeout=10)
+    step.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await step
+
+    step_dir = tmp_path / "run-1" / "step_1"
+    assert step_missing_usage(step_dir)
+    assert "ended in failure" in (step_dir / "lesson_prompt.txt").read_text(encoding="utf-8")
+
+
+async def test_a_cancel_after_the_answer_keeps_the_calls_cost(monkeypatch, tmp_path: Path) -> None:
+    saving, release = threading.Event(), threading.Event()
+    real_add = LessonStore.add
+
+    def add(self, **kwargs):
+        saving.set()
+        release.wait(timeout=10)
+        return real_add(self, **kwargs)
+
+    monkeypatch.setattr(LessonStore, "add", add)
+    run = Run(monkeypatch, tmp_path, writer=FakeWriter(usage=_usage()))
+    step = asyncio.create_task(run.step())
+    assert await asyncio.to_thread(saving.wait, 10)
+    step.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await step
+    release.set()
+
+    assert run_spend_usd(tmp_path / "run-1") == pytest.approx(0.002)

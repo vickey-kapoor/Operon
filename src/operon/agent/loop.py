@@ -3444,22 +3444,22 @@ class AgentLoop:
             )
         history = lessons.history_of(state, self._saved_plan_steps(run_id), settings.task_note_max_items)
         cause = state.failure_cause.value if state.failure_cause else "unknown"
-        result = await lessons.write_lesson(
-            client, lessons.build_prompt(state.intent, cause, state.failure_detail, history)
-        )
+        prompt = lessons.build_prompt(state.intent, cause, state.failure_detail, history)
         step_index = max(1, state.step_count)
         step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
-        step_dir.mkdir(parents=True, exist_ok=True)
-        # The call's files first: its cost is kept even if the lesson cannot be saved.
-        raw = result.raw
-        if raw is None and result.usage is None:
-            # Nothing says what the call cost: a raw file with no usage file is reported as a gap (KAN-177).
-            raw = f"(no answer: {result.error})"
-        (step_dir / "lesson_prompt.txt").write_text(saved_text(result.prompt or ""), encoding="utf-8")
-        if raw is not None:
-            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8")
-        if result.usage is not None:
-            (step_dir / lessons.LESSON_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+        try:
+            result = await lessons.write_lesson(client, prompt)
+        except asyncio.CancelledError:
+            # A cancel during the call: it may still be billed, so it is saved as a call with no answer (a cost gap).
+            try:
+                self._save_lesson_call(
+                    step_dir, lessons.LessonResult(error="the step was cancelled during the call", prompt=prompt)
+                )
+            except OSError as exc:
+                self._recovered(run_id, "lessons_save", exc)
+            raise
+        # The call's files before the next await: its cost is kept even if the lesson cannot be saved.
+        self._save_lesson_call(step_dir, result)
         text = lesson_store.clean_line(result.lesson, lesson_store.MAX_LESSON_CHARS)
         saved_id = None
         if text and text not in sent:  # one the run already had did not help: not written anew
@@ -3485,6 +3485,19 @@ class AgentLoop:
             ),
             encoding="utf-8",
         )
+
+    def _save_lesson_call(self, step_dir: Path, result: lessons.LessonResult) -> None:
+        """The lesson call's prompt, answer and cost (KAN-572)."""
+        step_dir.mkdir(parents=True, exist_ok=True)
+        raw = result.raw
+        if raw is None and result.usage is None:
+            # Nothing says what the call cost: a raw file with no usage file is reported as a gap (KAN-177).
+            raw = f"(no answer: {result.error})"
+        (step_dir / "lesson_prompt.txt").write_text(saved_text(result.prompt or ""), encoding="utf-8")
+        if raw is not None:
+            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8")
+        if result.usage is not None:
+            (step_dir / lessons.LESSON_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
 
     def _add_task_note(self, ctx: StepContext) -> None:
         """Send the running task note with this step (OPERON_TASK_NOTE, KAN-102).

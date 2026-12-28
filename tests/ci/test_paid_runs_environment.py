@@ -734,11 +734,11 @@ def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
 @pytest.mark.parametrize(("planner", "cap", "ok"), [
-    ("none", "2", True), ("none", "2.01", False), ("none", "8", False),
-    ("claude-sonnet-5-5", "2.01", True), ("claude-sonnet-5-5", "8", True), ("claude-sonnet-5-5", "8.01", False),
+    ("none", "2", True), ("none", "2.01", False),
+    ("claude-sonnet-5-5", "2", True), ("claude-sonnet-5-5", "2.01", False), ("claude-sonnet-5-5", "8", False),
     ("claude-sonnet-5-5", "0.5", False), ("claude-opus-5-5", "1", False), ("", "1", False),
 ])
-def test_only_a_planner_run_may_cap_above_two_dollars(planner: str, cap: str, ok: bool) -> None:
+def test_no_sanity_run_may_cap_above_two_dollars_with_or_without_a_planner(planner: str, cap: str, ok: bool) -> None:
     workflow = _workflows()["sanity.yml"]
     inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
     assert inputs["max_cost_usd"]["default"] == "1" and inputs["planner"]["default"] == "none"

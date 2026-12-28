@@ -33,7 +33,7 @@ on:
         options: ["none", "claude-sonnet-5-5"]
         default: "none"
       max_cost_usd:
-        description: "The cap for the whole run, all models together, in USD (0.25 to 2, or to 8 with a planner; at least 0.75 with all three, which get an equal share each); a run can end a little over, by at most one task"
+        description: "The cap for the whole run, all models together, in USD (0.25 to 2; at least 0.75 with all three, which get an equal share each); a run can end a little over, by at most one task"
         default: "1"
       dry_run:
         description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call (KAN-282 gate check)"
@@ -65,10 +65,9 @@ jobs:
         run: |
           case "$MODEL" in (all | gemini | claude | gpt) ;; (*) echo "::error::model must be all, gemini, claude or gpt"; exit 1;; esac
           case "$PLANNER" in (none | claude-sonnet-5-5) ;; (*) echo "::error::planner must be none or claude-sonnet-5-5"; exit 1;; esac
-          most=2; if [ "$PLANNER" != none ]; then most=8; fi  # KAN-605: a raised cost cap; it needs the owner's own yes before merge
           # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
-          if ! [[ "$MAX_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v cap="$MAX_COST_USD" -v most="$most" 'BEGIN { exit !(cap > 0 && cap <= most) }'; then
-            echo "::error::max_cost_usd must be a number above 0 and at most $most"; exit 1
+          if ! [[ "$MAX_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap > 0 && cap <= 2) }'; then
+            echo "::error::max_cost_usd must be a number above 0 and at most 2"; exit 1
           fi
           # RESERVE_USD in evals/sanity.py: below it no task starts, and the Approve would be spent for nothing.
           if ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.25) }'; then

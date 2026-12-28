@@ -51,8 +51,8 @@ needs Vickey's OK and Approve each time.
 # With all three models each gets an equal share of the cap, after the 0.25 that must be left before a task starts, so
 # one costly model cannot leave the next with nothing. A model alone gets the whole cap.
 # Estimated, never measured: $1 to $2 of model credits with all three (cap $2 at most) plus about $0.50 to $1 of machine
-# time. With planner=claude-sonnet-5-5 (input planner, default none; `run --planner`) the cap may be up to 8 (the default
-# stays 1; all three estimated at $4 to $7, not measured), the Gemini and GPT steps also get the Anthropic key, each task
+# time. With planner=claude-sonnet-5-5 (input planner, default none; `run --planner`) the cap still is 2 at most
+# (all three estimated at $4 to $7, not measured, so a run of all three would stop early), the Gemini and GPT steps also get the Anthropic key, each task
 # gets 1.5 times its time limit. With or without a planner, no task starts that could still run 940 min into the job or
 # less than 60 min before Google stops the VM (--stop-at): those show as "not run". Folders, the report's `planner`, the dashboard cell and the artifact name show the arm, and
 # `table --planner <id>` reads one arm only.

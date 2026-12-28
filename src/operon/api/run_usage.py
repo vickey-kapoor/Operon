@@ -102,7 +102,7 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
 
 
 def known_cost(usage: UsageAggregate, places: int) -> float | None:
-    """The cost, or None when a call's cost is missing: the sum would read as less than it was (KAN-177)."""
+    """The cost, or None when a call's cost is missing: the sum would read as less than it was (KAN-177, KAN-597)."""
     if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls or usage.unpriced_calls:
         return None
     return round(usage.estimated_cost_usd, places)

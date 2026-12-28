@@ -160,14 +160,36 @@ def _writes_one_of(action: object, own: tuple[Path, ...]) -> str | None:
 
 def writes_schedules(action: object) -> str | None:
     """Return the path if ``action`` would write the scheduled-task file or its lock (KAN-556), else None."""
-    file = schedules.default_path().resolve()
-    return _writes_one_of(action, (file, file.with_name(file.name + ".lock")))
+    file = schedules.default_path()
+    # Each resolved on its own, from the paths the store opens: either one may be a symlink.
+    return _writes_one_of(action, (file.resolve(), file.with_name(file.name + ".lock").resolve()))
 
 
 def writes_remote_access(action: object) -> str | None:
     """Return the path if ``action`` would write the paired phones' file or its lock (KAN-557), else None."""
-    file = remote_access_file().resolve()
-    return _writes_one_of(action, (file, file.with_suffix(".lock")))
+    file = remote_access_file()
+    return _writes_one_of(action, (file.resolve(), file.with_suffix(".lock").resolve()))
+
+
+def writes_lessons(action: object, *, run_dir: Path) -> str | None:
+    """Return the path if ``action`` would write in the lessons folder beside ``run_dir`` (KAN-572), else None:
+    what is there reaches later runs."""
+    written = _written(action)
+    if written is None:
+        return None
+    path, targets = written
+    root = run_dir.resolve().parent
+    # Where the folder really is: it, or ``memory``, may be a symlink, and ``targets`` are resolved.
+    folder = (root / "memory" / "lessons").resolve()
+    # By name too, so a folder not made yet is matched, also on a case-insensitive disk.
+    reached = any(
+        same_path(part, folder)
+        or (part.name.casefold() == folder.name.casefold() and same_path(part.parent, folder.parent))
+        or (part.name.casefold() == "lessons" and part.parent.name.casefold() == "memory"
+            and same_path(part.parent.parent, root))
+        for target in targets for part in (target, *target.parents)
+    )
+    return path if reached else None
 
 
 def reaches_browser_profile(action: object) -> str | None:
@@ -272,6 +294,7 @@ def blocked_file_path(
         writes_run_record(action, run_dir=run_dir)
         or writes_schedules(action)
         or writes_remote_access(action)
+        or writes_lessons(action, run_dir=run_dir)
         or reaches_browser_profile(action)
     )
     if refused is not None:

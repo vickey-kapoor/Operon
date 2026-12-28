@@ -31,10 +31,11 @@ back. A click that runs and does nothing passes. Only the loop flag catches that
 
 ## When a call fails
 
-Only which model is asked changes here.
+Only which model is asked changes here. After a timeout no other call is made: the timed-out call may be billed and
+is not counted against the dollar cap, so the step fails as it does without this feature.
 
-1. The stronger call fails with an API error (not a block): the normal model is asked for that step.
-2. Later, a normal call fails with an API error while the history holds a stronger model's turn: it is tried once
+1. The stronger call fails with an API error (not a block or a timeout): the normal model is asked for that step.
+2. Later, a normal call fails with an HTTP 400 while the history holds a stronger model's turn: it is tried once
    more with the thought signatures of those turns replaced by `skip_thought_signature_validator`, which Google
    documents for history from another model, as a last resort. The replacement is kept only if the retry works.
 

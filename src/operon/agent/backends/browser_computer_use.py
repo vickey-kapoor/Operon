@@ -771,7 +771,8 @@ class BrowserComputerUseBackend(AgentBackend):
         self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
     ) -> dict:
         """One turn, from the stronger model when the loop asked for it (KAN-574). An API error there asks the
-        normal model instead. Only which model is asked changes, never an action."""
+        normal model instead, but not after a timeout: that call may be billed and is not counted against the
+        dollar cap. Only which model is asked changes, never an action."""
         run_id = state.run_id
         strong = self._stronger.get(run_id)
         if strong:
@@ -780,15 +781,17 @@ class BrowserComputerUseBackend(AgentBackend):
                 with use_model(strong):
                     return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
             except GeminiComputerUseError as exc:
+                if exc.timed_out:
+                    raise
                 logger.warning("The stronger model %s failed; asking the normal model: %s", strong, exc)
                 self._stronger.pop(run_id, None)
                 call["fell_back"] = True
         try:
             return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
         except GeminiComputerUseError as exc:
-            # The API may refuse history another model signed: try once without those signatures.
+            # The API may refuse history another model signed (a 400): try once without those signatures.
             conversation = self._conversations.get(run_id)
-            if conversation is None:
+            if exc.status != 400 or conversation is None:
                 raise
             replaced = _without_signatures(conversation.contents, conversation.strong_turns)
             if replaced is None:

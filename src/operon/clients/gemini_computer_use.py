@@ -47,6 +47,11 @@ def current_model_override() -> str | None:
 class GeminiComputerUseError(RuntimeError):
     """Raised when the Computer Use client cannot complete a request."""
 
+    def __init__(self, message: str, *, status: int | None = None, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP status, when the API answered with an error
+        self.timed_out = timed_out  # no answer in time: the request may still be billed
+
 
 class GeminiPromptBlockedError(GeminiComputerUseError):
     """Gemini refused the request itself: no candidates and a promptFeedback blockReason."""
@@ -266,7 +271,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     detail = response.text
                     retryable = response.status_code == 408 or response.status_code == 429 or 500 <= response.status_code < 600
                     last_error = GeminiComputerUseError(
-                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}"
+                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}",
+                        status=response.status_code,
                     )
                     delay = (
                         schedule.next_delay(
@@ -297,7 +303,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     return body
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
                 last_error = GeminiComputerUseError(
-                    f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds."
+                    f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds.",
+                    timed_out=True,
                 )
                 delay = schedule.next_delay()
                 call.record("timeout", wait_s=delay)

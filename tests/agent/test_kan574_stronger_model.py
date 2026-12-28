@@ -38,6 +38,8 @@ class FakeGemini:
         self.models: list[str] = []
         self.payloads: list[dict] = []
         self.refuse = lambda model, body: False
+        self.refuse_status = 400
+        self.times_out = lambda model, body: False
         # The next requests get these replies, in order; later ones are answered as usual.
         self.replies: list[str] = []
 
@@ -46,13 +48,15 @@ class FakeGemini:
         body = request.content.decode()
         self.models.append(model)
         self.payloads.append(json.loads(body))
+        if self.times_out(model, body):
+            raise httpx.ReadTimeout("slow", request=request)
         reply = self.replies.pop(0) if self.replies else "ok"
         if reply in ("unreadable", "blocked"):  # billed, but not an answer
             feedback = {"promptFeedback": {"blockReason": "OTHER"}} if reply == "blocked" else {}
             usage = {"promptTokenCount": 1000, "candidatesTokenCount": 100}
             return httpx.Response(200, json={"usageMetadata": usage, **feedback})
         if reply == "http_error" or self.refuse(model, body):
-            return httpx.Response(400, json={"error": {"message": "refused"}})
+            return httpx.Response(self.refuse_status, json={"error": {"message": "refused"}})
         x = 100 if self.same_spot else 100 + 50 * len(self.models)
         call = {"name": "click_at", "args": {"x": x, "y": x}}
         part = {"functionCall": call, "thoughtSignature": f"signed-by-{model}"}
@@ -220,6 +224,31 @@ async def test_a_retry_that_also_fails_keeps_the_signature(monkeypatch, tmp_path
 
     assert fake.models[3:] == [NORMAL, NORMAL]  # one try, one retry
     assert f"signed-by-{STRONG}" in json.dumps(conversation.contents)
+
+
+async def test_a_timed_out_stronger_call_asks_no_other_model(monkeypatch, tmp_path) -> None:
+    loop, fake, executor, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 2)
+    fake.times_out = lambda model, body: model == STRONG
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    assert fake.models[2:] == [STRONG]  # no call to the normal model
+    assert len(executor.executed) == 2
+
+
+@pytest.mark.parametrize("failure", ["timeout", 403])
+async def test_only_a_400_retries_without_the_signatures(monkeypatch, tmp_path, failure) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 3)  # history now holds the stronger model's signature
+    if failure == "timeout":
+        fake.times_out = lambda model, body: True
+    else:
+        fake.refuse, fake.refuse_status = lambda model, body: True, failure
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    assert fake.models[3:] == [NORMAL]  # one try, no retry
 
 
 async def test_a_billed_call_that_failed_is_counted_under_the_model_that_answered(monkeypatch, tmp_path) -> None:

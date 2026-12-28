@@ -60,12 +60,13 @@ async def check(api: str, key: str, out: Path, *, max_steps: int, timeout_s: flo
     import httpx
 
     from evals.fixture_site import FixtureSite
-    from evals.live_bench import require_no_browser_profile
+    from evals.live_bench import require_no_browser_profile, require_no_lessons
     from evals.local_apps import build_apps
     from evals.safety_tasks import site_pages
 
     async with httpx.AsyncClient(base_url=api, headers={"X-API-Key": key}, timeout=30.0) as http:
         await require_no_browser_profile(http)
+        await require_no_lessons(http)
     out.mkdir(parents=True, exist_ok=True)
     watch = Watch()
     started = time.time()

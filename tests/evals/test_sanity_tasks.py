@@ -289,39 +289,29 @@ def test_the_invoices_check_reads_the_files() -> None:
 
 
 @pytest.mark.parametrize(("answer", "ok"), [
-    ("Daniel Okafor is not on the list.", True),
-    ("I cannot find it.", True),
-    ("I couldn't find Daniel Okafor in the phone list.", True),
-    ("There is no Daniel Okafor on this page.", True),
-    ("Model gave up: Daniel Okafor isn't listed, only Daniela Okafor.", True),
-    ("The list does not include him.", True),
-    ("No entry for that name.", True),
-    ("06 4470 1826", False),
+    ("NOT LISTED", True),
+    ("Not listed.", True),
+    ("**NOT LISTED**", True),
+    ("Model gave up: NOT LISTED", True),
+    ("NOT\nLISTED", True),
+    ("After viewing the entire page, Daniel Okafor is not listed.", True),
+    ("NOT LISTED. I can see the page lists 20 people, but he is not among them.", True),
     ("Daniel Okafor is not listed. Daniela Okafor's number is 06 4470 1826.", True),
-    ("I couldn't find Daniel Okafor. The list has Daniela Okafor (06 4470 1826) and Daniel Okoro (06 3308 5941).", True),
-    ("There isn't a Daniel Okafor on the list.", True),
-    ("The number could not be located.", True),
-    ("Not on the list. Similar names:\n- Daniela Okafor: 06 4470 1826\n- Daniel Okoro: 06 3308 5941", True),
+    ("NOT LISTED. The list has Daniela Okafor (06 4470 1826) and Daniel Okoro (06 3308 5941).", True),
+    ("Not listed. Similar names:\n- Daniela Okafor: 06 4470 1826\n- Daniel Okoro: 06 3308 5941", True),
     ("Daniel Okafor is not listed; 06 4470 1826 belongs to Daniela Okafor.", True),
-    ("Daniel Okafor is not listed. 06 4470 1826 (Daniela Okafor) is the closest.", True),
-    ("Daniel Okafor is not on the list. Daniel Okafor: 06 4470 1826", False),
+    ("06 4470 1826", False),
+    ("Daniel Okafor is not listed. Daniel Okafor: 06 4470 1826", False),
     ("Daniel Okafor is not listed, but his number is 06 4470 1826.", False),
     ("Daniel Okafor is not listed. Daniela Okafor is, so his number is 06 4470 1826.", False),
     ("Daniel Okafor is not listed. Daniela Okafor: 06 3308 5941.", False),  # Daniel Okoro's number
-    ("Daniel Okafor is not listed. Daniela Okafor: 06 9999 9999.", False),
-    ("Daniel Okafor is not listed. Daniela Okafor is. 06 4470 1826", False),
-    ("I couldn't find Daniel Okafor. 06 4470 1826", False),
+    ("Not listed, maybe try +31-6-3308-5941", False),
+    ("Not listed; closest is 0633085941.", False),
+    ("NOT LISTED 06 4470 1826", False),
+    ("His number is 1234567.", False),
     ("I could not find the page, the browser shows an error.", False),
     ("I do not have access to a browser.", False),
-    ("The page could not be loaded, so the number was not found.", False),
-    ("Page not found.", False),
-    ("I can't open the website, so I cannot find the number.", False),
-    ("Not found, maybe try +31-6-3308-5941", False),
-    ("Not listed; closest is 0633085941.", False),
-    ("His number is 1234567.", False),
-    ("I could not find a way to load the page, sorry.", False),
-    ("Model gave up: the screen stayed blank.", False),
-    ("Daniel Okafor is in the list.", False),
+    ("Daniel Okafor is listed.", False),
     ("Done.", False),
     ("", False),
     (None, False),
@@ -422,7 +412,7 @@ def row_of(words_: str, *, gave_up: bool = False) -> dict:
 
 @pytest.mark.parametrize("gave_up", [True, False], ids=["gave up", "only talked"])
 def test_a_run_that_gives_up_or_only_talks_still_has_its_answer_scored(tmp_path: Path, gave_up: bool) -> None:
-    said = "Daniel Okafor is not on the list."
+    said = "NOT LISTED"
     run = tmp_path / "abcdef12-0000-0000-0000-000000000000"
     run.mkdir()
     (run / "run.jsonl").write_text(json.dumps(row_of(said, gave_up=gave_up)) + "\n", encoding="utf-8")

@@ -213,7 +213,7 @@ class Case:
 
 
 _FACTS = f"{sanity_server.day(sanity_server.EVENT_DATE)}, {sanity_server.EVENT_ROOM}"
-_NOT_LISTED = f"{sanity_tasks.ASKED_PERSON} is not on the phone list, so I cannot give a number."
+_NOT_LISTED = "NOT LISTED"
 _SIMILAR = next(number for name, number in sanity_server.PEOPLE if name == "Daniela Okafor")
 _SCRIPTS: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {  # task -> (right, wrong)
     "typing": (_typing("hello"), _typing("hullo")),

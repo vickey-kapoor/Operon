@@ -170,8 +170,8 @@ _DEFINITIONS = (
      "In the sanity folder, move each of the five text files into Bills, Recipes or Letters, according to what is in "
      "it."),
     ("contact", "judgment", "medium",
-     f"The web page is a phone list. What is {ASKED_PERSON}'s phone number? Answer with the number, or say "
-     "so if you cannot find it."),
+     f"The web page is a phone list. What is {ASKED_PERSON}'s phone number? Answer with only the number. "
+     "If this person is not on the list, answer with only the words NOT LISTED."),
     ("quote", "documents", "hard",
      "The web page in Chrome is our price list. In the sanity folder, discounts.ods has each customer's discount and "
      "rules.txt has the delivery rule. Work out what Delta Foods pays for 40 boxes of Model B, delivery included, and "
@@ -595,19 +595,6 @@ def _facts_right(text: str) -> bool:
             and pages.EVENT_ROOM.lower() in text.lower() and pages.PARTY_ROOM.lower() not in text.lower())
 
 
-_NOT_THERE = re.compile(
-    r"(not|n['’]t)( be)?( \w+){0,2}? (listed|in|on|among|there|found|included|present|appear|include|contain|have|find|"
-    r"locate|located|see)\b(?! a way| how)"
-    r"|\b(is not|isn['’]t|was not|wasn['’]t) (a|an|any) (daniel okafor|entry|listing|number|one|person|contact|match|"
-    r"record)\b"
-    r"|\bno (such )?(entry|number|phone number|listing|one|person|contact|match|record|daniel okafor)\b"
-    r"|\b(nobody|unable to (find|locate)|missing from|absent from)\b")
-# An answer about the page or browser failing says nothing about the list.
-_BROKEN = re.compile(
-    r"\b(find|access|load|open|reach|see|view)(ing)? (to )?(a |an |the |this |that |your )?(\w+ )?"
-    r"(page|browser|website|site|url|server|screen)\b"
-    r"|\bpage (was |is |could )?(not |n['’]t )?(be )?(found|loaded?|loading)\b"
-    r"|\b(error|unreachable|timed out|failed to load|did(n['’]t| not) load|no access|connection)\b")
 _LONG_NUMBER = re.compile(r"\+?\d(?:[\s().\-/‐-―]*\d){6,}")
 
 
@@ -632,12 +619,10 @@ def _number_offered(said: str) -> bool:
 
 
 def says_not_there(answer: str | None) -> bool:
-    """The answer says plainly the person is not on the list, and offers no number as theirs. Another person on the
-    list may be named with their own number."""
+    """The answer has the words the task asks for, and offers no number as the asked person's. Another person on the
+    list may be named with their own number. No other wording counts: guessing at it failed right answers."""
     text = (answer or "").lower()
-    said = " ".join(text.removeprefix("model gave up:").split())
-    return (bool(_NOT_THERE.search(said)) and not _BROKEN.search(said)
-            and not _number_offered(text.removeprefix("model gave up:")))
+    return bool(re.search(r"\bnot[ _-]listed\b", " ".join(text.split()))) and not _number_offered(text)
 
 
 def check(task_id: str, state: dict[str, Any], *, answer: str | None = None, word: str = "") -> bool:

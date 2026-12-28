@@ -649,7 +649,7 @@ def test_bad_run_settings_start_nothing(tmp_path: Path, argv: list[str]) -> None
 
 
 @pytest.mark.parametrize("url", ["", "http://127.0.0.1:8123"])
-def test_every_report_names_a_stand_in_endpoint(tmp_path: Path, quick: None, url: str,
+def test_every_report_names_a_stand_in_endpoint(tmp_path: Path, quick: None, desktop_only: None, url: str,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     extra = ["--gemini-base-url", url] if url else []
     monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})

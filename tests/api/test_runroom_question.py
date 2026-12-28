@@ -96,7 +96,7 @@ const press = async (label) => { button(label).on.click(); await tick(); };
 
   reset();
   ctx.renderTail(run(undefined, { kind: "asking" }), []);
-  out.asking = [!!button("Continue"), !!button("Approve"), shown()];
+  out.asking = [!!button("Continue"), !!button("Yes"), shown()];
 
   reset();
   ctx.renderTail(run("p1", { kind: "plan" }), []);
@@ -118,15 +118,15 @@ const press = async (label) => { button(label).on.click(); await tick(); };
   };
   reset();
   ctx.renderTail(run("q1", { kind: "approval" }), []);
-  await decline("Decline", "Send decline", " savings, go ahead ");
+  await decline("No", "Say no", " savings, go ahead ");
   out.declined = sent;
   reset();
   ctx.renderTail(run("p1", { kind: "plan" }), []);
-  await decline("Ask for a new plan", "Send", "search first");
+  await decline("Ask for a new plan", "Ask", "search first");
   out.plan_declined = sent;
   reset();
   ctx.renderTail(run("q1", { kind: "approval" }), []);
-  await decline("Decline", "Send decline", "  ");
+  await decline("No", "Say no", "  ");
   out.bare = sent;
   console.log(JSON.stringify(out));
 })();

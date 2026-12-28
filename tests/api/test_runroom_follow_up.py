@@ -26,7 +26,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function setComposer(run)", "  function stopRun()")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};
-["message-input", "message-send", "message-note", "message-label", "composer", "mode-select"]
+["message-input", "message-send", "message-note", "message-label", "composer", "mode-select", "follow-mode"]
   .forEach((id) => { els[id] = { value: "", disabled: false, hidden: false, textContent: "", placeholder: "" }; });
 const calls = [], went = [];
 const ctx = {

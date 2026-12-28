@@ -146,7 +146,10 @@ def test_a_case_drives_sanitys_own_main_with_the_stubs_endpoint(tmp_path: Path, 
         assert choose_word(s.WORDS) == f.WORD
         folder = Path(argv[argv.index("--out") + 1]) / "gemini"
         folder.mkdir(parents=True)
-        (folder / "sanity-1.json").write_text(json.dumps({"results": [{"status": "passed"}]}), encoding="utf-8")
+        (folder / "videos").mkdir()
+        (folder / "videos" / "typing-pass.mp4").write_bytes(b"video")
+        (folder / "sanity-1.json").write_text(
+            json.dumps({"results": [{"status": "passed", "video": "videos/typing-pass.mp4"}]}), encoding="utf-8")
         return 0
 
     monkeypatch.setattr(f.sanity, "main", fake_main)
@@ -155,6 +158,29 @@ def test_a_case_drives_sanitys_own_main_with_the_stubs_endpoint(tmp_path: Path, 
     assert seen["part"] == RIGHT.script[0] == wait()
     assert seen["argv"][:3] == ["run", "--only", "typing"]
     s.build_parser().parse_args(seen["argv"])
+
+
+@pytest.mark.parametrize(("result", "made", "ok"), [
+    ({"video": "videos/a.mp4"}, b"video", True),
+    ({"video": "videos/a.mp4"}, b"", False),
+    ({"video": "videos/a.mp4"}, None, False),
+    ({}, b"video", False),
+])
+def test_a_case_with_no_video_is_not_as_expected(tmp_path: Path, result: dict, made: bytes | None, ok: bool) -> None:
+    if made is not None:
+        (tmp_path / "videos").mkdir()
+        (tmp_path / "videos" / "a.mp4").write_bytes(made)
+    if ok:
+        f.check_video(result, tmp_path)
+    else:
+        with pytest.raises(f.NotAsExpected, match="no video"):
+            f.check_video(result, tmp_path)
+
+
+def test_a_case_with_only_the_step_video_is_a_warning(tmp_path: Path, capsys) -> None:
+    (tmp_path / "a.mp4").write_bytes(b"v")
+    f.check_video({"video": "a.mp4", "steps_video": "a.mp4"}, tmp_path)
+    assert "::warning::no screen recording" in capsys.readouterr().out
 
 
 def test_the_stub_repeats_its_last_part() -> None:

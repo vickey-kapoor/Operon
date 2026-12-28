@@ -7,7 +7,8 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605):
 15 tasks of our own (`evals/sanity.py`) on documents, web, spreadsheets, files and judgment, with one easy, one medium
 and one hard task each, in the browser and on the desktop. It runs with Gemini, claude-haiku-5-5 and gpt-6-luna on the
-shared Google Cloud VM and is checked by plain code. The five browser-only tasks (button, scroll, form, contact, shop)
+shared Google Cloud VM, optionally with claude-sonnet-5-5 as a planner over each (a second arm, never compared with the
+first), and is checked by plain code. The five browser-only tasks (button, scroll, form, contact, shop)
 are typed into the Operon app's own page (`/app`) in a headless browser on the runner (`evals/sanity_app.py`); the other
 ten run `operon run` on the OSWorld desktop. The app is judged too (`app_checks`: the task starts, steps show, the live
 picture shows, the ending matches the saved run): a failed check reads "APP FAIL" and "the app's fault", never the
@@ -47,11 +48,20 @@ needs Vickey's OK and Approve each time.
 # one task). Name it "Gemini, Claude and GPT · sanity · 15 tasks · once, about $X". `--list` shows the 15 tasks: one
 # easy, medium and hard each for documents, web, spreadsheets, files and judgment (easy 15 steps and 420 s, medium 30
 # and 600 s, hard 50 and 900 s). The table says for each failure: looks like the setup, looks like the model, or not clear.
-# With all three models each gets a fair share of the cap: --total-cost-usd is a third of it for Gemini, two thirds for
-# Claude and all of it for GPT, so one costly model cannot leave the next with nothing. A model alone gets the whole cap.
-# A task starts only while 0.25 of the model's share is left.
+# With all three models each gets an equal share of the cap, after the 0.25 that must be left before a task starts, so
+# one costly model cannot leave the next with nothing. A model alone gets the whole cap.
 # Estimated, never measured: $1 to $2 of model credits with all three (cap $2 at most) plus about $0.50 to $1 of machine
-# time. It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs two Approve clicks:
+# time. With planner=claude-sonnet-5-5 (input planner, default none; `run --planner`) the cap may be up to 8 (the default
+# stays 1; all three estimated at $4 to $7, not measured), the Gemini and GPT steps also get the Anthropic key, each task
+# gets 1.5 times its time limit, and no task starts that could still run 940 min into the job (--stop-at): those show as
+# "not run". Folders, the report's `planner`, the dashboard cell and the artifact name show the arm, and
+# `table --planner <id>` reads one arm only.
+# Each desktop task leaves videos/<task>-<pass|fail|cut-off>.mp4 (OSWorld's screen recording, from the end of the setup
+# to the check) and ...-steps.mp4 (captioned step screenshots); its row has `video` and, for a fail, a `reason`. `table`
+# also writes summary.md (every result, and what to look at first). Keys are taken out of the text files
+# (`evals.sanity scrub`) before the upload: artifact sanity-report[-planner-<id>] (reports, logs, run folders, videos,
+# summary), kept 30 days. The repository is public, so signed-in users can download it; the data is made up.
+# It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs two Approve clicks:
 # press the second right away, the VM bills while it waits. A dry run (dry_run=true) checks the settings, the model keys
 # and the Google sign-in and starts no VM.
 # Each task cut off (time limit, or its run still going) adds 0.25 to the counted spend at once, also for that model's
@@ -63,6 +73,7 @@ needs Vickey's OK and Approve each time.
 # Its free check (scripted right and wrong answers on the real desktop and the real app; workflow sanity-free.yml):
 #   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]   (KVM, Docker)
 #   python -m evals.sanity_free --through app --operon-python <Operon's python>   (the five browser tasks: only Chromium)
+# A case with no video fails it; its videos are uploaded (sanity-free-videos-<level>, 7 days).
 
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
 .venv\Scripts\python -m evals.webarena run --list    # free

@@ -55,6 +55,7 @@ $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals.webarena_fr
 # docker desktop (Linux with KVM and Docker, set up by scripts/sanity-setup.sh), real `operon run`, scripted model ($0).
 # In OSWorld's Python: PYTHONPATH=<this checkout> python -m evals.sanity_free --osworld-repo OSWorld --operon-python <Operon's python>
 # The five browser tasks alone (through the app, no Docker): python -m evals.sanity_free --through app --operon-python <Operon's python>
+# A case with no video fails it; videos and summary.md are uploaded (7 days).
 
 # Offline eval: scripted scenarios through the real loop (evals/); report table
 $env:GEMINI_API_KEY = "fake-test-key"; .venv\Scripts\python -m evals

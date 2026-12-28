@@ -1,8 +1,9 @@
 """Fifteen small tasks of our own, on the OSWorld docker desktop and in the Operon app, with real models (KAN-605).
 
     python -m evals.sanity --list
-    python -m evals.sanity run [--model PROFILE] --out DIR --total-cost-usd 1 --osworld-repo ~/OSWorld
-    python -m evals.sanity table DIR --models gemini,claude,gpt
+    python -m evals.sanity run [--model PROFILE] [--planner MODEL] --out DIR --total-cost-usd 1 --osworld-repo ~/OSWorld
+    python -m evals.sanity table DIR --models gemini,claude,gpt [--planner MODEL]   # also writes DIR/summary.md
+    python -m evals.sanity scrub DIR                                                # before an upload
 
 A stop sign before a paid benchmark, not a score: the dashboard keeps what it cost and never shows it as a result, it
 is on no leaderboard and is never compared with OSWorld numbers. The five browser-only tasks (``APP_PAGES``) are typed
@@ -11,6 +12,8 @@ into the Operon app's own web page on the runner (``evals.sanity_app``); on the 
 too. The tasks, five easy, five medium and five hard, are in ``evals.sanity_tasks``. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
 Python, so it imports no ``operon`` and nothing third-party at module level. Paid: it needs Vickey's OK.
 ``python -m evals.sanity_free`` is the $0 check of the same path with scripted answers.
+``--planner`` puts a planner model over the screen model: a second arm, with its own folders and labels, never compared
+with the runs without one. Each desktop task leaves a screen recording and a captioned step video under ``videos/``.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from evals.bench_runner import (
     check_model_flags,
     desktop_env,
     pick_tasks,
+    planning_settings,
     read_model_id,
     run_suite,
 )
@@ -69,6 +73,7 @@ from evals.sanity_tasks import (
     limits,
     osworld_config,
     ready,
+    why_not,
 )
 
 # A drawn desktop, by screenshot size: the blank screen after boot is about 9 KB. The benchmarks' 200 KB is too much
@@ -76,7 +81,7 @@ from evals.sanity_tasks import (
 DESKTOP_MIN_BYTES = 20_000
 SPEC = BenchSpec(prog="sanity", benchmark="operon-sanity", title="Sanity test", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=DESKTOP_MIN_BYTES,
-                 hybrid=False, none_reset_is_error=True)
+                 hybrid=False, none_reset_is_error=True, planning=True)
 APP_SPEC = replace(SPEC, desktop_min_bytes=0)  # a browser task has no desktop to wait for
 # The three models, in the order they run; "" is Gemini (the catalog's default, DEFAULT_GEMINI_MODEL).
 MODELS: dict[str, str] = {
@@ -84,6 +89,16 @@ MODELS: dict[str, str] = {
     "claude": "claude-haiku-5-5",
     "gpt": "gpt-6-luna",
 }
+# The planner models a run may name (Vickey's pick; KAN-605). With one, each task gets PLANNER_TIME_FACTOR times its
+# level's time, because a planner call takes up to 90 s of it.
+PLANNERS = ("claude-sonnet-5-5",)
+PLANNER_TIME_FACTOR = 1.5
+# What a task may take besides its own time limit (reset, waits, check), as bench_runner.job_minutes counts it.
+TASK_OVERHEAD_S = 600.0
+# The screen recording (OSWorld's own guest server). Trouble with it is only a warning, and every wait is bounded.
+RECORD_TIMEOUT_S = 15.0
+SAVE_TIMEOUT_S = 120.0
+RENDER_TIMEOUT_S = 120.0
 # The easy tasks' limits; each task has its level's (sanity_tasks.LIMITS).
 MAX_STEPS, TASK_TIMEOUT_S = LIMITS["easy"]
 ANSWER_TASKS = ("scroll", "contact")  # checked on what the run said
@@ -94,7 +109,8 @@ READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
 # little over the cap, by at most one task. It is also the charge for calls that may not be counted: once for each
 # task that was cut off (``cut_off``), at once, and once for a model's run that is incomplete, killed or has
 # uncounted steps (``spent_before``).
-# sanity.yml refuses a smaller cap before the Approve.
+# sanity.yml refuses a smaller cap before the Approve. With a planner it is unchanged: a lost planner call is at most
+# about $0.10 (8000 output tokens of claude-sonnet-5-5 at $10 a million, and the prompt), inside this with a screen call.
 RESERVE_USD = 0.25
 # Run states that are an ending; a run still "pending" or "running" was cut off, whatever cut it off.
 FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "waiting_for_user")
@@ -188,6 +204,123 @@ def final_words(run_dir: Path | None) -> str | None:
     return answer
 
 
+def start_recording(url: str, *, transport: Any = None) -> bool:
+    """Ask the VM to record its screen; False, with a warning, when it cannot."""
+    try:
+        import httpx
+
+        with httpx.Client(timeout=RECORD_TIMEOUT_S, trust_env=False, transport=transport) as client:
+            client.post(f"{url}/start_recording").raise_for_status()
+    except Exception as exc:  # a video is a help only
+        print(f"::warning::no screen recording: {type(exc).__name__}: {exc}", flush=True)
+        return False
+    return True
+
+
+def save_recording(url: str, dest: Path, *, transport: Any = None,
+                   clock: Callable[[], float] = time.monotonic) -> bool:
+    """Stop the VM's recording and save it whole to ``dest``; False, with a warning, when that fails."""
+    partial = dest.with_name(f".{dest.name}.part")
+    try:
+        import httpx
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        deadline, size = clock() + SAVE_TIMEOUT_S, 0
+        with httpx.Client(timeout=30, trust_env=False, transport=transport) as client, \
+                client.stream("POST", f"{url}/end_recording") as response:
+            response.raise_for_status()
+            with partial.open("wb") as out:
+                for chunk in response.iter_bytes():
+                    if clock() > deadline:
+                        raise TimeoutError(f"not downloaded in {SAVE_TIMEOUT_S:.0f} s")
+                    size += out.write(chunk)
+        if not size:
+            raise ValueError("the recording is empty")
+        os.replace(partial, dest)
+    except Exception as exc:
+        print(f"::warning::the screen recording was not saved: {type(exc).__name__}: {exc}", flush=True)
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def step_video(run_dir: Path, target: Path, task_id: str, verdict: str, python: str,
+               run: Callable[..., subprocess.CompletedProcess]) -> bool:
+    """The captioned video of each step (``evals.run_video``, under Operon's Python); never raises."""
+    try:
+        if not any(run_dir.glob("step_*/before.png")):
+            return False
+        target.parent.mkdir(parents=True, exist_ok=True)
+        done = run([python, "-m", "evals.run_video", "--run", str(run_dir.resolve()), "--out", str(target.resolve()),
+                    "--task", task_id, "--verdict", verdict], cwd=str(Path(__file__).resolve().parent.parent),
+                   capture_output=True, text=True, timeout=RENDER_TIMEOUT_S)
+        if done.returncode == 0 and target.is_file():
+            return True
+        why = (done.stderr or done.stdout or "").strip()[-200:]
+    except Exception as exc:
+        why = f"{type(exc).__name__}: {exc}"
+    print(f"::warning::no step video for {task_id}: {why}", flush=True)
+    try:
+        target.unlink(missing_ok=True)  # never a cut-short file
+    except OSError:
+        pass
+    return False
+
+
+def keep_evidence(env: SanityEnv | AppEnv, out: Path, task_id: str, row: dict[str, Any] | None, runs_root: str, python: str,
+                  run: Callable[..., subprocess.CompletedProcess]) -> dict[str, Any]:
+    """The row's "video" (relative to ``out``), "steps_video", "steps" and "reason"; ``row`` is None for a task cut off
+    by a cancel, whose recording is saved all the same. Called after the check and before the next reset."""
+    cut = row is None or bool(row.get("cut_off"))
+    row = row or {}
+    verdict = "cut-off" if cut else "pass" if row.get("passed") else "fail"
+    video = steps_video = None
+    if isinstance(env, AppEnv):
+        if env.video.is_file():
+            video = f"videos/{env.video.name}"
+    elif env.recording:
+        env.recording = False
+        name = f"videos/{task_id}-{verdict}.mp4"
+        try:
+            if save_recording(env.url, out / name):
+                video = name
+        except Exception as exc:  # no address: the recording is lost, the task is not
+            print(f"::warning::the screen recording was not saved: {type(exc).__name__}: {exc}", flush=True)
+    steps = 0
+    if row.get("run_id"):
+        run_dir = Path(runs_root) / str(row["run_id"])
+        steps = sum(p.is_dir() for p in run_dir.glob("step_*"))
+        name = f"videos/{task_id}-{verdict}-steps.mp4"
+        if step_video(run_dir, out / name, task_id, verdict, python, run):
+            steps_video = name
+    reason = "" if row.get("passed") else fail_reason(row, env.reason)
+    return {"video": video or steps_video, "steps_video": steps_video, "steps": steps, "reason": reason,
+            "through": "app" if isinstance(env, AppEnv) else "cli"}
+
+
+def reason_for(task_id: str, state: dict[str, Any], answer: str | None, word: str) -> str:
+    """``why_not``, or "" when it breaks: the words are a help, and the verdict stands."""
+    try:
+        return why_not(task_id, state, answer=answer, word=word)
+    except Exception as exc:
+        print(f"::warning::no reason for {task_id}: {type(exc).__name__}: {exc}", flush=True)
+        return ""
+
+
+def fail_reason(row: dict[str, Any], checked: str) -> str:
+    """Why a task did not pass, in plain words: what the check found (``sanity_tasks.why_not``) and how the run ended."""
+    ended = str(row.get("error") or row.get("failure_cause") or row.get("stop_reason") or row.get("note") or "")
+    if row.get("status") == "error" or not checked:
+        return _clean(ended or "no reason saved")
+    if row.get("status") == "timed_out":
+        return _clean(f"{checked}; the time limit ran out")
+    cause = row.get("failure_cause")
+    return _clean(checked if cause in (None, "wrong_result", "other") else f"{checked}; the run ended: {cause}")
+
+
 class SanityEnv:
     """OSWorld's ``DesktopEnv`` for our tasks: its reset sets the task up, and ``evaluate`` is our own check."""
 
@@ -197,6 +330,7 @@ class SanityEnv:
         self.env, self.probe, self.choose_word = env, probe, choose_word
         self.sleep, self.clock = sleep, clock
         self.task_id, self.word, self.since = "", "", 0.0
+        self.recording, self.reason = False, ""
         self.runs_root = ""
 
     @property
@@ -214,6 +348,7 @@ class SanityEnv:
     def reset(self, task_config: dict[str, Any]) -> Any:
         """``task_config`` here is our task (its "id"); OSWorld gets the config built from it."""
         self.task_id = task_config["id"]
+        self.recording, self.reason = False, ""
         self.word = self.choose_word(WORDS)
         observation = self.env.reset(task_config=osworld_config(self.task_id, self.word))
         if observation is None:
@@ -238,6 +373,7 @@ class SanityEnv:
         if check(self.task_id, state, word=self.word):
             raise RuntimeError(f"the {self.task_id} task already passes right after its setup")
         self.sleep(READY_SETTLE_S)
+        self.recording = start_recording(self.url)  # after the setup: the video is the task alone
         self.since = time.time() - 1  # file times can lag the clock a little
         return observation
 
@@ -247,7 +383,10 @@ class SanityEnv:
         if self.task_id in ANSWER_TASKS:
             run_id = bench_runner.find_run_since(self.runs_root, self.since)
             answer = final_words(Path(self.runs_root) / run_id if run_id else None)
-        return 1.0 if check(self.task_id, state, answer=answer, word=self.word) else 0.0
+        passed = check(self.task_id, state, answer=answer, word=self.word)
+        if not passed:
+            self.reason = reason_for(self.task_id, state, answer, self.word)
+        return 1.0 if passed else 0.0
 
     def close(self) -> None:
         close = getattr(self.env, "close", None)
@@ -273,6 +412,7 @@ class AppEnv:
         self.run_id: str | None = None
         self.died = False
         self.checks: dict[str, Any] = {}
+        self.reason = ""
 
     def reset(self, task_config: dict[str, Any]) -> Any:
         self.word = self.choose_word(WORDS)
@@ -310,7 +450,10 @@ class AppEnv:
         if self.task_id in ANSWER_TASKS:
             run_id = self.run_id or bench_runner.find_run_since(self.runs_root, self.since)
             answer = final_words(Path(self.runs_root) / run_id if run_id else None)
-        return 1.0 if check(self.task_id, self.state(), answer=answer, word=self.word) else 0.0
+        state = self.state()
+        passed = check(self.task_id, state, answer=answer, word=self.word)
+        self.reason = "" if passed else reason_for(self.task_id, state, answer, self.word)
+        return 1.0 if passed else 0.0
 
     def close(self) -> None:
         if self.server:
@@ -391,10 +534,15 @@ def counted_spend(results: list[dict[str, Any]]) -> float:
     return sum(bench_runner.capped_cost(row) for row in results) + RESERVE_USD * sum(cut_off(row) for row in results)
 
 
+def arm_folder(name: str, planner: str) -> str:
+    """A model's folder in DIR; a run with a planner model has its own, so the two arms are never mixed."""
+    return f"{name}-planner-{planner}" if planner else name
+
+
 def killed_runs(folder: Path) -> set[Path]:
     """The model folders with no report: the process was killed before it saved one."""
-    return {folder / name for name in MODELS
-            if (folder / name).is_dir() and not any((folder / name).glob("sanity-*.json"))}
+    folders = [folder / arm_folder(name, planner) for name in MODELS for planner in ("", *PLANNERS)]
+    return {path for path in folders if path.is_dir() and not any(path.glob("sanity-*.json"))}
 
 
 def reserved(count: int) -> dict[str, Any]:
@@ -446,6 +594,7 @@ def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[s
     """The report of a model that could not start: nothing was left of the shared cap."""
     out.mkdir(parents=True, exist_ok=True)
     report = {"benchmark": SPEC.benchmark, "model": args.model, "summary": bench_runner.summarize([]), "results": [],
+              "planner": args.planner,
               "tasks_planned": len(tasks), "suite_size": len(TASKS), "complete": True,
               "budget_stop": {"limit_usd": limit, "spent_usd": round(spent, 6), "tasks_run": 0,
                               "tasks_planned": len(tasks), **(lost or {})},
@@ -465,10 +614,11 @@ def loopback_url(text: str) -> str:
 
 
 def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str = "",
-               kind: str = "desktop") -> dict[str, str]:
+               kind: str = "desktop", planner: str = "") -> dict[str, str]:
     """The environment of one task, vision only as every benchmark (``SHARED_SETTINGS``): for ``operon run`` on the
-    desktop VM at ``url``, or (``kind`` "browser") for the ``operon serve`` behind the app, which needs no ``url``."""
-    extra = {"OPERON_PLANNER": "off"}  # one place for what both kinds get
+    desktop VM at ``url``, or (``kind`` "browser") for the ``operon serve`` behind the app, which needs no ``url``.
+    ``planner`` (a PLANNERS id) puts a planner model over the screen model."""
+    extra = {"OPERON_PLANNER": "off", **planning_settings(False, planner)}  # one place for what both kinds get
     if kind == "browser":
         return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model="", done_check=False,
                              gemini_base_url=gemini_base_url,
@@ -477,20 +627,32 @@ def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str
     return desktop_env(SPEC, url, runs_root, model, extra=extra, gemini_base_url=gemini_base_url)
 
 
+def task_seconds(task_id: str, planner: str) -> float:
+    """A task's time limit: its level's, longer with a planner model."""
+    return limits(task_id)[1] * (PLANNER_TIME_FACTOR if planner else 1.0)
+
+
 def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_factory: Callable[[Path], Any],
             run: Callable[..., subprocess.CompletedProcess], choose_word: Callable[[Sequence[str]], str]) -> int:
     listed, minutes = args.list, args.job_minutes
     args.list = args.job_minutes = False
+    args.planner = "" if args.planner == "none" else args.planner
     tasks = pick_tasks(args, TASKS) or []
     if listed:
         print_tasks(tasks)
         return 0
     if minutes:
-        print(job_minutes(tasks, args.task_timeout))
+        print(job_minutes(tasks, args.task_timeout, args.planner))
         return 0
     check_model_flags(parser, args)
     if args.done_check == "on":
         parser.error("the sanity test has no done check; drop --done-check on. Nothing ran.")
+    if args.running_plan == "on":
+        parser.error("the sanity test has no running plan arm; drop --running-plan on. Nothing ran.")
+    if args.planner and args.planner not in PLANNERS:
+        parser.error(f"--planner is none or {' or '.join(PLANNERS)}. Nothing ran.")
+    if args.planner and not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        parser.error("--planner needs ANTHROPIC_API_KEY: without it Operon refuses every task at its start. Nothing ran.")
     if args.model not in MODELS.values() or args.gemini_model not in ("", DEFAULT_GEMINI_MODEL):
         parser.error("the sanity test runs only Gemini's default and the profiles "
                      + " and ".join(m for m in MODELS.values() if m) + ". Nothing ran.")
@@ -506,7 +668,9 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         spent = spent_before(folder)
     except ValueError as exc:
         parser.error(f"{exc}; the shared cap cannot be worked out. Nothing ran.")
-    args.out = str(folder / name)
+    arm = arm_folder(name, args.planner)
+    args.out = str(folder / arm)
+    print(f"model: {name}, planner: {args.planner or 'none'}", flush=True)
     remaining = round(total - spent, 6)
     if remaining < RESERVE_USD:
         total_before, count = before(folder)
@@ -515,10 +679,11 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         lost.update(reserved(count))
         print(f"::warning::{name}: ${known:.3f}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
               "nothing started")
-        write_stopped_report(folder / name, args, tasks, total, known, lost)
+        write_stopped_report(folder / arm, args, tasks, total, known, lost)
         return 0
     args.max_cost_usd = remaining  # never 0 or less: run_suite reads 0 as no cap
-    model_id = read_model_id(args, operon_env("http://127.0.0.1", None, args.model), run, "sanity model id")
+    model_id = read_model_id(args, operon_env("http://127.0.0.1", None, args.model, planner=args.planner), run,
+                             "sanity model id")
     made: list[SanityEnv] = []
 
     def make() -> SanityEnv:
@@ -529,37 +694,48 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         env.runs_root = runs_root
         steps, seconds = limits(task["id"])
         steps = args.max_steps if args.max_steps is not None else steps
-        seconds = args.task_timeout if args.task_timeout is not None else seconds
+        seconds = args.task_timeout if args.task_timeout is not None else task_seconds(task["id"], args.planner)
         common = {"max_steps": steps, "timeout_s": seconds, "python": args.operon_python, "runs_root": runs_root,
                   "logs_dir": logs_dir}
-        extra: dict[str, Any] = {}
+        out = Path(args.out)
+        row = None
         if task["id"] in APP_PAGES:
-            out = Path(args.out)
             app = AppEnv(task["id"], work=out / f"{SPEC.prog}-app" / task["id"],
                          video=out / "videos" / f"{task['id']}-app.webm", python=args.operon_python,
                          runs_root=runs_root, max_steps=steps, choose_word=choose_word)
             try:
                 row = bench_runner.run_one(
                     APP_SPEC, app, task, {"id": task["id"]}, url=lambda: app.url,
-                    task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url, kind="browser"),
+                    task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url, kind="browser",
+                                                    planner=args.planner),
                     settle_s=0.0, run=app.run, **common)
             finally:
                 app.close()
-            extra = {"through": "app", "app_checks": app.checks}
+                kept = keep_evidence(app, out, task["id"], row, runs_root, args.operon_python, run)
+            kept["app_checks"] = app.checks
         else:
-            row = bench_runner.run_one(
-                SPEC, env, task, {"id": task["id"]}, url=lambda: env.url,
-                task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url),
-                settle_s=SETTLE_S, run=run, **common)
-        return {**row, **extra, "kind": task["kind"], "level": task["level"], "max_steps": steps,
-                "timeout_s": seconds}
+            try:
+                row = bench_runner.run_one(
+                    SPEC, env, task, {"id": task["id"]}, url=lambda: env.url,
+                    task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url,
+                                                    planner=args.planner),
+                    settle_s=SETTLE_S, run=run, **common)
+            finally:  # before the next reset, whichever way the task ended
+                kept = keep_evidence(env, out, task["id"], row, runs_root, args.operon_python, run)
+        return {**row, **kept, "kind": task["kind"], "level": task["level"], "max_steps": steps, "timeout_s": seconds}
 
     # run_suite's cap counts recorded cost only, so a cut-off task's reserve is checked here before each later task.
     results: list[dict[str, Any]] = []
     stopped: dict[str, Any] | None = None
+    late: dict[str, Any] | None = None
 
     def stop_before(task: dict[str, str]) -> bool:
-        nonlocal stopped
+        nonlocal stopped, late
+        seconds = args.task_timeout if args.task_timeout is not None else task_seconds(task["id"], args.planner)
+        if args.stop_at and time.time() + seconds + TASK_OVERHEAD_S > args.stop_at:
+            print(f"::warning::the job's time limit is near; stopping before {task['id']}")
+            late = {"tasks_run": len(results), "tasks_planned": len(tasks)}
+            return True
         counted = counted_spend(results)
         if round(counted + RESERVE_USD, 6) <= args.max_cost_usd:
             return False
@@ -576,10 +752,18 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         report["gemini_base_url"] = args.gemini_base_url or None  # KAN-401: a stand-in endpoint is named
         if stopped:
             report["budget_stop"] = stopped
+        if late:
+            report["time_stop"] = late
 
-    return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
-                     run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True,
-                     stop_before=stop_before, amend=amend)
+    try:
+        return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
+                         run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True,
+                         stop_before=stop_before, amend=amend)
+    finally:
+        try:
+            scrub(Path(args.out))  # this process holds the keys, so their exact values go too
+        except OSError as exc:  # the "scrub" step before the upload fails on it, and then nothing is uploaded
+            print(f"::warning::the keys could not be taken out: {type(exc).__name__}: {exc}", flush=True)
 
 
 # -- the table ------------------------------------------------------------------------------------
@@ -625,6 +809,30 @@ def _clean(text: str) -> str:
     return " ".join(text.split()).replace("|", "/")[:250]
 
 
+# Pictures, videos and packed files are left as they are: the VM they show never holds a key.
+NOT_TEXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".ods", ".zip")
+
+
+def scrub(folder: Path) -> int:
+    """Take every model key out of the text files under ``folder``, by its value (where this process holds it) and by
+    its shape; returns how many files changed. The repository is public, so run it before an upload. A file that cannot
+    be read or written raises: then nothing is uploaded."""
+    values = [os.environ[name].encode() for name in KEY_NAMES if os.environ.get(name)]
+    shape, changed = re.compile(KEY_RE.pattern.encode()), 0
+    for path in folder.rglob("*"):
+        if path.is_symlink() or not path.is_file() or path.suffix.lower() in NOT_TEXT:
+            continue
+        data = path.read_bytes()
+        clean = data
+        for value in values:
+            clean = clean.replace(value, b"[key]")
+        clean = shape.sub(b"[key]", clean)
+        if clean != data:
+            path.write_bytes(clean)
+            changed += 1
+    return changed
+
+
 def log_ending(log: Path) -> tuple[str, str]:
     """A task log of ``bench_runner.write_task_log``: its note (how ``operon run`` ended) and the last line Operon
     printed; "" for what is not there."""
@@ -650,16 +858,68 @@ def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return reports, bad
 
 
-def table(folder: Path, names: list[str], level: str = "", through: str = "") -> tuple[str, bool]:
+def summary_rows(folder: Path, reports: list[dict[str, Any]], names: list[str], planner: str,
+                 tasks: list[dict[str, str]]) -> list[str]:
+    """One line for each result (model, task, and through the command line or the app), and the failures to look at
+    first: the setup's, then the easy tasks'."""
+    lines = ["", "### Each result", "",
+             "| model | planner | task | kind | level | through | result | reason | steps | cost | seconds | video |",
+             "|---" * 12 + "|"]
+    failures: list[tuple[int, int, int, str]] = []
+    for name in names:
+        rows: dict[tuple[str, str], tuple[dict[str, Any], Path]] = {}
+        for report in reports:
+            if report["model"] != MODELS[name]:
+                continue
+            for row in report["results"]:
+                key = (row["id"], row.get("through") or "cli")
+                if row.get("cut_off") and key in rows and not rows[key][0].get("cut_off"):
+                    continue
+                rows[key] = row, report["folder"]
+        for number, task in enumerate(tasks):
+            if not any(task_id == task["id"] for task_id, _ in rows):
+                failures.append((2, LEVELS.index(task["level"]), number, f"{name} {task['id']}: no result (not run)"))
+            for (task_id, through), (row, place) in sorted(rows.items()):
+                if task_id != task["id"]:
+                    continue
+                result = "cut off" if row.get("cut_off") else "pass" if row.get("passed") else "FAIL"
+                faults = sanity_app.failed_checks(row)
+                why = "" if row.get("passed") else _clean(str(row.get("reason") or row.get("error")
+                                                             or row.get("failure_cause") or "no reason saved"))
+                if faults:  # a right task in a broken app is not a pass
+                    result = f"APP FAIL (task {'passed' if row.get('passed') else result.lower()})"
+                    why = "; ".join(part for part in (_clean("; ".join(faults)), why) if part)
+                video = row.get("video")
+                if video and place.is_relative_to(folder):
+                    video = (place.relative_to(folder) / video).as_posix()
+                lines.append(
+                    f"| {name} | {planner or 'none'} | {task_id} | {task['kind']} | {task['level']} | {through} | "
+                    f"{result} | {why} | {row.get('steps', '')} | ${row.get('cost_usd') or 0.0:.3f} | "
+                    f"{row.get('seconds') or 0} | {_clean(str(video or 'none'))} |")
+                if result != "pass":
+                    verdict = ("cut off" if result == "cut off" else _VERDICTS["app"] if faults
+                               else _VERDICTS[classify(row)])
+                    rank = 0 if verdict == _VERDICTS["setup"] else 1
+                    failures.append((rank, LEVELS.index(task["level"]), number,
+                                     f"{name} {task_id} ({through}): {verdict}: {why}; video "
+                                     f"{_clean(str(video or 'none'))}"))
+    lines += ["", "### What to look at first", ""]
+    lines += [f"{n}. {text}" for n, (*_, text) in enumerate(sorted(failures), 1)] or ["Nothing failed."]
+    return lines
+
+
+def table(folder: Path, names: list[str], level: str = "", through: str = "",
+          planner: str = "") -> tuple[str, bool]:
     """The markdown table, and whether every requested model passed every task (of ``level`` and ``through``, when
-    given) with no app check failing."""
+    given) with no app check failing, of one arm: the runs with ``planner``, or without one."""
     tasks = chosen(level, through)
-    reports, bad = load_reports(folder)
+    every, bad = load_reports(folder)
+    reports = [r for r in every if (r.get("planner") or "") == planner]
     cells: dict[tuple[str, str], str] = {}
     notes: list[str] = []
     total, uncounted, ok = 0.0, 0, not bad
     notes += [f"- unreadable report: {name}" for name in bad]
-    for report in reports:
+    for report in every:  # money is money, whichever arm spent it
         total += sum(r.get("cost_usd") or 0.0 for r in report["results"])
         uncounted += sum((r.get("steps_without_usage") or 0) + (r.get("unreadable_usage_files") or 0)
                          for r in report["results"])
@@ -673,12 +933,14 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "") ->
                     continue
                 rows[row["id"]], folders[row["id"]] = row, report["folder"]
         stopped = any(r.get("budget_stop") for r in mine)
+        late = any(r.get("time_stop") for r in mine)
         for task in tasks:
             row = rows.get(task["id"])
             if row is None:
                 ok = False
-                cells[name, task["id"]] = "skipped" if stopped else "missing"
+                cells[name, task["id"]] = "skipped" if stopped else "not run" if late else "missing"
                 why = ("not run: the cost cap was reached" if stopped else
+                       "not run: the job's time limit was near" if late else
                        f"{_VERDICTS['setup']}: there is no result (no report, or the run stopped before this task)")
                 notes.append(f"- {name} {task['id']}: {why}")
                 continue
@@ -703,8 +965,10 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "") ->
                 if no_finished_run(row) and (not error or bench_runner.SEE_TASK_LOG in error):
                     note, last = log_ending(folders[task["id"]] / f"{SPEC.prog}-logs" / f"{task['id']}.log")
                     reason = f"{note}: {last}" if last else error or str(row.get("note"))
-                notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}")
+                checked = f" ({_clean(str(row['reason']))})" if row.get("reason") else ""
+                notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}{checked}")
     lines = ["## Sanity test (fifteen tasks of our own; a stop sign, not a score)", "",
+             f"Planner model: {planner or 'none'}.", "",
              f"Run through the Operon app's own page: {', '.join(APP_PAGES)}. The others: `operon run` on the desktop.",
              "",
              "| task | kind | level | " + " | ".join(names) + " |", "|---" * (len(names) + 3) + "|"]
@@ -719,18 +983,21 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "") ->
                 good = sum(cells[name, task_id].startswith("pass ") for task_id in ids)
                 passed.append(f"{good} of {len(ids)} {one}")
         lines.append(f"{name} passed {', '.join(passed)} tasks.")
+    if len(every) > len(reports):
+        lines.append(f"{len(every) - len(reports)} report(s) of the other arm (planner or not) are not in this table.")
     if notes:
         lines += ["", *notes]
     lines += ["", f"Total cost: ${total:.3f}"]
     if uncounted:
         lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
-    elif bad or killed_runs(folder) or any(may_cost_more(r) for r in reports):
+    elif bad or killed_runs(folder) or any(may_cost_more(r) for r in every):
         lines.append("A run or task was cut off, so some calls may not be counted and the real cost may be higher.")
-    rows = [row for report in reports for row in report["results"]]
+    rows = [row for report in every for row in report["results"]]
     if count := bench_runner.lost_summary(rows).get("lost_calls"):
         most = bench_runner.lost_stop(rows).get("lost_call_max_usd")
         lines.append(f"{count} model call(s) may have been billed and returned no usage, so the real cost may be higher"
                      + (f" by up to ${most:.2f}." if most else "."))
+    lines += summary_rows(folder, reports, names, planner, tasks)
     return "\n".join(lines) + "\n", ok
 
 
@@ -743,11 +1010,11 @@ def chosen(level: str = "", through: str = "") -> list[dict[str, str]]:
             and through in ("", "app" if t["id"] in APP_PAGES else "desktop")]
 
 
-def job_minutes(tasks: Sequence[dict[str, str]], task_timeout: float | None = None) -> int:
+def job_minutes(tasks: Sequence[dict[str, str]], task_timeout: float | None = None, planner: str = "") -> int:
     """Minutes a CI job needs for one model to run ``tasks``, as ``bench_runner.job_minutes`` counts them, each task
     with its own time limit unless ``task_timeout`` is given."""
     setup = bench_runner.job_minutes(0)
-    return setup + sum(bench_runner.job_minutes(1, task_timeout or limits(t["id"])[1]) - setup for t in tasks)
+    return setup + sum(bench_runner.job_minutes(1, task_timeout or task_seconds(t["id"], planner)) - setup for t in tasks)
 
 
 def print_tasks(tasks: Sequence[dict[str, str]]) -> None:
@@ -772,11 +1039,16 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--gemini-base-url", default="", type=loopback_url,
                       help="a local stand-in for Gemini (evals.sanity_free); loopback http only")
     runp.add_argument("--out", default=".var/sanity")
+    runp.add_argument("--stop-at", type=float, default=0.0,
+                      help="start no task that could still run at this time (seconds since 1970); 0 = no limit")
     tablep = sub.add_parser("table", help="print the results of the runs in a folder (free)")
     tablep.add_argument("folder")
     tablep.add_argument("--models", default=",".join(MODELS), help="which of " + ", ".join(MODELS) + " were run")
     tablep.add_argument("--level", default="", help="only the tasks of this level: " + ", ".join(LEVELS))
     tablep.add_argument("--through", default="", choices=("", "app", "desktop"), help="only the tasks run this way")
+    tablep.add_argument("--planner", default="", help="the runs with this planner model; none or empty = without one")
+    scrubp = sub.add_parser("scrub", help="take model keys out of a folder's text files (free)")
+    scrubp.add_argument("folder")
     return parser
 
 
@@ -793,13 +1065,24 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             parser.error("--models takes " + ", ".join(MODELS))
         if args.level not in ("", *LEVELS):
             parser.error("--level takes " + ", ".join(LEVELS))
-        text, ok = table(Path(args.folder), names, args.level, args.through)
+        planner = "" if args.planner == "none" else args.planner
+        if planner not in ("", *PLANNERS):
+            parser.error("--planner takes none or " + ", ".join(PLANNERS))
+        text, ok = table(Path(args.folder), names, args.level, args.through, planner)
         print(text, end="")
+        try:
+            Path(args.folder).mkdir(parents=True, exist_ok=True)
+            (Path(args.folder) / "summary.md").write_text(text, encoding="utf-8")
+        except OSError as exc:
+            print(f"::warning::summary.md was not written: {exc}", file=sys.stderr)
         return 0 if ok else 1
+    if args.command == "scrub":
+        print(f"keys taken out of {scrub(Path(args.folder))} files")
+        return 0
     if args.list:
         print_tasks(TASKS)
         return 0
-    parser.error("choose run or table")
+    parser.error("choose run, table or scrub")
 
 
 if __name__ == "__main__":  # pragma: no cover

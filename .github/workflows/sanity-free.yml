@@ -12,6 +12,10 @@ on:
       - scripts/sanity-setup.sh
       - scripts/sanity-osworld.lock
       - scripts/sanity-build.lock
+      - scripts/osworld-vm/setup-app.sh
+      - infra/gcp/startup.sh
+      # The browser tasks run through the app's page, so a change to that page runs them too.
+      - src/operon/api/runroom/**
       - .github/workflows/sanity.yml
       - .github/workflows/sanity-free.yml
 
@@ -68,6 +72,62 @@ jobs:
           else python=osw-venv/bin/python; cases=(--through desktop --level "$LEVEL"); fi
           PYTHONPATH="$GITHUB_WORKSPACE" "$python" -m evals.sanity table sanity-free-out/right --models gemini "${cases[@]}"
 
+      # The videos of every case (KAN-605), with the reports and the summary; made-up data and no key.
+      - name: Upload the videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sanity-free-videos-${{ matrix.level }}
+          path: |
+            ${{ runner.temp }}/sanity-free-out/**/videos/*.mp4
+            ${{ runner.temp }}/sanity-free-out/**/videos/*.webm
+            ${{ runner.temp }}/sanity-free-out/**/sanity-*.json
+            ${{ runner.temp }}/sanity-free-out/**/summary.md
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Remove the desktop containers
         if: always()
         run: docker ps -aq | xargs -r docker rm -f -v || true
+
+  # KAN-605: the paid VM is a Debian 12 whose runner user has no root and no browser libraries. This is that machine,
+  # as far as a container goes: its package list, a user without root, the paid run's own setup script, then the app
+  # tasks with scripted answers.
+  app-on-debian:
+    name: Run the app cases on a plain Debian 12, like our VM
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the paid VM's packages (the list in infra/gcp/startup.sh) and add its user
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          read -ra packages <<<"$(sed -n 's/^PACKAGES=(\(.*\))$/\1/p' infra/gcp/startup.sh)"
+          [ "${#packages[@]}" -gt 0 ] || { echo "::error::no PACKAGES=(...) line in infra/gcp/startup.sh"; exit 1; }
+          apt-get -o DPkg::Lock::Timeout=600 update -q
+          apt-get -o DPkg::Lock::Timeout=600 install -y -q "${packages[@]}"
+          useradd --create-home --shell /bin/bash vmuser
+          cp -r "$PWD" /home/vmuser/operon
+          chown -R vmuser: /home/vmuser
+
+      - name: Set up the app's browser and run the app cases, without root
+        shell: bash
+        run: |
+          cat > /tmp/app-cases.sh <<'SCRIPT'
+          set -euo pipefail
+          cd "$HOME/operon"
+          python3 -m venv "$HOME/uv" && "$HOME/uv/bin/pip" install -q uv
+          UV_PROJECT_ENVIRONMENT="$HOME/operon-venv" "$HOME/uv/bin/uv" sync -q --locked --python 3.14
+          export GITHUB_ENV="$HOME/env"
+          scripts/osworld-vm/setup-app.sh
+          set -a; . "$GITHUB_ENV"; set +a
+          GEMINI_API_KEY=fake-test-key "$HOME/operon-venv/bin/python" -m evals.sanity_free --through app \
+            --operon-python "$HOME/operon-venv/bin/python" --out "$HOME/out" --budget-minutes 30
+          SCRIPT
+          su - vmuser -c 'bash /tmp/app-cases.sh'

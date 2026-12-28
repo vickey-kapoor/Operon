@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -595,6 +596,8 @@ def test_webarena_runs_main_code_with_only_the_models_key_and_no_har_upload() ->
 
 
 SANITY_STEPS = {"Run Gemini": "GEMINI_API_KEY", "Run Claude": "ANTHROPIC_API_KEY", "Run GPT": "OPENAI_API_KEY"}
+# KAN-605: the other two steps get the Anthropic key only when a planner model is chosen.
+_PLANNER_KEY = "${{ inputs.planner != 'none' && secrets.ANTHROPIC_API_KEY || '' }}"
 
 
 def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> None:
@@ -607,7 +610,6 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     check = jobs["check-inputs"]
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
     assert "if" not in check  # a dry run checks the settings too
-    assert "cap > 0 && cap <= 2" in check["steps"][0]["run"]
     run = jobs["run"]
     assert run["needs"] == ["check-inputs", "start-vm"] and run["permissions"] == {"contents": "read"}
     assert run["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
@@ -617,7 +619,8 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     assert [s["name"] for s in keyed] == list(SANITY_STEPS)
     for step in keyed:
         key = SANITY_STEPS[step["name"]]
-        assert step["env"] == {key: "${{ secrets." + key + " }}"}
+        planner_key = {} if key == "ANTHROPIC_API_KEY" else {"ANTHROPIC_API_KEY": _PLANNER_KEY}
+        assert step["env"] == {key: "${{ secrets." + key + " }}", **planner_key}
         assert step["if"].startswith("${{ !cancelled() && steps.setup.outcome == 'success' && ")
     checkout = steps[0]
     assert checkout["uses"].startswith("actions/checkout@")
@@ -629,8 +632,13 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     assert lines[:2] + lines[-1:] == ["rm -rf .var/bench/sanity", 'scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"',
                                       'ln -sfn "$HOME/osworld-data" docker_vm_data']
     # KAN-605: then Playwright's Chromium for the app tasks, started once, so a machine without its libraries stops here.
-    assert lines[2] == '"$HOME/operon-venv/bin/python" -m playwright install chromium' and len(lines) == 5
-    assert lines[3].startswith('"$HOME/operon-venv/bin/python" -c ') and "chromium.launch()" in lines[3]
+    assert lines[2] == "scripts/osworld-vm/setup-app.sh" and len(lines) == 4
+    script = (WORKFLOWS.parents[1] / lines[2]).read_text(encoding="utf-8")
+    assert "-m playwright install chromium" in script and "chromium.launch()" in script
+    # The free check runs that same script, as a user with no root on the VM's Debian.
+    free = _workflows()["sanity-free.yml"]["jobs"]["app-on-debian"]
+    assert free["container"].startswith("debian:12@") and "su - vmuser" in free["steps"][-1]["run"]
+    assert lines[2] in free["steps"][-1]["run"]
     bench = _workflows()["osworld-bench.yml"]["jobs"]["bench"]["steps"]
     assert any(s.get("run") == lines[1] for s in bench)  # the same setup as the benchmark on this VM
     for step in keyed:
@@ -638,9 +646,17 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
         assert '--operon-python "$HOME/operon-venv/bin/python"' in step["run"]
         assert step["run"].count('"$HOME/osw-venv/bin/python" -m evals.sanity run') == 1
     upload = next(s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
-    assert upload["name"] == "sanity-report"
-    assert all(line.startswith(".var/bench/sanity/") and line.endswith(("sanity-*.json", "sanity-logs/*.log"))
-               for line in upload["path"].split("\n") if line)
+    assert upload["name"] == ("sanity-report${{ inputs.planner != 'none' && format('-planner-{0}', inputs.planner)"
+                              " || '' }}") and upload["retention-days"] == 30
+    # An allow-list under the run's own folder: a public repository's artifact must hold nothing else.
+    assert upload["path"].split() == [".var/bench/sanity/**/" + name for name in (
+        "sanity-*.json", "sanity-logs/*.log", "sanity-runs/**", "videos/*.mp4", "videos/*.webm", "summary.md")]
+    # Keys are taken out of the files first, and nothing is uploaded when that fails.
+    names = [s.get("name") for s in steps]
+    scrub = steps[names.index("Take any key out of the files to upload")]
+    assert scrub["id"] == "scrub" and scrub["if"] == "always()"
+    assert scrub["run"] == "python3 -m evals.sanity scrub .var/bench/sanity"
+    assert names.index(scrub["name"]) == names.index("Upload the report") - 1 > names.index("Results table")
     close = steps[-1]
     assert close["if"] == "always()"
     assert close["run"] == next(s for s in bench if s.get("name") == "Close any task machine left running")["run"]
@@ -666,7 +682,8 @@ def test_sanity_starts_and_stops_the_shared_vm_as_the_osworld_benchmark_does() -
 # Claude planner to have all three keys checked before the VM starts.
 _START_MODEL = ("${{ inputs.model == 'claude' && 'claude-haiku-5-5' || "
                 "(inputs.model == 'gpt' || inputs.model == 'all') && 'gpt-6-luna' || '' }}")
-_START_PLANNER = "${{ inputs.model == 'all' && 'claude-haiku-5-5' || '' }}"
+_START_PLANNER = ("${{ inputs.planner != 'none' && inputs.planner || "
+                  "inputs.model == 'all' && 'claude-haiku-5-5' || '' }}")
 _START_GETS = {"all": ("gpt-6-luna", "claude-haiku-5-5"), "gemini": ("", ""), "claude": ("claude-haiku-5-5", ""),
                "gpt": ("gpt-6-luna", "")}
 
@@ -711,8 +728,44 @@ def test_sanity_keys_are_checked_before_the_vm_starts(choice: str, present: tupl
 ])
 def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok: bool) -> None:
     script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
-    done = _bash(script, {"MODEL": model, "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
+    done = _bash(script, {"MODEL": model, "PLANNER": "none", "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("planner", "cap", "ok"), [
+    ("none", "2", True), ("none", "2.01", False), ("none", "8", False),
+    ("claude-sonnet-5-5", "2.01", True), ("claude-sonnet-5-5", "8", True), ("claude-sonnet-5-5", "8.01", False),
+    ("claude-sonnet-5-5", "0.5", False), ("claude-opus-5-5", "1", False), ("", "1", False),
+])
+def test_only_a_planner_run_may_cap_above_two_dollars(planner: str, cap: str, ok: bool) -> None:
+    workflow = _workflows()["sanity.yml"]
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["max_cost_usd"]["default"] == "1" and inputs["planner"]["default"] == "none"
+    assert inputs["planner"]["options"] == ["none", "claude-sonnet-5-5"]
+    script = workflow["jobs"]["check-inputs"]["steps"][0]["run"]
+    done = _bash(script, {"MODEL": "all", "PLANNER": planner, "MAX_COST_USD": cap, "PATH": "/usr/bin:/bin"})
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("planner", ["none", "claude-sonnet-5-5"])
+def test_only_a_planner_run_has_a_time_to_stop_starting_tasks(tmp_path: Path, planner: str) -> None:
+    from evals import sanity
+
+    run = _workflows()["sanity.yml"]["jobs"]["run"]
+    steps = {step.get("name"): step for step in run["steps"]}
+    env_file = tmp_path / "env"
+    done = _bash(steps["Note when to stop starting tasks"]["run"],
+                 {"PLANNER": planner, "GITHUB_ENV": str(env_file), "PATH": "/usr/bin:/bin"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    stop_at = int(env_file.read_text(encoding="utf-8").strip().removeprefix("STOP_AT="))
+    if planner == "none":
+        assert stop_at == 0
+        return
+    # Inside the job's limit, with time left to save and upload.
+    assert 0 < (stop_at - time.time()) / 60 <= run["timeout-minutes"] - 20
+    assert sanity.job_minutes(sanity.TASKS, planner=planner) * 3 > run["timeout-minutes"]  # why it is needed
 
 
 def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_every_task_at_its_limit() -> None:
@@ -721,7 +774,7 @@ def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_every_task_at_its_
     run = _workflows()["sanity.yml"]["jobs"]["run"]
     steps = {step.get("name"): step for step in run["steps"]}
     assert steps["Results table"]["if"] == "${{ always() && steps.setup.outcome == 'success' }}"
-    assert steps["Upload the report"]["if"] == "always()"
+    assert steps["Upload the report"]["if"] == "${{ always() && steps.scrub.outcome == 'success' }}"
     # KAN-605: three models, five tasks of each level, each level with its own time limit.
     limits = [limit for limit in (420, 600, 900) for _ in range(3 * 5)]
     worst = bench_runner.job_minutes(0, 0) + sum(bench_runner.job_minutes(1, t) - bench_runner.job_minutes(0, 0)
@@ -745,17 +798,20 @@ def test_each_sanity_model_gets_a_fair_share_of_the_cap(tmp_path: Path, choice: 
     for step in _workflows()["sanity.yml"]["jobs"]["run"]["steps"]:
         if step.get("name") not in SANITY_STEPS:
             continue
-        done = _bash(step["run"], {"MODEL": choice, "MAX_COST_USD": cap, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+        done = _bash(step["run"], {"MODEL": choice, "MAX_COST_USD": cap, "PLANNER": "none", "STOP_AT": "0",
+                                   "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
         assert done.returncode == 0, done.stdout + done.stderr
         words = done.stdout.splitlines()
         given.append(float(words[words.index("--total-cost-usd") + 1]))
     if choice != "all":
         assert given == [float(cap)] * 3  # only the chosen model's step runs, with the whole cap
         return
-    assert given == [pytest.approx(float(cap) * n / 3, abs=1e-6) for n in (1, 2, 3)] and given[-1] == float(cap)
-    # A model that used up its whole share leaves the next one enough to start a task (the runner rounds to 6 places).
-    for spent, total in zip([0.0, *given], given, strict=False):
-        assert round(total - spent, 6) >= sanity.RESERVE_USD, given
+    assert given == [pytest.approx(0.25 + (float(cap) - 0.25) * n / 3, abs=1e-6) for n in (1, 2, 3)]
+    assert given[-1] == float(cap)
+    # What each can spend before no task starts for it any more is the same for all three.
+    room = [total - sanity.RESERVE_USD - spent for spent, total in
+            zip([0.0, *(g - sanity.RESERVE_USD for g in given)], given, strict=False)]
+    assert room == [pytest.approx(room[0], abs=1e-5)] * 3 and room[0] > 0
 
 
 @pytest.mark.parametrize("file", ["sanity.yml", "webgames.yml"])
@@ -836,7 +892,8 @@ def test_the_free_sanity_check_runs_when_a_module_it_imports_changes() -> None:
 def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
     from evals import sanity
 
-    values = {"$MAX_COST_USD": "1", "$cap": "0.5", "$models": "gemini,claude,gpt"}
+    values = {"$MAX_COST_USD": "1", "$cap": "0.5", "$models": "gemini,claude,gpt", "$PLANNER": "none",
+              "$STOP_AT": "0"}
 
     def parse(line: str):
         words = shlex.split(line.split("-m evals.sanity ", 1)[1].split("|")[0])
@@ -851,7 +908,7 @@ def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
                     if "-m evals.sanity " not in line:
                         continue
                     args = parse(line)
-                    assert args.command in ("run", "table")
+                    assert args.command in ("run", "table", "scrub")
                     if args.command == "run":
                         assert args.model in sanity.MODELS.values()
     steps = _workflows()["sanity.yml"]["jobs"]["run"]["steps"]

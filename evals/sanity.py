@@ -468,7 +468,7 @@ def cdp_port_held() -> Iterator[None]:
     Operon's browser needs 9222 itself for the app tasks, so it is held while a VM starts and the VM takes another."""
     with socket.socket() as sock:
         try:
-            sock.bind(("0.0.0.0", sanity_app.CDP_PORT))
+            sock.bind(("127.0.0.1", sanity_app.CDP_PORT))
             sock.listen()
         except OSError:
             pass  # someone has it already, so the VM will not take it either

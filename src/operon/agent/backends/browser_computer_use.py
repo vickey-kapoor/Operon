@@ -367,6 +367,7 @@ class BrowserComputerUseBackend(AgentBackend):
         prompt_path = step_dir / "computer_use_prompt.txt"
         raw_path = step_dir / "computer_use_raw.json"
         parsed_path = step_dir / "computer_use_parsed.json"
+        usage_path = step_dir / "computer_use_usage.json"
 
         zoom_usage = None
         # The client's answers for this step (retries and zoom included), saved below
@@ -412,6 +413,12 @@ class BrowserComputerUseBackend(AgentBackend):
             except BaseException:
                 # The model never saw these hints: queue them again for the next try.
                 restore_hints(self._advisory_hints, saved_hints)
+                # The step has no answer, but its billed calls still count towards the run's cost.
+                usage = _zoom.merge_usage(
+                    self._blocked_usage.pop(state.run_id, None), self._failed_usage.pop(state.run_id, None)
+                )
+                if usage is not None:
+                    bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
                 raise
             asked = _ask_call(response_payload.get("function_calls") or [])
             if (
@@ -507,7 +514,6 @@ class BrowserComputerUseBackend(AgentBackend):
                 }
             ),
         )
-        usage_path = step_dir / "computer_use_usage.json"
         if not model_turn:
             # No model call this step: the client's latest usage is the previous turn's,
             # and recording it again would count that turn twice.
@@ -770,18 +776,15 @@ class BrowserComputerUseBackend(AgentBackend):
         strong = self._stronger.get(run_id)
         if strong:
             call = self._stronger_calls[run_id] = {"model": strong, "fell_back": False}
-            before = self._client_usage()
             try:
                 with use_model(strong):
-                    return await self._run_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+                    return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
             except GeminiComputerUseError as exc:
                 logger.warning("The stronger model %s failed; asking the normal model: %s", strong, exc)
-                self._keep_failed_usage(run_id, before)
                 self._stronger.pop(run_id, None)
                 call["fell_back"] = True
-        before = self._client_usage()
         try:
-            return await self._run_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+            return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
         except GeminiComputerUseError as exc:
             # The API may refuse history another model signed: try once without those signatures.
             conversation = self._conversations.get(run_id)
@@ -791,11 +794,10 @@ class BrowserComputerUseBackend(AgentBackend):
             if replaced is None:
                 raise
             logger.warning("Retrying without the stronger model's thought signatures after: %s", exc)
-            self._keep_failed_usage(run_id, before)
             original, strong_turns = conversation.contents, conversation.strong_turns
             conversation.contents, conversation.strong_turns = replaced, []
             try:
-                return await self._run_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+                return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
             except BaseException:
                 conversation.contents, conversation.strong_turns = original, strong_turns
                 raise
@@ -803,11 +805,22 @@ class BrowserComputerUseBackend(AgentBackend):
     def _client_usage(self) -> ModelUsage | None:
         return self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
 
-    def _keep_failed_usage(self, run_id: str, before: ModelUsage | None) -> None:
-        """A failed call that reported usage was billed: keep it for the step's usage record."""
-        after = self._client_usage()
-        if isinstance(after, ModelUsage) and after is not before:
-            self._failed_usage[run_id] = _zoom.merge_usage(self._failed_usage.get(run_id), after) or after
+    async def _run_turn_keeping_usage(
+        self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
+    ) -> dict:
+        """``_run_turn``; a failed call that reported usage was billed, so keep it for the step's usage record."""
+        before = self._client_usage()
+        try:
+            return await self._run_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+        except BaseException:
+            after = self._client_usage()
+            if after is not before:
+                self._add_failed_usage(state.run_id, after)
+            raise
+
+    def _add_failed_usage(self, run_id: str, usage: ModelUsage | None) -> None:
+        if isinstance(usage, ModelUsage):
+            self._failed_usage[run_id] = _zoom.merge_usage(self._failed_usage.get(run_id), usage) or usage
 
     async def _run_turn(
         self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
@@ -954,11 +967,20 @@ class BrowserComputerUseBackend(AgentBackend):
                 if pruned_view == sent:
                     # Nothing to drop from what was actually sent: an identical request would just be blocked again.
                     raise ModelBlockedError(blocked.block_reason) from blocked
-                first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+                first_usage = self._client_usage()
                 try:
-                    response_payload = await self.client.generate_turn(contents=_with_step_images(pruned_view, images))
-                except GeminiPromptBlockedError as again:
-                    raise ModelBlockedError(again.block_reason) from again
+                    try:
+                        response_payload = await self.client.generate_turn(
+                            contents=_with_step_images(pruned_view, images)
+                        )
+                    except GeminiPromptBlockedError as again:
+                        raise ModelBlockedError(again.block_reason) from again
+                except BaseException:
+                    # The caller keeps the client's latest usage. If the retry recorded its own, that would
+                    # drop the blocked request's; if it recorded none, the latest is still the blocked one.
+                    if self._client_usage() is not first_usage:
+                        self._add_failed_usage(state.run_id, first_usage)
+                    raise
                 if isinstance(first_usage, ModelUsage):
                     self._blocked_usage[state.run_id] = first_usage
                 conversation.contents = pruned

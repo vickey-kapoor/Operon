@@ -38,13 +38,20 @@ class FakeGemini:
         self.models: list[str] = []
         self.payloads: list[dict] = []
         self.refuse = lambda model, body: False
+        # The next requests get these replies, in order; later ones are answered as usual.
+        self.replies: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         model = request.url.path.rsplit("/", 1)[-1].split(":")[0]
         body = request.content.decode()
         self.models.append(model)
         self.payloads.append(json.loads(body))
-        if self.refuse(model, body):
+        reply = self.replies.pop(0) if self.replies else "ok"
+        if reply in ("unreadable", "blocked"):  # billed, but not an answer
+            feedback = {"promptFeedback": {"blockReason": "OTHER"}} if reply == "blocked" else {}
+            usage = {"promptTokenCount": 1000, "candidatesTokenCount": 100}
+            return httpx.Response(200, json={"usageMetadata": usage, **feedback})
+        if reply == "http_error" or self.refuse(model, body):
             return httpx.Response(400, json={"error": {"message": "refused"}})
         x = 100 if self.same_spot else 100 + 50 * len(self.models)
         call = {"name": "click_at", "args": {"x": x, "y": x}}
@@ -231,6 +238,54 @@ async def test_a_billed_call_that_failed_is_counted_under_the_model_that_answere
 
     usage = _usage(loop, run_id, 3)
     assert usage["model"] == NORMAL and usage["request_count"] == 2
+    assert usage["estimated_cost_usd"] == pytest.approx(_cost(STRONG) + _cost(NORMAL))
+
+
+@pytest.mark.parametrize(("retry", "billed"), [("unreadable", 2), ("http_error", 1), ("blocked", 2)])
+async def test_a_blocked_requests_cost_is_kept_when_its_retry_fails(monkeypatch, tmp_path, retry, billed) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={4, 5})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 5)  # enough screenshots that the retry has some to drop
+    fake.replies = ["blocked", retry]
+    if retry == "blocked":  # blocked twice ends the step: no fallback
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        answered = 0
+    else:
+        await _drive(loop, run_id, 1)
+        answered = 1
+
+    assert fake.models[5:] == [STRONG, STRONG] + [NORMAL] * answered
+    usage = _usage(loop, run_id, 6)
+    assert usage["request_count"] == billed + answered
+    assert usage["estimated_cost_usd"] == pytest.approx(billed * _cost(STRONG) + answered * _cost(NORMAL))
+
+
+async def test_the_signature_retry_that_fails_keeps_every_billed_call(monkeypatch, tmp_path) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={4, 5})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 6)  # step 6 is the stronger model's, so history holds its signature
+    fake.replies = ["http_error", "blocked", "unreadable"]
+    await loop.step_run(StepRequest(run_id=run_id))
+    await bg_writer.flush()
+
+    assert fake.models[6:] == [NORMAL] * 3
+    usage = _usage(loop, run_id, 7)
+    assert usage["request_count"] == 2
+    assert usage["estimated_cost_usd"] == pytest.approx(2 * _cost(NORMAL))
+
+
+async def test_a_step_where_both_models_fail_still_records_what_was_billed(monkeypatch, tmp_path) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    run_id = loop.run_store.create_run("Save the form").run_id
+    await _drive(loop, run_id, 2)
+    fake.replies = ["unreadable", "unreadable"]
+    await loop.step_run(StepRequest(run_id=run_id))
+    await bg_writer.flush()
+
+    assert fake.models[2:4] == [STRONG, NORMAL]
+    usage = _usage(loop, run_id, 3)
+    assert usage["request_count"] == len(fake.models) - 2
     assert usage["estimated_cost_usd"] == pytest.approx(_cost(STRONG) + _cost(NORMAL))
 
 

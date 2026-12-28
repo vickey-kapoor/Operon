@@ -185,7 +185,7 @@ Dialogs the person raises while driving (takeover, or input sent through the liv
 
 ### Observable Browser Mode
 
-`RunTaskRequest.mode` accepts `batch` or `observable`. Observable browser mode uses `BrowserManager` to attach to Chrome over CDP, publish JPEG frames through `/ws/stream`, and accept `inject_input` control messages.
+`RunTaskRequest.mode` accepts `batch` or `observable`. Observable browser mode uses `BrowserManager` to attach to Chrome over CDP, publish JPEG frames through `/ws/stream`, and accept `inject_input` control messages. The live view shows the run's current page or nothing: after a tab switch it leaves the old page at once and looks for the new one in the background, and while it is not on the run's page, input is refused with a plain message (an `inject_input` error reply, or HTTP 400 from `/input`) instead of being sent somewhere the person cannot see (KAN-601).
 
 ### One front door (KAN-200)
 

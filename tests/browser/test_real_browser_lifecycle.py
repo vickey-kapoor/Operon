@@ -10,13 +10,18 @@ import asyncio
 import io
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 from playwright.async_api import async_playwright
 
 from operon.api import ws_stream
-from operon.browser.manager import BrowserManager
+from operon.browser.manager import (
+    BrowserManager,
+    get_active_manager,
+    set_active_manager,
+)
 from operon.core.runtime import current_runtime
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.models.policy import AgentAction
@@ -270,3 +275,185 @@ async def test_browser_websocket_clients_receive_static_frame_and_reconnect(
         for record in caplog.records
         if record.name == "uvicorn.error" and record.levelno >= 40
     ]
+
+
+# ── KAN-601: the live picture follows the task's page, or stops ─────────────
+
+BLUE, GREEN, RED, PLUM = (25, 70, 130), (40, 150, 70), (180, 50, 60), (120, 40, 140)
+
+
+def colour_page(path: Path, colour, body: str = "", click: str = "") -> None:
+    """A page of one solid colour. ``click`` runs on a click on its top-left block."""
+    path.write_text(
+        f'<body style="margin:0;background:rgb{colour}">'
+        f'<div onclick="{click}" style="width:200px;height:100px"></div>{body}'
+    )
+
+
+@pytest.fixture
+async def live_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """An observable-mode executor factory and a subscriber to the live stream."""
+    monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
+    queue: asyncio.Queue = asyncio.Queue()
+    current_runtime().stream.subscribers.append(queue)
+    executors: list[NativeBrowserExecutor] = []
+
+    def make() -> NativeBrowserExecutor:
+        executor = NativeBrowserExecutor(artifact_dir=tmp_path / "artifacts", headless=True, record_video=False)
+        executors.append(executor)
+        return executor
+
+    try:
+        yield make, queue
+    finally:
+        for executor in executors:
+            await executor.aclose()
+        manager = get_active_manager()
+        if manager is not None:
+            await manager.disconnect()
+        set_active_manager(None)
+        ws_stream.set_browser_manager(None)
+        current_runtime().stream.subscribers.remove(queue)
+
+
+async def open_run(executor, run_id: str, url: str) -> None:
+    executor.configure_run(run_id, mode="observable")
+    executor.set_current_run_id(run_id)
+    result = await executor.execute(AgentAction(action_type="navigate", url=url))
+    assert result.success, result.detail
+
+
+async def click_block(executor) -> None:
+    result = await executor.execute(AgentAction(action_type="click", x=50, y=50))
+    assert result.success, result.detail
+
+
+async def shown(executor, queue, colour, name: str) -> None:
+    """A real frame of ``colour`` reaches the viewer, from the page called ``name``."""
+    await color_frame(queue, colour)
+    await asyncio.gather(*executor._live_view_tasks)
+    manager = get_active_manager()
+    assert manager._page is not None and manager._page.url.endswith(name), manager._page
+
+
+async def test_live_view_follows_several_new_tabs_in_a_row(tmp_path: Path, serve_dir: str, live_run):
+    make, queue = live_run
+    for number, colour in enumerate((BLUE, GREEN, RED, PLUM)):
+        link = f"window.open('tab{number + 1}.html', '_blank', 'noopener')"
+        colour_page(tmp_path / f"tab{number}.html", colour, click=link)
+    executor = make()
+    await open_run(executor, "tabs", f"{serve_dir}/tab0.html")
+    await shown(executor, queue, BLUE, "tab0.html")
+    for number, colour in enumerate((GREEN, RED, PLUM), start=1):
+        drain(queue)
+        await click_block(executor)
+        await shown(executor, queue, colour, f"tab{number}.html")
+
+
+async def test_live_view_follows_a_popup_and_back_when_it_closes_itself(tmp_path: Path, serve_dir: str, live_run):
+    make, queue = live_run
+    colour_page(tmp_path / "opener.html", BLUE, click="window.open('popup.html', 'p', 'width=800,height=600')")
+    colour_page(tmp_path / "popup.html", GREEN, click="setTimeout(() => window.close(), 200)")  # after the click has returned
+    executor = make()
+    await open_run(executor, "popup", f"{serve_dir}/opener.html")
+    await shown(executor, queue, BLUE, "opener.html")
+    drain(queue)
+    await click_block(executor)
+    await shown(executor, queue, GREEN, "popup.html")
+    drain(queue)
+    await click_block(executor)  # the popup closes itself
+    await shown(executor, queue, BLUE, "opener.html")
+
+
+@pytest.mark.parametrize("profile", ["off", "on"])
+async def test_live_view_reconnects_after_the_browser_is_restarted(
+    tmp_path: Path, serve_dir: str, live_run, monkeypatch: pytest.MonkeyPatch, profile: str
+):
+    make, queue = live_run
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", profile)
+    colour_page(tmp_path / "one.html", BLUE)
+    colour_page(tmp_path / "two.html", GREEN)
+    executor = make()
+    await open_run(executor, "one", f"{serve_dir}/one.html")
+    await shown(executor, queue, BLUE, "one.html")
+    old = get_active_manager()
+    await executor.aclose_run("one")
+    await executor.close_persistent_browser()  # with the profile on, closing the run already stopped it
+    async with asyncio.timeout(5):
+        while old.is_connected:
+            await asyncio.sleep(0.02)
+    drain(queue)
+    executor = make()
+    await open_run(executor, "two", f"{serve_dir}/two.html")
+    await shown(executor, queue, GREEN, "two.html")
+    assert get_active_manager() is not old
+
+
+class SlowNewTabs:
+    """The live view's browser connection, hearing of each new tab only ``delay`` seconds late."""
+
+    def __init__(self, browser, delay: float) -> None:
+        self._real, self._delay = browser, delay
+        self._known = [page for context in browser.contexts for page in context.pages]
+        self._first_seen: dict = {}
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    @property
+    def contexts(self):
+        return [SimpleNamespace(pages=self._heard_of(context.pages)) for context in self._real.contexts]
+
+    def _heard_of(self, pages):
+        now = asyncio.get_running_loop().time()
+        return [p for p in pages if p in self._known or now - self._first_seen.setdefault(p, now) >= self._delay]
+
+
+async def test_live_view_follows_a_tab_its_connection_hears_of_late(tmp_path: Path, serve_dir: str, live_run):
+    make, queue = live_run
+    colour_page(tmp_path / "opener.html", BLUE, click="window.open('late.html', '_blank')")
+    colour_page(tmp_path / "late.html", GREEN)
+    executor = make()
+    await open_run(executor, "late", f"{serve_dir}/opener.html")
+    await shown(executor, queue, BLUE, "opener.html")
+    manager = get_active_manager()
+    manager._browser = SlowNewTabs(manager._browser, 0.5)
+    drain(queue)
+    await click_block(executor)
+    await shown(executor, queue, GREEN, "late.html")
+
+
+async def test_live_view_stops_and_refuses_input_when_the_tab_is_never_found(
+    tmp_path: Path, serve_dir: str, live_run
+):
+    make, queue = live_run
+    # The opener keeps repainting, so a stream still on it would keep sending frames.
+    repaint = (
+        "<script>window.got=[];for(const t of ['click','keydown'])addEventListener(t,e=>got.push(t),true);"
+        "let n=0;setInterval(()=>{document.body.style.background=`rgb(25,70,${130+n++%3})`},20)</script>"
+    )
+    colour_page(tmp_path / "opener.html", BLUE, repaint, click="window.open('new.html', '_blank')")
+    colour_page(tmp_path / "new.html", GREEN)
+    executor = make()
+    await open_run(executor, "lost", f"{serve_dir}/opener.html")
+    await shown(executor, queue, BLUE, "opener.html")
+    opener = executor._sessions["lost"].page
+    manager = get_active_manager()
+    manager._browser = SlowNewTabs(manager._browser, float("inf"))
+
+    await click_block(executor)  # succeeds, with the live view still looking for the tab
+    assert any(not task.done() for task in executor._live_view_tasks), "the step waited for the live view"
+    received = await opener.evaluate("got.length")
+    drain(queue)
+    with pytest.raises(ValueError, match="nothing was sent"):
+        await executor.user_input("lost", input_type="click", x_ratio=0.5, y_ratio=0.5)
+    await ws_stream._handle_control({"type": "inject_input", "input_type": "key", "key": "a"})
+    await asyncio.gather(*executor._live_view_tasks)
+    await asyncio.sleep(0.3)
+
+    items = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert not [item for item in items if isinstance(item, bytes)], "the old page was still streamed"
+    assert [item["action"] for item in items if isinstance(item, dict) and item.get("error")] == ["inject_input"]
+    assert manager.latest_frame is None and manager._page is None
+    assert await opener.evaluate("got.length") == received

@@ -23,6 +23,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from operon.agent import control as _control
+from operon.browser.manager import NO_LIVE_PAGE_MESSAGE, NoLivePageError
 from operon.core.runtime import StreamState, current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
 
@@ -176,7 +177,9 @@ async def _handle_control(msg: dict) -> None:
             publish_event({"type": "control_ack", "action": "inject_input", "error": "take control of the run first"})
             return
         manager = _stream().browser_manager
-        if manager is not None:
+        try:
+            if manager is None:
+                raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
             await manager.inject_input(
                 x_ratio=float(msg.get("x_ratio", 0.0)),
                 y_ratio=float(msg.get("y_ratio", 0.0)),
@@ -186,6 +189,8 @@ async def _handle_control(msg: dict) -> None:
                 button=msg.get("button", "left"),
                 delta_y=int(msg.get("delta_y", 300)),
             )
+        except NoLivePageError as exc:  # say so: the person must not think it went through
+            publish_event({"type": "control_ack", "action": "inject_input", "error": error_for_api(exc)})
 
     elif msg_type == "set_confidence_threshold":
         raw = float(msg.get("threshold", 0.0))

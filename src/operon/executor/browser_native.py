@@ -587,12 +587,22 @@ class NativeBrowserExecutor(Executor):
         else. With no live view registered the picture is a screenshot of ``page`` itself."""
         from operon.browser.manager import NO_LIVE_PAGE_MESSAGE, get_active_manager
 
-        closed = self._page_closed(page)
-        if get_active_manager() is None or (not closed and self._live_view_page is page):
-            return
-        if not closed and all(task.done() for task in self._live_view_tasks):
-            self._follow_in_live_view_soon(run_id, page)  # so that trying again works
+        manager = get_active_manager()
+        if manager is None or (
+            not self._page_closed(page) and self._live_view_page is page and manager.showing_live_page
+        ):
+            return  # a dropped connection or stopped stream leaves a frozen picture, so both count
+        self.refollow_live_view(run_id)  # so that trying again works
         raise ValueError(NO_LIVE_PAGE_MESSAGE)
+
+    def refollow_live_view(self, run_id: str) -> None:
+        """Put the live view back on the run's current page, in the background: observable runs only,
+        and not while another switch is still pending."""
+        session = self._sessions.get(run_id)
+        if session is None or self._page_closed(session.page):
+            return
+        if all(task.done() for task in self._live_view_tasks):
+            self._follow_in_live_view_soon(run_id, session.page)
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
         # A live-view frame is never taken while an action runs, and one already in flight is dropped: a
@@ -1606,7 +1616,7 @@ class NativeBrowserExecutor(Executor):
         from operon.browser.manager import get_active_manager
 
         manager = get_active_manager()
-        if manager is not None and not (page is self._live_view_page and manager.is_connected):
+        if manager is not None and not (page is self._live_view_page and manager.showing_live_page):
             manager.leave_page()
             self._live_view_page = None
         task = asyncio.get_running_loop().create_task(self._follow_in_live_view(run_id, page))

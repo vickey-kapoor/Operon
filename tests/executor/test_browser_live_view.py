@@ -164,7 +164,9 @@ async def test_the_stream_answers_input_it_could_not_send(registered):
 async def test_user_input_is_refused_while_the_picture_is_not_the_runs_page(executor):
     page = _page("run")
     _run(executor, page)
-    set_active_manager(_manager(_Browser([page])))
+    view = _manager(_Browser([page]), page)
+    await view.start_screencast()
+    set_active_manager(view)
     with patch.object(executor, "_attach_live_view", new=AsyncMock()) as attach:
         with pytest.raises(ValueError, match="nothing was sent"):
             await executor.user_input("r1", input_type="click", x_ratio=0.5, y_ratio=0.5)
@@ -172,6 +174,7 @@ async def test_user_input_is_refused_while_the_picture_is_not_the_runs_page(exec
     attach.assert_awaited_once()  # a new follow, so that trying again works
     page.mouse.click.assert_not_called()
 
+    view._page = page  # the follow has put the picture on the page
     executor._live_view_page = page
     assert await executor.user_input("r1", input_type="click", x_ratio=0.5, y_ratio=0.5)
     page.mouse.click.assert_awaited_once()
@@ -275,3 +278,64 @@ async def test_a_page_that_cannot_be_shown_stops_the_picture_with_one_warning(ex
     assert view._page is None and not view._screencast_running
     assert executor._live_view_page is None
     assert caplog.text.count("The live picture is stopped") == 1
+
+
+@pytest.mark.parametrize("lost", ["connection", "screencast", "page"])
+async def test_user_input_is_refused_when_the_picture_of_the_runs_page_is_frozen(executor, lost):
+    page = _page("run")
+    _run(executor, page)
+    browser = _Browser([page])
+    view = _manager(browser, page)
+    await view.start_screencast()
+    set_active_manager(view)
+    executor._live_view_page = page
+    if lost == "connection":
+        browser.alive = False
+    elif lost == "screencast":
+        await view.stop_screencast()
+    else:
+        view.leave_page()
+    with patch.object(executor, "_attach_live_view", new=AsyncMock()) as attach:
+        with pytest.raises(ValueError, match="nothing was sent"):
+            await executor.user_input("r1", input_type="click")
+        assert view._page is None  # not "already there": the old picture is dropped
+        await asyncio.gather(*executor._live_view_tasks)
+    attach.assert_awaited_once()  # the follow that reconnects
+    page.mouse.click.assert_not_called()
+
+
+@pytest.mark.parametrize("desktop_or_parallel_has_refollow", [True, False])
+async def test_the_stream_never_types_into_another_runs_page(monkeypatch, desktop_or_parallel_has_refollow):
+    queue: asyncio.Queue = asyncio.Queue()
+    current_runtime().stream.subscribers.append(queue)
+    shown = _page("other run")
+    view = _manager(_Browser([shown]), shown)
+    own = MagicMock() if desktop_or_parallel_has_refollow else object()
+    monkeypatch.setattr(current_runtime().stream, "browser_manager", view)
+    monkeypatch.setattr(current_runtime().stream, "browser_executor", MagicMock())
+    monkeypatch.setattr(current_runtime().stream, "active_loop", MagicMock(executor=own))
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "mine")
+    with patch.object(ws_stream, "_active_run_in_takeover", AsyncMock(return_value=True)):
+        await ws_stream._handle_control({"type": "inject_input", "input_type": "click"})
+    assert queue.get_nowait()["error"] == NO_LIVE_PAGE_MESSAGE
+    shown.mouse.click.assert_not_called()
+    if desktop_or_parallel_has_refollow:
+        own.refollow_live_view.assert_called_once_with("mine")
+
+
+@pytest.mark.parametrize("has_own_loop", [True, False])
+async def test_a_refused_stream_input_looks_for_the_runs_page_again(executor, monkeypatch, has_own_loop):
+    page = _page("run")
+    _run(executor, page)
+    view = _manager(_Browser([page]))  # on no page
+    set_active_manager(view)
+    monkeypatch.setattr(current_runtime().stream, "browser_manager", view)
+    monkeypatch.setattr(current_runtime().stream, "browser_executor", executor)
+    monkeypatch.setattr(current_runtime().stream, "active_loop", MagicMock(executor=executor) if has_own_loop else None)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", "r1")
+    with patch.object(ws_stream, "_active_run_in_takeover", AsyncMock(return_value=True)), \
+         patch.object(executor, "_attach_live_view", new=AsyncMock()) as attach:
+        await ws_stream._handle_control({"type": "inject_input", "input_type": "click"})
+        await asyncio.gather(*executor._live_view_tasks)
+    attach.assert_awaited_once()
+    assert attach.await_args.args == (page, 9222)

@@ -103,6 +103,11 @@ class BrowserManager:
         """Whether there is an open page of a live browser to show and send input to."""
         return self._page is not None and self.is_connected and self._page.is_closed() is not True
 
+    @property
+    def showing_live_page(self) -> bool:
+        """Whether viewers get a moving picture: a live page with its screencast running."""
+        return self._has_live_page() and self._screencast_running
+
     def leave_page(self) -> None:
         """Forget the page and its frames at once, so no old picture is served and no input reaches it."""
         self._page = None

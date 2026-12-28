@@ -163,3 +163,33 @@ async def test_the_desktop_executor_keeps_frames_of_a_moving_screen(on, monkeypa
     await executor.settle_now(1.0)
     assert len(executor.pop_small_frames()) == 3
     assert executor.pop_small_frames() == []
+
+
+async def test_the_browser_and_osworld_grabs_shrink_frames_off_the_event_loop(tmp_path: Path) -> None:
+    import threading
+    from types import SimpleNamespace
+
+    import httpx
+
+    from operon.environments.osworld import OSWorldExecutor
+    from operon.executor.browser_native import NativeBrowserExecutor
+
+    threads: list[threading.Thread] = []
+
+    def keep(_frame: bytes) -> None:
+        threads.append(threading.current_thread())
+
+    async def screenshot(**_):
+        return _png()
+
+    async def current_page(**_):
+        return SimpleNamespace(screenshot=screenshot)
+
+    browser = NativeBrowserExecutor.__new__(NativeBrowserExecutor)
+    browser._current_run_id, browser._sessions, browser._current_page = "r1", {"r1": None}, current_page
+    vm = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path,
+                         transport=httpx.MockTransport(lambda request: httpx.Response(200, content=_png())))
+
+    assert await browser._grab_signature(keep=keep) is not None
+    assert await vm._grab_signature(keep=keep) is not None
+    assert len(threads) == 2 and threading.current_thread() not in threads

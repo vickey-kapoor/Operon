@@ -676,7 +676,7 @@ class OSWorldExecutor:
             response = await self._http().get("/screenshot", timeout=_AFTER_SHOT_TIMEOUT)
             response.raise_for_status()
             if keep is not None:
-                keep(response.content)
+                await asyncio.to_thread(keep, response.content)  # decoding and shrinking stay off the event loop
             return frame_signature(response.content)
         except Exception:  # a lost grab only ends the wait early
             logger.debug("OSWorld signature grab skipped", exc_info=True)

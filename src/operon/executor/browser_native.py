@@ -1405,7 +1405,7 @@ class NativeBrowserExecutor(Executor):
             logger.debug("settle: page grab failed: %s", exc)
             return None
         if keep is not None:
-            keep(shot)
+            await asyncio.to_thread(keep, shot)  # decoding and shrinking stay off the event loop
         return frame_signature(shot)
 
     async def context_reset(self) -> None:

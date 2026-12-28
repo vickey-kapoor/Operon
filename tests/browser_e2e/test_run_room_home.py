@@ -24,14 +24,21 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
         yield url
 
 
+def _resize(page, width: int, height: int) -> None:
+    """Resize and wait until the page has handled it. ``set_viewport_size`` returns before the page's media query
+    listeners have run (they run with the next frame), and a late one closes a list opened in the meantime."""
+    page.set_viewport_size({"width": width, "height": height})
+    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+
 def _fits(page, where: str) -> None:
     for width, height in ((1280, 800), (640, 400), (360, 740)):
-        page.set_viewport_size({"width": width, "height": height})
+        _resize(page, width, height)
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), (where, width)
         inner = page.evaluate(
             "[...document.querySelectorAll('.main, .sidebar')].every(e => e.scrollWidth <= e.clientWidth)")
         assert inner, (where, width)
-    page.set_viewport_size({"width": 1280, "height": 800})
+    _resize(page, 1280, 800)
 
 
 def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> None:
@@ -83,7 +90,7 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             _fits(page, "run")
 
             # a narrow window: the list opens from "Tasks" and Escape gives the focus back
-            page.set_viewport_size({"width": 360, "height": 740})
+            _resize(page, 360, 740)
             tasks = page.locator("#sidebar-toggle")
             expect(page.locator("#sidebar")).to_be_hidden()
             tasks.press("Enter")
@@ -94,9 +101,9 @@ def test_home_fits_loads_its_fonts_and_works_from_the_keyboard(server: str) -> N
             expect(tasks).to_be_focused()
 
             # Settings takes the focus and gives it back
-            page.set_viewport_size({"width": 1280, "height": 800})
+            _resize(page, 1280, 800)
             settings = page.locator("#settings-btn")
-            expect(settings).to_be_visible()  # the list comes back a frame after the resize; press() does not wait
+            expect(settings).to_be_visible()
             settings.press("Enter")
             expect(page.locator("#set-mode")).to_be_focused()
             expect(page.locator("#set-mode")).to_have_value("risky")

@@ -141,13 +141,23 @@ def test_each_task_is_set_up_and_its_scripts_compile() -> None:
 def test_the_setup_writes_the_files_and_resets_do_not_disturb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
     monkeypatch.setattr(p, "VM_DIR", str(tmp_path / "vm"))
+    monkeypatch.setattr(p, "CHROME_PROFILE", str(tmp_path / "profile"))
+    (tmp_path / "profile").mkdir()
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
     monkeypatch.setattr("os.getuid", lambda: 1000, raising=False)
     exec(compile(p.setup_script("unpaid-invoices"), "setup", "exec"), {})
     assert (tmp_path / "vm" / "inbox" / "invoice-101.txt").read_bytes() == p.INVOICES["invoice-101.txt"]
-    assert not calls
+    assert not calls and not (tmp_path / "profile").exists()
     exec(compile(p.setup_script("setting-dnd"), "setup", "exec"), {})
     assert calls == [["gsettings", "set", *p.DND, "true"]] and not (tmp_path / "vm" / "inbox").exists()
+
+
+def test_the_practice_chrome_starts_with_a_clean_profile_and_no_update_tab() -> None:
+    for task_id in ("chrome-code", "event-reply"):
+        [chrome] = [c for c in p.APPS[task_id][0] if c[0] == "google-chrome"]
+        assert {f"--user-data-dir={p.CHROME_PROFILE}", "--disable-background-networking", "--disable-component-update",
+                "--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT"} <= set(chrome)
+    assert not p.CHROME_PROFILE.startswith(p.VM_DIR + "/")
 
 
 def reply(**body) -> httpx.MockTransport:

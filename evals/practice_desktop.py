@@ -49,6 +49,7 @@ SPEC = dataclasses.replace(sanity.SPEC, prog="practice", benchmark="operon-pract
                            title="Practice (desktop)")
 VM_DIR = "/home/user/practice"
 SERVER_PORT = 8766
+CHROME_PROFILE = "/tmp/practice-chrome"  # outside VM_DIR, whose files the probe reads
 PARTS = ("osworld-verified", "osworld-2")
 # (max steps, seconds per task) of one task of each part.
 LIMITS = {"osworld-verified": (20, 420.0), "osworld-2": (40, 900.0)}
@@ -276,7 +277,10 @@ def _office(kind: str, name: str) -> list[str]:
 def _chrome() -> list[list[str]]:
     return [["python3", f"{VM_DIR}/server.py", str(SERVER_PORT)],
             ["google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
-             "--start-maximized", f"http://127.0.0.1:{SERVER_PORT}/"]]
+             "--start-maximized", f"--user-data-dir={CHROME_PROFILE}",
+             # Or the image's old Chrome opens a "New Chrome available" tab over our page.
+             "--disable-background-networking", "--disable-component-update",
+             "--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT", f"http://127.0.0.1:{SERVER_PORT}/"]]
 
 
 # Per task: the programs to start, in order, and a part of each window title that must be there. The last title's
@@ -309,6 +313,7 @@ def setup_script(task_id: str) -> str:
     script = ("import base64, os, shutil, subprocess\n"
               f"d = {VM_DIR!r}\n"
               "shutil.rmtree(d, ignore_errors=True)\n"
+              f"shutil.rmtree({CHROME_PROFILE!r}, ignore_errors=True)\n"
               f"for name, data in {packed!r}.items():\n"
               "    path = os.path.join(d, name)\n"
               "    os.makedirs(os.path.dirname(path), exist_ok=True)\n"

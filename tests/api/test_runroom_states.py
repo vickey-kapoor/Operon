@@ -27,6 +27,7 @@ function between(a, b) {
 const code = between("  function setText(", "  // ---- the API key")
   + between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")
+  + between("  var CATEGORY_WORDS", "  function answer(")  // the headline's own words
   + between("  function pillFor(", "  // ---- step log")
   + between("  function renderPlan(", "  function toolCard(")
   + between("  // KAN-558: not answer()", "  function renderTail(")

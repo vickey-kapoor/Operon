@@ -118,11 +118,11 @@ machines a desktop run can use ([environments](docs/environments.md)). More in t
 **The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task,
 press Start, and watch the run with a live view. **Options** picks a hidden browser or the desktop, when Operon asks you
 first, the plan first, files or a folder, and a later time. Each run has its own address (`/app/runs/<id>`) that reopens
-after a reload, and your tasks are listed down the left (behind **Tasks** in a narrow window). `operon open --run RUN_ID`
+after a reload, and your tasks are listed down the left (behind **Your tasks** in a narrow window). `operon open --run RUN_ID`
 opens one run.
-The page is served from loopback only. The command passes your API key to the page in the address fragment (never printed,
+The page is served from loopback only. The command passes your access key (the API key) to the page in the address fragment (never printed,
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
-to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
+to paste the access key (one from the `API_KEYS` setting, or the generated `.var/api-key` file).
 Tick **Show me the plan first** (under **Options**) to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
 a new one, or start with it. OKing the plan approves no action. `operon run --review-plan` asks the same in the terminal.
 The **Take control** button at the top of a running task takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the

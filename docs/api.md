@@ -35,6 +35,8 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   once. `decline` refuses it, and an optional note tells the model what to do instead. While there is no
   question to answer yet (it is still being written, or an approved start page is opening), `waiting.kind` is
   `asking`: no yes and no note is taken.
+  For `approval` and `needs_you`, `waiting.action` (`{do, yes, named}`, masked, display only, absent when nothing is
+  known) words the held step; `waiting.reason` stays whole.
 - **Questions (KAN-575, `OPERON_ASK_USER=on`).** The model may ask you something (a CAPTCHA, a sign-in, an unclear
   choice). `waiting.kind` is `question` and `waiting.reason` is the question. `answer` with
   `{"text": "...", "question": "<waiting.question>"}` (at most 1000 characters) gives the model your words as your
@@ -159,7 +161,7 @@ GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
 POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of}
-GET  /app/api/defaults                 # {permission_mode, desktop}: what a task that names none gets (KAN-581)
+GET  /app/api/defaults                 # {permission_mode, desktop, models}: what a task that names none gets (KAN-581, KAN-584)
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC

@@ -9,6 +9,7 @@ state shows what reached the run's browser, and the page never sends input while
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -62,7 +63,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             # The first action (navigate) waits for approval; approve it so the browser has a page.
             card = page.locator(".approve-card")
             expect(card).to_be_visible(timeout=30_000)
-            card.get_by_role("button", name="Approve").click()
+            card.get_by_role("button", name=re.compile("^Yes")).click()
             deadline = time.monotonic() + 30
             while model.turns < 2 and time.monotonic() < deadline:  # the model has planned its click
                 page.wait_for_timeout(100)
@@ -117,7 +118,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             deadline = time.monotonic() + 40
             while page.locator("#status-pill").inner_text() != "Finished" and time.monotonic() < deadline:
                 if page.locator(".approve-card").count():  # the run may ask again for its own click
-                    page.locator(".approve-card").get_by_role("button", name="Approve").click()
+                    page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
                 page.wait_for_timeout(300)
             expect(page.locator("#status-pill")).to_have_text("Finished")
             expect(control).to_be_hidden()
@@ -139,7 +140,7 @@ def _reach_the_second_pause(page, url: str, model) -> None:
     page.wait_for_url("**/app/runs/*")
     card = page.locator(".approve-card")
     expect(card).to_be_visible(timeout=30_000)
-    card.get_by_role("button", name="Approve").click()
+    card.get_by_role("button", name=re.compile("^Yes")).click()
     deadline = time.monotonic() + 30
     while model.turns < 2 and time.monotonic() < deadline:
         page.wait_for_timeout(100)
@@ -270,7 +271,7 @@ def test_hand_back_with_a_note_from_the_composer(tmp_path: Path, site, monkeypat
         deadline = time.monotonic() + 40
         while not any("use the third button" in r for r in model.requests[2:]) and time.monotonic() < deadline:
             if page.locator(".approve-card").count():
-                page.locator(".approve-card").get_by_role("button", name="Approve").click()
+                page.locator(".approve-card").get_by_role("button", name=re.compile("^Yes")).click()
             page.wait_for_timeout(300)
         assert any("use the third button" in r for r in model.requests[2:])
 

@@ -11,7 +11,7 @@
     "Find the latest Python release on python.org",
     "Open example.com and read me the page title"
   ];
-  var WIDE = "(min-width: 901px)";
+  var WIDE = "(min-width: 761px)";
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -44,11 +44,33 @@
     closePicker(); // a modal dialog would leave the panel behind it, out of reach
     closeReplay();
     closeLightbox(); // it lies over the panel
+    // Already asking: a refused background poll must not take the focus or wipe what is being typed.
+    if (!$("connect").hidden) return;
     $("connect").hidden = false;
+    $("sidebar").inert = $("work").inert = true;
+    document.querySelector(".bar").inert = true;
+    connectError(message);
+    $("connect-key").focus();
+  }
+
+  function connectError(message) {
     var err = $("connect-error");
     err.hidden = !message;
     err.textContent = message || "";
-    $("connect-key").focus();
+    var field = $("connect-key");
+    if (message) {
+      field.setAttribute("aria-invalid", "true");
+      field.setAttribute("aria-describedby", "connect-error");
+    } else {
+      field.removeAttribute("aria-invalid");
+      field.removeAttribute("aria-describedby");
+    }
+  }
+
+  function hideConnect() {
+    $("connect").hidden = true;
+    $("sidebar").inert = $("work").inert = false;
+    document.querySelector(".bar").inert = false;
   }
 
   function ApiError(status, detail, said) {
@@ -83,7 +105,7 @@
     }
     return fetch(path, init).then(function (res) {
       if (res.status === 401) {
-        showConnect(getKey() ? "That key was not accepted." : "");
+        showConnect(getKey() ? "That access key is not right. Check it and try again." : "");
         throw new ApiError(401, "Invalid or missing API key");
       }
       var unread = {};
@@ -132,6 +154,7 @@
 
   function route() {
     var id = runIdFromPath();
+    toggleSettings(false);
     stopRunWork();
     closePicker();
     if (id) showRun(id); else showHome();
@@ -241,6 +264,12 @@
         a.addEventListener("click", function (ev) {
           if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
           ev.preventDefault();
+          // Back from Settings to the open task: it is still there, typed words and all.
+          if (row.id === currentRunId && $("app").classList.contains("in-settings")) {
+            toggleSettings(false);
+            setSidebar(false);
+            return;
+          }
           navigate(a.getAttribute("href"));
         });
         box.appendChild(a);
@@ -252,8 +281,9 @@
 
   function renderSidebarCurrent() {
     var links = document.querySelectorAll("#recent a");
+    var elsewhere = $("app").classList.contains("in-settings"); // Settings is the page, not a task
     for (var i = 0; i < links.length; i++) {
-      if (links[i].dataset.runId === currentRunId) links[i].setAttribute("aria-current", "page");
+      if (!elsewhere && links[i].dataset.runId === currentRunId) links[i].setAttribute("aria-current", "page");
       else links[i].removeAttribute("aria-current");
     }
   }
@@ -268,28 +298,41 @@
     }).catch(function () { /* the next refresh tries again */ });
   }
 
-  // The list is always there on a wide screen. On a narrow one it opens over the page.
+  // The list is always there on a wide screen. On a narrow one it takes the place of the page.
   function isWide() { return window.matchMedia(WIDE).matches; }
 
   function setSidebar(open) {
     var wide = isWide();
     var side = $("sidebar");
     var hide = !wide && !open;
-    if (hide && !side.hidden) {
-      if (!$("settings-panel").hidden) toggleSettings(false); // its button goes with the list
-      if (side.contains(document.activeElement)) $("sidebar-toggle").focus();
-    }
+    if (hide && !side.hidden && side.contains(document.activeElement)) $("sidebar-toggle").focus();
     side.hidden = hide;
     $("sidebar-toggle").setAttribute("aria-expanded", !wide && open ? "true" : "false");
+    setText($("toggle-text"), !wide && open ? "Close" : "Your tasks");
+    if (!open) showUnseenCard();
   }
 
-  function toggleSettings(open) {
+  // Settings is a page in the work area. Home or the run stay as they are underneath, hidden by CSS only.
+  var settingsScroll = 0;
+
+  function toggleSettings(open, back) {
     var panel = $("settings-panel");
-    var inside = panel.contains(document.activeElement);
+    var was = !panel.hidden;
+    if (!open && !was) return;
+    if (open && !isWide()) setSidebar(false); // first: a work area that is not shown cannot be scrolled
+    if (open && !was) settingsScroll = $("main").scrollTop;
     panel.hidden = !open;
+    $("app").classList.toggle("in-settings", open);
     $("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) $("set-mode").focus();
-    else if (inside) $("settings-btn").focus();
+    $("main").scrollTop = open ? 0 : settingsScroll;
+    renderSidebarCurrent();
+    if (open) {
+      loadDefaults();
+      $("set-mode").focus();
+      return;
+    }
+    if (back) $(isWide() ? "settings-btn" : "sidebar-toggle").focus(); // on a phone the button went with the list
+    showUnseenCard(); // after the old scroll position is back
   }
 
   // ---- runs a restart interrupted (KAN-558): listed on the home page; one resumes only on a click ----
@@ -628,19 +671,23 @@
   function showListing(listing) {
     picker.listing = listing;
     $("folder-path").value = listing.path;
+    $("folder-open").hidden = true;
     $("folder-up").disabled = !listing.parent;
     $("folder-use").disabled = !listing.usable;
     var list = $("folder-list");
     list.textContent = "";
+    var icon = $("folder-icon").content;
     listing.folders.forEach(function (name) {
       var li = el("li");
-      var b = el("button", "folder-item", name);
+      var b = el("button", "folder-item");
       b.type = "button";
+      if (icon) b.appendChild(icon.cloneNode(true));
+      b.appendChild(el("span", "folder-name", name));
       b.addEventListener("click", function () { openFolder(childPath(listing, name)); });
       li.appendChild(b);
       list.appendChild(li);
     });
-    if (!listing.folders.length) list.appendChild(el("li", "field-value", "No folders inside."));
+    if (!listing.folders.length) list.appendChild(el("li", "folder-empty", "No folders inside this one."));
   }
 
   function openFolder(path) {
@@ -662,6 +709,7 @@
     picker.listing = null;
     $("folder-list").textContent = "";
     $("folder-path").value = "";
+    $("folder-open").hidden = true;
     $("folder-up").disabled = true;
     $("folder-panel").showModal();
     $("folder-path").focus();
@@ -678,7 +726,8 @@
   // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
   function wrapTab(ev) {
     if (ev.key !== "Tab") return;
-    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("input, button:not(:disabled)"));
+    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("input, button:not(:disabled)"))
+      .filter(function (node) { return node.getClientRects().length > 0; }); // not a hidden one
     var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
     if (document.activeElement !== edge) return;
     ev.preventDefault();
@@ -699,6 +748,7 @@
     // "Use this folder" means the listed one, never a path typed and not yet opened.
     $("folder-path").addEventListener("input", function () {
       var listing = picker.listing;
+      $("folder-open").hidden = listing ? $("folder-path").value === listing.path : !$("folder-path").value;
       $("folder-use").disabled = !listing || !listing.usable || $("folder-path").value !== listing.path;
     });
     $("folder-up").addEventListener("click", function () {
@@ -732,7 +782,7 @@
   }
 
   // ---- what the server does when a task says nothing (KAN-581) ----
-  var server = { mode: "", environment: null, token: 0 }; // "" and null: not known, never guessed
+  var server = { mode: "", environment: null, models: null, token: 0 }; // "" and null: not known, never guessed
 
   function loadDefaults() {
     if (!getKey()) return;
@@ -741,6 +791,7 @@
       if (token !== server.token) return;
       server.mode = (body && body.permission_mode) || "";
       server.environment = (body && body.desktop) || null;
+      server.models = (body && body.models) || null;
       renderMode();
     }
     api("/app/api/defaults").then(known).catch(function () { known(null); });
@@ -753,9 +804,19 @@
     $("set-mode").value = shown;
     $("mode-hint").hidden = shown !== "auto";
     $("set-mode-hint").hidden = shown !== "auto";
+    setText($("model-line"), modelWords());
     renderOptions();
     renderAgain();
     renderFollowHint(!!(lastRun && lastRun.done));
+  }
+
+  function modelWords() {
+    var m = server.models || {};
+    var browser = typeof m.browser === "string" ? m.browser : "";
+    var desktop = typeof m.desktop === "string" ? m.desktop : "";
+    if (!browser && !desktop) return "Not known yet";
+    if (browser === desktop) return browser;
+    return "In a browser: " + (browser || "not known") + "\nOn a desktop: " + (desktop || "not known");
   }
 
   // ---- options of a new task ----
@@ -969,6 +1030,7 @@
     setPill(""); // no state is known before the first answer
     setLiveButton();
     showLiveNote("Loading...");
+    loadDefaults(); // the follow-up hint says it
     var token = {};
     runPoll = token;
     poll(id, token);
@@ -1054,12 +1116,7 @@
   function headlineFor(run, rows) {
     if (run.done || run.over) return endedHeadline(run, rows);
     if (run.in_takeover) return "You have control";
-    if (run.state === "needs_you") {
-      var asks = { approval: "Operon needs your OK", plan: "Check the plan", question: "Operon has a question",
-        interrupted: "Cut off by a restart" };
-      var kind = run.waiting && run.waiting.kind;
-      return Object.prototype.hasOwnProperty.call(asks, kind) ? asks[kind] : "Operon needs you";
-    }
+    if (run.state === "needs_you") return answeredPause(run) ? NEXT_STEP : askWords(run);
     if (run.state === "never_started") return (run.state_note && run.state_note.title) || run.state_label || "";
     var now = ((run.plan && run.plan.steps) || []).filter(function (item) { return item.status === "now" && item.text; })[0];
     if (now) return doingWords(String(now.text));
@@ -1687,17 +1744,102 @@
   var CATEGORY_WORDS = {
     payment: "make a payment", send: "send or post something", delete: "delete something",
     account: "change your account", install: "install or allow something", login: "sign in",
-    irreversible_submit: "submit something that cannot be undone",
+    irreversible_submit: "submit something that can't be undone",
     intent: "take a step that may not match what you asked for"
   };
   var answered = null; // { runId, text } shown in place of the card once the person answered
 
-  function whatLine(w) {
-    if (w.kind === "needs_you") return "Operon needs you";
-    if (w.verdict === "deny") return "Operon was stopped by a rule";
-    if (w.category && CATEGORY_WORDS[w.category]) return "Operon wants to " + CATEGORY_WORDS[w.category];
-    if (w.gate === "dialog") return "The page is asking Operon a question";
-    return "Operon wants to take a risky step";
+  // The server's own instruction sentences, written for the command line: cut only from the very end.
+  var APPROVE_ENDINGS = ["Resume to approve, or correct/stop.", "Approve to run it, or correct/stop.",
+    "Approve to open it, or correct/stop.", "Click Proceed to approve or enter a correction hint."];
+  var DENY_ENDINGS = ["It will not run autonomously \u2014 review and resume to override, or stop the run."];
+
+  function reasonText(reason, endings) {
+    var text = String(reason || "");
+    var ending = endings.filter(function (end) { return text.slice(-end.length) === end; })[0];
+    var rest = ending ? text.slice(0, -ending.length).replace(/\s+$/, "") : text;
+    return rest || text || "Paused.";
+  }
+
+  function categoryWords(w) {
+    return w.category && Object.prototype.hasOwnProperty.call(CATEGORY_WORDS, w.category) ? CATEGORY_WORDS[w.category] : "";
+  }
+
+  // What the paused step does, for "Can I ...?" and "Operon can't ...". ``action`` is untrusted text.
+  function stepAsked(w) {
+    var action = w.action || {};
+    var own = { words: action.do, yes: action.yes || "" };
+    if (w.gate === "dialog") return { words: "accept what the page is asking", yes: "accept it" };
+    if (w.gate === "coordinate_thrash") return { words: "try the same spot again", yes: "try again" };
+    if (action.do && action.named) return own;
+    if (w.category !== "intent" && categoryWords(w)) return { words: categoryWords(w), yes: "", category: true };
+    return action.do ? own : { words: "", yes: "" };
+  }
+
+  // The page headline while the run waits for the person; the card below holds the rest.
+  function askWords(run) {
+    var w = run.waiting || {};
+    if (w.verdict === "deny") {
+      var no = stepAsked(w);
+      if (!no.words) return "Operon can't do this step here";
+      return "Operon can't " + no.words + (no.category ? " here" : "");
+    }
+    if (w.kind === "approval") return "Can I " + (stepAsked(w).words || "take this step") + "?";
+    if (w.kind === "plan") {
+      return "Check the plan before Operon " + (/before Operon goes on/.test(w.reason || "") ? "goes on" : "starts");
+    }
+    if (w.kind === "question") {
+      var asked = String(w.reason || "");
+      return asked.trim() && asked.length <= 140 && !/[\r\n\u2028\u2029]/.test(asked) ? asked : "Operon has a question";
+    }
+    if (w.kind === "interrupted") return "This run was cut off by a restart";
+    return "Operon needs you";
+  }
+
+  // A poll that was already in flight when the person answered still reports the old pause. Until the run
+  // moves past that step, that is the card they just answered, not a new one.
+  function answeredPause(run) {
+    var w = run.waiting;
+    return !!(w && w.kind !== "interrupted" && answered && answered.runId === run.run_id && run.step_count <= answered.step
+      && (!answered.question || w.question === answered.question));
+  }
+
+  // A card is a group named by the headline; its own lines describe it, and nothing here is announced by itself.
+  function askCard(cls, lines) {
+    var card = el("section", "approve-card" + (cls ? " " + cls : ""));
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-labelledby", "headline-text");
+    var ids = lines.map(function (line, i) {
+      line.id = "ask-line-" + i;
+      card.appendChild(line);
+      return line.id;
+    });
+    if (ids.length) card.setAttribute("aria-describedby", ids.join(" "));
+    return card;
+  }
+
+  function askButton(cls, text) {
+    var button = el("button", cls, text);
+    button.type = "button";
+    return button;
+  }
+
+  // A labelled box with its own send button.
+  function askForm(id, words, button) {
+    var form = el("form", "decline-form");
+    var label = el("label", "ask-label", words);
+    label.htmlFor = id;
+    var box = el("input", "text-input");
+    box.id = id;
+    box.type = "text";
+    var send = el("button", button.cls, button.text);
+    send.type = "submit";
+    var row = el("div", "ask-row");
+    row.appendChild(box);
+    row.appendChild(send);
+    form.appendChild(label);
+    form.appendChild(row);
+    return { form: form, box: box, send: send };
   }
 
   function answer(run, path, body, text, btns) {
@@ -1726,47 +1868,49 @@
   function buildApproval(run) {
     var w = run.waiting;
     var blocked = w.verdict === "deny";
-    var card = el("section", "approve-card" + (blocked ? " blocked" : ""));
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Approval needed");
-    card.appendChild(el("h3", "approve-title", whatLine(w)));
-    card.appendChild(el("p", "approve-why", w.reason || "Paused."));
+    var step = stepAsked(w);
+    var lines = [];
+    if (blocked) {
+      lines.push(el("p", "ask-text", "Your rules don't allow this step, so it can't be approved here. " +
+        "Operon can skip it and carry on, or you can take control and do it yourself."));
+    } else if (w.kind === "approval" && categoryWords(w) && !step.category) {
+      lines.push(el("p", "ask-text", w.category === "intent" ? "This step may not match what you asked for."
+        : "This step would " + categoryWords(w) + "."));
+    }
+    lines.push(el("p", "approve-why", reasonText(w.reason, blocked ? DENY_ENDINGS : APPROVE_ENDINGS)));
+    if (!blocked) lines.push(el("p", "ask-text", "Operon is waiting for you."));
+    var card = askCard(blocked ? "blocked" : "", lines);
     var actions = el("div", "approve-actions");
     var approve = null;
     if (!blocked) {
-      approve = el("button", "btn-approve", w.kind === "needs_you" ? "Continue" : "Approve");
-      approve.type = "button";
+      var yes = w.kind === "needs_you" ? "Continue" : step.yes ? "Yes, " + step.yes : "Yes";
+      approve = askButton("btn-approve", yes);
       actions.appendChild(approve);
     }
-    var decline = el("button", "btn-decline", blocked ? "OK, skip it" : "Decline");
-    decline.type = "button";
+    var decline = askButton(blocked ? "btn-approve" : "btn-decline", blocked ? "Skip this step" : "No");
     actions.appendChild(decline);
     card.appendChild(actions);
-    var form = el("form", "decline-form");
-    form.hidden = true;
-    var note = el("input", "text-input");
-    note.type = "text";
-    note.maxLength = 900;
-    note.setAttribute("aria-label", "Note for Operon (optional)");
-    note.placeholder = "Optional note: what to do instead";
-    var send = el("button", "btn-decline", "Send decline");
-    send.type = "submit";
-    form.appendChild(note);
-    form.appendChild(send);
-    card.appendChild(form);
-    var all = [decline, send].concat(approve ? [approve] : []);
+    var no = askForm("decline-note", "What should Operon do instead? (optional)", { cls: "btn-decline", text: "Say no" });
+    no.form.hidden = true;
+    no.box.maxLength = 900;
+    if (!blocked) {
+      decline.setAttribute("aria-expanded", "false");
+      card.appendChild(no.form);
+    }
+    var all = [decline, no.send].concat(approve ? [approve] : []);
     if (approve) approve.addEventListener("click", function () {
       answer(run, "approve", { question: w.question }, "You approved. Continuing\u2026", all);
     });
     decline.addEventListener("click", function () {
-      if (blocked) { answer(run, "decline", {}, "You declined.", all); return; }
-      form.hidden = false;
-      note.focus();
+      if (blocked) { answer(run, "decline", {}, "You skipped this step. Continuing\u2026", all); return; }
+      no.form.hidden = false;
+      decline.setAttribute("aria-expanded", "true");
+      no.box.focus();
     });
-    form.addEventListener("submit", function (ev) {
+    no.form.addEventListener("submit", function (ev) {
       ev.preventDefault();
-      var text = note.value.trim();
-      answer(run, "decline", text ? { note: text, question: w.question } : {}, "You declined.", all);
+      var text = no.box.value.trim();
+      answer(run, "decline", text ? { note: text, question: w.question } : {}, "You said no. Continuing\u2026", all);
     });
     return card;
   }
@@ -1775,11 +1919,11 @@
   function buildPlanReview(run) {
     var steps = (run.plan && run.plan.steps) || [];
     var withheld = steps.length > 0 && steps.every(function (item) { return !item.text; });
-    var card = el("section", "approve-card plan-review");
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Plan review");
-    card.appendChild(el("h3", "approve-title", "Check the plan before Operon starts"));
-    card.appendChild(el("p", "approve-why", run.waiting.reason || "Paused."));
+    var reason = String(run.waiting.reason || "");
+    var headline = askWords(run);
+    // The headline already says the first sentence: the panel holds only what the server adds to it.
+    if (reason.indexOf(headline + ".") === 0) reason = reason.slice(headline.length + 1).trim();
+    var card = askCard("plan-review", reason ? [el("p", "approve-why", reason)] : []);
     var box = null;
     if (withheld) {
       card.appendChild(el("p", "approve-why", "The plan cannot be shown, so it cannot be edited."));
@@ -1794,24 +1938,16 @@
       card.appendChild(box);
     }
     var actions = el("div", "approve-actions");
-    var start = el("button", "btn-approve", "Start with this plan");
-    start.type = "button";
-    var again = el("button", "btn-decline", "Ask for a new plan");
-    again.type = "button";
+    var start = askButton("btn-approve", "Start with this plan");
+    var again = askButton("btn-decline", "Ask for a new plan");
+    again.setAttribute("aria-expanded", "false");
     actions.appendChild(start);
     actions.appendChild(again);
     card.appendChild(actions);
-    var form = el("form", "decline-form");
+    var change = askForm("plan-note", "What should change?", { cls: "btn-decline", text: "Ask" });
+    var form = change.form, note = change.box, send = change.send;
     form.hidden = true;
-    var note = el("input", "text-input");
-    note.type = "text";
     note.maxLength = 900;
-    note.setAttribute("aria-label", "What to change in the plan (optional)");
-    note.placeholder = "Optional note: what to change";
-    var send = el("button", "btn-decline", "Send");
-    send.type = "submit";
-    form.appendChild(note);
-    form.appendChild(send);
     card.appendChild(form);
     var all = [start, again, send];
     start.addEventListener("click", function () {
@@ -1823,6 +1959,7 @@
     });
     again.addEventListener("click", function () {
       form.hidden = false;
+      again.setAttribute("aria-expanded", "true");
       note.focus();
     });
     form.addEventListener("submit", function (ev) {
@@ -1837,26 +1974,17 @@
   // KAN-575: the model's own question. Words answer it; continuing without one approves nothing.
   function buildQuestion(run) {
     var w = run.waiting;
-    var card = el("section", "approve-card question-card");
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Question from Operon");
-    card.appendChild(el("h3", "approve-title", "Operon has a question"));
-    card.appendChild(el("p", "approve-why", w.reason || "Paused."));
-    card.appendChild(el("p", "approve-why", "Don't type a password or code here; press Take control and type it on screen."));
-    var form = el("form", "decline-form");
-    var box = el("input", "text-input");
-    box.type = "text";
+    var lines = [];
+    // A short question is the headline itself; a longer one is shown whole here.
+    if (askWords(run) !== w.reason) lines.push(el("p", "approve-why", w.reason || "Paused."));
+    lines.push(el("p", "ask-text", "Don't type a password or code here; press Take control and type it on screen."));
+    var card = askCard("question-card", lines);
+    var reply = askForm("question-answer", "Your answer", { cls: "btn-approve", text: "Send answer" });
+    var form = reply.form, box = reply.box, send = reply.send;
     box.maxLength = 1000;
-    box.setAttribute("aria-label", "Your answer");
-    box.placeholder = "Your answer";
-    var send = el("button", "btn-approve", "Send answer");
-    send.type = "submit";
-    form.appendChild(box);
-    form.appendChild(send);
     card.appendChild(form);
     var actions = el("div", "approve-actions");
-    var skip = el("button", "btn-decline", "Continue without answering");
-    skip.type = "button";
+    var skip = askButton("btn-decline", "Continue without answering");
     actions.appendChild(skip);
     card.appendChild(actions);
     var all = [send, skip];
@@ -1875,11 +2003,7 @@
   // KAN-558: not answer(): after a resume a run that had been waiting asks again at the same step, and
   // that card must be drawn, not taken for one already answered.
   function buildInterrupted(run) {
-    var card = el("section", "approve-card");
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Interrupted run");
-    card.appendChild(el("h3", "approve-title", "This run was cut off by a restart"));
-    card.appendChild(el("p", "approve-why", run.waiting.reason || "Interrupted by a restart."));
+    var card = askCard("", [el("p", "approve-why", run.waiting.reason || "Interrupted by a restart.")]);
     var actions = el("div", "approve-actions");
     var button = el("button", "btn-approve", "Resume");
     button.type = "button";
@@ -1900,14 +2024,26 @@
     return card;
   }
 
-  // A new card can be drawn above what the person has scrolled to. Only the page moves, never the keyboard.
+  // A new card can be drawn above what the person has scrolled to. The headline holds its question, so the
+  // headline is what comes into view. Only the page moves, never the keyboard.
+  // A card drawn while the run is not shown (Settings, or the list on a phone) cannot scroll: it waits here.
+  var unseenCard = null;
+
+  function showUnseenCard() {
+    var card = unseenCard;
+    unseenCard = null;
+    if (card && stepLog && stepLog.tail.firstChild === card) bringIntoView(card);
+  }
+
   function bringIntoView(card) {
     if (!card.getBoundingClientRect) return;
     setTimeout(function () { // the header above it is drawn after the card in the same poll
-      var box = card.getBoundingClientRect(), main = $("main").getBoundingClientRect();
-      if (box.top >= main.top && box.bottom <= main.bottom) return;
+      var headline = $("run-headline");
+      if (headline.getClientRects && !headline.getClientRects().length) { unseenCard = card; return; }
+      var main = $("main").getBoundingClientRect();
+      if (headline.getBoundingClientRect().top >= main.top && card.getBoundingClientRect().bottom <= main.bottom) return;
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      card.scrollIntoView({ block: box.height > main.height ? "start" : "nearest", behavior: still ? "auto" : "smooth" });
+      headline.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
     }, 0);
   }
 
@@ -1924,10 +2060,7 @@
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
     var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
       : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
-    // A poll that was already in flight when the person answered still reports the old pause. Until the run
-    // moves past that step, that is the card they just answered, not a new one: never draw it again.
-    var stale = asks && w.kind !== "interrupted" && answered && answered.runId === run.run_id && run.step_count <= answered.step
-      && (!answered.question || w.question === answered.question);
+    var stale = asks && answeredPause(run); // the card they just answered: never draw it again
     if (asks && !stale) {
       answered = null;
       if (stepLog.approvalSig !== sig) {
@@ -2746,7 +2879,8 @@
   function updateControl(run) {
     var btn = $("control-btn");
     var on = !!run.in_takeover && !run.done && !run.over;
-    btn.hidden = !!(run.done || run.over);
+    // At the plan check nothing has a screen to take over yet: the card is the whole answer.
+    btn.hidden = !!(run.done || run.over) || (!on && !!run.waiting && run.waiting.kind === "plan");
     btn.textContent = on ? "Give back control" : "Take control";
     btn.classList.toggle("on", on);
     btn.disabled = control.busy;
@@ -3008,6 +3142,7 @@
     });
     $("new-run").addEventListener("click", function () {
       if (currentRunId !== null) { navigate("/app"); return; }
+      toggleSettings(false);
       setSidebar(false);
       $("task-input").focus();
     });
@@ -3016,7 +3151,6 @@
       setSidebar(open);
       if (open) $("new-run").focus();
     });
-    $("sidebar-close").addEventListener("click", function () { setSidebar(false); });
     window.matchMedia(WIDE).addEventListener("change", function () { setSidebar(false); });
     $("waiting-open").addEventListener("click", function () {
       var first = waitingRuns()[0];
@@ -3061,8 +3195,11 @@
     });
 
     // settings
-    $("settings-btn").addEventListener("click", function () { toggleSettings($("settings-panel").hidden); });
-    $("settings-close").addEventListener("click", function () { toggleSettings(false); });
+    $("settings-btn").addEventListener("click", function () {
+      // On a phone the list is over the page, so this press always means "show Settings".
+      toggleSettings(!isWide() || $("settings-panel").hidden, true);
+    });
+    $("settings-close").addEventListener("click", function () { toggleSettings(false, true); });
     ["set-mode", "mode-select"].forEach(function (id) {
       $(id).addEventListener("change", function () {
         settings.mode = $(id).value;
@@ -3091,30 +3228,29 @@
       }
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
-      if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); return; }
-      if (ev.key === "Escape" && !isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); }
+      if (ev.key !== "Escape" || !$("connect").hidden) return;
+      if (!isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); return; }
+      toggleSettings(false, true);
     });
 
     // connect panel
     $("connect-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       var key = $("connect-key").value.trim();
-      if (!key) { showConnect("Paste the key first."); return; }
+      if (!key) { connectError("Paste the access key first."); $("connect-key").focus(); return; }
       try { localStorage.setItem(KEY_NAME, key); } catch (e) { /* ignore */ }
       $("connect-key").value = "";
-      $("connect").hidden = true;
+      hideConnect();
       refreshRuns();
       loadDefaults();
       route();
     });
 
-    // the model line is display-only; the server does not report a model today
     window.addEventListener("popstate", route);
 
     if (!getKey()) showConnect("");
     route();
     refreshRuns();
-    if (currentRunId !== null) loadDefaults(); // Settings says it on a run page too
     setInterval(function () {
       refreshRuns();
       if (currentRunId === null) refreshInterrupted(); // a restart with the page open shows up

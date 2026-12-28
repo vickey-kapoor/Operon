@@ -30,6 +30,7 @@ function between(a, b) {
 const code = between("  function setText(", "  // ---- the API key")
   + between("  function setPill(", "  function setHeaderForHome")
   + between("  function stepsText(", "  function stateText(")
+  + between("  var CATEGORY_WORDS", "  function answer(")  // the headline's own words
   + between("  function pillFor(", "  // ---- step log")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
   + between("  // ---- finished run", "  function loadReportOnce(")
@@ -268,8 +269,8 @@ def test_the_headline_says_what_is_happening(out: dict) -> None:
         next_step, "Hovering over the page", "Typing text", "Getting started",
     ]
     assert "hunter2" not in json.dumps(out["doing"])
-    assert out["asks"] == ["Operon needs your OK", "Check the plan", "Operon has a question",
-                           "Cut off by a restart", "Operon needs you"]
+    assert out["asks"] == ["Can I take this step?", "Check the plan before Operon starts", "Operon has a question",
+                           "This run was cut off by a restart", "Operon needs you"]
     assert out["others"] == ["You have control", "Never started", "Operon finished this task",
                              "This task never started"]
 
@@ -333,22 +334,27 @@ const fs = require("fs");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[2], "utf8");
 const a = src.indexOf("  var CATEGORY_WORDS"), b = src.indexOf("  function refreshNow()", a);
-let cardTop = -300, still = false, focused = 0;
+let cardTop = -300, still = false, focused = 0, shown = true;
 const scrolls = [];
 function el(tag, cls, text) {
+  let own = text || "";
   return {
-    tag, className: cls || "", children: [], textContent: text || "",
+    tag, className: cls || "", children: [],
+    get textContent() { return own; }, set textContent(v) { own = v; this.children = []; },
     appendChild(c) { this.children.push(c); return c; },
     setAttribute() {}, addEventListener() {}, focus() { focused++; },
     get firstChild() { return this.children[0] || null; },
     querySelector() { return null; },
     getBoundingClientRect: () => ({ top: cardTop, bottom: cardTop + 200, height: 200 }),
-    scrollIntoView: (how) => scrolls.push(how),
+    scrollIntoView: (how) => scrolls.push(["card", how]),
   };
 }
 const ctx = {
   el, stepLog: { tail: el("div"), approvalSig: "" }, setTimeout: (fn) => fn(),
-  $: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 800, height: 800 }) }),
+  // The headline sits just above the card.
+  $: (id) => id === "main" ? { getBoundingClientRect: () => ({ top: 0, bottom: 800, height: 800 }) }
+    : { getBoundingClientRect: () => ({ top: cardTop - 50 }), scrollIntoView: (how) => scrolls.push([id, how]),
+      getClientRects: () => (shown ? [1] : []) },
   window: { matchMedia: () => ({ matches: still }) },
 };
 vm.createContext(ctx);
@@ -359,6 +365,12 @@ const out = [];
 ask("q1"); ask("q1"); out.push(scrolls.splice(0));
 still = true; ask("q2"); out.push(scrolls.splice(0));
 cardTop = 100; ask("q3"); out.push(scrolls.splice(0));
+cardTop = 20; still = false; ask("q4"); out.push(scrolls.splice(0)); // the card is in view, the question is not
+// Drawn while the run is not shown: nothing can scroll, and it comes into view once when it is shown again.
+shown = false; ask("q5"); ctx.showUnseenCard(); out.push(scrolls.splice(0));
+shown = true; ctx.showUnseenCard(); ctx.showUnseenCard(); out.push(scrolls.splice(0));
+// A card that has gone meanwhile is not scrolled to.
+shown = false; ask("q6"); ctx.stepLog.tail.children.length = 0; shown = true; ctx.showUnseenCard(); out.push(scrolls.splice(0));
 console.log(JSON.stringify({ scrolls: out, focused }));
 """
 
@@ -372,8 +384,9 @@ def test_a_new_card_out_of_view_is_scrolled_to_once_without_taking_the_keyboard(
         encoding="utf-8", check=False,
     )
     assert done.returncode == 0, done.stderr
+    smooth = ["run-headline", {"block": "start", "behavior": "smooth"}]
     assert json.loads(done.stdout) == {
-        "scrolls": [[{"block": "nearest", "behavior": "smooth"}], [{"block": "nearest", "behavior": "auto"}], []],
+        "scrolls": [[smooth], [["run-headline", {"block": "start", "behavior": "auto"}]], [], [smooth], [], [smooth], []],
         "focused": 0,
     }
 

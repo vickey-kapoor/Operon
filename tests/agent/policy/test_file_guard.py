@@ -10,7 +10,7 @@ import pytest
 import evals.harness as harness
 from evals.harness import Element, Scenario, Screen, cu_call, cu_text, run_scenario
 from operon.agent.policy import file_guard
-from operon.agent.policy.file_guard import blocked_file_path
+from operon.agent.policy.file_guard import blocked_file_path, writes_lessons
 from operon.agent.policy.trust_gate import TrustGate
 from operon.executor.tools import ToolExecutor
 from operon.models.common import RunStatus, RunTaskRequest, StepRequest
@@ -356,3 +356,21 @@ def test_writing_the_paired_phones_file_is_refused_even_when_named_or_allowed(
         assert blocked == path, action
     beside = f"{tmp_path}/notes-about-remote-access.json"
     assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None
+
+
+# ── KAN-572: the lessons folder: a write there would put the model's own words into later runs ──
+
+
+@pytest.mark.parametrize("name", ["memory/lessons/0123456789ab.md", "Memory/Lessons/new.md", "memory/lessons"])
+def test_writing_in_the_lessons_folder_is_refused_even_when_named_or_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("OPERON_ALLOWED_FILE_ROOTS", str(tmp_path))
+    path = f"{tmp_path}/{name}"
+    for action in (_write(path), _action(ActionType.READ_TEXT, path)):
+        blocked = blocked_file_path(action, intent=f"write {path}", run_dir=tmp_path / "run", work_folder=tmp_path)
+        assert blocked == path, action
+        assert writes_lessons(action, run_dir=tmp_path / "run") == path
+    beside = f"{tmp_path}/memory/lessons-notes.md"
+    assert blocked_file_path(_write(beside), intent="x", run_dir=tmp_path / "run") is None
+

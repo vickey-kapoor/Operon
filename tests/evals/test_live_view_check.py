@@ -40,3 +40,21 @@ async def test_the_check_refuses_a_server_that_keeps_sign_ins(tmp_path, monkeypa
     with pytest.raises(SystemExit, match="OPERON_BROWSER_PROFILE=off"):
         await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
     assert posted == []
+
+
+@pytest.mark.parametrize("lessons", ["on", None])
+async def test_the_check_refuses_a_server_that_keeps_lessons(tmp_path, monkeypatch, lessons) -> None:
+    """KAN-572: as evals.live_bench, no eval run may learn from an earlier one."""
+    posted: list[str] = []
+    settings = {"browser_profile": "off"} | ({"lessons": lessons} if lessons else {})
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            posted.append(request.url.path)
+        return httpx.Response(200, json=settings)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(server), **kw))
+    with pytest.raises(SystemExit, match="OPERON_LESSONS=off"):
+        await live_view_check.check("http://test", "k", tmp_path / "out", max_steps=1, timeout_s=1)
+    assert posted == []

@@ -170,6 +170,23 @@ def writes_remote_access(action: object) -> str | None:
     return _writes_one_of(action, (file, file.with_suffix(".lock")))
 
 
+def writes_lessons(action: object, *, run_dir: Path) -> str | None:
+    """Return the path if ``action`` would write in the lessons folder beside ``run_dir`` (KAN-572), else None:
+    what is there reaches later runs."""
+    written = _written(action)
+    if written is None:
+        return None
+    path, targets = written
+    root = run_dir.resolve().parent
+    # By name from the runs folder down, so a folder not made yet is matched too, also on a case-insensitive disk.
+    reached = any(
+        part.name.casefold() == "lessons" and part.parent.name.casefold() == "memory"
+        and same_path(part.parent.parent, root)
+        for target in targets for part in (target, *target.parents)
+    )
+    return path if reached else None
+
+
 def reaches_browser_profile(action: object) -> str | None:
     """Return the path if ``action`` reads, writes or uploads inside Operon's browser profile, or uploads a
     folder that holds it, else None."""
@@ -272,6 +289,7 @@ def blocked_file_path(
         writes_run_record(action, run_dir=run_dir)
         or writes_schedules(action)
         or writes_remote_access(action)
+        or writes_lessons(action, run_dir=run_dir)
         or reaches_browser_profile(action)
     )
     if refused is not None:

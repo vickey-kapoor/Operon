@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -35,6 +35,7 @@ def fake_playwright():
     context = AsyncMock()
     context.new_page = AsyncMock(return_value=page)
     browser = AsyncMock()
+    browser.is_connected = MagicMock(return_value=True)  # sync in Playwright
     browser.new_context = AsyncMock(return_value=context)
     pw = AsyncMock()
     pw.chromium.launch = AsyncMock(return_value=browser)

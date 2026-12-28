@@ -16,3 +16,7 @@ def site_client(base_url: str, **kwargs) -> httpx.Client:
 
 def site_get(url: str, **kwargs) -> httpx.Response:
     return httpx.get(url, verify=False, **kwargs)
+
+
+def async_site_client(base_url: str, **kwargs) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=base_url, verify=False, **kwargs)

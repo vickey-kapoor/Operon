@@ -13,7 +13,7 @@ import pytest
 from tests.fixtures.pdfs import pdf_bytes
 
 from .harness import call, calls, say
-from .run_room_server import KEY, open_options, serve_run_room
+from .run_room_server import KEY, fits, open_options, serve_run_room
 
 TOOLS = ("read_file", "list_dir")
 
@@ -77,17 +77,18 @@ def test_upload_two_files_and_the_model_reads_them(tmp_path: Path, monkeypatch: 
             page.wait_for_url("**/app/runs/*")
             expect(page.locator("#run-files .file-chip-name")).to_have_text([csv.name, "report.pdf"])
             expect(page.locator("#run-files button")).to_have_count(0)
-            expect(page.locator(".banner")).to_be_visible(timeout=60_000)
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             _no_sideways_scroll(page)
 
             page.set_viewport_size({"width": 390, "height": 800})
+            expect(page.locator("#sidebar")).to_be_hidden()  # the page has handled the narrow window
             picture = page.locator("#frame").bounding_box()
             composer = page.locator("#composer").bounding_box()
             assert composer["y"] >= picture["y"] + picture["height"] - 1  # not over the live view
             assert "north,4711" not in model.requests[0]
             assert "north,4711" in model.requests[1] and "Quarterly total is 8123" in model.requests[1]
             assert "not wanted" not in model.requests[1]
-            page.get_by_role("button", name="Tasks").click()  # the list lies over a narrow page
+            page.get_by_role("button", name="Your tasks").click()  # the list takes the page on a phone
             page.get_by_role("button", name="New task").click()
             expect(page.locator("#file-chips .file-chip")).to_have_count(0)
             assert problems == []
@@ -125,12 +126,15 @@ def test_work_in_a_folder_and_not_outside_it(tmp_path: Path, monkeypatch: pytest
             page = _open(browser, url, problems)
             open_options(page)
             page.get_by_role("button", name="Use a folder").click()
-            panel = page.get_by_role("dialog", name="Work in Folder")
+            panel = page.get_by_role("dialog", name="Pick a folder to work in")
             expect(panel.locator("#folder-path")).to_have_value(str(home))
             expect(panel.get_by_role("button", name="Use this folder")).to_be_disabled()  # the home folder
+            expect(panel.get_by_role("button", name="Open", exact=True)).to_be_hidden()  # nothing typed yet
             panel.get_by_role("button", name="project", exact=True).press("Enter")
             expect(panel.locator("#folder-path")).to_have_value(str(work))
-            _no_sideways_scroll(page)
+            expect(panel.get_by_text("No folders inside this one.")).to_be_visible()
+            fits(page, "folder")
+            page.set_viewport_size({"width": 390, "height": 800})
             panel.get_by_role("button", name="Use this folder").press("Enter")
             expect(panel).to_be_hidden()
             expect(page.locator("#file-chips .file-chip-name")).to_have_text([str(work)])
@@ -178,9 +182,16 @@ def test_the_folder_dialog_holds_the_focus_and_files_and_a_folder_exclude_each_o
             page = _open(browser, url, problems)
             open_options(page)
             button = page.get_by_role("button", name="Use a folder")
-            panel = page.get_by_role("dialog", name="Work in Folder")
+            panel = page.get_by_role("dialog", name="Pick a folder to work in")
 
             button.click()
+            expect(panel.locator("#folder-path")).to_have_value(str(home))
+            typed = panel.get_by_role("button", name="Open", exact=True)
+            panel.locator("#folder-path").fill(str(home / "project"))
+            expect(typed).to_be_visible()  # only for a path typed and not yet listed
+            panel.locator("#folder-path").press("Enter")
+            expect(typed).to_be_hidden()
+            panel.get_by_role("button", name="Up").click()
             expect(panel.locator("#folder-path")).to_have_value(str(home))
             for key in ("Tab", "Shift+Tab"):
                 for _ in range(12):

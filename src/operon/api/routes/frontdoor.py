@@ -15,9 +15,14 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from operon.agent import task_files
+from operon.agent.backends.model_adapter.registry import (
+    ModelRegistryError,
+    resolve_profile,
+)
 from operon.agent.policy.trust_gate import default_permission_mode
 from operon.api import frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
+from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -87,10 +92,31 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
 
 
+def _task_models() -> dict[str, str]:
+    """The model a new task runs on per environment, chosen as ``build_*_services`` choose it; no backend is
+    built. An environment whose model profile cannot be used is left out."""
+    models = {}
+    for environment, config in (("browser", browser_mode_config()), ("desktop", desktop_mode_config())):
+        if config.backend == "computer_use":
+            models[environment] = config.primary_model
+        elif config.backend == "model":
+            try:
+                profile = resolve_profile()
+            except ModelRegistryError:
+                continue
+            if environment in profile.environments:
+                models[environment] = profile.model
+    return models
+
+
 @router.get("/defaults")
 async def defaults() -> dict[str, Any]:
     """What a task gets when it names nothing, so the Run room says the real value (KAN-581)."""
-    return {"permission_mode": default_permission_mode().value, "desktop": get_settings().environment}
+    return {
+        "permission_mode": default_permission_mode().value,
+        "desktop": get_settings().environment,
+        "models": _task_models(),  # KAN-584
+    }
 
 
 @router.get("/task-files")

@@ -39,6 +39,7 @@ from operon.models.logs import StepLog
 from operon.models.memory import MemoryRecord
 from operon.models.state import AgentState
 from operon.store.background_writer import _write_file
+from operon.store.lessons import rewrite_lock
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,7 @@ _STATE_FIELDS = (
 _RESUME_FIELDS = ("intent", "start_url", "running_plan", "person_instructions")
 _ENDED = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
 # The other texts of a state that can quote the task; an ended run's are cleaned with the resume fields.
-_PAUSE_FIELDS = ("pause_reason", "hitl_message", "pending_approval", "model_question")
+_PAUSE_FIELDS = ("pause_reason", "pause_action", "hitl_message", "pending_approval", "model_question")
 # The keys of the loop's counters and records that are no model field. Every other dict key can be model or page text.
 _COUNTER_KEYS = frozenset({
     "checked", "accepted", "rejected", "error", "proof_notes", "fits", "does_not_fit", "too_long", "request_id",
@@ -446,7 +447,8 @@ def scrub_typed_secrets(run_dir: Path | None, extra: tuple[Path, ...] = (), *, e
         return
     for path in [*(_records(run_dir) if run_dir is not None else []), *extra]:
         try:
-            if path.is_file() and not path.is_symlink():
-                _scrub_file(path, needles, keep_resume=not ended)
+            with rewrite_lock(path):  # a lesson's score must not change between the read and the write (KAN-572)
+                if path.is_file() and not path.is_symlink():
+                    _scrub_file(path, needles, keep_resume=not ended)
         except Exception as exc:  # one file must not stop the rest
             logger.warning("could not mask a saved file: %s (%s)", path.name, type(exc).__name__)

@@ -11,7 +11,7 @@
     "Find the latest Python release on python.org",
     "Open example.com and read me the page title"
   ];
-  var WIDE = "(min-width: 901px)";
+  var WIDE = "(min-width: 761px)";
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -44,11 +44,33 @@
     closePicker(); // a modal dialog would leave the panel behind it, out of reach
     closeReplay();
     closeLightbox(); // it lies over the panel
+    // Already asking: a refused background poll must not take the focus or wipe what is being typed.
+    if (!$("connect").hidden) return;
     $("connect").hidden = false;
+    $("sidebar").inert = $("work").inert = true;
+    document.querySelector(".bar").inert = true;
+    connectError(message);
+    $("connect-key").focus();
+  }
+
+  function connectError(message) {
     var err = $("connect-error");
     err.hidden = !message;
     err.textContent = message || "";
-    $("connect-key").focus();
+    var field = $("connect-key");
+    if (message) {
+      field.setAttribute("aria-invalid", "true");
+      field.setAttribute("aria-describedby", "connect-error");
+    } else {
+      field.removeAttribute("aria-invalid");
+      field.removeAttribute("aria-describedby");
+    }
+  }
+
+  function hideConnect() {
+    $("connect").hidden = true;
+    $("sidebar").inert = $("work").inert = false;
+    document.querySelector(".bar").inert = false;
   }
 
   function ApiError(status, detail, said) {
@@ -83,7 +105,7 @@
     }
     return fetch(path, init).then(function (res) {
       if (res.status === 401) {
-        showConnect(getKey() ? "That key was not accepted." : "");
+        showConnect(getKey() ? "That access key is not right. Check it and try again." : "");
         throw new ApiError(401, "Invalid or missing API key");
       }
       var unread = {};
@@ -132,6 +154,7 @@
 
   function route() {
     var id = runIdFromPath();
+    toggleSettings(false);
     stopRunWork();
     closePicker();
     if (id) showRun(id); else showHome();
@@ -241,6 +264,12 @@
         a.addEventListener("click", function (ev) {
           if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
           ev.preventDefault();
+          // Back from Settings to the open task: it is still there, typed words and all.
+          if (row.id === currentRunId && $("app").classList.contains("in-settings")) {
+            toggleSettings(false);
+            setSidebar(false);
+            return;
+          }
           navigate(a.getAttribute("href"));
         });
         box.appendChild(a);
@@ -252,8 +281,9 @@
 
   function renderSidebarCurrent() {
     var links = document.querySelectorAll("#recent a");
+    var elsewhere = $("app").classList.contains("in-settings"); // Settings is the page, not a task
     for (var i = 0; i < links.length; i++) {
-      if (links[i].dataset.runId === currentRunId) links[i].setAttribute("aria-current", "page");
+      if (!elsewhere && links[i].dataset.runId === currentRunId) links[i].setAttribute("aria-current", "page");
       else links[i].removeAttribute("aria-current");
     }
   }
@@ -268,28 +298,41 @@
     }).catch(function () { /* the next refresh tries again */ });
   }
 
-  // The list is always there on a wide screen. On a narrow one it opens over the page.
+  // The list is always there on a wide screen. On a narrow one it takes the place of the page.
   function isWide() { return window.matchMedia(WIDE).matches; }
 
   function setSidebar(open) {
     var wide = isWide();
     var side = $("sidebar");
     var hide = !wide && !open;
-    if (hide && !side.hidden) {
-      if (!$("settings-panel").hidden) toggleSettings(false); // its button goes with the list
-      if (side.contains(document.activeElement)) $("sidebar-toggle").focus();
-    }
+    if (hide && !side.hidden && side.contains(document.activeElement)) $("sidebar-toggle").focus();
     side.hidden = hide;
     $("sidebar-toggle").setAttribute("aria-expanded", !wide && open ? "true" : "false");
+    setText($("toggle-text"), !wide && open ? "Close" : "Your tasks");
+    if (!open) showUnseenCard();
   }
 
-  function toggleSettings(open) {
+  // Settings is a page in the work area. Home or the run stay as they are underneath, hidden by CSS only.
+  var settingsScroll = 0;
+
+  function toggleSettings(open, back) {
     var panel = $("settings-panel");
-    var inside = panel.contains(document.activeElement);
+    var was = !panel.hidden;
+    if (!open && !was) return;
+    if (open && !isWide()) setSidebar(false); // first: a work area that is not shown cannot be scrolled
+    if (open && !was) settingsScroll = $("main").scrollTop;
     panel.hidden = !open;
+    $("app").classList.toggle("in-settings", open);
     $("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) $("set-mode").focus();
-    else if (inside) $("settings-btn").focus();
+    $("main").scrollTop = open ? 0 : settingsScroll;
+    renderSidebarCurrent();
+    if (open) {
+      loadDefaults();
+      $("set-mode").focus();
+      return;
+    }
+    if (back) $(isWide() ? "settings-btn" : "sidebar-toggle").focus(); // on a phone the button went with the list
+    showUnseenCard(); // after the old scroll position is back
   }
 
   // ---- runs a restart interrupted (KAN-558): listed on the home page; one resumes only on a click ----
@@ -494,6 +537,7 @@
     var problem = "";
     err.hidden = true;
     $("schedule-note").hidden = true;
+    if (folderStillComing(err)) return;
     if (!intent) problem = "Type a task first.";
     else if (!$("schedule-at").value) problem = "Pick a date and time.";
     else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Run it later.";
@@ -517,6 +561,7 @@
       send.disabled = false;
       renderOptions();
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
+      clearAgain();
       $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
       $("schedule-note").hidden = false;
       refreshSchedules();
@@ -542,7 +587,8 @@
       if (body) { given.maxFiles = body.max_files; given.maxBytes = body.max_bytes; }
       if (!given.on) { given.files = []; given.folder = null; }
       renderGiven();
-    }).catch(function () { /* the next visit to the home page tries again */ });
+      fillAgainFolder(true);
+    }).catch(function () { fillAgainFolder(false); /* the next visit to the home page tries again */ });
   }
 
   function fileChip(text, remove) {
@@ -625,19 +671,23 @@
   function showListing(listing) {
     picker.listing = listing;
     $("folder-path").value = listing.path;
+    $("folder-open").hidden = true;
     $("folder-up").disabled = !listing.parent;
     $("folder-use").disabled = !listing.usable;
     var list = $("folder-list");
     list.textContent = "";
+    var icon = $("folder-icon").content;
     listing.folders.forEach(function (name) {
       var li = el("li");
-      var b = el("button", "folder-item", name);
+      var b = el("button", "folder-item");
       b.type = "button";
+      if (icon) b.appendChild(icon.cloneNode(true));
+      b.appendChild(el("span", "folder-name", name));
       b.addEventListener("click", function () { openFolder(childPath(listing, name)); });
       li.appendChild(b);
       list.appendChild(li);
     });
-    if (!listing.folders.length) list.appendChild(el("li", "field-value", "No folders inside."));
+    if (!listing.folders.length) list.appendChild(el("li", "folder-empty", "No folders inside this one."));
   }
 
   function openFolder(path) {
@@ -659,6 +709,7 @@
     picker.listing = null;
     $("folder-list").textContent = "";
     $("folder-path").value = "";
+    $("folder-open").hidden = true;
     $("folder-up").disabled = true;
     $("folder-panel").showModal();
     $("folder-path").focus();
@@ -675,7 +726,8 @@
   // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
   function wrapTab(ev) {
     if (ev.key !== "Tab") return;
-    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("input, button:not(:disabled)"));
+    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("input, button:not(:disabled)"))
+      .filter(function (node) { return node.getClientRects().length > 0; }); // not a hidden one
     var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
     if (document.activeElement !== edge) return;
     ev.preventDefault();
@@ -696,6 +748,7 @@
     // "Use this folder" means the listed one, never a path typed and not yet opened.
     $("folder-path").addEventListener("input", function () {
       var listing = picker.listing;
+      $("folder-open").hidden = listing ? $("folder-path").value === listing.path : !$("folder-path").value;
       $("folder-use").disabled = !listing || !listing.usable || $("folder-path").value !== listing.path;
     });
     $("folder-up").addEventListener("click", function () {
@@ -729,7 +782,7 @@
   }
 
   // ---- what the server does when a task says nothing (KAN-581) ----
-  var server = { mode: "", environment: null, token: 0 }; // "" and null: not known, never guessed
+  var server = { mode: "", environment: null, models: null, token: 0 }; // "" and null: not known, never guessed
 
   function loadDefaults() {
     if (!getKey()) return;
@@ -738,6 +791,7 @@
       if (token !== server.token) return;
       server.mode = (body && body.permission_mode) || "";
       server.environment = (body && body.desktop) || null;
+      server.models = (body && body.models) || null;
       renderMode();
     }
     api("/app/api/defaults").then(known).catch(function () { known(null); });
@@ -750,7 +804,19 @@
     $("set-mode").value = shown;
     $("mode-hint").hidden = shown !== "auto";
     $("set-mode-hint").hidden = shown !== "auto";
+    setText($("model-line"), modelWords());
     renderOptions();
+    renderAgain();
+    renderFollowHint(!!(lastRun && lastRun.done));
+  }
+
+  function modelWords() {
+    var m = server.models || {};
+    var browser = typeof m.browser === "string" ? m.browser : "";
+    var desktop = typeof m.desktop === "string" ? m.desktop : "";
+    if (!browser && !desktop) return "Not known yet";
+    if (browser === desktop) return browser;
+    return "In a browser: " + (browser || "not known") + "\nOn a desktop: " + (desktop || "not known");
   }
 
   // ---- options of a new task ----
@@ -849,6 +915,7 @@
     var intent = $("task-input").value.trim();
     var err = $("home-error");
     err.hidden = true;
+    if (folderStillComing(err)) return;
     if (!intent) {
       err.textContent = "Type a task first.";
       err.hidden = false;
@@ -874,6 +941,7 @@
         $("review-plan").checked = false;
         // Keep a draft typed while this request was in flight (KAN-391), and files added meanwhile (KAN-397).
         if ($("task-input").value.trim() === intent) $("task-input").value = "";
+        clearAgain();
         given.files = given.files.filter(function (item) { return sent.indexOf(item) < 0; });
         if (given.folder === folder) given.folder = null;
         renderGiven();
@@ -899,6 +967,16 @@
       err.textContent = "Could not read a file. Remove it and add it again.";
       err.hidden = false;
     });
+  }
+
+  var again = null; // what "Run again" filled Home from (KAN-583)
+
+  // A task must not start without the folder "Run again" has not been able to fill in yet.
+  function folderStillComing(err) {
+    if (!again || again.folder !== "waiting") return false;
+    err.textContent = "The folder is still being filled in. Try again in a moment.";
+    err.hidden = false;
+    return true;
   }
 
   // ---- run page ----
@@ -952,6 +1030,7 @@
     setPill(""); // no state is known before the first answer
     setLiveButton();
     showLiveNote("Loading...");
+    loadDefaults(); // the follow-up hint says it
     var token = {};
     runPoll = token;
     poll(id, token);
@@ -1035,15 +1114,10 @@
 
   // The big line of the task page. ``rows`` are the steps' own masked fields, oldest first.
   function headlineFor(run, rows) {
-    if (run.done || run.over) return run.intent || "";
+    if (run.done || run.over) return endedHeadline(run, rows);
     if (run.in_takeover) return "You have control";
-    if (run.state === "needs_you") {
-      var asks = { approval: "Operon needs your OK", plan: "Check the plan", question: "Operon has a question",
-        interrupted: "Cut off by a restart" };
-      var kind = run.waiting && run.waiting.kind;
-      return Object.prototype.hasOwnProperty.call(asks, kind) ? asks[kind] : "Operon needs you";
-    }
-    if (run.state === "never_started") return run.state_label || "";
+    if (run.state === "needs_you") return answeredPause(run) ? NEXT_STEP : askWords(run);
+    if (run.state === "never_started") return (run.state_note && run.state_note.title) || run.state_label || "";
     var now = ((run.plan && run.plan.steps) || []).filter(function (item) { return item.status === "now" && item.text; })[0];
     if (now) return doingWords(String(now.text));
     var done = rows.filter(function (row) { return row.checked_by !== "retried"; });
@@ -1061,7 +1135,7 @@
   function renderHeader(run) {
     var ended = !!(run.done || run.over);
     var title = $("run-title");
-    title.hidden = ended; // an ended task's own words are the headline
+    title.hidden = false;
     title.textContent = run.intent;
     title.title = run.intent;
     var headline = headlineFor(run, stepData(run));
@@ -1076,10 +1150,13 @@
     var words = run.over || run.state === "never_started" || run.done ? stepsText(run.step_count)
       : run.step_count > 0 ? "step " + run.step_count : "";
     counter.hidden = !words;
-    counter.textContent = words ? " \u00b7 " + words : "";
+    counter.textContent = words ? " \u00b7 " + words + endedCost(run) : "";
   }
 
   function renderRun(run) {
+    var held = document.activeElement; // before anything is drawn
+    var endsNow = !!(lastRun && !lastRun.done && !lastRun.over && (run.done || run.over))
+      && !!($("run").contains && $("run").contains(held));
     lastRun = run;
     document.title = run.intent + " - Operon";
     $("stop-run").hidden = !!(run.done || run.over);
@@ -1088,12 +1165,13 @@
     renderRunFiles(run);
     renderSteps(run);
     renderHeader(run);
-    renderAbandoned(run);
+    renderEnded(run);
     updateLiveView(run);
     // Taking control always shows the live picture again: input must never land on an old one.
     if (run.in_takeover && !run.done && !run.over && !control.was) view.picked = null;
     showPicture(); // before updateControl: the live box has to be on screen to take the keyboard
     updateControl(run);
+    if (endsNow) keepFocus(held);
   }
 
   // ---- step log (KAN-390) ----
@@ -1113,7 +1191,7 @@
     tail.textContent = "";
     box.appendChild(plan);
     box.appendChild(list);
-    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], reportLoads: 0 };
+    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], asked: {} };
   }
 
   function freeStepLog() {
@@ -1377,6 +1455,12 @@
     return String(label || "").replace(/the '.*' [a-z_]+/g, "a control").split(/, then |; /);
   }
 
+  // The site a part of a label says was visited, or "".
+  function visitedHost(part) {
+    var m = /^Visited ([^\s\u2026]+)(?: \(\+\d+ more\))?$/.exec(part);
+    return m ? m[1] : "";
+  }
+
   // The last site a step says it visited, up to step ``upto``. A click may have led elsewhere since,
   // so the words say when it was opened, never that it is the page on screen.
   function siteAddress(rows, upto) {
@@ -1384,8 +1468,8 @@
     rows.forEach(function (row) {
       if (row.checked_by === "retried" || (upto !== null && row.step > upto)) return;
       labelParts(row.label).forEach(function (part) {
-        var m = /^Visited ([^\s\u2026]+)(?: \(\+\d+ more\))?$/.exec(part);
-        if (m) found = m[1] + " \u00b7 opened in step " + row.step;
+        var host = visitedHost(part);
+        if (host) found = host + " \u00b7 opened in step " + row.step;
       });
     });
     return found;
@@ -1436,6 +1520,8 @@
     var mine = inControl();
     if (!mine) view.you = null;
     var at = mine ? (view.picked ? null : view.you) : pointerSpot(lastRun, stepRows(), view.picked);
+    // No pointer on the last picture of a task that is over; a picked step keeps its own.
+    if (!view.picked && lastRun && (lastRun.done || lastRun.over)) at = null;
     var box = $(view.picked ? "step-box" : "live-box");
     var img = $(view.picked ? "step-img" : "live-img");
     var natural = img.naturalWidth && img.naturalHeight ? { w: img.naturalWidth, h: img.naturalHeight }
@@ -1658,17 +1744,102 @@
   var CATEGORY_WORDS = {
     payment: "make a payment", send: "send or post something", delete: "delete something",
     account: "change your account", install: "install or allow something", login: "sign in",
-    irreversible_submit: "submit something that cannot be undone",
+    irreversible_submit: "submit something that can't be undone",
     intent: "take a step that may not match what you asked for"
   };
   var answered = null; // { runId, text } shown in place of the card once the person answered
 
-  function whatLine(w) {
-    if (w.kind === "needs_you") return "Operon needs you";
-    if (w.verdict === "deny") return "Operon was stopped by a rule";
-    if (w.category && CATEGORY_WORDS[w.category]) return "Operon wants to " + CATEGORY_WORDS[w.category];
-    if (w.gate === "dialog") return "The page is asking Operon a question";
-    return "Operon wants to take a risky step";
+  // The server's own instruction sentences, written for the command line: cut only from the very end.
+  var APPROVE_ENDINGS = ["Resume to approve, or correct/stop.", "Approve to run it, or correct/stop.",
+    "Approve to open it, or correct/stop.", "Click Proceed to approve or enter a correction hint."];
+  var DENY_ENDINGS = ["It will not run autonomously \u2014 review and resume to override, or stop the run."];
+
+  function reasonText(reason, endings) {
+    var text = String(reason || "");
+    var ending = endings.filter(function (end) { return text.slice(-end.length) === end; })[0];
+    var rest = ending ? text.slice(0, -ending.length).replace(/\s+$/, "") : text;
+    return rest || text || "Paused.";
+  }
+
+  function categoryWords(w) {
+    return w.category && Object.prototype.hasOwnProperty.call(CATEGORY_WORDS, w.category) ? CATEGORY_WORDS[w.category] : "";
+  }
+
+  // What the paused step does, for "Can I ...?" and "Operon can't ...". ``action`` is untrusted text.
+  function stepAsked(w) {
+    var action = w.action || {};
+    var own = { words: action.do, yes: action.yes || "" };
+    if (w.gate === "dialog") return { words: "accept what the page is asking", yes: "accept it" };
+    if (w.gate === "coordinate_thrash") return { words: "try the same spot again", yes: "try again" };
+    if (action.do && action.named) return own;
+    if (w.category !== "intent" && categoryWords(w)) return { words: categoryWords(w), yes: "", category: true };
+    return action.do ? own : { words: "", yes: "" };
+  }
+
+  // The page headline while the run waits for the person; the card below holds the rest.
+  function askWords(run) {
+    var w = run.waiting || {};
+    if (w.verdict === "deny") {
+      var no = stepAsked(w);
+      if (!no.words) return "Operon can't do this step here";
+      return "Operon can't " + no.words + (no.category ? " here" : "");
+    }
+    if (w.kind === "approval") return "Can I " + (stepAsked(w).words || "take this step") + "?";
+    if (w.kind === "plan") {
+      return "Check the plan before Operon " + (/before Operon goes on/.test(w.reason || "") ? "goes on" : "starts");
+    }
+    if (w.kind === "question") {
+      var asked = String(w.reason || "");
+      return asked.trim() && asked.length <= 140 && !/[\r\n\u2028\u2029]/.test(asked) ? asked : "Operon has a question";
+    }
+    if (w.kind === "interrupted") return "This run was cut off by a restart";
+    return "Operon needs you";
+  }
+
+  // A poll that was already in flight when the person answered still reports the old pause. Until the run
+  // moves past that step, that is the card they just answered, not a new one.
+  function answeredPause(run) {
+    var w = run.waiting;
+    return !!(w && w.kind !== "interrupted" && answered && answered.runId === run.run_id && run.step_count <= answered.step
+      && (!answered.question || w.question === answered.question));
+  }
+
+  // A card is a group named by the headline; its own lines describe it, and nothing here is announced by itself.
+  function askCard(cls, lines) {
+    var card = el("section", "approve-card" + (cls ? " " + cls : ""));
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-labelledby", "headline-text");
+    var ids = lines.map(function (line, i) {
+      line.id = "ask-line-" + i;
+      card.appendChild(line);
+      return line.id;
+    });
+    if (ids.length) card.setAttribute("aria-describedby", ids.join(" "));
+    return card;
+  }
+
+  function askButton(cls, text) {
+    var button = el("button", cls, text);
+    button.type = "button";
+    return button;
+  }
+
+  // A labelled box with its own send button.
+  function askForm(id, words, button) {
+    var form = el("form", "decline-form");
+    var label = el("label", "ask-label", words);
+    label.htmlFor = id;
+    var box = el("input", "text-input");
+    box.id = id;
+    box.type = "text";
+    var send = el("button", button.cls, button.text);
+    send.type = "submit";
+    var row = el("div", "ask-row");
+    row.appendChild(box);
+    row.appendChild(send);
+    form.appendChild(label);
+    form.appendChild(row);
+    return { form: form, box: box, send: send };
   }
 
   function answer(run, path, body, text, btns) {
@@ -1697,47 +1868,49 @@
   function buildApproval(run) {
     var w = run.waiting;
     var blocked = w.verdict === "deny";
-    var card = el("section", "approve-card" + (blocked ? " blocked" : ""));
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Approval needed");
-    card.appendChild(el("h3", "approve-title", whatLine(w)));
-    card.appendChild(el("p", "approve-why", w.reason || "Paused."));
+    var step = stepAsked(w);
+    var lines = [];
+    if (blocked) {
+      lines.push(el("p", "ask-text", "Your rules don't allow this step, so it can't be approved here. " +
+        "Operon can skip it and carry on, or you can take control and do it yourself."));
+    } else if (w.kind === "approval" && categoryWords(w) && !step.category) {
+      lines.push(el("p", "ask-text", w.category === "intent" ? "This step may not match what you asked for."
+        : "This step would " + categoryWords(w) + "."));
+    }
+    lines.push(el("p", "approve-why", reasonText(w.reason, blocked ? DENY_ENDINGS : APPROVE_ENDINGS)));
+    if (!blocked) lines.push(el("p", "ask-text", "Operon is waiting for you."));
+    var card = askCard(blocked ? "blocked" : "", lines);
     var actions = el("div", "approve-actions");
     var approve = null;
     if (!blocked) {
-      approve = el("button", "btn-approve", w.kind === "needs_you" ? "Continue" : "Approve");
-      approve.type = "button";
+      var yes = w.kind === "needs_you" ? "Continue" : step.yes ? "Yes, " + step.yes : "Yes";
+      approve = askButton("btn-approve", yes);
       actions.appendChild(approve);
     }
-    var decline = el("button", "btn-decline", blocked ? "OK, skip it" : "Decline");
-    decline.type = "button";
+    var decline = askButton(blocked ? "btn-approve" : "btn-decline", blocked ? "Skip this step" : "No");
     actions.appendChild(decline);
     card.appendChild(actions);
-    var form = el("form", "decline-form");
-    form.hidden = true;
-    var note = el("input", "text-input");
-    note.type = "text";
-    note.maxLength = 900;
-    note.setAttribute("aria-label", "Note for Operon (optional)");
-    note.placeholder = "Optional note: what to do instead";
-    var send = el("button", "btn-decline", "Send decline");
-    send.type = "submit";
-    form.appendChild(note);
-    form.appendChild(send);
-    card.appendChild(form);
-    var all = [decline, send].concat(approve ? [approve] : []);
+    var no = askForm("decline-note", "What should Operon do instead? (optional)", { cls: "btn-decline", text: "Say no" });
+    no.form.hidden = true;
+    no.box.maxLength = 900;
+    if (!blocked) {
+      decline.setAttribute("aria-expanded", "false");
+      card.appendChild(no.form);
+    }
+    var all = [decline, no.send].concat(approve ? [approve] : []);
     if (approve) approve.addEventListener("click", function () {
       answer(run, "approve", { question: w.question }, "You approved. Continuing\u2026", all);
     });
     decline.addEventListener("click", function () {
-      if (blocked) { answer(run, "decline", {}, "You declined.", all); return; }
-      form.hidden = false;
-      note.focus();
+      if (blocked) { answer(run, "decline", {}, "You skipped this step. Continuing\u2026", all); return; }
+      no.form.hidden = false;
+      decline.setAttribute("aria-expanded", "true");
+      no.box.focus();
     });
-    form.addEventListener("submit", function (ev) {
+    no.form.addEventListener("submit", function (ev) {
       ev.preventDefault();
-      var text = note.value.trim();
-      answer(run, "decline", text ? { note: text, question: w.question } : {}, "You declined.", all);
+      var text = no.box.value.trim();
+      answer(run, "decline", text ? { note: text, question: w.question } : {}, "You said no. Continuing\u2026", all);
     });
     return card;
   }
@@ -1746,11 +1919,11 @@
   function buildPlanReview(run) {
     var steps = (run.plan && run.plan.steps) || [];
     var withheld = steps.length > 0 && steps.every(function (item) { return !item.text; });
-    var card = el("section", "approve-card plan-review");
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Plan review");
-    card.appendChild(el("h3", "approve-title", "Check the plan before Operon starts"));
-    card.appendChild(el("p", "approve-why", run.waiting.reason || "Paused."));
+    var reason = String(run.waiting.reason || "");
+    var headline = askWords(run);
+    // The headline already says the first sentence: the panel holds only what the server adds to it.
+    if (reason.indexOf(headline + ".") === 0) reason = reason.slice(headline.length + 1).trim();
+    var card = askCard("plan-review", reason ? [el("p", "approve-why", reason)] : []);
     var box = null;
     if (withheld) {
       card.appendChild(el("p", "approve-why", "The plan cannot be shown, so it cannot be edited."));
@@ -1765,24 +1938,16 @@
       card.appendChild(box);
     }
     var actions = el("div", "approve-actions");
-    var start = el("button", "btn-approve", "Start with this plan");
-    start.type = "button";
-    var again = el("button", "btn-decline", "Ask for a new plan");
-    again.type = "button";
+    var start = askButton("btn-approve", "Start with this plan");
+    var again = askButton("btn-decline", "Ask for a new plan");
+    again.setAttribute("aria-expanded", "false");
     actions.appendChild(start);
     actions.appendChild(again);
     card.appendChild(actions);
-    var form = el("form", "decline-form");
+    var change = askForm("plan-note", "What should change?", { cls: "btn-decline", text: "Ask" });
+    var form = change.form, note = change.box, send = change.send;
     form.hidden = true;
-    var note = el("input", "text-input");
-    note.type = "text";
     note.maxLength = 900;
-    note.setAttribute("aria-label", "What to change in the plan (optional)");
-    note.placeholder = "Optional note: what to change";
-    var send = el("button", "btn-decline", "Send");
-    send.type = "submit";
-    form.appendChild(note);
-    form.appendChild(send);
     card.appendChild(form);
     var all = [start, again, send];
     start.addEventListener("click", function () {
@@ -1794,6 +1959,7 @@
     });
     again.addEventListener("click", function () {
       form.hidden = false;
+      again.setAttribute("aria-expanded", "true");
       note.focus();
     });
     form.addEventListener("submit", function (ev) {
@@ -1808,26 +1974,17 @@
   // KAN-575: the model's own question. Words answer it; continuing without one approves nothing.
   function buildQuestion(run) {
     var w = run.waiting;
-    var card = el("section", "approve-card question-card");
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Question from Operon");
-    card.appendChild(el("h3", "approve-title", "Operon has a question"));
-    card.appendChild(el("p", "approve-why", w.reason || "Paused."));
-    card.appendChild(el("p", "approve-why", "Don't type a password or code here; press Take control and type it on screen."));
-    var form = el("form", "decline-form");
-    var box = el("input", "text-input");
-    box.type = "text";
+    var lines = [];
+    // A short question is the headline itself; a longer one is shown whole here.
+    if (askWords(run) !== w.reason) lines.push(el("p", "approve-why", w.reason || "Paused."));
+    lines.push(el("p", "ask-text", "Don't type a password or code here; press Take control and type it on screen."));
+    var card = askCard("question-card", lines);
+    var reply = askForm("question-answer", "Your answer", { cls: "btn-approve", text: "Send answer" });
+    var form = reply.form, box = reply.box, send = reply.send;
     box.maxLength = 1000;
-    box.setAttribute("aria-label", "Your answer");
-    box.placeholder = "Your answer";
-    var send = el("button", "btn-approve", "Send answer");
-    send.type = "submit";
-    form.appendChild(box);
-    form.appendChild(send);
     card.appendChild(form);
     var actions = el("div", "approve-actions");
-    var skip = el("button", "btn-decline", "Continue without answering");
-    skip.type = "button";
+    var skip = askButton("btn-decline", "Continue without answering");
     actions.appendChild(skip);
     card.appendChild(actions);
     var all = [send, skip];
@@ -1846,11 +2003,7 @@
   // KAN-558: not answer(): after a resume a run that had been waiting asks again at the same step, and
   // that card must be drawn, not taken for one already answered.
   function buildInterrupted(run) {
-    var card = el("section", "approve-card");
-    card.setAttribute("role", "group");
-    card.setAttribute("aria-label", "Interrupted run");
-    card.appendChild(el("h3", "approve-title", "This run was cut off by a restart"));
-    card.appendChild(el("p", "approve-why", run.waiting.reason || "Interrupted by a restart."));
+    var card = askCard("", [el("p", "approve-why", run.waiting.reason || "Interrupted by a restart.")]);
     var actions = el("div", "approve-actions");
     var button = el("button", "btn-approve", "Resume");
     button.type = "button";
@@ -1871,14 +2024,26 @@
     return card;
   }
 
-  // A new card can be drawn above what the person has scrolled to. Only the page moves, never the keyboard.
+  // A new card can be drawn above what the person has scrolled to. The headline holds its question, so the
+  // headline is what comes into view. Only the page moves, never the keyboard.
+  // A card drawn while the run is not shown (Settings, or the list on a phone) cannot scroll: it waits here.
+  var unseenCard = null;
+
+  function showUnseenCard() {
+    var card = unseenCard;
+    unseenCard = null;
+    if (card && stepLog && stepLog.tail.firstChild === card) bringIntoView(card);
+  }
+
   function bringIntoView(card) {
     if (!card.getBoundingClientRect) return;
     setTimeout(function () { // the header above it is drawn after the card in the same poll
-      var box = card.getBoundingClientRect(), main = $("main").getBoundingClientRect();
-      if (box.top >= main.top && box.bottom <= main.bottom) return;
+      var headline = $("run-headline");
+      if (headline.getClientRects && !headline.getClientRects().length) { unseenCard = card; return; }
+      var main = $("main").getBoundingClientRect();
+      if (headline.getBoundingClientRect().top >= main.top && card.getBoundingClientRect().bottom <= main.bottom) return;
       var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      card.scrollIntoView({ block: box.height > main.height ? "start" : "nearest", behavior: still ? "auto" : "smooth" });
+      headline.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
     }, 0);
   }
 
@@ -1895,10 +2060,7 @@
     // KAN-473: the question is part of it, so a card never keeps a button for a question no longer asked.
     var sig = !asks ? "" : w.kind === "plan" || w.kind === "question" ? [run.run_id, w.kind, run.step_count, w.question].join("|")
       : [run.run_id, w.kind, w.gate, w.category, w.verdict, w.reason, w.question].join("|");
-    // A poll that was already in flight when the person answered still reports the old pause. Until the run
-    // moves past that step, that is the card they just answered, not a new one: never draw it again.
-    var stale = asks && w.kind !== "interrupted" && answered && answered.runId === run.run_id && run.step_count <= answered.step
-      && (!answered.question || w.question === answered.question);
+    var stale = asks && answeredPause(run); // the card they just answered: never draw it again
     if (asks && !stale) {
       answered = null;
       if (stepLog.approvalSig !== sig) {
@@ -1958,6 +2120,7 @@
       : hand ? "For example: I signed in, carry on" : "For example: use metres";
     if (draftHeld && !dead) showHeldNote();
     else if (off) $("message-note").hidden = true;
+    renderFollowHint(off && !dead);
   }
 
   function stopRun() {
@@ -2043,24 +2206,189 @@
     });
   }
 
-  // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----
-  var abandonedSig = ""; // the banner drawn for a run nothing runs any more (KAN-580)
+  // ---- finished run (KAN-394, KAN-583): the answer first, the report when asked for, cleaned bundle ----
+  var SHORT_ANSWER = 120;
+  var ANSWER_CUT = 4000; // the server cuts a longer answer to this many characters, the last one "…"
+  var ERROR_CUT = 400; // and the run's error to this many
+  var filesShown = "";
+
+  function over(run) { return !!(run && (run.done || run.over)); }
+
+  function lastAnswer(rows) {
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].checked_by !== "retried" && rows[i].answer) return String(rows[i].answer);
+    }
+    return "";
+  }
+
+  function isCut(text, limit) {
+    return /\u2026$/.test(text) && Array.from(text).length >= limit;
+  }
+
+  function isShortAnswer(text) {
+    var said = text.trim();
+    return said.length <= SHORT_ANSWER && !/[\r\n]/.test(said);
+  }
+
+  // The headline of a task that is over: a short answer itself, else what became of the task.
+  function endedHeadline(run, rows) {
+    if (run.state !== "finished") return (run.state_note && run.state_note.title) || run.state_label || "";
+    var answer = lastAnswer(rows);
+    if (!answer.trim()) return "Operon finished this task";
+    return isShortAnswer(answer) ? answer.trim() : "Operon's answer is below";
+  }
+
+  // The report fetched since this task was last seen to end, never another run's.
+  function endedReport(run) {
+    var report = over(run) && stepLog && stepLog.report;
+    return report && report.run_id === run.run_id ? report : null;
+  }
+
+  function endedCost(run) {
+    var report = endedReport(run);
+    return report ? " \u00b7 " + costText(report.cost_usd) : "";
+  }
+
+  // What cannot have left a site. Anything else after a visit, and the site is not named.
+  var STAYS = /^(Read (text on the screen|the controls on screen|a file|the clipboard)|Scrolled (up|down|left|right)|Looked closer at the screen|Waited|Stopped|Stopped before typing|Typed text|Hovered over( \(-?\d+, -?\d+\))?)$/;
+
+  // The person's own clicks while in control are in no step, so a task with a takeover names no site,
+  // and none is named before the report says there was none.
+  function siteSentence(run, report) {
+    if (run.environment !== "browser" || !report || report.takeovers !== 0) return "";
+    var host = "", stays = false;
+    stepData(run).forEach(function (row) {
+      if (row.checked_by === "retried") return;
+      var label = String(row.label || "");
+      var visits = !row.action_type || row.action_type === "navigate" || row.action_type === "batch";
+      labelParts(label).forEach(function (part) {
+        var visit = visits ? visitedHost(part) : "";
+        if (visit) { host = visit; stays = !/\(\+\d+ more\)$/.test(part); } else if (!STAYS.test(part)) stays = false;
+      });
+      if (/\u2026$/.test(label)) stays = false;
+    });
+    return host && stays ? "Operon read this on " + host + ". " : "";
+  }
+
+  function writtenFiles(rows) {
+    var found = [];
+    rows.forEach(function (row) {
+      (row.tools || []).forEach(function (t) {
+        var m = t.name === "write_file" && t.ok !== false && /^Wrote \d+ bytes to ([\s\S]+)$/.exec(String(t.result || ""));
+        if (!m) return;
+        var path = m[1];
+        if (/\u2026$/.test(path)) { // cut: the call's own line may still hold it whole
+          var ran = /^write_file: (.+)$/.exec(String(t.ran || ""));
+          path = ran && !/\u2026$/.test(ran[1]) ? ran[1] : "";
+        }
+        if (path && found.indexOf(path) < 0) found.push(path);
+      });
+    });
+    return found;
+  }
+
+  function renderWritten(paths) {
+    var sig = JSON.stringify(paths);
+    var box = $("ended-files");
+    box.hidden = !paths.length;
+    if (sig === filesShown) return;
+    filesShown = sig;
+    box.textContent = "";
+    if (!paths.length) return;
+    box.appendChild(el("h2", null, "Files Operon wrote"));
+    var ul = box.appendChild(el("ul"));
+    paths.forEach(function (path) { ul.appendChild(el("li", null, path)); });
+  }
+
+  function renderEnded(run) {
+    var ended = over(run);
+    var finished = ended && run.state === "finished";
+    var report = endedReport(run);
+    var rows = stepData(run);
+    var answer = finished ? lastAnswer(rows) : "";
+    if (finished && !answer && report) answer = report.summary_card.final_answer || "Operon gave no final answer.";
+    // A short answer from the steps is the headline; the headline is not changed when the report comes.
+    var below = !!answer && !(isShortAnswer(answer) && lastAnswer(rows));
+    $("ended-answer").hidden = !below;
+    setText($("ended-answer"), below ? answer : "");
+    var line = "";
+    if (run.state_note) line = (finished ? siteSentence(run, report) : "") + run.state_note.text;
+    if (isCut(answer, ANSWER_CUT)) {
+      line += " This is only the start of the answer. Download the report to see all of it.";
+    }
+    $("ended-line").hidden = !line;
+    setText($("ended-line"), line);
+    var written = ended ? writtenFiles(rows) : [];
+    renderWritten(written);
+    $("ended").hidden = !(below || line || written.length);
+    $("run").classList.toggle("ended", ended);
+    $("run").classList.toggle("no-steps", ended && !run.step_count && !rows.length);
+    $("live-img").alt = ended ? "The last screen of this task" : "Live view of the run";
+    $("live-keys").hidden = ended; // nothing can be typed into a task that is over
+    var again = $("again-btn");
+    again.hidden = !ended;
+    setText(again, run.state === "finished" ? "Run again" : "Try again");
+    renderReport(run);
+    // The step row's "Final answer:" line goes only while the page shows those words elsewhere.
+    if (answer || (ended && stepLog && stepLog.reportOpen && report)) $("run").setAttribute("data-final", "1");
+    else $("run").removeAttribute("data-final");
+  }
+
+  // Closed until asked for. Only a task that is over has one.
+  function renderReport(run) {
+    var box = $("report");
+    var log = stepLog;
+    var ended = over(run);
+    $("finish").hidden = !ended;
+    var open = !!(ended && log && log.reportOpen);
+    $("report-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    setText($("report-btn"), open ? "Hide report" : "Show report");
+    box.hidden = !open;
+    if (!ended) { box.textContent = ""; if (log) log.drawn = null; return; }
+    if (!open) return;
+    var report = endedReport(run);
+    if (!report) {
+      log.drawn = null;
+      setText(box, log.failed ? "The report could not be loaded." : "Loading the report...");
+    } else if (log.drawn !== report) { // a poll must not close what was opened inside it
+      log.drawn = report;
+      renderFinish(report);
+    }
+  }
+
+  function refreshEnded() {
+    if (!lastRun) return;
+    renderHeader(lastRun);
+    renderEnded(lastRun);
+  }
+
+  function toggleReport() {
+    var log = stepLog;
+    if (!log || !lastRun) return;
+    log.reportOpen = !log.reportOpen;
+    if (log.reportOpen && log.failed && !log.busy) fetchReport(lastRun, log, true);
+    renderEnded(lastRun);
+  }
 
   function clearFinish() {
-    abandonedSig = "";
-    var box = $("finish");
-    box.textContent = "";
-    box.hidden = true;
+    filesShown = "";
+    ["ended", "ended-answer", "ended-line", "ended-files", "finish", "report", "again-btn", "follow-hint"].forEach(function (id) {
+      $(id).hidden = true;
+    });
+    ["ended-answer", "ended-line", "ended-files", "report"].forEach(function (id) { $(id).textContent = ""; });
+    $("run").classList.toggle("ended", false);
+    $("run").classList.toggle("no-steps", false);
     $("run").removeAttribute("data-final");
-    if (stepLog) stepLog.finishId = null;
+    $("live-keys").hidden = false;
+    if (stepLog) stepLog.drawn = null;
   }
 
   function listCard(box, title, items, empty) {
-    box.appendChild(el("h3", null, title));
-    if (!items.length) { box.appendChild(el("p", "none", empty)); return; }
-    var ul = el("ul");
+    var part = box.appendChild(el("div", "report-part"));
+    part.appendChild(el("h2", null, title));
+    if (!items.length) { part.appendChild(el("p", "none", empty)); return; }
+    var ul = part.appendChild(el("ul"));
     items.forEach(function (text) { ul.appendChild(el("li", null, text)); });
-    box.appendChild(ul);
   }
 
   function withMore(items, more) {
@@ -2085,34 +2413,8 @@
         a.remove();
         setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
       })
-      .catch(function (e) { if (!(e && e.status === 401)) window.alert("Could not download the bundle."); })
+      .catch(function (e) { if (!(e && e.status === 401)) window.alert("Could not download the report."); })
       .then(function () { button.disabled = false; });
-  }
-
-  function drawBanner(box, state, note, button) {
-    var tones = { finished: "ok", couldnt_finish: "bad" };
-    var banner = el("div", "banner " + (tones[state] || "stopped"));
-    banner.setAttribute("role", "status");
-    banner.appendChild(el("span", "banner-text", note.title));
-    if (button) banner.appendChild(button);
-    banner.appendChild(el("p", "banner-why", note.text));
-    box.appendChild(banner);
-  }
-
-  // An abandoned run has no finished report: only the banner, until a poll says it is working after all.
-  function renderAbandoned(run) {
-    // The server gives a note to a run that is not done only when nothing is running it.
-    if (!(!run.done && run.state_note)) {
-      if (abandonedSig && !run.done) clearFinish();
-      return;
-    }
-    var sig = JSON.stringify([run.state, run.state_note]);
-    if (sig === abandonedSig) return;
-    var box = $("finish");
-    box.textContent = "";
-    drawBanner(box, run.state, run.state_note);
-    box.hidden = false;
-    abandonedSig = sig;
   }
 
   function plainText(text) {
@@ -2130,11 +2432,16 @@
       var details = el("details", "raw-error");
       details.appendChild(el("summary", null, "The error, word for word"));
       details.appendChild(el("p", "raw-error-text", card.why));
+      // The saved error is itself limited, so the download is not promised to hold more.
+      if (isCut(card.why, ERROR_CUT)) details.appendChild(el("p", "none", "This is only the start."));
       sum.appendChild(details);
     }
     if (said && !shown) {
-      sum.appendChild(el("h3", null, "What Operon said last"));
+      sum.appendChild(el("h2", null, "What Operon said last"));
       sum.appendChild(el("p", "final-answer", card.final_answer));
+      if (isCut(card.final_answer, ANSWER_CUT)) {
+        sum.appendChild(el("p", "none", "This is only the start. Download the report to see all of it."));
+      }
     }
   }
 
@@ -2166,49 +2473,176 @@
     return details;
   }
 
+  // What the open report holds. A finished task's answer is already higher up.
   function renderFinish(report) {
-    var box = $("finish");
+    var box = $("report");
     var card = report && report.summary_card;
-    if (!card || !report.state_note || currentRunId !== report.run_id) return;
+    if (!card || currentRunId !== report.run_id) return;
     box.textContent = "";
-    abandonedSig = "";
-    var dl = el("button", "btn-text", "Download cleaned bundle");
-    dl.type = "button";
-    dl.addEventListener("click", function () { downloadBundle(report.run_id, dl); });
-    drawBanner(box, report.state, report.state_note, dl);
-
-    var finished = report.state === "finished";
-    if (finished) {
-      var final = el("section", "final-card");
-      final.appendChild(el("p", "section-label", "FINAL ANSWER"));
-      final.appendChild(el("p", "final-answer", card.final_answer || "Operon gave no final answer."));
-      box.appendChild(final);
-    }
-
-    var sum = el("section", "summary-card");
-    listCard(sum, "What it did", withMore((card.done || []).map(plainLabel), card.done_more), "Nothing was done.");
-    listCard(sum, "Values it used", withMore((card.values || []).map(function (v) {
+    listCard(box, "What it did", withMore((card.done || []).map(plainLabel), card.done_more), "Nothing was done.");
+    listCard(box, "What it typed", withMore((card.values || []).map(function (v) {
       return "Step " + v.step + ": " + v.value;
     }), card.values_more), "No typed values.");
-    listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
-    listCard(sum, "What it couldn't do", withMore((card.could_not || []).map(plainLabel), card.could_not_more), "Nothing left over.");
-    if (!finished) unfinishedWords(sum, report.state, card);
-    box.appendChild(sum);
+    listCard(box, "How it was checked", card.checked || [], "Nothing was checked.");
+    listCard(box, "What it couldn't do", withMore((card.could_not || []).map(plainLabel), card.could_not_more), "Nothing left over.");
+    if (report.state !== "finished") {
+      var words = el("div", "report-part");
+      unfinishedWords(words, report.state, card);
+      if (words.firstChild) box.appendChild(words);
+    }
     if (report.step_table) box.appendChild(stepTimes(report.step_table));
-    box.hidden = false;
-    $("run").setAttribute("data-final", "1"); // the card holds the answer, so the stop row does not repeat it
-    if (stepLog) stepLog.finishId = report.run_id;
   }
 
+  // The words under "Ask for something more": a follow-up starts at once.
+  function renderFollowHint(shown) {
+    var hint = $("follow-hint");
+    hint.hidden = !shown;
+    if (!shown) return;
+    setText(hint, "Starts a new task right away. It knows what this one did."
+      + ((settings.mode || server.mode) === "auto"
+        ? " Ask me is set to never. Blocked actions still stop, and the intent check, if on, can still ask." : ""));
+  }
+
+  // The button that had the keyboard is gone or turned off: it goes to "Run again".
+  function keepFocus(held) {
+    if (held === $("live-keys") || held.disabled || held.isConnected === false
+        || (held.closest && held.closest("[hidden]")) || (held.getClientRects && !held.getClientRects().length)) {
+      $("again-btn").focus();
+    }
+  }
+
+  // ---- "Run again": fills Home from an ended task and starts nothing (KAN-583)
+  function envRadio(value) { return document.querySelector('input[name="env"][value="' + value + '"]'); }
+
+  function runAgain() {
+    var run = lastRun;
+    if (!run) return;
+    var draft = $("task-input").value.trim();
+    var text = String(run.intent || "");
+    if (((draft && draft !== text.trim()) || given.files.length || given.folder)
+        && !window.confirm("Replace what you typed on Home with this task?")) return;
+    given.files = [];
+    given.folder = null;
+    var env = run.environment === "desktop" ? "desktop" : "browser";
+    var before = document.querySelector('input[name="env"]:checked').value;
+    if (again && again.env === before) before = again.before; // run again twice: keep the person's own choice
+    again = { run: run, env: env, before: before, given: null, folder: run.work_folder ? "waiting" : "" };
+    navigate("/app");
+    $("task-input").value = text;
+    envRadio(env).checked = true;
+    $("review-plan").checked = !!run.review_plan;
+    $("schedule-on").checked = false;
+    $("home-error").hidden = true;
+    if (given.on) fillAgainFolder(true); // known already: Start cannot get ahead of the folder
+    renderGiven();
+    renderAgain();
+  }
+
+  // A sample or an emptied box: what "Run again" set and the person has not changed since goes back.
+  function dropAgain() {
+    if (!again) return;
+    if (document.querySelector('input[name="env"]:checked').value === again.env) envRadio(again.before).checked = true;
+    if (again.run.review_plan) $("review-plan").checked = false;
+    if (again.given && given.folder === again.given) given.folder = null;
+    clearAgain();
+    renderGiven();
+  }
+
+  // The folder waits for the server to say it takes folders, and goes if it says it no longer does.
+  function fillAgainFolder(answered) {
+    if (!again) return;
+    if (again.given && answered && !given.on) again.folder = "missed";
+    else if (again.folder !== "waiting") return;
+    var path = String(again.run.work_folder);
+    if (again.folder === "waiting" && answered && given.on && !given.files.length && path.indexOf("[secret]") < 0) {
+      given.folder = again.given = { path: path };
+      again.folder = "";
+      renderGiven();
+    } else {
+      again.folder = "missed";
+    }
+    renderAgain();
+  }
+
+  // Everything the new task will not have as the earlier one had it.
+  function againText() {
+    var run = again.run;
+    var text = String(run.intent || "");
+    var lines = ["Filled in from your earlier task. Nothing starts until you press Start."];
+    if (!text) lines.push("The task text cannot be shown. Type it again.");
+    if (run.files && run.files.length) lines.push("Add these files again: " + run.files.join(", ") + ".");
+    if (again.folder === "waiting") lines.push("The folder is still being filled in: " + run.work_folder + ".");
+    if (again.folder === "missed") lines.push("The folder could not be filled in: " + run.work_folder + ".");
+    var now = settings.mode || server.mode;
+    var was = MODE_WORDS[run.permission_mode];
+    if (was && now !== run.permission_mode) {
+      lines.push("Ask me was \"" + was + "\"" + (now ? "; it is now \"" + MODE_WORDS[now] + "\"." : "."));
+    }
+    if (run.max_steps && run.max_steps !== settings.maxSteps) {
+      lines.push("The step limit was " + run.max_steps + "; it is now " + settings.maxSteps + ". You can change it in Settings.");
+    }
+    if (run.start_url) lines.push("It started at " + run.start_url + "; name the site in the task if it matters.");
+    if (run.follow_up) lines.push("It followed up on an earlier task. The new one will not know what that one did.");
+    if (text.indexOf("[secret]") >= 0) lines.push("A secret in the text is hidden as [secret]. Type it again before you start.");
+    return lines.join(" ");
+  }
+
+  function renderAgain() {
+    if (!again) return;
+    setText($("again-note"), againText());
+    $("again-note").hidden = false;
+  }
+
+  function clearAgain() {
+    again = null;
+    $("again-note").hidden = true;
+    setText($("again-note"), "");
+  }
+
+  function initEnded() {
+    $("again-btn").addEventListener("click", runAgain);
+    $("report-btn").addEventListener("click", toggleReport);
+    $("report-download").addEventListener("click", function () {
+      if (currentRunId) downloadBundle(currentRunId, $("report-download"));
+    });
+    $("task-input").addEventListener("input", function () { if (!$("task-input").value.trim()) dropAgain(); });
+    $("set-max").addEventListener("change", renderAgain);
+  }
+
+  // The report of a task that is over. While it runs, the same route only brings the older steps.
+  function fetchReport(run, log, ended) {
+    var turn = log.turn = (log.turn || 0) + (ended ? 1 : 0);
+    if (ended) { log.report = null; log.failed = false; log.busy = true; }
+    function stale() { return stepLog !== log || (ended && log.turn !== turn); }
+    api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/report").then(function (report) {
+      if (stale()) return;
+      mergeSteps((report && report.timeline) || []);
+      if (!ended) return;
+      log.busy = false;
+      if (report && report.run_id === run.run_id && report.summary_card) log.report = report;
+      else log.failed = true;
+      refreshEnded();
+    }).catch(function () { // the status window still shows the newest steps
+      if (stale() || !ended) return;
+      log.busy = false;
+      log.failed = true;
+      refreshEnded();
+    });
+  }
+
+  // Once while it runs, once when nothing runs it any more, once when it is done.
   function loadReportOnce(run) {
     var log = stepLog;
-    if (log.reportLoads >= 2 || (log.reportLoads === 1 && !run.done)) return;
-    log.reportLoads += 1;
-    api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/report").then(function (report) {
-      if (stepLog !== log) return;
-      mergeSteps((report && report.timeline) || []);
-      if (run.done) renderFinish(report);
-    }).catch(function () { /* the status window still shows the newest steps */ });
+    var phase = run.done ? "done" : run.over ? "over" : "start";
+    if (phase === "start" && (log.asked.over || log.asked.done)) { // working again: that report is old
+      log.asked.over = log.asked.done = false;
+      log.turn += 1;
+      log.report = null;
+      log.failed = log.busy = false;
+    }
+    if (log.asked[phase]) return;
+    log.asked[phase] = true;
+    fetchReport(run, log, phase !== "start");
   }
 
   function renderSteps(run) {
@@ -2445,7 +2879,8 @@
   function updateControl(run) {
     var btn = $("control-btn");
     var on = !!run.in_takeover && !run.done && !run.over;
-    btn.hidden = !!(run.done || run.over);
+    // At the plan check nothing has a screen to take over yet: the card is the whole answer.
+    btn.hidden = !!(run.done || run.over) || (!on && !!run.waiting && run.waiting.kind === "plan");
     btn.textContent = on ? "Give back control" : "Take control";
     btn.classList.toggle("on", on);
     btn.disabled = control.busy;
@@ -2688,6 +3123,7 @@
       b.type = "button";
       b.addEventListener("click", function () {
         $("task-input").value = text;
+        dropAgain();
         $("task-input").focus();
       });
       $("samples").appendChild(b);
@@ -2700,11 +3136,13 @@
     initTaskFiles();
     initSchedule();
     initReplay();
+    initEnded();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });
     $("new-run").addEventListener("click", function () {
       if (currentRunId !== null) { navigate("/app"); return; }
+      toggleSettings(false);
       setSidebar(false);
       $("task-input").focus();
     });
@@ -2713,7 +3151,6 @@
       setSidebar(open);
       if (open) $("new-run").focus();
     });
-    $("sidebar-close").addEventListener("click", function () { setSidebar(false); });
     window.matchMedia(WIDE).addEventListener("change", function () { setSidebar(false); });
     $("waiting-open").addEventListener("click", function () {
       var first = waitingRuns()[0];
@@ -2758,8 +3195,11 @@
     });
 
     // settings
-    $("settings-btn").addEventListener("click", function () { toggleSettings($("settings-panel").hidden); });
-    $("settings-close").addEventListener("click", function () { toggleSettings(false); });
+    $("settings-btn").addEventListener("click", function () {
+      // On a phone the list is over the page, so this press always means "show Settings".
+      toggleSettings(!isWide() || $("settings-panel").hidden, true);
+    });
+    $("settings-close").addEventListener("click", function () { toggleSettings(false, true); });
     ["set-mode", "mode-select"].forEach(function (id) {
       $(id).addEventListener("change", function () {
         settings.mode = $(id).value;
@@ -2788,30 +3228,29 @@
       }
       if (ev.key === "Escape" && lightbox) { closeLightbox(); return; }
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
-      if (ev.key === "Escape" && !$("settings-panel").hidden) { toggleSettings(false); $("settings-btn").focus(); return; }
-      if (ev.key === "Escape" && !isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); }
+      if (ev.key !== "Escape" || !$("connect").hidden) return;
+      if (!isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); return; }
+      toggleSettings(false, true);
     });
 
     // connect panel
     $("connect-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       var key = $("connect-key").value.trim();
-      if (!key) { showConnect("Paste the key first."); return; }
+      if (!key) { connectError("Paste the access key first."); $("connect-key").focus(); return; }
       try { localStorage.setItem(KEY_NAME, key); } catch (e) { /* ignore */ }
       $("connect-key").value = "";
-      $("connect").hidden = true;
+      hideConnect();
       refreshRuns();
       loadDefaults();
       route();
     });
 
-    // the model line is display-only; the server does not report a model today
     window.addEventListener("popstate", route);
 
     if (!getKey()) showConnect("");
     route();
     refreshRuns();
-    if (currentRunId !== null) loadDefaults(); // Settings says it on a run page too
     setInterval(function () {
       refreshRuns();
       if (currentRunId === null) refreshInterrupted(); // a restart with the page open shows up

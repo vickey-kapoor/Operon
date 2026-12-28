@@ -164,6 +164,8 @@ class Settings(BaseModel):
     running_plan: bool = _env_field("OPERON_RUNNING_PLAN", False)
     # Record a loop the progress tracker finds on the run and tell the model once per loop episode (KAN-85).
     loop_flag: bool = _env_field("OPERON_LOOP_FLAG", False)
+    # A stronger Gemini model for only the step after a run goes wrong (KAN-574); "" is off.
+    stuck_model: str = _env_field("OPERON_STUCK_MODEL", "")
     # Windows desktop: do not act when another process took focus since the capture (KAN-92).
     focus_guard: bool = _env_field("OPERON_FOCUS_GUARD", False)
     # Windows desktop: make the process per-monitor-v2 DPI aware before pyautogui loads (KAN-90).
@@ -193,6 +195,9 @@ class Settings(BaseModel):
     # error pauses the run and asks the person (KAN-407).
     intent_check: bool = _env_field("OPERON_INTENT_CHECK", False)
     intent_check_model: str = _env_field("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash-lite")
+    # A lesson kept from a failed run and sent to later matching runs as a note (KAN-572).
+    lessons: bool = _env_field("OPERON_LESSONS", False)
+    lesson_model: str = _env_field("OPERON_LESSON_MODEL", "gemini-3.5-flash-lite")
     # Proof-backed done (KAN-332, KAN-333): the model names the step behind each part of its done, and a
     # free check against the run log sends an unproven done back as a note, at most twice per run.
     done_proof: bool = _env_field("OPERON_DONE_PROOF", False)
@@ -587,6 +592,7 @@ class _Parser:
             max_step_seconds=self.limit("OPERON_MAX_STEP_SECONDS", "300"),
             running_plan=self.flag("OPERON_RUNNING_PLAN", "off"),
             loop_flag=self.flag("OPERON_LOOP_FLAG", "off"),
+            stuck_model=self.stripped("OPERON_STUCK_MODEL"),
             focus_guard=self.flag("OPERON_FOCUS_GUARD", "off"),
             dpi_aware=self.flag("OPERON_DPI_AWARE", "off"),
             capture_backend=capture_backend,
@@ -602,6 +608,8 @@ class _Parser:
             done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash-lite"),
             intent_check=self.flag("OPERON_INTENT_CHECK", "off"),
             intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash-lite"),
+            lessons=self.flag("OPERON_LESSONS", "off"),
+            lesson_model=self.or_default("OPERON_LESSON_MODEL", "gemini-3.5-flash-lite"),
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             give_up_line=self.flag("OPERON_GIVE_UP_LINE", "off"),

@@ -45,6 +45,7 @@ DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 DONE_CHECK_MODEL = "gemini-3.5-flash-lite"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
 INTENT_CHECK_MODEL = "gemini-3.5-flash-lite"  # KAN-407: Operon's own default, never the runner's
+LESSON_MODEL = "gemini-3.5-flash-lite"  # KAN-572: Operon's own default
 SUBTASK_PLANNER_MODEL = "claude-haiku-5-5"  # KAN-396: Operon's own default, never the runner's
 # KAN-516: the planner models OSWorld's --planner may name (Operon takes a priced Claude model only).
 PLANNER_MODELS: dict[str, str] = {k: v for k, v in MODEL_LABELS.items() if k.startswith("claude")}
@@ -76,6 +77,7 @@ NO_MODEL_CALL = "No model call"
 # KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
+# KAN-572: no lesson is written or read, so one task never helps or misleads the next.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
@@ -84,6 +86,8 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
+    "OPERON_LESSONS": "off",
+    "OPERON_LESSON_MODEL": LESSON_MODEL,
     "OPERON_SUBTASK_PLANNER": "off",
     "OPERON_SUBTASK_PLANNER_MODEL": SUBTASK_PLANNER_MODEL,
     "OPERON_MODEL_REGISTRY": "",
@@ -96,6 +100,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
     "OPERON_GIVE_UP_LINE": "off",
+    "OPERON_STUCK_MODEL": "",  # KAN-574: no step goes to a model the label does not name
     "OPERON_ASK_USER": "off",  # KAN-575: nobody can answer a benchmark's question
     "OPERON_BROWSER_PROFILE": "off",  # KAN-573: no task starts with the sign-ins another one left
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.

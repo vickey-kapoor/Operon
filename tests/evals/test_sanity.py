@@ -192,7 +192,8 @@ def test_the_probe_reads_subfolders_and_the_records_apart_and_caps_the_size(tmp_
     script = s.PROBE_SCRIPT.replace(repr(s.VM_DIR), repr(str(folder))).replace(repr(s.SERVER_DIR), repr(str(records)))
     exec(compile(script, "probe", "exec"), {})
     got = s.probe_vm("http://vm", transport=reply(status="success", output=capsys.readouterr().out, returncode=0))
-    assert got["files"]["papers/scan1.txt"] == b"one" and "big.bin" not in got["files"]
+    # A path as the system the script runs on writes it: the desktop is Linux, this test also runs on Windows.
+    assert got["files"][str(Path("papers", "scan1.txt"))] == b"one" and "big.bin" not in got["files"]
     assert sum(map(len, got["files"].values())) <= 2_000_000
     assert got["records"] == {"orders.jsonl": b"{}"}
     assert sanity_server.ORDERS_FILE in got["records"]

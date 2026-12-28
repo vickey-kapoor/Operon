@@ -7,6 +7,7 @@ CI's "Browser end to end (Chromium)" job runs it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import socket
 from pathlib import Path
@@ -16,7 +17,11 @@ from PIL import Image
 from playwright.async_api import async_playwright
 
 from operon.api import ws_stream
-from operon.browser.manager import BrowserManager
+from operon.browser.manager import (
+    BrowserManager,
+    get_active_manager,
+    set_active_manager,
+)
 from operon.core.runtime import current_runtime
 from operon.executor.browser_native import NativeBrowserExecutor
 from operon.models.policy import AgentAction
@@ -270,3 +275,52 @@ async def test_browser_websocket_clients_receive_static_frame_and_reconnect(
         for record in caplog.records
         if record.name == "uvicorn.error" and record.levelno >= 40
     ]
+
+
+@pytest.mark.parametrize("how", ["crashed", "closed"])
+async def test_the_next_run_gets_a_new_shared_browser_after_the_old_one_dies(
+    tmp_path: Path, serve_dir: str, monkeypatch: pytest.MonkeyPatch, how: str
+):
+    """KAN-604: the next run used to fail on the dead browser, and every run after it."""
+    monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
+    (tmp_path / "index.html").write_text('<body style="margin:0;background:rgb(25,70,130)"></body>')
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path / "artifacts", headless=True, record_video=False)
+    previous = get_active_manager()
+    set_active_manager(None)
+    queue = asyncio.Queue()
+    current_runtime().stream.subscribers.append(queue)
+
+    async def open_page(run_id: str):
+        executor.configure_run(run_id, headless=True, mode="observable")
+        executor.set_current_run_id(run_id)
+        return await executor.execute(AgentAction(action_type="navigate", url=f"{serve_dir}/index.html"))
+
+    try:
+        first = await open_page("first")
+        assert first.success, first.detail
+        browser = executor._obs_browser
+        gone = asyncio.Event()
+        browser.on("disconnected", lambda _browser: gone.set())
+        if how == "crashed":
+            cdp = await browser.new_browser_cdp_session()
+            with contextlib.suppress(Exception):  # the reply is lost with the browser
+                await cdp.send("Browser.crash")
+        else:
+            await browser.close()
+        async with asyncio.timeout(10):
+            await gone.wait()
+        drain(queue)
+
+        second = await open_page("second")
+
+        assert second.success, second.detail
+        assert executor._obs_browser is not browser
+        await color_frame(queue, (25, 70, 130))
+    finally:
+        await executor.aclose()
+        manager = get_active_manager()
+        if manager is not None:
+            await manager.disconnect()
+        set_active_manager(previous)
+        ws_stream.set_browser_manager(previous)
+        current_runtime().stream.subscribers.remove(queue)

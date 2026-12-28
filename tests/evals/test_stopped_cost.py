@@ -180,7 +180,7 @@ def test_a_browser_runner_saves_its_report_before_the_first_task_and_names_it_in
     ("osworld-bench.yml", "bench", ".var/bench"), ("osworld-full-bench.yml", "bench", ".var/bench"),
     ("waa-bench.yml", "waa", ".var/bench"), ("webarena.yml", "run", "webarena-out"),
     ("mind2web.yml", "run", "mind2web-out"), ("webgames.yml", "run", "webgames-out"),
-    ("sanity.yml", "run", '"$RUNNER_TEMP/sanity-out"'),
+    ("sanity.yml", "run", ".var/bench/sanity"),
 ])
 def test_each_paid_task_job_keeps_a_cut_off_tasks_cost_before_it_uploads(workflow, job, bench_dir) -> None:
     spec = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))

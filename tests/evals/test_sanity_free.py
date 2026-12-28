@@ -11,6 +11,7 @@ import pytest
 
 from evals import sanity as s
 from evals import sanity_free as f
+from evals import sanity_tasks
 from evals.gemini_stub import Stub, wait
 
 RIGHT, WRONG = f.CASES[0], f.CASES[1]
@@ -18,12 +19,14 @@ RIGHT, WRONG = f.CASES[0], f.CASES[1]
 
 def test_every_task_has_one_right_and_one_wrong_case() -> None:
     assert [(c.task_id, c.right) for c in f.CASES] == [(t["id"], right) for t in s.TASKS for right in (True, False)]
+    assert len(f.CASES) == 30
     assert f.WORD in s.WORDS and f.WRONG_WORD in s.WORDS and f.WORD != f.WRONG_WORD
     for case in f.CASES:
         # "done" counts only after an action that is not a wait, and only once the script has one.
         names = [part["functionCall"]["name"] for part in case.script[:-1]]
         assert "text" in case.script[-1] and any(n != "wait_5_seconds" for n in names), case.name
-
+        # One part is one step, and the last one ends the run: a script fits its task's step limit.
+        assert len(case.script) <= sanity_tasks.limits(case.task_id)[0], (case.name, len(case.script))
 
 @pytest.mark.parametrize("env", [{"GEMINI_API_KEY": "real-looking"}, {"GEMINI_API_KEY": ""},
                                  {"ANTHROPIC_API_KEY": "x"}, {"OPENAI_API_KEY": "x"}])
@@ -54,15 +57,23 @@ def test_each_case_is_reported_and_all_are_tried(no_keys: None, monkeypatch: pyt
     monkeypatch.setattr(f, "show", lambda case, out, env: print(f"shown {case.name}"))
     assert f.main(["--out", str(tmp_path)], runner=runner) == 1
     out = capsys.readouterr().out
-    assert len(ran) == 10 and "OK: typing right" in out and "9 of 10" in out
+    assert len(ran) == 30 and "OK: typing right" in out and "29 of 30" in out
     assert "NOT AS EXPECTED: typing wrong: NotAsExpected: it passed" in out and "shown typing wrong" in out
     assert "GEMINI_API_KEY" not in os.environ
     assert f.main(["--out", str(tmp_path), "--only", "cell"], runner=lambda *a: None) == 0
     assert "2 of 2" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("level", sanity_tasks.LEVELS)
+def test_one_level_runs_its_ten_cases(no_keys: None, level: str, capsys, tmp_path: Path) -> None:
+    ran: list[f.Case] = []
+    assert f.main(["--out", str(tmp_path), "--level", level], runner=lambda case, *a: ran.append(case)) == 0
+    assert len(ran) == 10 and {c.level for c in ran} == {level}
+    with pytest.raises(SystemExit):
+        f.main(["--out", str(tmp_path), "--level", level, "--only", "nothing"], runner=lambda *a: None)
+
 def test_the_time_budget_stops_starting_cases(no_keys: None, capsys, tmp_path: Path) -> None:
-    times = iter([0.0, 0.0] + [100.0] * 20)
+    times = iter([0.0, 0.0] + [100.0] * 40)
     ran = []
     code = f.main(["--out", str(tmp_path), "--budget-minutes", "1"], runner=lambda case, *a: ran.append(case),
                   clock=lambda: next(times))
@@ -135,7 +146,10 @@ def test_a_case_drives_sanitys_own_main_with_the_stubs_endpoint(tmp_path: Path, 
         assert choose_word(s.WORDS) == f.WORD
         folder = Path(argv[argv.index("--out") + 1]) / "gemini"
         folder.mkdir(parents=True)
-        (folder / "sanity-1.json").write_text(json.dumps({"results": [{"status": "passed"}]}), encoding="utf-8")
+        (folder / "videos").mkdir()
+        (folder / "videos" / "typing-pass.mp4").write_bytes(b"video")
+        (folder / "sanity-1.json").write_text(
+            json.dumps({"results": [{"status": "passed", "video": "videos/typing-pass.mp4"}]}), encoding="utf-8")
         return 0
 
     monkeypatch.setattr(f.sanity, "main", fake_main)
@@ -144,6 +158,29 @@ def test_a_case_drives_sanitys_own_main_with_the_stubs_endpoint(tmp_path: Path, 
     assert seen["part"] == RIGHT.script[0] == wait()
     assert seen["argv"][:3] == ["run", "--only", "typing"]
     s.build_parser().parse_args(seen["argv"])
+
+
+@pytest.mark.parametrize(("result", "made", "ok"), [
+    ({"video": "videos/a.mp4"}, b"video", True),
+    ({"video": "videos/a.mp4"}, b"", False),
+    ({"video": "videos/a.mp4"}, None, False),
+    ({}, b"video", False),
+])
+def test_a_case_with_no_video_is_not_as_expected(tmp_path: Path, result: dict, made: bytes | None, ok: bool) -> None:
+    if made is not None:
+        (tmp_path / "videos").mkdir()
+        (tmp_path / "videos" / "a.mp4").write_bytes(made)
+    if ok:
+        f.check_video(result, tmp_path)
+    else:
+        with pytest.raises(f.NotAsExpected, match="no video"):
+            f.check_video(result, tmp_path)
+
+
+def test_a_case_with_only_the_step_video_is_a_warning(tmp_path: Path, capsys) -> None:
+    (tmp_path / "a.mp4").write_bytes(b"v")
+    f.check_video({"video": "a.mp4", "steps_video": "a.mp4"}, tmp_path)
+    assert "::warning::no screen recording" in capsys.readouterr().out
 
 
 def test_the_stub_repeats_its_last_part() -> None:

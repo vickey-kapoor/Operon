@@ -1702,6 +1702,12 @@ class NativeBrowserExecutor(Executor):
         if profile is not None:
             return await self._ensure_session_observable_profile(run_id, *profile, foreground=foreground)
 
+        # A shared browser that crashed or was closed stays stored, and no run can use it (KAN-604).
+        if self._obs_browser is not None and not self._obs_browser.is_connected():
+            logger.warning("Observable mode: the persistent browser is gone; starting a new one")
+            await self._disconnect_live_view()
+            await self.close_persistent_browser()
+
         # First observable run: launch Chromium and keep it alive.
         # Subsequent runs skip launch entirely and reuse _obs_browser.
         if self._obs_browser is None:

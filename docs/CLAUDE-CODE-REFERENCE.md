@@ -135,20 +135,24 @@ Approve), `~/.operon` and a local `.env`.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
   are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`; one part of its full list, `osworld-full-bench.yml`, KAN-524), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), WebGames (`webgames.yml`, KAN-483; no grader), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
-  The one exception is our five-task sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526): it counts
-  as that day's one paid run, needs her OK for the run and its cost and her Approve each time, and its results are never
-  on the leaderboard or compared with OSWorld numbers.
+  The one exception is our sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526; 2026-12-27,
+  KAN-605): 15 tasks of our own (documents, web, spreadsheets, files, judgment; one easy, medium and hard each; browser
+  and desktop) on the Google Cloud VM, started by hand after her OK. It counts as that day's one paid run, needs her OK
+  for the run and its cost and her Approve each time (two clicks), and its results are never a public score, never on
+  the leaderboard or compared with OSWorld numbers. With all three models, estimated and never measured: $1 to $2 for
+  models (cap $2 at most) plus about $0.50 to $1 of machine time.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Move to a dearer model only when the same tasks on both models show the extra passes are worth the extra cost; never
   on a lab's own score alone (KAN-546).
 - Fixed days for paid runs from 2026-12-28 (Vickey, 2026-12-24: "fixing days for sanity testing and other paid runs and
-  spreading it over the week"). Monday: the five-task sanity test with Gemini, Claude and GPT (`sanity.yml`, KAN-526).
+  spreading it over the week"). Monday: the sanity test with Gemini, Claude and GPT (`sanity.yml`, KAN-526).
   Wednesday: OSWorld, 25 tasks, one model, taking turns each week. Friday:
   Online-Mind2Web and WebArena-Verified in turn, 5 tasks (ScreenSpot grounding takes one Friday a month). Sunday:
   OSWorld 2.0, 1 task. No paid run on the other days. The days are only a calendar: nothing starts by itself, and each run
-  still needs her OK for that run and its cost, and her Approve. If a model fails Monday's sanity test, skip its benchmarks
-  that week until it is fixed; if nothing important changed in Operon since the last run, skip the day.
+  still needs her OK for that run and its cost, and her Approve. If a model fails one of the five easy tasks of Monday's sanity test,
+  skip its benchmarks that week until it is fixed (a failed medium or hard task is information about the model, not a
+  sign that something is broken); if nothing important changed in Operon since the last run, skip the day.
 - Never add a scheduled starter for paid runs.
 - $0 extra cost for CI and free automation: GitHub free runners only, no paid fallback (the benchmark VMs belong to an
   approved paid run). Free automation may break and be fixed forward; a paid run cannot be undone.
@@ -231,7 +235,7 @@ when she works in her own checkout on the PC. The agents are `scanner`, `coder`,
 | Jira | Project **KAN**, board 1. One epic per approved spec; bugs under KAN-585 "Bug fixes"; other work under KAN-380 "Operon open work". Done stories stay on the board (Vickey, 2026-12-27). |
 | Confluence | Space **OPERON**, home page 295140 (hand-written TOC). |
 | GitHub | `vickey-kapoor/Operon`. API keys (Gemini, Anthropic, OpenAI) and `RUNNER_ADMIN_TOKEN` (OSWorld start-vm only) are secrets of the `paid-runs` environment: every paid run waits for Vickey's Approve (KAN-282). `HF_TOKEN` there is a read-only Hugging Face token for the gated OSWorld 2.0 tasks, used by the download step of a paid `osworld-v2` run, which waits for Approve. Actions: approval required for all external contributors. |
-| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`) only; no PR comment starts it. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the five-task sanity test, `sanity.yml`, on a free GitHub runner, started by hand (Vickey, 2026-12-24, KAN-526). Syntax in `docs/benchmarks-reference.md`. |
+| Paid workflow | `benchmark.yml` "Run Operon on test tasks (paid)": manual dispatch (`cells`) only; no PR comment starts it. Paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only (KAN-184, KAN-263, KAN-483, KAN-496, KAN-497; WAA, OSWorld 2.0 and one part of OSWorld's full list run by hand through `waa-bench.yml`, `osworld-v2-bench.yml` and `osworld-full-bench.yml` on the OSWorld VM). Engines: `osworld-bench.yml`, `osworld-full-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml`. The one exception is the sanity test, `sanity.yml`: 15 tasks of our own on the Google Cloud VM, started by hand, with two Approve clicks (start-vm and run) (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605). Syntax in `docs/benchmarks-reference.md`. |
 | Codex review | `codex-review-trigger.yml` posts `@codex review` on each non-draft pull request whose head is this repo, using the repo secret `CODEX_TRIGGER_TOKEN`. Not a required check. |
 | Paid batches | Started by hand with `cells` (Actions > Run Operon on test tasks (paid) > Run workflow). The nightly queue (`evals/nightly-queue.txt`) was removed 2026-11-18; it stays in git history. Older batch log: project file `bench-queue/queue.md`. |
 | OSWorld | `osworld-bench.yml` "Run OSWorld test tasks (own VM)": started by hand or as a batch cell (always the default branch), runs on the Google Cloud VM `operon-osworld` (KAN-224), report artifact `osworld-report` (imported to the dashboard by `dashboard-data.yml`, KAN-287). OSWorld 2.0 (`osworld-v2-bench.yml`) and Windows Agent Arena (`waa-bench.yml`) are started by hand only (never a batch cell), report artifacts `osworld-report-v2` and `waa-report`. One part of the full list (`osworld-full-bench.yml`, KAN-524) is also started by hand only, report artifact `osworld-report-full` (kept 90 days). All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`. |

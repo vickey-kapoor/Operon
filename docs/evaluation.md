@@ -174,10 +174,14 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 
 Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
-The one exception is the five-task sanity test (Vickey, 2026-12-24, KAN-526): "Run our five sanity tasks with the real models
-(paid)" (`sanity.yml`), started by hand. It runs five tiny tasks of our own with Gemini, Claude and GPT on OSWorld's desktop
-and checks each with plain code. It is a stop sign before a paid benchmark, not a score: the dashboard records only its
-cost, and it is never on the leaderboard or compared with OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
+The one exception is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
+real models (paid)" (`sanity.yml`), started by hand after Vickey's OK. It runs 15 tasks of our own (documents, web,
+spreadsheets, files and judgment; one easy, medium and hard each; browser and desktop) with Gemini, Claude and GPT on
+OSWorld's desktop on the shared Google Cloud VM and checks each with plain code. The five easy tasks are the stop sign
+before a paid benchmark; a failed medium or hard one is information about the model, not a sign that something is broken.
+It is never a public score: the dashboard records only its cost, and it is never on the leaderboard or compared with
+OSWorld numbers. A run with all three models is estimated, never measured, at $1 to $2 of model credits (cap $2 at most)
+plus about $0.50 to $1 of machine time. It needs two Approve clicks. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
 
 Paid runs start by hand in the Actions tab only; a comment on a pull request starts nothing. Grounding, OSWorld, Mind2Web,

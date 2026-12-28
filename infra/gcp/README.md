@@ -1,7 +1,8 @@
 # OSWorld runner on Google Cloud (KAN-224)
 
-Terraform for the VM that runs the OSWorld, OSWorld 2.0 and Windows Agent Arena benchmarks (`osworld-bench.yml`,
-`osworld-v2-bench.yml`, `waa-bench.yml` and `osworld-full-bench.yml` in `.github/workflows`, see `docs/osworld-runner.md`). Project `propane-cubist-479515-c5`, region `us-central1`, zone `us-central1-a`.
+Terraform for the VM that runs the OSWorld, OSWorld 2.0 and Windows Agent Arena benchmarks and the sanity test
+(`osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` and `sanity.yml` in
+`.github/workflows`, see `docs/osworld-runner.md`). Project `propane-cubist-479515-c5`, region `us-central1`, zone `us-central1-a`.
 Terraform 1.10 or newer (CI uses 1.17.2), provider `hashicorp/google` 8.12.0 (pinned; `.terraform.lock.hcl` is committed
 for Linux and Windows).
 
@@ -30,8 +31,9 @@ What `infra/gcp` makes:
   runs the one-job runner script the workflow puts on the metadata key `operon-jit-script`.
 - **Sign-in**: workload identity pool `github`, provider `operon-repo` (GitHub's OIDC issuer). Only repository
   id 1177308224 on `refs/heads/main` gets a token. Service account `operon-osworld-ci` may be used only by
-  jobs written in `osworld-vm-start.yml` or `osworld-vm-stop.yml`, on `refs/heads/main`. The three benchmark
-  workflows call those two and sign in nowhere else.
+  jobs written in `osworld-vm-start.yml` or `osworld-vm-stop.yml`, on `refs/heads/main`. The benchmark workflows
+  (`osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`) and `sanity.yml` call
+  those two and sign in nowhere else.
 - **Permissions** of `operon-osworld-ci`: custom role `operonOsworldOperator` (`compute.instances.get`,
   `start`, `stop`, `setMetadata`, `getSerialPortOutput`) on the VM only, and `operonZoneOpsReader`
   (`compute.zoneOperations.get`, so gcloud can wait for its own calls) on the project. Nothing else.

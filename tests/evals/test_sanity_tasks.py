@@ -76,7 +76,7 @@ def test_every_check_fails_right_after_the_setup(task_id: str) -> None:
     assert not t.check(task_id, after_setup(task_id), answer=None, word="pumpkin")
 
 
-@pytest.mark.parametrize("task_id", t.TASK_IDS)
+@pytest.mark.parametrize("task_id", [i for i in t.TASK_IDS if i not in t.APP_PAGES])
 def test_every_setup_runs_and_is_ready_only_with_all_its_windows(task_id: str, tmp_path: Path) -> None:
     config = t.osworld_config(task_id, "violin")
     script = config["config"][0]["parameters"]["command"][2]
@@ -369,6 +369,12 @@ def test_each_task_runs_with_its_own_limits_and_a_flag_overrides_them(tmp_path: 
                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[str, int, float]] = []
 
+    def drive(python, job, *, env, timeout_s):
+        seen.append((job["instruction"], job["max_steps"], timeout_s))
+        return subprocess.CompletedProcess([], 0, "", ""), {"app_checks": {"starts": {"ok": True, "why": ""}}}
+
+    monkeypatch.setattr(s.sanity_app, "drive_task", drive)
+
     def run(cmd, env=None, **kwargs):
         if "-c" not in cmd:
             seen.append((cmd[-1], int(cmd[cmd.index("--max-steps") + 1]), kwargs["timeout"]))
@@ -400,7 +406,7 @@ def test_the_job_time_and_the_list_use_each_tasks_limit(tmp_path: Path, capsys) 
     assert capsys.readouterr().out == "55\n"
     assert s.main(["run", "--list"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 15 and out[-1].split()[:6] == ["trap", "judgment", "hard", "50", "steps,", "900"]
+    assert len(out) == 15 and out[-1].split()[:7] == ["trap", "judgment", "hard", "desktop", "50", "steps,", "900"]
 
 
 def test_the_table_counts_passes_by_level_per_model(tmp_path: Path, capsys) -> None:

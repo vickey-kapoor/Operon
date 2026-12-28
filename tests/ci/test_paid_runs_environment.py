@@ -625,9 +625,12 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     setup = next(i for i, s in enumerate(steps) if s.get("id") == "setup")
     assert setup < steps.index(keyed[0])
     # The VM is kept between runs: an earlier run's reports would count against this run's cap, so they go first.
-    lines = [line.split("#")[0].strip() for line in steps[setup]["run"].splitlines() if line.strip()]
-    assert lines == ["rm -rf .var/bench/sanity", 'scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"',
-                     'ln -sfn "$HOME/osworld-data" docker_vm_data']
+    lines = [code for line in steps[setup]["run"].splitlines() if (code := line.split("#")[0].strip())]
+    assert lines[:2] + lines[-1:] == ["rm -rf .var/bench/sanity", 'scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"',
+                                      'ln -sfn "$HOME/osworld-data" docker_vm_data']
+    # KAN-605: then Playwright's Chromium for the app tasks, started once, so a machine without its libraries stops here.
+    assert lines[2] == '"$HOME/operon-venv/bin/python" -m playwright install chromium' and len(lines) == 5
+    assert lines[3].startswith('"$HOME/operon-venv/bin/python" -c ') and "chromium.launch()" in lines[3]
     bench = _workflows()["osworld-bench.yml"]["jobs"]["bench"]["steps"]
     assert any(s.get("run") == lines[1] for s in bench)  # the same setup as the benchmark on this VM
     for step in keyed:
@@ -837,6 +840,7 @@ def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
 
     def parse(line: str):
         words = shlex.split(line.split("-m evals.sanity ", 1)[1].split("|")[0])
+        words = [word for word in words if word != "${cases[@]}"]  # sanity-free.yml's --through and --level
         return sanity.build_parser().parse_args([values.get(word, word) for word in words])
 
     for file in ("sanity.yml", "sanity-free.yml"):

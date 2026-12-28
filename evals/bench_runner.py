@@ -1002,7 +1002,8 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
         if spec.none_reset_is_error and observation is None:
             raise RuntimeError(f"{spec.environment.upper()} reset returned no observation")
         address = url()
-        wait_for_desktop(address, min_bytes=spec.desktop_min_bytes)
+        if spec.desktop_min_bytes:  # 0: no desktop to wait for (evals.sanity's browser tasks)
+            wait_for_desktop(address, min_bytes=spec.desktop_min_bytes)
         phase = "operon"
         setup_s, mark = time.monotonic() - mark, time.monotonic()
         try:

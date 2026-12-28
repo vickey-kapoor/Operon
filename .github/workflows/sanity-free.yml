@@ -1,5 +1,6 @@
-# KAN-526, KAN-605: the fifteen sanity tasks on OSWorld's docker desktop, real operon run, scripted model: a right answer
-# must pass and a wrong one must fail. One job per level, ten cases each. $0, no secrets.
+# KAN-526, KAN-605: the fifteen sanity tasks with a scripted model: a right answer must pass and a wrong one must fail.
+# The ten desktop tasks run real `operon run` on OSWorld's docker desktop, one job per level; the five browser tasks run
+# through the app's own page in one job, "app", which needs no OSWorld or Docker. $0, no secrets.
 name: Check the sanity tasks with scripted answers (free)
 
 on:
@@ -23,14 +24,14 @@ concurrency:
 
 jobs:
   check:
-    name: Run the ${{ matrix.level }} scripted cases on a free desktop
+    name: Run the ${{ matrix.level }} scripted cases
     runs-on: ubuntu-latest
     # Setup, then the cases: none starts after --budget-minutes, and the last one may run to its own time limit.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        level: [easy, medium, hard]
+        level: [easy, medium, hard, app]
     env:
       PYTHONUNBUFFERED: "1"
       LEVEL: ${{ matrix.level }}
@@ -45,7 +46,9 @@ jobs:
           version: "0.14.0"
           enable-cache: false
 
-      - name: Set up OSWorld, Operon and the desktop image
+      - name: Set up OSWorld, Operon and the desktop image, or for the app leg only Operon and Chromium
+        env:
+          SANITY_APP_ONLY: ${{ matrix.level == 'app' && '1' || '' }}
         run: scripts/sanity-setup.sh
 
       - name: Run the cases of this level
@@ -53,13 +56,17 @@ jobs:
           GEMINI_API_KEY: fake-test-key
         run: |
           cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity_free --osworld-repo OSWorld \
-            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out --level "$LEVEL" --budget-minutes 70
+          if [ "$LEVEL" = app ]; then python=operon-venv/bin/python; cases=(--through app)
+          else python=osw-venv/bin/python; cases=(--through desktop --level "$LEVEL"); fi
+          PYTHONPATH="$GITHUB_WORKSPACE" "$python" -m evals.sanity_free --osworld-repo OSWorld \
+            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-free-out "${cases[@]}" --budget-minutes 70
 
       - name: The table of the right answers
         run: |
           cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-free-out/right --models gemini --level "$LEVEL"
+          if [ "$LEVEL" = app ]; then python=operon-venv/bin/python; cases=(--through app)
+          else python=osw-venv/bin/python; cases=(--through desktop --level "$LEVEL"); fi
+          PYTHONPATH="$GITHUB_WORKSPACE" "$python" -m evals.sanity table sanity-free-out/right --models gemini "${cases[@]}"
 
       - name: Remove the desktop containers
         if: always()

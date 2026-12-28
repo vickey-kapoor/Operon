@@ -1,13 +1,14 @@
-"""Fifteen small tasks of our own on the OSWorld docker desktop, with the real models (KAN-526, KAN-605).
+"""Fifteen small tasks of our own, on the OSWorld docker desktop and in the Operon app, with real models (KAN-605).
 
     python -m evals.sanity --list
     python -m evals.sanity run [--model PROFILE] --out DIR --total-cost-usd 1 --osworld-repo ~/OSWorld
     python -m evals.sanity table DIR --models gemini,claude,gpt
 
 A stop sign before a paid benchmark, not a score: the dashboard keeps what it cost and never shows it as a result, it
-is on no leaderboard and is never compared with OSWorld numbers. The real ``operon run --desktop --env osworld`` drives
-the desktop and plain code checks the end state, never a model. The tasks, five easy, five medium and five hard, are in
-``evals.sanity_tasks``. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
+is on no leaderboard and is never compared with OSWorld numbers. The five browser-only tasks (``APP_PAGES``) are typed
+into the Operon app's own web page on the runner (``evals.sanity_app``); on the other ten the real ``operon run
+--desktop --env osworld`` drives the desktop. Plain code checks the end state, never a model, and the app is judged
+too. The tasks, five easy, five medium and five hard, are in ``evals.sanity_tasks``. One ``run`` is one model; the runs that share DIR share one cost cap. It runs in OSWorld's
 Python, so it imports no ``operon`` and nothing third-party at module level. Paid: it needs Vickey's OK.
 ``python -m evals.sanity_free`` is the $0 check of the same path with scripted answers.
 """
@@ -16,24 +17,30 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import json
 import math
 import os
 import random
 import re
+import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from evals import bench_runner, sanity_server
+from evals import bench_runner, sanity_app, sanity_server
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     BenchSpec,
     add_list_flag,
     add_run_flags,
+    benchmark_env,
     check_model_flags,
     desktop_env,
     pick_tasks,
@@ -49,6 +56,7 @@ from evals.failure_cause import (
 )
 from evals.osworld import make_env
 from evals.sanity_tasks import (
+    APP_PAGES,
     LEVELS,
     LIMITS,
     SERVER_DIR,
@@ -56,6 +64,7 @@ from evals.sanity_tasks import (
     TASKS,
     VM_DIR,
     WORDS,
+    app_instruction,
     check,
     limits,
     osworld_config,
@@ -68,6 +77,7 @@ DESKTOP_MIN_BYTES = 20_000
 SPEC = BenchSpec(prog="sanity", benchmark="operon-sanity", title="Sanity test", environment="osworld",
                  url_var="OPERON_OSWORLD_URL", platform="linux", desktop_min_bytes=DESKTOP_MIN_BYTES,
                  hybrid=False, none_reset_is_error=True)
+APP_SPEC = replace(SPEC, desktop_min_bytes=0)  # a browser task has no desktop to wait for
 # The three models, in the order they run; "" is Gemini (the catalog's default, DEFAULT_GEMINI_MODEL).
 MODELS: dict[str, str] = {
     "gemini": "",
@@ -245,6 +255,115 @@ class SanityEnv:
             close()
 
 
+# -- the browser tasks, through the app -----------------------------------------------------------
+
+
+class AppEnv:
+    """A browser task's surroundings on the runner: the page server on loopback with a fresh records folder, and the
+    same plain-code check as on the desktop. ``run`` stands in for ``operon run`` in ``bench_runner.run_one``."""
+
+    def __init__(self, task_id: str, *, work: Path, video: Path, python: str, runs_root: str, max_steps: int,
+                 choose_word: Callable[[Sequence[str]], str] = random.choice,
+                 drive: Callable[..., tuple[subprocess.CompletedProcess, dict[str, Any]]] | None = None) -> None:
+        self.task_id, self.work, self.video = task_id, work.resolve(), video.resolve()
+        self.python, self.runs_root, self.max_steps = python, str(Path(runs_root).resolve()), max_steps
+        self.choose_word, self.drive = choose_word, drive or sanity_app.drive_task
+        self.word, self.url, self.since = "", "", 0.0
+        self.server: Any = None
+        self.run_id: str | None = None
+        self.died = False
+        self.checks: dict[str, Any] = {}
+
+    def reset(self, task_config: dict[str, Any]) -> Any:
+        self.word = self.choose_word(WORDS)
+        shutil.rmtree(self.work, ignore_errors=True)
+        (self.work / "records").mkdir(parents=True)
+        self.server = sanity_server.make_server(0, self.word, self.work / "records")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        if check(self.task_id, self.state(), word=self.word):
+            raise RuntimeError(f"the {self.task_id} task already passes right after its setup")
+        self.since = time.time() - 1
+        return True
+
+    def state(self) -> dict[str, Any]:
+        records = self.work / "records"
+        return {"files": {}, "records": {name: (records / name).read_bytes()
+                                         for name in sanity_server.RECORD_FILES if (records / name).is_file()}}
+
+    def run(self, command: list[str], *, env: dict[str, str], timeout: float,
+            **_: Any) -> subprocess.CompletedProcess:
+        job = {"instruction": app_instruction(self.task_id, self.url), "max_steps": self.max_steps,
+               "timeout_s": timeout, "runs_root": self.runs_root, "work": str(self.work), "video": str(self.video)}
+        done, result = self.drive(self.python, job, env={**env, "OPERON_RUNS_ROOT": self.runs_root},
+                                  timeout_s=timeout)
+        self.died = not result
+        self.run_id, self.checks = result.get("run_id"), result.get("app_checks") or {}
+        if result.get("timed_out"):
+            raise subprocess.TimeoutExpired(done.args, timeout, output=done.stdout, stderr=done.stderr)
+        return done
+
+    def evaluate(self) -> float:
+        if self.died:  # it could not say what it saw: the setup's problem, not a result
+            raise RuntimeError(f"the app driver broke off; {bench_runner.SEE_TASK_LOG}")
+        answer = None
+        if self.task_id in ANSWER_TASKS:
+            run_id = self.run_id or bench_runner.find_run_since(self.runs_root, self.since)
+            answer = final_words(Path(self.runs_root) / run_id if run_id else None)
+        return 1.0 if check(self.task_id, self.state(), answer=answer, word=self.word) else 0.0
+
+    def close(self) -> None:
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+
+
+@contextlib.contextmanager
+def cdp_port_held() -> Iterator[None]:
+    """OSWorld's docker provider gives its guest's Chrome the first free port from 9222 up each time it starts a VM.
+    Operon's browser needs 9222 itself for the app tasks, so it is held while a VM starts and the VM takes another."""
+    with socket.socket() as sock:
+        try:
+            sock.bind(("0.0.0.0", sanity_app.CDP_PORT))
+            sock.listen()
+        except OSError:
+            pass  # someone has it already, so the VM will not take it either
+        yield
+
+
+class LazyDesktop:
+    """OSWorld's ``DesktopEnv``, booted at the first desktop task: a run of only browser tasks starts no VM."""
+
+    def __init__(self, factory: Callable[[], Any]) -> None:
+        self.factory = factory
+        self.env: Any = None
+
+    def booted(self) -> Any:
+        if self.env is None:
+            with cdp_port_held():
+                self.env = self.factory()
+        return self.env
+
+    def reset(self, task_config: dict[str, Any]) -> Any:
+        env = self.booted()
+        with cdp_port_held():
+            return env.reset(task_config=task_config)
+
+    @property
+    def vm_ip(self) -> str:
+        return self.booted().vm_ip
+
+    @property
+    def server_port(self) -> int:
+        return self.booted().server_port
+
+    def close(self) -> None:
+        close = getattr(self.env, "close", None)
+        if close:
+            close()
+
+
 # -- the run --------------------------------------------------------------------------------------
 
 
@@ -345,9 +464,17 @@ def loopback_url(text: str) -> str:
     return text
 
 
-def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str = "") -> dict[str, str]:
-    """The environment of one ``operon run``: vision only, as every benchmark (``SHARED_SETTINGS``)."""
-    return desktop_env(SPEC, url, runs_root, model, extra={"OPERON_PLANNER": "off"}, gemini_base_url=gemini_base_url)
+def operon_env(url: str, runs_root: str | None, model: str, gemini_base_url: str = "",
+               kind: str = "desktop") -> dict[str, str]:
+    """The environment of one task, vision only as every benchmark (``SHARED_SETTINGS``): for ``operon run`` on the
+    desktop VM at ``url``, or (``kind`` "browser") for the ``operon serve`` behind the app, which needs no ``url``."""
+    extra = {"OPERON_PLANNER": "off"}  # one place for what both kinds get
+    if kind == "browser":
+        return benchmark_env("browser", runs_root=runs_root, model=model, gemini_model="", done_check=False,
+                             gemini_base_url=gemini_base_url,
+                             extra={"OPERON_ENVIRONMENT": "live", "BROWSER_HEADLESS": "true", "BROWSER_WIDTH": "1920",
+                                    "BROWSER_HEIGHT": "1080", **extra})
+    return desktop_env(SPEC, url, runs_root, model, extra=extra, gemini_base_url=gemini_base_url)
 
 
 def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_factory: Callable[[Path], Any],
@@ -370,7 +497,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     total = args.total_cost_usd
     if total is None or not math.isfinite(total) or total <= 0:
         parser.error("--total-cost-usd must be a number above 0. Nothing ran.")
-    if not args.osworld_repo:
+    if not args.osworld_repo and any(t["id"] not in APP_PAGES for t in tasks):
         parser.error("--osworld-repo (or $OSWORLD_REPO) is required to run")
     repo = Path(args.osworld_repo).expanduser()
     folder = Path(args.out)
@@ -395,7 +522,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     made: list[SanityEnv] = []
 
     def make() -> SanityEnv:
-        made.append(SanityEnv(env_factory(repo), choose_word=choose_word))
+        made.append(SanityEnv(LazyDesktop(lambda: env_factory(repo)), choose_word=choose_word))
         return made[0]
 
     def run_task(env: SanityEnv, task: dict[str, str], *, runs_root: str, logs_dir: str) -> dict[str, Any]:
@@ -403,12 +530,29 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         steps, seconds = limits(task["id"])
         steps = args.max_steps if args.max_steps is not None else steps
         seconds = args.task_timeout if args.task_timeout is not None else seconds
-        row = bench_runner.run_one(
-            SPEC, env, task, {"id": task["id"]}, url=lambda: env.url,
-            task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url),
-            max_steps=steps, timeout_s=seconds, python=args.operon_python, runs_root=runs_root,
-            settle_s=SETTLE_S, logs_dir=logs_dir, run=run)
-        return {**row, "kind": task["kind"], "level": task["level"], "max_steps": steps, "timeout_s": seconds}
+        common = {"max_steps": steps, "timeout_s": seconds, "python": args.operon_python, "runs_root": runs_root,
+                  "logs_dir": logs_dir}
+        extra: dict[str, Any] = {}
+        if task["id"] in APP_PAGES:
+            out = Path(args.out)
+            app = AppEnv(task["id"], work=out / f"{SPEC.prog}-app" / task["id"],
+                         video=out / "videos" / f"{task['id']}-app.webm", python=args.operon_python,
+                         runs_root=runs_root, max_steps=steps, choose_word=choose_word)
+            try:
+                row = bench_runner.run_one(
+                    APP_SPEC, app, task, {"id": task["id"]}, url=lambda: app.url,
+                    task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url, kind="browser"),
+                    settle_s=0.0, run=app.run, **common)
+            finally:
+                app.close()
+            extra = {"through": "app", "app_checks": app.checks}
+        else:
+            row = bench_runner.run_one(
+                SPEC, env, task, {"id": task["id"]}, url=lambda: env.url,
+                task_env=lambda url: operon_env(url, runs_root, args.model, args.gemini_base_url),
+                settle_s=SETTLE_S, run=run, **common)
+        return {**row, **extra, "kind": task["kind"], "level": task["level"], "max_steps": steps,
+                "timeout_s": seconds}
 
     # run_suite's cap counts recorded cost only, so a cut-off task's reserve is checked here before each later task.
     results: list[dict[str, Any]] = []
@@ -447,9 +591,12 @@ def no_finished_run(row: dict[str, Any]) -> bool:
 
 
 def classify(row: dict[str, Any]) -> str:
-    """Why a task that did not pass failed: "setup", "model" or "not clear" (the time limit ran out). The cause is
+    """Why a task that did not pass failed: "app" (an app check failed, so it is never put down to the model),
+    "setup", "model" or "not clear" (the time limit ran out). The cause is
     read by the shared rules of ``evals.failure_cause``: a run Operon cancelled to wait for a person (nobody can
     answer here) needed a person, and an empty reply is the model's unusable reply."""
+    if sanity_app.failed_checks(row):
+        return "app"
     status, detail = row.get("status"), str(row.get("error") or "")
     cause = run_cause(row.get("run_status"), row.get("stop_reason"), row.get("failure_cause"))
     cause = unusable_reply_cause(cause, detail)
@@ -466,7 +613,7 @@ def classify(row: dict[str, Any]) -> str:
     return "model"
 
 
-_VERDICTS = {"setup": "looks like the setup", "model": "looks like the model", "not clear": "not clear"}
+_VERDICTS = {"app": "the app's fault", "setup": "looks like the setup", "model": "looks like the model", "not clear": "not clear"}
 
 
 def _clean(text: str) -> str:
@@ -503,9 +650,10 @@ def load_reports(folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return reports, bad
 
 
-def table(folder: Path, names: list[str], level: str = "") -> tuple[str, bool]:
-    """The markdown table, and whether every requested model passed every task (of ``level``, when given)."""
-    tasks = [t for t in TASKS if level in ("", t["level"])]
+def table(folder: Path, names: list[str], level: str = "", through: str = "") -> tuple[str, bool]:
+    """The markdown table, and whether every requested model passed every task (of ``level`` and ``through``, when
+    given) with no app check failing."""
+    tasks = chosen(level, through)
     reports, bad = load_reports(folder)
     cells: dict[tuple[str, str], str] = {}
     notes: list[str] = []
@@ -535,7 +683,14 @@ def table(folder: Path, names: list[str], level: str = "") -> tuple[str, bool]:
                 notes.append(f"- {name} {task['id']}: {why}")
                 continue
             verdict = "cut off" if row.get("cut_off") else "pass" if row.get("passed") else "FAIL"
+            faults = sanity_app.failed_checks(row)
+            if faults:  # a right task in a broken app is not a pass
+                ok = False
+                verdict = f"APP FAIL (task {'passed' if row.get('passed') else verdict.lower()})"
+                notes.append(f"- {name} {task['id']}: {_VERDICTS['app']}: {_clean('; '.join(faults))}")
             cells[name, task["id"]] = f"{verdict} ${row.get('cost_usd') or 0.0:.3f} {row.get('seconds') or 0}s"
+            if faults:
+                continue
             if row.get("cut_off"):  # never finished: neither passed nor failed, so no cause to name
                 ok = False
                 notes.append(f"- {name} {task['id']}: the run was stopped during this task")
@@ -550,6 +705,8 @@ def table(folder: Path, names: list[str], level: str = "") -> tuple[str, bool]:
                     reason = f"{note}: {last}" if last else error or str(row.get("note"))
                 notes.append(f"- {name} {task['id']}: {_VERDICTS[classify(row)]}: {_clean(str(reason))}")
     lines = ["## Sanity test (fifteen tasks of our own; a stop sign, not a score)", "",
+             f"Run through the Operon app's own page: {', '.join(APP_PAGES)}. The others: `operon run` on the desktop.",
+             "",
              "| task | kind | level | " + " | ".join(names) + " |", "|---" * (len(names) + 3) + "|"]
     lines += [f"| {t['id']} | {t['kind']} | {t['level']} | " + " | ".join(cells[n, t["id"]] for n in names) + " |"
               for t in tasks]
@@ -580,6 +737,12 @@ def table(folder: Path, names: list[str], level: str = "") -> tuple[str, bool]:
 # -- the command line -----------------------------------------------------------------------------
 
 
+def chosen(level: str = "", through: str = "") -> list[dict[str, str]]:
+    """The tasks of ``level`` that run through ``through`` ("app" or "desktop"); "" is all."""
+    return [t for t in TASKS if level in ("", t["level"])
+            and through in ("", "app" if t["id"] in APP_PAGES else "desktop")]
+
+
 def job_minutes(tasks: Sequence[dict[str, str]], task_timeout: float | None = None) -> int:
     """Minutes a CI job needs for one model to run ``tasks``, as ``bench_runner.job_minutes`` counts them, each task
     with its own time limit unless ``task_timeout`` is given."""
@@ -590,7 +753,9 @@ def job_minutes(tasks: Sequence[dict[str, str]], task_timeout: float | None = No
 def print_tasks(tasks: Sequence[dict[str, str]]) -> None:
     for t in tasks:
         steps, seconds = limits(t["id"])
-        print(f"{t['id']:<9} {t['kind']:<13} {t['level']:<7} {steps} steps, {seconds:.0f} s  {t['instruction']}")
+        where = "app" if t["id"] in APP_PAGES else "desktop"
+        print(f"{t['id']:<9} {t['kind']:<13} {t['level']:<7} {where:<8} {steps} steps, {seconds:.0f} s  "
+              f"{t['instruction']}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -611,6 +776,7 @@ def build_parser() -> argparse.ArgumentParser:
     tablep.add_argument("folder")
     tablep.add_argument("--models", default=",".join(MODELS), help="which of " + ", ".join(MODELS) + " were run")
     tablep.add_argument("--level", default="", help="only the tasks of this level: " + ", ".join(LEVELS))
+    tablep.add_argument("--through", default="", choices=("", "app", "desktop"), help="only the tasks run this way")
     return parser
 
 
@@ -627,7 +793,7 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             parser.error("--models takes " + ", ".join(MODELS))
         if args.level not in ("", *LEVELS):
             parser.error("--level takes " + ", ".join(LEVELS))
-        text, ok = table(Path(args.folder), names, args.level)
+        text, ok = table(Path(args.folder), names, args.level, args.through)
         print(text, end="")
         return 0 if ok else 1
     if args.list:

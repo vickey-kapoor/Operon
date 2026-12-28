@@ -132,6 +132,10 @@ jobs:
         run: |
           rm -rf .var/bench/sanity
           scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
+          # KAN-605: the browser tasks run through the app, driven by Playwright from operon-venv. This user has no
+          # root, so the machine must already hold Chromium's system libraries: starting it once here says so now.
+          "$HOME/operon-venv/bin/python" -m playwright install chromium
+          "$HOME/operon-venv/bin/python" -c 'from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()'
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
 
       # A failing model never stops the next one; the table step decides the job. --total-cost-usd is what the whole

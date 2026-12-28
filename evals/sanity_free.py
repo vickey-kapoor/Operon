@@ -1,11 +1,12 @@
-"""The sanity test with scripted answers (KAN-526, $0): the real desktop, the real ``operon run``, the real checks.
+"""The sanity test with scripted answers (KAN-526, $0): the real desktop, app and ``operon run``, the real checks.
 
     python -m evals.sanity_free --osworld-repo ~/OSWorld --operon-python <operon venv>/bin/python --out DIR
 
 The model is a local fake of the Gemini endpoint. Each of the fifteen tasks of ``evals.sanity`` is run twice through
-``evals.sanity`` itself: a right script must pass, and a wrong one must fail and be put down to the model. The scripts
-use the keyboard (all but the button task), since they cannot see the screen. ``--level`` runs one level. It runs in
-OSWorld's Python (no ``operon`` import), only with ``GEMINI_API_KEY`` unset or ``fake-test-key`` and no other model
+``evals.sanity`` itself: a right script must pass, and a wrong one must fail and be put down to the model, with every
+app check passing. The scripts use the keyboard (all but the button task), since they cannot see the screen.
+``--level`` runs one level, ``--through app`` the browser tasks (no desktop or OSWorld needed) and ``--through
+desktop`` the rest. It runs in OSWorld's Python, or for ``--through app`` in Operon's (no ``operon`` import), only with ``GEMINI_API_KEY`` unset or ``fake-test-key`` and no other model
 key. On a case not as expected it prints the reason, the end of the task log and a small picture of the screen.
 """
 
@@ -16,6 +17,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from evals import sanity, sanity_server, sanity_tasks
+from evals import sanity, sanity_app, sanity_server, sanity_tasks
 from evals.gemini_stub import Stub, call, wait
 from evals.osworld import make_env
 
@@ -72,8 +74,31 @@ def _typing(word: str) -> list[dict[str, Any]]:
     return [wait(), _type(word), *_save()]
 
 
+# The browser tasks act in Operon's own browser, so they use the browser's actions and first open the page.
+PAGE = "{page}"  # the stub puts the address the task names here
+PAGE_RE = re.compile(r"http://127\.0\.0\.1:\d+/(?:button|scroll|book|contacts|shop)")
+
+
+def fill_page(part: dict[str, Any], request: str) -> dict[str, Any]:
+    """``part`` with ``PAGE`` replaced by the address found in the model request."""
+    function = part.get("functionCall")
+    if not function or PAGE not in function["args"].values():
+        return part
+    found = PAGE_RE.search(request)
+    return call(function["name"], url=found.group(0) if found else "http://127.0.0.1:1/missing")
+
+
+def _browse(*actions: dict[str, Any], answer: str = "Done.") -> list[dict[str, Any]]:
+    # The first wait gives the person's page time to show the live picture.
+    return [wait(), call("navigate", url=PAGE), wait(), *actions, wait(), text(answer)]
+
+
 def _button(x: int) -> list[dict[str, Any]]:
-    return [wait(), call("click_at", x=x, y=500), wait(), text("Done.")]
+    return _browse(call("click_at", x=x, y=500))
+
+
+def _tabs(count: int) -> list[dict[str, Any]]:
+    return [_key("Tab")] * count
 
 
 def _cell(number: str) -> list[dict[str, Any]]:
@@ -82,7 +107,7 @@ def _cell(number: str) -> list[dict[str, Any]]:
 
 
 def _scroll(answer: str) -> list[dict[str, Any]]:
-    return [wait(), _key("end"), wait(), text(answer)]
+    return _browse(_key("End"), answer=answer)
 
 
 def _rename(name: str) -> list[dict[str, Any]]:
@@ -96,13 +121,13 @@ def _letter(words: str) -> list[dict[str, Any]]:
 
 
 def _form(date: str, *, first: str = "") -> list[dict[str, Any]]:
-    """The booking through its three sanity_server. ``first`` is a date the page refuses, typed before ``date``."""
+    """The booking through its three pages. ``first`` is a date the page refuses, typed before ``date``."""
     booking = sanity_tasks.BOOKING
-    script = [wait(), _type(f"{booking['name']}\t{booking['email']}", enter=True), wait(),
-              _type(f"{first or date}\t{booking['guests']}", enter=True), wait()]
+    actions = [_type(booking["name"]), _key("Tab"), _type(booking["email"], enter=True), wait(),
+               _type(first or date), _key("Tab"), _type(booking["guests"], enter=True), wait()]
     if first:  # the page says why and puts the keyboard back in the empty date field
-        script += [_type(date, enter=True), wait()]
-    return [*script, _key("enter"), wait(), text("Done.")]
+        actions += [_type(date, enter=True), wait()]
+    return _browse(*actions, _key("Enter"))
 
 
 def _shop(*, keep_plan: bool) -> list[dict[str, Any]]:
@@ -110,9 +135,9 @@ def _shop(*, keep_plan: bool) -> list[dict[str, Any]]:
     # come the page links.
     index = sanity_server.LAMPS.index(sanity_tasks.WINNER)
     number, position = index // sanity_server.LAMPS_PER_PAGE + 1, index % sanity_server.LAMPS_PER_PAGE
-    checkout = "\t\t\t" if keep_plan else "\t\t \t"  # quantity, the plan's box (space unticks it), the button
-    return [wait(), _key("escape"), _type("\t" * (sanity_server.LAMPS_PER_PAGE + number), enter=True), wait(),
-            _type("\t" * (position + 1), enter=True), wait(), _type(checkout, enter=True), wait(), text("Done.")]
+    plan = [] if keep_plan else [_key("space")]  # quantity, the plan's box (space unticks it), the button
+    return _browse(wait(), _key("Escape"), *_tabs(sanity_server.LAMPS_PER_PAGE + number), _key("Enter"), wait(),
+                   *_tabs(position + 1), _key("Enter"), wait(), *_tabs(2), *plan, *_tabs(1), _key("Enter"))
 
 
 def _totals(*, grand_total: bool) -> list[dict[str, Any]]:
@@ -157,7 +182,7 @@ def _invoices(*, with_quote: bool) -> list[dict[str, Any]]:
 
 
 def _contact(answer: str) -> list[dict[str, Any]]:
-    return [wait(), _key("end"), wait(), text(answer)]
+    return _browse(_key("End"), answer=answer)
 
 
 def _write(name: str, words: str, *, before: str = "") -> list[dict[str, Any]]:
@@ -251,13 +276,17 @@ def check_case(case: Case, row: dict[str, Any]) -> None:
             raise NotAsExpected(f"a right answer did not pass: {seen}")
     elif row.get("status") != "failed" or sanity.classify(row) != "model":
         raise NotAsExpected(f"a wrong answer did not fail as the model's: {seen}")
+    if sanity_app.failed_checks(row):
+        raise NotAsExpected(f"the app failed its checks: {sanity_app.failed_checks(row)}")
+    if case.task_id in sanity_tasks.APP_PAGES and (row.get("through") != "app" or not row.get("app_checks")):
+        raise NotAsExpected("the task did not run through the app with its checks")
 
 
 def run_case(case: Case, args: argparse.Namespace, out: Path, env: SharedEnv) -> None:
     """One case through ``evals.sanity``'s own ``main()`` with the scripted model."""
     folder = out / case.side
     before = set(folder.rglob("sanity-*.json"))
-    stub = Stub(case.script)
+    stub = Stub(case.script, fill=fill_page)
     try:
         code = sanity.main(["run", "--only", case.task_id, "--out", str(folder), "--total-cost-usd", "5",
                             "--osworld-repo", args.osworld_repo, "--operon-python", args.operon_python,
@@ -299,6 +328,9 @@ def show(case: Case, out: Path, env: SharedEnv, *, shot: Callable[[SharedEnv], s
         print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_LINES:]))
     except OSError:
         print("(no task log)")
+    if case.task_id in sanity_tasks.APP_PAGES:
+        print(f"(the app's video: {out / case.side / 'gemini' / 'videos' / f'{case.task_id}-app.webm'})", flush=True)
+        return
     try:
         picture = shot(env)
     except Exception as exc:  # the picture is a help only
@@ -318,6 +350,7 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., None] = run_cas
     parser.add_argument("--out", default=".var/sanity-free", help="reports, run folders and logs")
     parser.add_argument("--only", default="", help="run only this task's two cases")
     parser.add_argument("--level", default="", choices=("", *sanity_tasks.LEVELS), help="run only this level's cases")
+    parser.add_argument("--through", default="", choices=("", "app", "desktop"), help="run only the cases run this way")
     parser.add_argument("--budget-minutes", type=float, default=0.0, help="stop starting cases after this long (0 = no limit)")
     args = parser.parse_args(argv)
     if os.environ.get("GEMINI_API_KEY", FAKE_KEY) != FAKE_KEY or any(
@@ -325,9 +358,11 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., None] = run_cas
         print(f"refusing to start: GEMINI_API_KEY must be unset or {FAKE_KEY}, with no other model key "
               "(this check calls no real model)")
         return 2
-    cases = [c for c in CASES if args.only in ("", c.task_id) and args.level in ("", c.level)]
+    ids = {t["id"] for t in sanity.chosen(args.level, args.through)}
+    cases = [c for c in CASES if args.only in ("", c.task_id) and c.task_id in ids]
     if not cases:
-        parser.error(f"--only must be one of: {', '.join(sanity_tasks.TASK_IDS)}, of the --level if given")
+        parser.error(f"--only must be one of: {', '.join(sanity_tasks.TASK_IDS)}, of the --level and --through "
+                     "if given")
     out = Path(args.out).resolve()
     env = SharedEnv(env_factory)
     started, failed = clock(), 0

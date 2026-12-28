@@ -7,7 +7,12 @@ checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are 
 The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605):
 15 tasks of our own (`evals/sanity.py`) on documents, web, spreadsheets, files and judgment, with one easy, one medium
 and one hard task each, in the browser and on the desktop. It runs with Gemini, claude-haiku-5-5 and gpt-6-luna on the
-shared Google Cloud VM and is checked by plain code. It is started by hand after Vickey's OK. The five easy tasks are
+shared Google Cloud VM and is checked by plain code. The five browser-only tasks (button, scroll, form, contact, shop)
+are typed into the Operon app's own page (`/app`) in a headless browser on the runner (`evals/sanity_app.py`); the other
+ten run `operon run` on the OSWorld desktop. The app is judged too (`app_checks`: the task starts, steps show, the live
+picture shows, the ending matches the saved run): a failed check reads "APP FAIL" and "the app's fault", never the
+model's, also when the task itself passed. Each app task leaves `videos/<task>-app.webm` in its model's folder and its
+log in `sanity-logs`. It is started by hand after Vickey's OK. The five easy tasks are
 the stop sign before a paid benchmark; a failed medium or hard one is information about the model, not a sign that
 something is broken. It is never a public score: the dashboard records only what it cost (mode `sanity`, flagged, never
 a result), it is on no leaderboard and never compared with OSWorld numbers. It counts as that day's one paid run and
@@ -55,8 +60,9 @@ needs Vickey's OK and Approve each time.
 # A model whose every task broke down fails its step (KAN-515, evals.failure_cause.no_score); the other models still run.
 # A paid run cannot be re-run (it would spend a new cap): start a new one. A dry run can be re-run.
 .venv\Scripts\python -m evals.sanity --list    # free
-# Its free check (scripted right and wrong answers on the real desktop; workflow sanity-free.yml, needs KVM and Docker):
-#   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]
+# Its free check (scripted right and wrong answers on the real desktop and the real app; workflow sanity-free.yml):
+#   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]   (KVM, Docker)
+#   python -m evals.sanity_free --through app --operon-python <Operon's python>   (the five browser tasks: only Chromium)
 
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
 .venv\Scripts\python -m evals.webarena run --list    # free

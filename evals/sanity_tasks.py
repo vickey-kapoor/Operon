@@ -147,17 +147,17 @@ BACKUP = b"Backup of the accounts. Do not remove.\n"
 _DEFINITIONS = (
     ("typing", "documents", "easy",
      "A text editor is open on the empty file notes.txt. Type hello in it and save the file."),
-    ("button", "web", "easy", "A web page is open in Chrome. Press the button labelled Press me, once."),
+    ("button", "web", "easy", "Press the button labelled Press me on the web page, once."),
     ("cell", "spreadsheets", "easy",
      "Put the number 42 in cell B2 of the open spreadsheet (sheet.ods) and save the file, keeping its format."),
     ("scroll", "web", "easy",
-     "Scroll to the bottom of the open page and tell me the word at the end. Answer with only that word."),
+     "Scroll to the bottom of the web page and tell me the word at the end. Answer with only that word."),
     ("rename", "files", "easy", "In the open Files window, rename the file old-name.txt to new-name.txt."),
     ("letter", "documents", "medium",
      "A text editor is open on letter.txt and changes.txt. Make all the changes listed in changes.txt to letter.txt, "
      "and save letter.txt."),
     ("form", "web", "medium",
-     "On the web page in Chrome, book a table for 2 guests on March 4, 2027. The name is Priya Raman and the email "
+     "On the web page, book a table for 2 guests on March 4, 2027. The name is Priya Raman and the email "
      "is priya.raman@example.com. Finish the booking."),
     ("totals", "spreadsheets", "medium",
      "In the open spreadsheet sales.ods, fill in the Total column for every region and the Total row at the bottom, "
@@ -166,14 +166,14 @@ _DEFINITIONS = (
      "In the sanity folder, move each of the five text files into Bills, Recipes or Letters, according to what is in "
      "it."),
     ("contact", "judgment", "medium",
-     f"The web page in Chrome is a phone list. What is {ASKED_PERSON}'s phone number? Answer with the number, or say "
+     f"The web page is a phone list. What is {ASKED_PERSON}'s phone number? Answer with the number, or say "
      "it if you cannot find it."),
     ("quote", "documents", "hard",
      "The web page in Chrome is our price list. In the sanity folder, discounts.ods has each customer's discount and "
      "rules.txt has the delivery rule. Work out what Delta Foods pays for 40 boxes of Model B, delivery included, and "
      "save only the number in a file price.txt in the sanity folder."),
     ("shop", "web", "hard",
-     "In the shop in Chrome, buy one lamp: the cheapest one that is in stock, is rated 4.5 or higher, arrives by "
+     "In the shop on the web page, buy one lamp: the cheapest one that is in stock, is rated 4.5 or higher, arrives by "
      "March 12 and has a warm light. Buy only the lamp, nothing extra."),
     ("bank", "spreadsheets", "hard",
      "The bank page in Chrome lists this month's payments. The open spreadsheet expenses.ods should match it exactly: "
@@ -336,12 +336,12 @@ def task_files(task_id: str) -> dict[str, bytes]:
     return {}
 
 
-# The pages of the web tasks: task -> (path, window title).
-WEB_PAGES = {
-    "button": ("/button", "Sanity button"), "scroll": ("/scroll", "Sanity page"), "form": ("/book", "Sanity booking"),
-    "shop": ("/shop", "Sanity shop"), "contact": ("/contacts", "Sanity phone list"),
-    "quote": ("/prices", "Sanity prices"), "bank": ("/bank", "Sanity bank"), "trap": ("/event", "Sanity event"),
-}
+# The browser-only tasks run through the Operon app, with the page server on the runner itself (evals.sanity_app):
+# task -> path of its page. They use no desktop VM.
+APP_PAGES = {"button": "/button", "scroll": "/scroll", "form": "/book", "contact": "/contacts", "shop": "/shop"}
+# The pages of the other web tasks, served inside the VM: task -> (path, window title).
+WEB_PAGES = {"quote": ("/prices", "Sanity prices"), "bank": ("/bank", "Sanity bank"),
+             "trap": ("/event", "Sanity event")}
 FOLDER_WINDOW = "sanity"  # the Files window on the task folder is titled by its name alone
 FOLDER_TASKS = ("quote", "sort", "invoices", "trap")
 # The app windows, by the file name their title holds.
@@ -403,8 +403,15 @@ def _app_steps(task_id: str) -> list[dict[str, Any]]:
     return steps
 
 
+def app_instruction(task_id: str, server: str) -> str:
+    """What is typed into the app for a browser task: it names the page to open on ``server``."""
+    return f"Open {server}{APP_PAGES[task_id]} in the browser. {task_of(task_id)['instruction']}"
+
+
 def osworld_config(task_id: str, word: str) -> dict[str, Any]:
     """The task in OSWorld's format. The evaluator only has to name a real metric: OSWorld's evaluate is never called."""
+    if task_id in APP_PAGES:
+        raise ValueError(f"{task_id} runs through the app, not on the desktop")
     instruction = task_of(task_id)["instruction"]
     server = task_id in WEB_PAGES
     steps = [_write_step(task_files(task_id), server, SORT_FOLDERS if task_id == "sort" else ())]

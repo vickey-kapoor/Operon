@@ -141,8 +141,17 @@ def test_the_page_server_serves_both_pages_and_records_only_the_click(tmp_path: 
     assert s.check("button", clicked((tmp_path / "clicked.txt").read_bytes()))
 
 
+VM_TASKS = [task for task in s.TASKS if task["id"] not in s.APP_PAGES]
+
+
+@pytest.fixture
+def desktop_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every task takes the ``operon run`` path, for tests of what the runner does around it."""
+    monkeypatch.setattr(s, "APP_PAGES", {})
+
+
 def test_each_task_is_set_up_with_its_files_and_app() -> None:
-    for task in s.TASKS:
+    for task in VM_TASKS:
         config = s.osworld_config(task["id"], "violin")
         assert config["instruction"] == task["instruction"] and config["evaluator"] == {"func": "exact_match"}
         write = config["config"][0]["parameters"]["command"]
@@ -216,8 +225,7 @@ def test_the_probe_lists_the_windows(done, titles: list, error: str | None, monk
 
 
 @pytest.mark.parametrize(("task_id", "title"), [
-    ("typing", "notes.txt (~/sanity) - gedit"), ("button", "Sanity button - Google Chrome"),
-    ("cell", "sheet.ods - LibreOffice Calc"), ("scroll", "Sanity page - Google Chrome"), ("rename", "sanity"),
+    ("typing", "notes.txt (~/sanity) - gedit"), ("cell", "sheet.ods - LibreOffice Calc"), ("rename", "sanity"),
 ])
 def test_ready_needs_the_window(task_id: str, title: str) -> None:
     there = state(notes_txt=b"", sheet_ods=b"x", old_name_txt=b"x", server=True)
@@ -238,7 +246,7 @@ def test_the_app_gets_a_moment_after_its_window_opens_and_no_fixed_wait_before()
     env.sleep = slept.append
     env.reset({"id": "typing"})
     assert slept == [3.0]
-    for task in s.TASKS:
+    for task in VM_TASKS:
         assert s.osworld_config(task["id"], "violin")["config"][-1]["type"] == "launch"
 
 
@@ -295,7 +303,7 @@ def test_reset_waits_for_the_setup_then_evaluate_checks() -> None:
 
 @pytest.mark.parametrize(("task_id", "states", "match"), [
     ("typing", [state()], "not set up"),
-    ("button", [state()], "not set up"),  # the page server never answers
+    ("bank", [state()], "not set up"),  # the page server never answers
     ("typing", [state(notes_txt=b"hello")], "already passes"),
     ("typing", [OSError("no VM")], "no VM"),
 ])
@@ -327,11 +335,14 @@ def words_row(words: str) -> dict:
     ([], 0.0),
 ])
 def test_the_scroll_answer_is_read_from_the_run_folder(tmp_path: Path, rows: list[dict], score: float) -> None:
-    env = wrapped([state(server=True)], choose_word=lambda words: "harbor")
-    env.reset({"id": "scroll"})
-    env.runs_root = str(tmp_path)
-    run_folder(tmp_path, rows)
-    assert env.evaluate() == score
+    env = s.AppEnv("scroll", work=tmp_path / "work", video=tmp_path / "v.webm", python="py",
+                   runs_root=str(tmp_path / "runs"), max_steps=15, choose_word=lambda words: "harbor")
+    try:
+        env.reset({"id": "scroll"})
+        run_folder(tmp_path / "runs", rows)
+        assert env.evaluate() == score
+    finally:
+        env.close()
 
 
 def write_report(folder: Path, model: str, results: list[dict], stamp: str = "20270101T000000", **extra) -> None:
@@ -531,7 +542,7 @@ def test_each_cut_off_task_is_charged_the_reserve(tmp_path: Path) -> None:
     assert s.spent_before(tmp_path) == pytest.approx(0.02 + 3 * 0.25)
 
 
-def test_each_cut_off_task_is_charged_at_once_and_stops_the_same_model(tmp_path: Path, quick: None,
+def test_each_cut_off_task_is_charged_at_once_and_stops_the_same_model(tmp_path: Path, quick: None, desktop_only: None,
                                                                       monkeypatch: pytest.MonkeyPatch,
                                                                       capsys) -> None:
     stub, calls, _ = operon(costs=0.02)

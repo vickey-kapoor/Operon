@@ -1,0 +1,324 @@
+"""evals/sanity_app.py and the app arm of evals/sanity.py (KAN-605): a browser task runs through the app, and what
+the app does wrong is the app's fault. Offline: a stand-in page and driver, no server, browser or desktop."""
+
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from evals import sanity as s
+from evals import sanity_app as a
+from evals import sanity_free as f
+from evals import sanity_tasks as t
+
+RUN_ID = "abcdef12-0000-0000-0000-000000000001"
+
+
+class FakeElement:
+    def __init__(self, page: FakePage, css: str) -> None:
+        self.page, self.css = page, css
+
+    @property
+    def first(self) -> FakeElement:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def all(self) -> list[FakeElement]:
+        return []
+
+    def is_visible(self) -> bool:
+        if self.css == "#live-img":
+            return self.page.draws
+        if self.css == "#stop-run":
+            return self.page.status == "running"
+        return True
+
+    def inner_text(self) -> str:
+        if self.css == "#status-pill":
+            return self.page.pill or a.ENDINGS.get(self.page.status, "Working")
+        return "step 2" if self.css == "#step-counter" and self.page.counts else ""
+
+    def evaluate(self, _script: str) -> int:
+        return self.page.shown_bytes
+
+    def click(self) -> None:
+        if self.css == "#send":
+            self.page.save("running")
+        if self.css == "#stop-run":
+            assert self.page.accepts, "Stop asks 'Stop this run?': nobody said OK"
+            self.page.save("cancelled")
+
+    def fill(self, value: str) -> None:
+        self.page.typed[self.css] = value
+
+    def check(self) -> None:
+        pass
+
+    def select_option(self, value: str) -> None:
+        self.page.typed[self.css] = value
+
+    def wait_for(self) -> None:
+        pass
+
+
+class FakePage:
+    """The app's page as the driver sees it. ``frame`` 0: the live picture never appears."""
+
+    def __init__(self, job: dict, *, frame: int = 100, shown: int | None = None, counts: bool = True,
+                 pill: str = "", ends_after: int = 3) -> None:
+        self.job, self.frame, self.counts, self.pill, self.ends_after = job, frame, counts, pill, ends_after
+        self.draws = True
+        self.shown_bytes = frame if shown is None else shown
+        self.typed: dict[str, str] = {}
+        self.handlers: dict = {}
+        self.status, self.ticks, self.accepts = "", 0, False
+        self.url = f"http://127.0.0.1:1/app/runs/{RUN_ID}"
+
+    def save(self, status: str) -> None:
+        self.status = status
+        folder = Path(self.job["runs_root"]) / RUN_ID
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "state.json").write_text(json.dumps(
+            {"status": status, "step_count": 2, "max_steps": int(self.typed["#set-max"]),
+             "permission_mode": self.typed["#mode-select"]}), encoding="utf-8")
+
+    def on(self, event: str, handler) -> None:
+        self.handlers[event] = handler
+
+    def goto(self, url: str) -> None:
+        dialog = type("Dialog", (), {"accept": lambda _: setattr(self, "accepts", True)})()
+        self.handlers["dialog"](dialog)
+
+    def locator(self, css: str) -> FakeElement:
+        return FakeElement(self, css)
+
+    def wait_for_url(self, *args, **kwargs) -> None:
+        pass
+
+    def wait_for_timeout(self, ms: int) -> None:
+        if not self.ticks and self.frame:
+            socket_ = type("Socket", (), {"url": "ws://x/ws/stream", "on": lambda _, e, h: h(b"x" * self.frame)})()
+            self.handlers["websocket"](socket_)
+        self.ticks += 1
+        if self.ticks == self.ends_after and self.status == "running":
+            self.save("succeeded")
+        time.sleep(0.01)
+
+
+def watched(tmp_path: Path, timeout_s: float = 30, **page) -> tuple[dict, FakePage]:
+    job = {"runs_root": str(tmp_path), "max_steps": 15, "timeout_s": timeout_s, "instruction": "do it"}
+    seen: dict = {"timed_out": False, "frames": 0, "steps_while_working": False, "picture_while_working": False,
+                  "steps_at_end": False, "start_problem": None, "ending_problem": None, "saved_steps": 0}
+    fake = FakePage(job, **page)
+    a.follow(fake, "http://127.0.0.1:1", "not-shown", job, seen)
+    return seen, fake
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(a, "ENDING_WAIT_S", 0.2)
+
+
+def test_a_working_app_passes_every_check_and_is_driven_as_a_person_would(tmp_path: Path) -> None:
+    seen, page = watched(tmp_path)
+    assert {name: c["ok"] for name, c in a.judge(seen).items()} == dict.fromkeys(a.CHECKS, True)
+    assert page.typed["#set-max"] == "15" and page.typed["#mode-select"] == "auto"
+    assert page.typed["#task-input"] == "do it" and page.typed["#connect-key"] == "not-shown"
+
+
+@pytest.mark.parametrize(("page", "check", "why"), [
+    ({"frame": 0}, "live_picture", "no live picture frame"),
+    ({"shown": 7}, "live_picture", "none was shown"),  # only a step's saved screenshot is on screen
+    ({"counts": False}, "progress", "no step while the run was working"),
+    ({"pill": "Working"}, "ending", 'saved as succeeded but the page said "Working"'),
+])
+def test_what_the_app_does_wrong_is_recorded_with_its_reason(tmp_path: Path, page: dict, check: str, why: str) -> None:
+    seen, _ = watched(tmp_path, **page)
+    checks = a.judge(seen)
+    assert [name for name, c in checks.items() if c["ok"] is False] == [check]
+    assert why in checks[check]["why"]
+    assert s.classify({"status": "failed", "run_status": "succeeded", "run_id": "x", "app_checks": checks}) == "app"
+
+
+def test_at_the_time_limit_the_driver_presses_stop_in_the_page(tmp_path: Path) -> None:
+    seen, page = watched(tmp_path, timeout_s=0.05, ends_after=10_000)
+    assert seen["timed_out"] and page.status == "cancelled"
+    assert a.judge(seen)["ending"]["ok"]
+
+
+def test_a_task_that_never_starts_is_the_apps(tmp_path: Path) -> None:
+    checks = a.judge({"start_problem": "Could not start the task."})
+    assert checks["starts"] == {"ok": False, "why": "Could not start the task."}
+    assert {checks[name]["ok"] for name in a.CHECKS[1:]} == {None}
+    assert a.failed_checks({"app_checks": checks}) == ["starts: Could not start the task."]
+
+
+def test_a_passed_task_in_a_broken_app_does_not_read_as_passed(tmp_path: Path, capsys) -> None:
+    folder = tmp_path / "gemini"
+    folder.mkdir()
+    checks = a.judge({"saved_steps": 4, "steps_while_working": True, "frames": 0, "ending_problem": None})
+    row = {"id": "button", "passed": True, "status": "passed", "run_status": "succeeded", "run_id": RUN_ID,
+           "cost_usd": 0.01, "seconds": 9, "through": "app", "app_checks": checks}
+    (folder / "sanity-1.json").write_text(json.dumps({"model": "", "results": [row]}), encoding="utf-8")
+    assert s.main(["table", str(tmp_path), "--models", "gemini", "--level", "easy", "--through", "app"]) == 1
+    out = capsys.readouterr().out
+    assert "| button | web | easy | APP FAIL (task passed) $0.010 9s |" in out
+    assert "- gemini button: the app's fault: live_picture: no live picture frame" in out
+    assert "gemini passed 0 of 2 easy tasks." in out and "looks like the model" not in out
+
+
+def fake_driver(done: int = 0, **result):
+    jobs: list[tuple[dict, dict]] = []
+
+    def drive(python: str, job: dict, *, env: dict, timeout_s: float):
+        jobs.append((job, env))
+        if result:
+            run_dir = Path(env["OPERON_RUNS_ROOT"]) / RUN_ID / "step_1"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "computer_use_usage.json").write_text('{"estimated_cost_usd": 0.02}', encoding="utf-8")
+            status = "cancelled" if result.get("timed_out") else "succeeded"
+            (run_dir.parent / "state.json").write_text(json.dumps({"status": status}), encoding="utf-8")
+        return subprocess.CompletedProcess(["driver"], done, f"Run {RUN_ID} started\n", ""), dict(result)
+
+    return drive, jobs
+
+
+def run_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drive, *extra: str) -> dict:
+    monkeypatch.setattr(a, "drive_task", drive)
+
+    def no_vm(repo: Path):
+        raise AssertionError("a browser task started the desktop VM")
+
+    def only_the_model_id(cmd, **kwargs):
+        assert "-c" in cmd
+        return subprocess.CompletedProcess(cmd, 0, "gemini-3.5-flash-lite\n", "")
+
+    s.main(["run", "--only", "button", "--out", str(tmp_path / "out"), "--total-cost-usd", "1", *extra],
+           env_factory=no_vm, run=only_the_model_id)
+    return json.loads(next((tmp_path / "out" / "gemini").glob("sanity-*.json")).read_text(encoding="utf-8"))
+
+
+def test_a_browser_task_runs_through_the_app_with_no_vm_and_the_benchmark_settings(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    drive, jobs = fake_driver(run_id=RUN_ID, timed_out=False, app_checks={"starts": {"ok": True, "why": ""}})
+    report = run_app(tmp_path, monkeypatch, drive)  # no --osworld-repo is needed
+    row = report["results"][0]
+    assert (row["through"], row["run_id"], row["cost_usd"], row["passed"]) == ("app", RUN_ID, 0.02, False)
+    assert row["app_checks"] == {"starts": {"ok": True, "why": ""}} and row["timing"] and "lost_calls" not in row
+    job, env = jobs[0]
+    assert job["instruction"].startswith("Open http://127.0.0.1:") and "/button in the browser." in job["instruction"]
+    assert job["max_steps"] == 15 and job["timeout_s"] == 420.0
+    assert job["video"] == str((tmp_path / "out" / "gemini" / "videos" / "button-app.webm").resolve())
+    assert env["OPERON_ENVIRONMENT"] == "live" and env["BROWSER_HEADLESS"] == "true"
+    assert env["OPERON_PLANNER"] == env["OPERON_TOOLS"] == "off" and env["OPERON_AUTO_CONFIRM"] == "on"
+    assert env["OPERON_BROWSER_MODEL"] == s.operon_env("http://x", None, "")["OPERON_DESKTOP_MODEL"]
+
+
+def test_a_time_limit_in_the_app_counts_as_cut_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    drive, _ = fake_driver(run_id=RUN_ID, timed_out=True, app_checks={})
+    row = run_app(tmp_path, monkeypatch, drive)["results"][0]
+    assert row["status"] == "timed_out" and s.cut_off(row)
+
+
+def test_a_driver_that_dies_is_the_setups_fault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for done, why in ((0, "app driver broke off"), (1, "exited 1 before the run ended")):
+        drive, _ = fake_driver(done=done)
+        row = run_app(tmp_path / str(done), monkeypatch, drive)["results"][0]
+        assert row["status"] == "error" and why in row["error"] and s.classify(row) == "setup"
+
+
+def test_the_setup_guard_holds_for_app_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(s, "check", lambda *args, **kwargs: True)
+    env = s.AppEnv("button", work=tmp_path, video=tmp_path / "v", python="py", runs_root=str(tmp_path), max_steps=1)
+    try:
+        with pytest.raises(RuntimeError, match="already passes"):
+            env.reset({"id": "button"})
+    finally:
+        env.close()
+
+
+def test_the_browser_tasks_have_no_vm_variant() -> None:
+    assert tuple(t.APP_PAGES) == ("button", "scroll", "form", "contact", "shop")
+    assert not set(t.APP_PAGES) & set(t.WEB_PAGES)
+    for task_id in t.APP_PAGES:
+        with pytest.raises(ValueError, match="through the app"):
+            t.osworld_config(task_id, "violin")
+    assert [x["id"] for x in s.chosen("easy", "app")] == ["button", "scroll"]
+    assert len(s.chosen(through="desktop")) == 10
+
+
+def test_a_driver_that_overruns_is_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(a, "EXTRA_S", 0)
+    job = {"work": str(tmp_path / "work")}
+    started = time.monotonic()
+    done, result = a.drive_task("unused", job, env=dict(PATH=""), timeout_s=1,
+                                command=[sys.executable, "-c", "import time; time.sleep(60)"])
+    assert result == {} and done.returncode != 0 and time.monotonic() - started < 30
+    assert "key" not in (tmp_path / "work" / "job.json").read_text(encoding="utf-8").lower()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups")
+def test_a_driver_whose_parent_was_killed_ends_too() -> None:
+    child = "import time; from evals import sanity_app as a; a.die_with_parent(0.1); print('up', flush=True); time.sleep(60)"
+    parent = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', sys.argv[1]], "
+              "stdout=subprocess.PIPE, start_new_session=True); p.stdout.readline()")
+    started = time.monotonic()
+    # The child holds the pipe, so this returns only once it is gone too.
+    subprocess.run([sys.executable, "-c", parent, child], capture_output=True, timeout=40, check=True,
+                   cwd=Path(__file__).resolve().parents[2])
+    assert time.monotonic() - started < 30
+
+
+def test_the_server_reads_no_checkout_env_file_and_no_key_stays_in_its_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    monkeypatch.setattr(a, "port_in_use", lambda port: False)
+    monkeypatch.setattr(a, "SERVER_START_S", 20)
+    job = {"work": str(tmp_path), "runs_root": str(tmp_path), "video": str(tmp_path / "v.webm")}
+    says_key = [sys.executable, "-c", "import os; print(os.environ['GEMINI_API_KEY'], os.environ['API_KEYS'])"]
+    with pytest.raises(RuntimeError, match="exited 0 before it answered"):
+        a.drive(job, server_command=says_key)
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == ""
+    assert (tmp_path / "serve.log").read_text(encoding="utf-8").strip() == "[key] [key]"
+    assert "fake-test-key" not in capsys.readouterr().out
+
+
+def test_the_apps_port_is_held_while_a_vm_boots(monkeypatch: pytest.MonkeyPatch) -> None:
+    port = a.free_port()
+    monkeypatch.setattr(a, "CDP_PORT", port)
+    held: list[bool] = []
+
+    class Desktop:
+        def reset(self, task_config: dict) -> str:
+            held.append(a.port_in_use(port))
+            return "screen"
+
+    def boot() -> Desktop:
+        held.append(a.port_in_use(port))
+        return Desktop()
+
+    desktop = s.LazyDesktop(boot)
+    desktop.close()  # nothing was booted
+    assert held == [] and desktop.reset({}) == "screen" and held == [True, True]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))  # released after
+
+
+def test_the_free_check_wants_the_app_checks_and_fills_in_the_page(tmp_path: Path) -> None:
+    case = next(c for c in f.CASES if c.task_id == "button" and c.right)
+    good = {"status": "passed", "through": "app", "app_checks": {"starts": {"ok": True, "why": ""}}}
+    f.check_case(case, good)
+    for bad in ({**good, "app_checks": {}}, {**good, "app_checks": {"starts": {"ok": False, "why": "x"}}}):
+        with pytest.raises(f.NotAsExpected):
+            f.check_case(case, bad)
+    part = next(p for p in case.script if p.get("functionCall", {}).get("name") == "navigate")
+    filled = f.fill_page(part, '{"text": "Open http://127.0.0.1:4567/button in the browser."}')
+    assert filled["functionCall"]["args"]["url"] == "http://127.0.0.1:4567/button"

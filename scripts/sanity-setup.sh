@@ -9,6 +9,8 @@
 #                     and sanity-build.lock
 #   operon-venv/      Python 3.14 with Operon, the exact versions of uv.lock
 #   docker_vm_data/   OSWorld's desktop image (run evals from $RUNNER_TEMP to use it)
+# SANITY_APP_ONLY=1 stops after operon-venv and its Chromium: the browser tasks run through the app and need no
+# OSWorld, Docker or KVM.
 set -euo pipefail
 
 for key in GEMINI_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY; do
@@ -19,6 +21,17 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 # The same commit as osworld-free.yml. Bump it on purpose, and remake sanity-osworld.lock with it (its header says how).
 osworld_commit=824274da89357f35f0be3d2dcb5c1f568c0ebf80
 osworld="$RUNNER_TEMP/OSWorld"
+
+# Operon's venv, and the Chromium of its locked Playwright (the browser tasks drive the app with it).
+operon_venv() {
+  (cd "$repo" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/operon-venv" uv sync --locked --python 3.14)
+  "$RUNNER_TEMP/operon-venv/bin/python" -m playwright install --with-deps chromium
+}
+if [ "${SANITY_APP_ONLY:-}" = 1 ]; then
+  operon_venv
+  echo "setup done (the app tasks only)"
+  exit 0
+fi
 
 # KVM for every user.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -63,7 +76,7 @@ if ! check="$(uv pip install --no-config --python "$osw_python" --offline --dry-
   exit 1
 fi
 
-(cd "$repo" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/operon-venv" uv sync --locked --python 3.14)
+operon_venv
 # Load what "operon run" imports only when it runs, before any step holds a key (bench_runner.OPERON_IMPORTS).
 (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/operon-venv/bin/python" -B \
   -c "import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, operon.executor.tools") \

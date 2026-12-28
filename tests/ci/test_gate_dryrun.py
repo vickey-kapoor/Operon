@@ -216,12 +216,24 @@ def test_osworld_dry_run_signs_in_and_reads_but_never_starts_the_vm() -> None:
     assert "needs.bench.result == 'success'" in jobs["publish-videos"]["if"]
 
 
-@pytest.mark.parametrize("file", ["grounding.yml", "mind2web.yml", "webarena.yml", "webgames.yml", "sanity.yml",
-                                   "osworld-vm-start.yml"])
+# sanity.yml has no dry-run job of its own (KAN-605): its dry run is the shared start's.
+@pytest.mark.parametrize("file", ["grounding.yml", "mind2web.yml", "webarena.yml", "webgames.yml", "osworld-vm-start.yml"])
 def test_the_dry_run_summary_never_prints_a_key(file: str) -> None:
     text = (WORKFLOWS / file).read_text(encoding="utf-8")
     line = next(ln for ln in text.splitlines() if "Dry run: " in ln and "GITHUB_STEP_SUMMARY" in ln)
     assert "$GEMINI" not in line and "secrets." not in line
+
+
+def test_sanity_dry_run_is_the_shared_starts_and_stops() -> None:
+    wf = _wf("sanity.yml")
+    assert _triggers(wf)["workflow_dispatch"]["inputs"]["dry_run"]["default"] == "false"
+    jobs = wf["jobs"]
+    assert "secrets." not in json.dumps(jobs["check-inputs"]) and "if" not in jobs["check-inputs"]
+    for job, file in (("start-vm", "osworld-vm-start.yml"), ("stop-vm", "osworld-vm-stop.yml")):
+        assert jobs[job]["uses"] == f"./.github/workflows/{file}"
+        assert jobs[job]["with"]["dry_run"] == "${{ inputs.dry_run }}"
+    assert "inputs.dry_run != 'true'" in jobs["run"]["if"]
+    assert [j for j, spec in jobs.items() if "uses" not in spec] == ["check-inputs", "run"]  # no other job costs a click
 
 
 # ---- the report script itself, run against a fake `gh` ----

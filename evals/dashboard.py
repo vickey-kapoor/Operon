@@ -230,7 +230,7 @@ def is_webgames_report(data: object) -> bool:
 
 
 def is_sanity_report(data: object) -> bool:
-    """A report from ``evals.sanity`` (KAN-526): one model's run of our own five tasks, kept for its cost."""
+    """A report from ``evals.sanity`` (KAN-526): one model's run of our own tasks, kept for its cost."""
     return (
         isinstance(data, dict) and data.get("benchmark") == "operon-sanity"
         and isinstance(data.get("summary"), dict) and isinstance(data.get("results"), list)

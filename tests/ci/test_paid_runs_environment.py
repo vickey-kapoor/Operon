@@ -405,7 +405,6 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("webarena.yml", "run"),
         ("webarena.yml", "dry-run"),
         ("sanity.yml", "run"),
-        ("sanity.yml", "dry-run"),
         ("webgames.yml", "run"),
         ("webgames.yml", "dry-run"),
     ],
@@ -602,37 +601,110 @@ def test_sanity_runs_main_code_and_each_model_step_holds_only_its_own_key() -> N
     # KAN-526: three models share one job, so no step may hold another's key.
     workflow = _workflows()["sanity.yml"]
     jobs = workflow["jobs"]
-    assert set(jobs) == {"check-inputs", "run", "dry-run"}
+    assert set(jobs) == {"check-inputs", "start-vm", "run", "stop-vm"}
     on = workflow.get("on", workflow.get(True))
     assert set(on) == {"workflow_dispatch"}  # no schedule, no pull request, no caller
     check = jobs["check-inputs"]
     assert "environment" not in check and check["permissions"] == {} and "secrets." not in json.dumps(check)
+    assert "if" not in check  # a dry run checks the settings too
     assert "cap > 0 && cap <= 2" in check["steps"][0]["run"]
     run = jobs["run"]
-    assert run["needs"] == "check-inputs" and run["runs-on"] == "ubuntu-latest"
+    assert run["needs"] == ["check-inputs", "start-vm"] and run["permissions"] == {"contents": "read"}
+    assert run["runs-on"] == "${{ needs.start-vm.outputs.runner_label }}"
     assert "secrets." not in json.dumps(run["env"]) and "secrets." not in json.dumps(workflow.get("env") or {})
     steps = run["steps"]
-    assert "secrets." in json.dumps(steps[0])
     keyed = [s for s in steps if "secrets." in json.dumps(s)]
-    assert [s["name"] for s in keyed[1:]] == list(SANITY_STEPS)
-    for step in keyed[1:]:
+    assert [s["name"] for s in keyed] == list(SANITY_STEPS)
+    for step in keyed:
         key = SANITY_STEPS[step["name"]]
         assert step["env"] == {key: "${{ secrets." + key + " }}"}
         assert step["if"].startswith("${{ !cancelled() && steps.setup.outcome == 'success' && ")
-    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    checkout = steps[0]
+    assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     setup = next(i for i, s in enumerate(steps) if s.get("id") == "setup")
-    assert steps[setup]["run"] == "scripts/sanity-setup.sh" and setup < steps.index(keyed[1])
+    assert setup < steps.index(keyed[0])
+    # The VM is kept between runs: an earlier run's reports would count against this run's cap, so they go first.
+    lines = [line.split("#")[0].strip() for line in steps[setup]["run"].splitlines() if line.strip()]
+    assert lines == ["rm -rf .var/bench/sanity", 'scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"',
+                     'ln -sfn "$HOME/osworld-data" docker_vm_data']
+    bench = _workflows()["osworld-bench.yml"]["jobs"]["bench"]["steps"]
+    assert any(s.get("run") == lines[1] for s in bench)  # the same setup as the benchmark on this VM
+    for step in keyed:
+        assert '--out "$PWD/.var/bench/sanity"' in step["run"] and '--osworld-repo "$HOME/OSWorld"' in step["run"]
+        assert '--operon-python "$HOME/operon-venv/bin/python"' in step["run"]
+        assert step["run"].count('"$HOME/osw-venv/bin/python" -m evals.sanity run') == 1
     upload = next(s["with"] for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
     assert upload["name"] == "sanity-report"
-    assert all(line.endswith(("sanity-*.json", "sanity-logs/*.log")) for line in upload["path"].split("\n") if line)
+    assert all(line.startswith(".var/bench/sanity/") and line.endswith(("sanity-*.json", "sanity-logs/*.log"))
+               for line in upload["path"].split("\n") if line)
+    close = steps[-1]
+    assert close["if"] == "always()"
+    assert close["run"] == next(s for s in bench if s.get("name") == "Close any task machine left running")["run"]
+
+
+def test_sanity_starts_and_stops_the_shared_vm_as_the_osworld_benchmark_does() -> None:
+    workflow = _workflows()["sanity.yml"]
+    assert workflow["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}
+    jobs, bench = workflow["jobs"], _workflows()["osworld-bench.yml"]["jobs"]
+    start, stop = jobs["start-vm"], jobs["stop-vm"]
+    for mine, theirs in ((start, bench["start-vm"]), (stop, bench["stop-vm"])):
+        assert (mine["uses"], mine["permissions"]) == (theirs["uses"], theirs["permissions"])
+    assert start["secrets"] == bench["start-vm"]["secrets"] and start["needs"] == "check-inputs"
+    assert start["with"]["dry_run"] == stop["with"]["dry_run"] == "${{ inputs.dry_run }}"
+    assert stop["needs"] == ["start-vm", "run"] and "secrets" not in stop
+    assert stop["if"] == bench["stop-vm"]["if"] == "${{ always() && needs.start-vm.result != 'skipped' }}"
+    assert stop["with"]["result"] == "${{ needs.run.result }}"
+    assert stop["with"]["show_memory_log"] == "${{ needs.run.result != 'success' && 'true' || 'false' }}"
+    assert "!cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true'" in jobs["run"]["if"]
+
+
+# What the shared start is given for each choice. It checks keys by model name, so "all" names a GPT model and a
+# Claude planner to have all three keys checked before the VM starts.
+_START_MODEL = ("${{ inputs.model == 'claude' && 'claude-haiku-5-5' || "
+                "(inputs.model == 'gpt' || inputs.model == 'all') && 'gpt-6-luna' || '' }}")
+_START_PLANNER = "${{ inputs.model == 'all' && 'claude-haiku-5-5' || '' }}"
+_START_GETS = {"all": ("gpt-6-luna", "claude-haiku-5-5"), "gemini": ("", ""), "claude": ("claude-haiku-5-5", ""),
+               "gpt": ("gpt-6-luna", "")}
+
+
+def test_sanity_names_the_models_to_the_shared_start() -> None:
+    from evals import sanity
+
+    given = _workflows()["sanity.yml"]["jobs"]["start-vm"]["with"]
+    assert (given["model"], given["planner"]) == (_START_MODEL, _START_PLANNER)
+    for choice, (model, planner) in _START_GETS.items():
+        if choice != "all":
+            assert model == sanity.MODELS[choice]
+        else:
+            assert {model, planner} == set(sanity.MODELS.values()) - {""}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize(("choice", "present", "missing"), [
+    ("claude", ("GEMINI_API_KEY", "ANTHROPIC_API_KEY"), []),
+    ("gpt", ("GEMINI_API_KEY",), ["OPENAI_API_KEY"]),
+    ("all", ("GEMINI_API_KEY",), ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]),
+    ("all", ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"), []),
+    ("gemini", ("GEMINI_API_KEY",), []),
+])
+def test_sanity_keys_are_checked_before_the_vm_starts(choice: str, present: tuple, missing: list[str]) -> None:
+    script = _workflows()["osworld-vm-start.yml"]["jobs"]["start-vm"]["steps"][0]["run"]
+    model, planner = _START_GETS[choice]
+    env = {"MODEL": model, "PLANNER": planner, "RUNNER_ADMIN_TOKEN_SET": "true", "DRY_RUN": "false",
+           "PATH": "/usr/bin:/bin", **{k: "x" if k in present else "" for k in KEYS}}
+    done = _bash(script, env)
+    assert done.returncode == (1 if missing else 0), done.stdout + done.stderr
+    assert [k for k in KEYS if k in done.stdout] == [k for k in KEYS if k in missing]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
 @pytest.mark.parametrize(("model", "cap", "ok"), [
     ("all", "1", True), ("gpt", "2", True), ("gemini", "0.5", True), ("all", "0", False), ("all", "2.01", False),
     ("all", "-1", False), ("all", "", False),
-    ("all", "0.2", False), ("all", "0.249", False), ("all", "0.25", True), ("all", "1\nx", False), ("claude-opus-5-5", "1", False),
+    ("all", "0.2", False), ("all", "0.249", False), ("all", "0.25", False), ("all", "0.749", False), ("all", "0.75", True),
+    ("gemini", "0.249", False), ("gemini", "0.25", True), ("claude", "0.25", True), ("gpt", "0.25", True),
+    ("all", "1\nx", False), ("claude-opus-5-5", "1", False),
 ])
 def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok: bool) -> None:
     script = _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"][0]["run"]
@@ -640,26 +712,74 @@ def test_sanity_refuses_bad_settings_before_the_approve(model: str, cap: str, ok
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
 
 
-def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_fifteen_tasks() -> None:
-    from evals import bench_runner, sanity
+def test_sanity_keeps_its_report_on_a_cancel_and_has_time_for_every_task_at_its_limit() -> None:
+    from evals import bench_runner
 
     run = _workflows()["sanity.yml"]["jobs"]["run"]
     steps = {step.get("name"): step for step in run["steps"]}
     assert steps["Results table"]["if"] == "${{ always() && steps.setup.outcome == 'success' }}"
     assert steps["Upload the report"]["if"] == "always()"
-    worst = bench_runner.job_minutes(len(sanity.MODELS) * len(sanity.TASKS), sanity.TASK_TIMEOUT_S)
-    assert worst <= run["timeout-minutes"] <= 360
+    # KAN-605: three models, five tasks of each level, each level with its own time limit.
+    limits = [limit for limit in (420, 600, 900) for _ in range(3 * 5)]
+    worst = bench_runner.job_minutes(0, 0) + sum(bench_runner.job_minutes(1, t) - bench_runner.job_minutes(0, 0)
+                                                 for t in limits)
+    main = (WORKFLOWS.parents[1] / "infra" / "gcp" / "main.tf").read_text(encoding="utf-8")
+    vm_minutes = int(re.search(r"max_run_duration \{\s+seconds = (\d+)", main).group(1)) // 60
+    assert worst <= run["timeout-minutes"] < vm_minutes, (worst, vm_minutes)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+@pytest.mark.parametrize("cap", ["0.75", "0.9", "1", "1.1", "2"])
+@pytest.mark.parametrize("choice", ["all", "gemini", "claude", "gpt"])
+def test_each_sanity_model_gets_a_fair_share_of_the_cap(tmp_path: Path, choice: str, cap: str) -> None:
+    from evals import sanity
+
+    python = tmp_path / "osw-venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
+    given = []
+    for step in _workflows()["sanity.yml"]["jobs"]["run"]["steps"]:
+        if step.get("name") not in SANITY_STEPS:
+            continue
+        done = _bash(step["run"], {"MODEL": choice, "MAX_COST_USD": cap, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+        assert done.returncode == 0, done.stdout + done.stderr
+        words = done.stdout.splitlines()
+        given.append(float(words[words.index("--total-cost-usd") + 1]))
+    if choice != "all":
+        assert given == [float(cap)] * 3  # only the chosen model's step runs, with the whole cap
+        return
+    assert given == [pytest.approx(float(cap) * n / 3, abs=1e-6) for n in (1, 2, 3)] and given[-1] == float(cap)
+    # A model that used up its whole share leaves the next one enough to start a task (the runner rounds to 6 places).
+    for spent, total in zip([0.0, *given], given, strict=False):
+        assert round(total - spent, 6) >= sanity.RESERVE_USD, given
 
 
 @pytest.mark.parametrize("file", ["sanity.yml", "webgames.yml"])
 def test_a_rerun_of_the_sanity_test_never_pays_again(file: str) -> None:
     jobs = _workflows()[file]["jobs"]
-    # "Re-run failed jobs" does not run check-inputs again, so the paid job refuses by itself. No status function, so a
-    # failed check-inputs still stops it.
-    assert jobs["run"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
+    # "Re-run failed jobs" does not run check-inputs again, so each job that spends refuses by itself.
     step = next(s for s in jobs["check-inputs"]["steps"] if s["name"] == "Refuse to run again")
     assert "if" not in step
-    assert "run_attempt" not in jobs["dry-run"]["if"]  # a dry run costs nothing and may be re-run
+    if file == "webgames.yml":
+        # No status function, so a failed check-inputs still stops it.
+        assert jobs["run"]["if"] == "${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}"
+        assert "run_attempt" not in jobs["dry-run"]["if"]  # a dry run costs nothing and may be re-run
+        return
+    # A dry run costs nothing and may be re-run. No status function here, so success() of check-inputs still holds.
+    assert jobs["start-vm"]["if"] == "${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}"
+    assert jobs["run"]["if"] == ("${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' "
+                                 "&& github.run_attempt == 1 }}")
+    # Every job that waits for an Approve or calls the shared start is one of the two.
+    assert [j for j, spec in jobs.items() if "environment" in spec or "osworld-vm-start" in str(spec.get("uses"))] == [
+        "start-vm", "run"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
+def test_a_sanity_dry_run_may_be_run_again() -> None:
+    step = next(s for s in _workflows()["sanity.yml"]["jobs"]["check-inputs"]["steps"] if s["name"] == "Refuse to run again")
+    done = _bash(step["run"], {"GITHUB_RUN_ATTEMPT": "2", "DRY_RUN": "true", "PATH": "/usr/bin:/bin"})
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
@@ -673,16 +793,12 @@ def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(file: str, attempt: str
     assert ("Nothing ran" in done.stdout) is not ok
 
 
-def test_the_paid_sanity_run_installs_uv_as_the_free_check_does() -> None:
-    def install(file: str, job: str) -> dict:
-        return next(s for s in _workflows()[file]["jobs"][job]["steps"] if s.get("name") == "Install uv")
-
-    paid = install("sanity.yml", "run")
-    assert paid == install("sanity-free.yml", "check")
-    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", paid["uses"])
+def test_the_free_sanity_check_installs_an_exact_uv() -> None:
+    step = next(s for s in _workflows()["sanity-free.yml"]["jobs"]["check"]["steps"] if s.get("name") == "Install uv")
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", step["uses"])
     # An exact uv, not the newest: how uv treats --build-constraints and --only-binary was checked, not promised.
-    assert set(paid["with"]) == {"version", "enable-cache"} and paid["with"]["enable-cache"] is False
-    assert re.fullmatch(r"\d+\.\d+\.\d+", paid["with"]["version"])
+    assert set(step["with"]) == {"version", "enable-cache"} and step["with"]["enable-cache"] is False
+    assert re.fullmatch(r"\d+\.\d+\.\d+", step["with"]["version"])
 
 
 def test_sanity_refuses_a_cap_below_the_runners_reserve() -> None:
@@ -714,24 +830,10 @@ def test_the_free_sanity_check_runs_when_a_module_it_imports_changes() -> None:
     assert sorted(p for p in seen if not any(fnmatch(p, pattern) for pattern in paths)) == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
-@pytest.mark.parametrize(("model", "present", "missing"), [
-    ("claude", "ANTHROPIC_API_KEY", []), ("gpt", "GEMINI_API_KEY", ["OPENAI_API_KEY"]),
-    ("all", "GEMINI_API_KEY", ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]),
-])
-def test_sanity_key_check_names_only_the_chosen_models_missing_key(model: str, present: str, missing: list[str]) -> None:
-    script = _workflows()["sanity.yml"]["jobs"]["run"]["steps"][0]["run"]
-    env = {"MODEL": model, "GEMINI_API_KEY": "", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", present: "x",
-           "PATH": "/usr/bin:/bin"}
-    done = _bash(script, env)
-    assert done.returncode == (1 if missing else 0), done.stdout + done.stderr
-    assert [k for k in KEYS if k in done.stdout] == [k for k in KEYS if k in missing]
-
-
 def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
     from evals import sanity
 
-    values = {"$MAX_COST_USD": "1", "$models": "gemini,claude,gpt"}
+    values = {"$MAX_COST_USD": "1", "$cap": "0.5", "$models": "gemini,claude,gpt"}
 
     def parse(line: str):
         words = shlex.split(line.split("-m evals.sanity ", 1)[1].split("|")[0])
@@ -739,7 +841,7 @@ def test_sanity_workflow_flags_are_accepted_by_the_runner() -> None:
 
     for file in ("sanity.yml", "sanity-free.yml"):
         for job in _workflows()[file]["jobs"].values():
-            for step in job["steps"]:
+            for step in job.get("steps", []):  # a job that calls the shared start or stop has none
                 script = step.get("run", "").replace("\\\n", " ")
                 for line in script.splitlines():
                     if "-m evals.sanity " not in line:

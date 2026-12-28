@@ -30,6 +30,8 @@ START, STOP = "osworld-vm-start.yml", "osworld-vm-stop.yml"
 OSWORLD = "osworld-bench.yml"
 # Every benchmark workflow and its jobs on the VM. OSWorld's can also be called (batch cells, the gate's dry run).
 ALL = {OSWORLD: ["bench"], **BENCHES}
+# The sanity test uses the VM too (KAN-605); its own shape is tested in test_paid_runs_environment.py.
+SANITY = "sanity.yml"
 # These workflows offer "gemini" where osworld-bench.yml offers "", and map it back to "" at every use.
 MODEL = "inputs.model != 'gemini' && inputs.model || ''"
 INPUTS = {
@@ -138,7 +140,7 @@ def test_the_model_choices_and_checks_are_osworld_benchs(file: str) -> None:
 
 
 def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
-    for file in ALL:
+    for file in [*ALL, SANITY]:
         assert _wf(file)["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}, file
     # A group on a called workflow would wait on its own caller.
     for file in (START, STOP):
@@ -147,7 +149,7 @@ def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
         assert "concurrency" not in wf and all("concurrency" not in j for j in wf["jobs"].values()), file
 
 
-@pytest.mark.parametrize("file", [*ALL, START, STOP])
+@pytest.mark.parametrize("file", [*ALL, SANITY, START, STOP])
 def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> None:
     for job_id, job in _wf(file)["jobs"].items():
         if "uses" in job:

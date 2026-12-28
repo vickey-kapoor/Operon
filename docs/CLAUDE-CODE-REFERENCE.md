@@ -134,20 +134,24 @@ Approve), `~/.operon` and a local `.env`.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
   are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`; one part of its full list, `osworld-full-bench.yml`, KAN-524), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), WebGames (`webgames.yml`, KAN-483; no grader), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
-  The one exception is our five-task sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526): it counts
-  as that day's one paid run, needs her OK for the run and its cost and her Approve each time, and its results are never
-  on the leaderboard or compared with OSWorld numbers.
+  The one exception is our sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526; 2026-12-27,
+  KAN-605): 15 tasks of our own (documents, web, spreadsheets, files, judgment; one easy, medium and hard each; browser
+  and desktop) on the Google Cloud VM, started by hand after her OK. It counts as that day's one paid run, needs her OK
+  for the run and its cost and her Approve each time (two clicks), and its results are never a public score, never on
+  the leaderboard or compared with OSWorld numbers. With all three models, estimated and never measured: $1 to $2 for
+  models (cap $2 at most) plus about $0.50 to $1 of machine time.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Move to a dearer model only when the same tasks on both models show the extra passes are worth the extra cost; never
   on a lab's own score alone (KAN-546).
 - Fixed days for paid runs from 2026-12-28 (Vickey, 2026-12-24: "fixing days for sanity testing and other paid runs and
-  spreading it over the week"). Monday: the five-task sanity test with Gemini, Claude and GPT (`sanity.yml`, KAN-526).
+  spreading it over the week"). Monday: the sanity test with Gemini, Claude and GPT (`sanity.yml`, KAN-526).
   Wednesday: OSWorld, 25 tasks, one model, taking turns each week. Friday:
   Online-Mind2Web and WebArena-Verified in turn, 5 tasks (ScreenSpot grounding takes one Friday a month). Sunday:
   OSWorld 2.0, 1 task. No paid run on the other days. The days are only a calendar: nothing starts by itself, and each run
-  still needs her OK for that run and its cost, and her Approve. If a model fails Monday's sanity test, skip its benchmarks
-  that week until it is fixed; if nothing important changed in Operon since the last run, skip the day.
+  still needs her OK for that run and its cost, and her Approve. If a model fails one of the five easy tasks of Monday's sanity test,
+  skip its benchmarks that week until it is fixed (a failed medium or hard task is information about the model, not a
+  sign that something is broken); if nothing important changed in Operon since the last run, skip the day.
 - Never add a scheduled starter for paid runs.
 - $0 extra cost for CI and free automation: GitHub free runners only, no paid fallback (the benchmark VMs belong to an
   approved paid run). Free automation may break and be fixed forward; a paid run cannot be undone.

@@ -15,6 +15,7 @@ from operon.agent import (
     done_proof,
     follow_up,
     intent_check,
+    lessons,
     loop_flag,
     planner,
     running_plan,
@@ -219,6 +220,8 @@ async def test_under_the_subtask_planner_the_plan_note_is_not_hashed(tmp_path: P
         (short_context, "kept_advice"),
         (short_context, "render_summary"),
         (intent_check, "_later_block"),
+        (lessons, "LESSON_PROMPT"),
+        (lessons, "LESSONS_PREFACE"),
     ],
     ids=lambda value: value if isinstance(value, str) else value.__name__.rsplit(".", 1)[-1],
 )

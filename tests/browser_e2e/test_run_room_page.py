@@ -19,7 +19,7 @@ import pytest
 from .harness import call, say
 from .run_room_server import KEY as _KEY
 from .run_room_server import open_options, serve_run_room
-from .site import grid_point
+from .site import BOX, VIEWPORT, grid_point
 
 INTENT = "Click the button labelled B"
 # Longer than the 80-character action summary, so the step log has to show the whole answer.
@@ -33,6 +33,21 @@ def server(tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch) -> Iterator[st
               say(ANSWER)]
     with serve_run_room(tmp_path, monkeypatch, script) as (url, _client):
         yield url
+
+
+def _pointer_is_on(page, name: str) -> None:
+    """Operon's pointer tip lies within a few pixels of the fixture box, on the letterboxed picture."""
+    x, y, w, h = BOX[name]
+    page.wait_for_function(
+        """([cx, cy]) => { const i = document.getElementById('step-img'), p = document.getElementById('pointer');
+        if (p.hidden || !i.naturalWidth) return false;
+        const r = i.getBoundingClientRect(), at = p.getBoundingClientRect();
+        const s = Math.min(r.width / i.naturalWidth, r.height / i.naturalHeight);
+        const x = r.left + (r.width - i.naturalWidth * s) / 2 + cx * i.naturalWidth * s;
+        const y = r.top + (r.height - i.naturalHeight * s) / 2 + cy * i.naturalHeight * s;
+        return Math.abs(at.left - x) < 5 && Math.abs(at.top - y) < 5; }""",
+        arg=[(x + w / 2) / VIEWPORT[0], (y + h / 2) / VIEWPORT[1]], timeout=15_000,
+    )
 
 
 def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
@@ -91,27 +106,47 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             expect(page.locator("#live-caption")).to_have_text("The screen after step 3", timeout=15_000)
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
-            expect(page.locator("#step-counter")).to_have_text("3 steps")
+            expect(page.locator("#step-counter")).to_have_text("\u00b7 3 steps")
             assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
             expect(page.locator("#steps .step-row .step-answer")).to_have_text("Final answer: " + ANSWER)  # in the row, whole, not 80 characters
 
-            # the step log (KAN-390): a labelled row per step, a browser group, a Thought block, a loaded thumbnail
-            expect(page.locator("#steps .step-row .step-label", has_text="Clicked (").first).to_be_visible(timeout=15_000)
-            expect(page.locator("#steps details.env-group > summary").first).to_have_text("Using web browser")
-            thought = page.locator("#steps details.thought").first
+            # the step log (KAN-390, KAN-582): a button per step; picking one shows its picture and its Details
+            clicked = page.locator("#steps .step-button", has_text="Clicked").first
+            expect(clicked).to_be_visible(timeout=15_000)
+            expect(page.locator("#steps .step-more:visible")).to_have_count(0)
+            clicked.click()
+            expect(clicked).to_have_attribute("aria-pressed", "true")
+            expect(page.locator("#step-caption")).to_have_text("The screen after step 2")
+            expect(page.locator("#step-img")).to_be_visible(timeout=15_000)
+            expect(page.locator("#live-box")).to_be_hidden()
+            _pointer_is_on(page, "btn_bravo")
+            more = page.locator("#steps .step-more:visible")
+            expect(more).to_have_count(1)
+            more.locator(":scope > summary").click()
+            expect(more).to_contain_text("How it acted: Pixels")
+            expect(more).to_contain_text("Using web browser")
+            expect(more).to_contain_text("Clicked (")
+            thought = more.locator("details.thought")
             expect(thought).to_be_attached()
             assert thought.get_attribute("open") is None
             thought.locator("summary").click()
             expect(thought).to_have_attribute("open", "")
-            page.wait_for_function(
-                "() => { const i = document.querySelector('#steps img.thumb'); return !!i && i.naturalWidth > 0; }",
-                timeout=15_000,
-            )
-            page.locator("#steps img.thumb").first.click()
+            thumb = more.locator("img.thumb")
+            expect(thumb).to_be_visible(timeout=15_000)
+            thumb.click()
             expect(page.locator(".lightbox-img")).to_be_visible()
             page.keyboard.press("Escape")
             expect(page.locator(".lightbox")).to_have_count(0)
             assert "Step 1" not in page.locator("#steps").inner_text()  # the old "Step N: action" lines are gone
+            page.get_by_role("button", name="Show the last picture").click()
+            expect(page.locator("#live-img")).to_be_visible()
+            expect(page.locator("#step-box")).to_be_hidden()
+
+            for width in (1280, 640, 360):
+                page.set_viewport_size({"width": width, "height": 800})
+                assert page.evaluate("() => [document.getElementById('main'), document.documentElement]"
+                                     ".every((box) => box.scrollWidth <= box.clientWidth)"), width
+            page.set_viewport_size({"width": 1280, "height": 800})
 
             # a reload comes back to the same run, and the run is in the task list
             page.reload()

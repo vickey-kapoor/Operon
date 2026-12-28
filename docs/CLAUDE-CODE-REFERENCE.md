@@ -69,7 +69,8 @@ Approve), `~/.operon` and a local `.env`.
   "rules live only in this repo"; only her yes changes it. It never approves a spec, an epic or anything paid for her. It decides the rest, including
   extra review rounds and when to merge, without skipping any check (her spoken yes, 2026-12-27).
 - "pause" stops all auto-work (an open `auto-work-paused` issue stops every merge); "resume" restarts it.
-- Never close or resolve a thread without her OK, and confirm nothing was skipped.
+- Close (resolve) a thread without asking when its work is done and there is no action item for Vickey; otherwise leave
+  it open (Vickey, 2026-12-27). Before closing, confirm nothing was skipped.
 - Before any permission prompt, tell her what it asks and why.
 - `pre-approved` (KAN-220): Claude may add this label only to a bug fix, a test or a docs fix that is small (one or
   two files), free (no model calls, no paid run), has no `decision` or `paid-run` label, and touches no `needs-vickey`
@@ -174,7 +175,7 @@ Approve), `~/.operon` and a local `.env`.
   other report lists everything that needs her; when to message her is the "Only bug me for paid runs" rule above. The check's
   rules, if she asks for it back: "Needs you" means: PRs waiting on her "merge" (only ones that weaken the paid-run Approve step or the no-paid-run rule, or raise a cost cap), specs waiting for
   "Approved", decision cards and questions, paid runs waiting, fix-main threads waiting for her OK, threads that
-  look finished (she OKs every resolve), and anything in the project file `right-away.md` still unanswered. Below
+  look finished but still have an action item for her, and anything in the project file `right-away.md` still unanswered. Below
   that come the other open threads. It posts nothing when no thread is open, and it marks a thread with no
   activity for 3 days or more as "no activity for N days" in that thread's line. On weekends every "Needs you"
   item and every stale thread is still listed in full, and the other threads shrink to a count (nothing is

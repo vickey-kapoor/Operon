@@ -1040,6 +1040,7 @@ class RunScratch:
         self.planner_fail_asked = False
         self.small_frames = []
         self.last_screen = None
+        self.file_guard_blocked = False
 
 
 def _planner_active(record) -> bool:

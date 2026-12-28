@@ -1,8 +1,9 @@
 """Structure backend for the browser (KAN-271): the labelled controls of the current page.
 
 This is the one place in the browser path that reads the DOM. The control list is the opt-in structure
-exception to vision-only: it only runs when ``OPERON_STRUCTURE`` is on and the model asks for it
-(``read_controls``) or acts on one (``act_on_controls``). It uses ``page.evaluate`` and element handles
+exception to vision-only: it only runs when ``OPERON_STRUCTURE`` or
+``OPERON_STRUCTURE_READ`` is on and the model asks for it (``read_controls``) or acts on one (``act_on_controls``,
+not offered when reading only). It uses ``page.evaluate`` and element handles
 only, never ``page.locator``. The model still decides from pixels; the list is extra data.
 
 One more read runs with the flag off too (KAN-553): before a type, ``focused_field_is_secret`` asks

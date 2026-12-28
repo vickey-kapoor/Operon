@@ -25,12 +25,12 @@ Browser and desktop runs share `operon.agent.loop.AgentLoop`. The API builds one
 The perception and policy path never reads the DOM, CSS selectors, XPath or the accessibility
 tree; targets are pixel coordinates. Operon has a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
 the model picks between code, screen structure and pixels, pixels are the fallback, and structure arrives only as
-model-called tools behind `OPERON_STRUCTURE` (off by default), with every action going through the same safety gates.
+model-called tools behind `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` (both off by default), with every action going through the same safety gates.
 The perception/policy rule above stays true for everything outside those tools. `tests/test_invariants.py` enforces this statically by
 scanning `agent/perception`, `agent/policy` and `agent/backends` for identifiers such as
 `locator`, `query_selector`, `get_by_role` and `accessibility`. Structured machine state is read
 only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), and by the agent only through
-the structure tools (never perception or policy) when `OPERON_STRUCTURE` is on (RFC 0004). File, HTTP and structure
+the structure tools (never perception or policy) when `OPERON_STRUCTURE` or `OPERON_STRUCTURE_READ` is on (RFC 0004). File, HTTP and structure
 tools are declared only on the Gemini computer-use backends; a registry-model run (`OPERON_*_BACKEND=model`) stays
 vision-only. The reason pixels stay the default is portability: the same loop works on any app that draws pixels, and bad
 targeting is fixed by improving perception rather than by reaching into app internals.
@@ -341,7 +341,8 @@ Only the Gemini computer-use backends declare these tools (`api/runtime/loops.py
 a registry-model backend does not get them.
 With `OPERON_STRUCTURE=on` (off by default, KAN-270) the same channel also carries `read_controls` and
 `act_on_controls`, which work only on an executor that has a structure backend (browser, Windows UIA,
-Linux AT-SPI, OSWorld Linux guest). Guest machines without a backend answer that structure is not
+Linux AT-SPI, OSWorld Linux guest). `OPERON_STRUCTURE_READ=on` carries `read_controls`
+alone (KAN-562). Guest machines without a backend answer that structure is not
 available. The `waa` environment refuses to start while tools or structure are on. See
 [structure-tools.md](structure-tools.md). Channel counts (KAN-274) record whether each step went
 by code, structure or pixels (`agent/channels.py`).
@@ -485,6 +486,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
 | `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
+| `OPERON_STRUCTURE_READ` | off | `read_controls` alone, with no acting by name (KAN-562) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
 | `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-haiku-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
@@ -501,7 +503,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
 Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
-`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` stays off.
+`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` stay off.
 
 ## Invariants
 
@@ -582,7 +584,7 @@ world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container
   only the burst screenshot and settle signature, only GPU 0, and only when the output rect matches
   the monitor exactly; otherwise `mss` is used. Servo, OCR, live view and the recorder stay on `mss`.
 - File, HTTP and structure tools are declared only on the Gemini computer-use backends.
-- Structure tools stay off unless `OPERON_STRUCTURE=on`. Guest machines without a structure backend
+- Structure tools stay off unless `OPERON_STRUCTURE=on` or `OPERON_STRUCTURE_READ=on`. Guest machines without a structure backend
   cannot act by id. `waa` refuses to start while tools or structure are on.
 - Windows Sandbox: one sandbox at a time; if it closes before the guest is ready (a busy or
   low-memory PC) the start is retried once (`WindowsSandboxProvider.start`).

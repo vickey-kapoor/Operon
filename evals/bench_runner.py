@@ -92,6 +92,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPENAI_API_BASE_URL": "",
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
+    "OPERON_STRUCTURE_READ": "off",
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
     "OPERON_GIVE_UP_LINE": "off",

@@ -470,8 +470,8 @@ def _sent_size(fmt: str, profile_name: str | None, width: int, height: int) -> l
 
 def _gemini_declarations(environment: str) -> list[dict]:
     """The function declarations the Gemini backend really sends, built with no client and no key:
-    the services' own list (the desktop launcher, the enabled tools, the structure tools when
-    ``OPERON_STRUCTURE`` is on) plus the ``give_up`` function the backend appends, and ``ask_user``
+    the services' own list (the desktop launcher, the enabled tools, the offered structure
+    tools) plus the ``give_up`` function the backend appends, and ``ask_user``
     with ``OPERON_ASK_USER`` on."""
     from operon.agent import structure
     from operon.agent.ask_user import GEMINI_DECLARATION, ask_user_on
@@ -487,8 +487,8 @@ def _gemini_declarations(environment: str) -> list[dict]:
 
 
 def _gemini_skill_text() -> str:
-    """The extra prompt text the Gemini backend adds: the enabled tools' notes and, with
-    ``OPERON_STRUCTURE`` on, the structure tools' note."""
+    """The extra prompt text the Gemini backend adds: the enabled tools' notes and, with a
+    structure switch on, the offered structure tools' note."""
     from operon.agent import structure
     from operon.agent.tools import enabled_tools, skill_text
 

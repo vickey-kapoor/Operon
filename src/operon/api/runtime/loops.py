@@ -15,7 +15,7 @@ from operon.agent.hitl import wait_for_phone_notices
 from operon.agent.loop import AgentLoop
 from operon.agent.perception.capture import ScreenCaptureService
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
-from operon.agent.structure import structure_enabled
+from operon.agent.structure import structure_enabled, structure_read_only
 from operon.agent.tools import enabled_tools
 from operon.api import ws_stream as _ws_stream
 from operon.api.runtime.services import build_browser_services, build_desktop_services
@@ -343,16 +343,17 @@ def desktop_runs_on_host() -> bool:
 
 
 def _with_tools(executor, config):
-    """The executor plus Operon's tools when ``OPERON_TOOLS`` or ``OPERON_STRUCTURE`` turns them on (RFC 0002).
+    """The executor plus Operon's tools when ``OPERON_TOOLS``, ``OPERON_STRUCTURE`` or
+    ``OPERON_STRUCTURE_READ`` turns them on (RFC 0002).
     Only the Gemini computer-use backend declares tools, so only its runs get them."""
     tools = model_tools(config)
-    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE)
+    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE, or OPERON_STRUCTURE_READ to read only)
     with_structure = structure_enabled() and config.backend == "computer_use"
     if not (tools or with_structure):
         return executor
     from operon.executor.tools import ToolExecutor
 
-    return ToolExecutor(executor, tools, structure_tools=with_structure)
+    return ToolExecutor(executor, tools, structure_tools=with_structure, read_only=structure_read_only())
 
 
 def _loop_layers(*, services) -> dict:

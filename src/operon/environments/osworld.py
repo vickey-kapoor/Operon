@@ -33,7 +33,7 @@ from operon.agent.perception.settle import (
     frame_signature,
     settle_after_action,
 )
-from operon.agent.structure import structure_enabled
+from operon.agent.structure import structure_enabled, structure_read_only
 from operon.agent.structure.backend import StructureBackend
 from operon.agent.tools import enabled_tools
 from operon.core.held_keys import (
@@ -510,7 +510,9 @@ class OSWorldProvider(EnvironmentProvider):
 
             runner = OSWorldToolRunner(tools, executor._shell)
         # Structure tools alone (tools off) still need the wrapper; its default runner refuses file/shell calls.
-        return ToolExecutor(executor, tools, structure_tools=structure, runner=runner)
+        return ToolExecutor(
+            executor, tools, structure_tools=structure, runner=runner, read_only=structure_read_only()
+        )
 
 
 class _StoppedBeforeLaunch(Exception):
@@ -556,7 +558,7 @@ class OSWorldExecutor:
     @property
     def structure_backend(self) -> StructureBackend | None:
         """The control reader/actor for read_controls / act_on_controls (KAN-273), or None when
-        ``OPERON_STRUCTURE`` is off. Made on first use."""
+        both structure switches are off. Made on first use."""
         if not self._guest.structure or not structure_enabled():
             return None
         if self._structure_backend is None:

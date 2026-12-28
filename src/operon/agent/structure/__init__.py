@@ -23,14 +23,6 @@ _ALLOWED_ARGS: dict[str, tuple[str, ...]] = {READ_CONTROLS: ("max_controls",), A
 _ON = {"on", "true", "1", "yes"}
 
 
-# What a model that may only read is told in place of acting by id (KAN-562).
-_READ_ONLY_NOTE = (
-    "You can only read this list, not use it to act. To use a control, find it on the screenshot by its name and "
-    "click there with the normal pixel actions. The numbers in brackets after a control are screen or page pixels, "
-    "not click coordinates: click coordinates are on the screenshot's 0-1000 grid."
-)
-
-
 def structure_enabled(setting: str | None = None) -> bool:
     """Whether any structure tool is on (``OPERON_STRUCTURE`` or ``OPERON_STRUCTURE_READ``), or whether
     ``setting`` is an on value; off by default."""
@@ -97,20 +89,21 @@ def function_declarations() -> list[dict[str, Any]]:
             },
         },
     ]
-    return declarations[:1] if structure_read_only() else declarations
+    if not structure_read_only():
+        return declarations
+    # Reading only: ids have no use, so the description does not promise them.
+    return [{**declarations[0], "description": "List the labelled controls on screen (buttons, fields, links...)."}]
 
 
 def structure_skill_text() -> str:
     """The skill notes for the offered structure tools, as a block to add to the prompt."""
-    read_only = structure_read_only()
-    names = (READ_CONTROLS,) if read_only else STRUCTURE_TOOL_NAMES
-    notes = [(prompts_dir() / "tools" / f"{name}.md").read_text(encoding="utf-8").strip() for name in names]
-    intro = "You can also read the labelled controls on the screen and act on them by id. "
-    if read_only:
+    if structure_read_only():
+        names: tuple[str, ...] = (f"{READ_CONTROLS}_only",)  # its own complete note (KAN-562)
         intro = "You can also read the labelled controls on the screen. "
-        # The note's lines about the tool that is not offered are left out.
-        notes = ["\n".join(line for line in note.splitlines() if ACT_ON_CONTROLS not in line) for note in notes]
-        notes.append(_READ_ONLY_NOTE)
+    else:
+        names = STRUCTURE_TOOL_NAMES
+        intro = "You can also read the labelled controls on the screen and act on them by id. "
+    notes = [(prompts_dir() / "tools" / f"{name}.md").read_text(encoding="utf-8").strip() for name in names]
     return (
         f"\n\nControls:\n{intro}"
         "The screen stays the ground truth: check it after acting.\n\n" + "\n\n".join(notes) + "\n"

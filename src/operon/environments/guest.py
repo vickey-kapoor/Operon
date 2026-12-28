@@ -113,9 +113,10 @@ def build_guest_executor():
     tools = enabled_tools()
     from operon.executor.tools import ToolExecutor
 
-    # Wrapped even with no tools: the host may declare the structure tools (OPERON_STRUCTURE), and
-    # this machine has no structure backend, so the model gets "not available on this screen, use
-    # the screenshot" instead of "no tool named read_controls" (KAN-270). Nothing acts here.
+    # Wrapped even with no tools: the host may declare the structure tools (OPERON_STRUCTURE or
+    # OPERON_STRUCTURE_READ), and this machine has no structure backend, so the model gets
+    # "not available on this screen, use the screenshot" instead of "no tool named read_controls"
+    # (KAN-270). Nothing acts here.
     return ToolExecutor(executor, tools, structure_tools=True, read_only=structure_read_only())
 
 

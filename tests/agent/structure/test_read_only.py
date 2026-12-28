@@ -149,3 +149,20 @@ def test_a_benchmark_does_not_inherit_the_read_switch() -> None:
     from evals.bench_runner import SHARED_SETTINGS
 
     assert SHARED_SETTINGS["OPERON_STRUCTURE_READ"] == "off"
+
+
+def test_the_read_only_note_is_complete_and_promises_no_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    from operon.core.paths import prompts_dir
+
+    note = (prompts_dir() / "tools" / "read_controls_only.md").read_text(encoding="utf-8").strip()
+    both = (prompts_dir() / "tools" / "read_controls.md").read_text(encoding="utf-8")
+    marked = next(line for line in both.splitlines() if "<untrusted_content>" in line)
+    assert marked in note.splitlines()
+    text = services._structure_skill_text()
+    assert note in text
+    assert "parentheses" in text and "brackets" not in text
+    seen = text + str(services._structure_declarations())
+    assert "each with an id" not in seen and "Ids are valid" not in seen
+    monkeypatch.setenv("OPERON_STRUCTURE", "on")
+    assert "each with an id" in str(services._structure_declarations())
+    assert note not in services._structure_skill_text()

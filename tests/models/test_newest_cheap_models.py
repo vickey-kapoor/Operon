@@ -25,7 +25,7 @@ from operon.models.usage import estimate_usage_cost
 
 REPO = Path(__file__).resolve().parents[2]
 LITE, HAIKU, LUNA = "gemini-3.5-flash-lite", "claude-haiku-5-5", "gpt-6-luna"
-ACTING = ("gemini_model", "desktop_model", "browser_model", "done_check_model", "intent_check_model", "planner_model")
+ACTING = ("gemini_model", "desktop_model", "browser_model", "done_check_model", "intent_check_model", "lesson_model", "planner_model")
 
 
 def test_every_acting_default_is_the_new_cheap_model(monkeypatch) -> None:
@@ -35,7 +35,8 @@ def test_every_acting_default_is_the_new_cheap_model(monkeypatch) -> None:
         assert {field: getattr(settings, field) for field in ACTING} == dict.fromkeys(ACTING, LITE)
         assert settings.subtask_planner_model == HAIKU
     assert runtime_config._DEFAULT_MODEL == LITE
-    assert (bench_runner.DONE_CHECK_MODEL, bench_runner.INTENT_CHECK_MODEL, bench_runner.PLANNER_MODEL) == (LITE,) * 3
+    assert (bench_runner.DONE_CHECK_MODEL, bench_runner.INTENT_CHECK_MODEL, bench_runner.PLANNER_MODEL,
+            bench_runner.LESSON_MODEL) == (LITE,) * 4
     assert bench_runner.SUBTASK_PLANNER_MODEL == HAIKU and bench_runner.DEFAULT_GEMINI_MODEL == LITE
     monkeypatch.delenv("OPERON_BROWSER_MODEL", raising=False)
     assert grounding._default_model() == LITE

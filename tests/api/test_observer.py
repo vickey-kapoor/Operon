@@ -799,12 +799,12 @@ def test_observer_settings_reports_the_trust_gate(monkeypatch) -> None:
     monkeypatch.delenv("OPERON_TOOLS", raising=False)
     monkeypatch.delenv("OPERON_BROWSER_PROFILE", raising=False)
     assert client.get("/observer/api/settings").json() == {
-        "trust_gate": "on", "tools": "read_file,list_dir,write_file,http_get", "browser_profile": "on"}
+        "trust_gate": "on", "tools": "read_file,list_dir,write_file,http_get", "browser_profile": "on", "lessons": "off"}
     monkeypatch.setenv("OPERON_TRUST_GATE", "off")
     monkeypatch.setenv("OPERON_TOOLS", "read_file,list_dir")
     monkeypatch.setenv("OPERON_BROWSER_PROFILE", "off")
     assert client.get("/observer/api/settings").json() == {
-        "trust_gate": "off", "tools": "read_file,list_dir", "browser_profile": "off"}
+        "trust_gate": "off", "tools": "read_file,list_dir", "browser_profile": "off", "lessons": "off"}
 
 
 def _finished_state(run_id: str, *, unchecked: bool) -> AgentState:

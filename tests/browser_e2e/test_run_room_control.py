@@ -72,7 +72,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
             img = page.locator("#live-img")
             expect(img).to_be_visible(timeout=30_000)
             control = page.locator("#control-btn")
-            expect(control).to_have_text("Control")
+            expect(control).to_have_text("Take control")
             expect(page.locator("#control-banner")).to_be_hidden()
 
             # Not in control: a click on the picture sends nothing.
@@ -81,7 +81,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
 
             # Control: the banner says so, and the capture field takes the focus.
             control.click()
-            expect(control).to_have_text("Hand back", timeout=15_000)
+            expect(control).to_have_text("Give back control", timeout=15_000)
             expect(page.locator("#control-banner")).to_contain_text("You have control")
             expect(page.locator("#status-pill")).to_have_text("Needs you", timeout=15_000)
             expect(page.locator("#live-keys")).to_be_focused()
@@ -111,7 +111,7 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
 
             # Hand back (it drops the pending ask): the button and banner go back, and the run goes on to its end.
             control.click()
-            expect(control).to_have_text("Control", timeout=15_000)
+            expect(control).to_have_text("Take control", timeout=15_000)
             expect(page.locator("#control-banner")).to_be_hidden()
             sent_before = len(inputs)
             deadline = time.monotonic() + 40
@@ -181,7 +181,7 @@ def _control_session(tmp_path, site, monkeypatch, patch, body):
             if patch is not None:
                 _patch_status(page, patch)
             page.locator("#control-btn").click()
-            expect(page.locator("#control-btn")).to_have_text("Hand back", timeout=15_000)
+            expect(page.locator("#control-btn")).to_have_text("Give back control", timeout=15_000)
             body(page, url, model, inputs)
         finally:
             browser.close()
@@ -222,7 +222,7 @@ def test_a_desktop_run_with_a_live_view_takes_input(tmp_path: Path, site, monkey
     from playwright.sync_api import expect
 
     def body(page, url, model, inputs):
-        expect(page.locator("#control-hint")).to_contain_text("Click and type in the live view", timeout=15_000)
+        expect(page.locator("#control-hint")).to_contain_text("Click and type in the picture", timeout=15_000)
         page.locator("#live-img").click(position={"x": 100, "y": 100})
         deadline = time.monotonic() + 15
         while not inputs and time.monotonic() < deadline:
@@ -261,10 +261,10 @@ def test_hand_back_with_a_note_from_the_composer(tmp_path: Path, site, monkeypat
     def body(page, url, model, inputs):
         handbacks: list[str] = []
         page.on("request", lambda req: handbacks.append(req.post_data or "") if req.url.endswith("/handback") else None)
-        expect(page.locator("#message-send")).to_have_text("Hand back with note")
+        expect(page.locator("#message-send")).to_have_text("Give back with this note")
         page.fill("#message-input", "use the third button")
         page.locator("#message-send").click()
-        expect(page.locator("#control-btn")).to_have_text("Control", timeout=15_000)
+        expect(page.locator("#control-btn")).to_have_text("Take control", timeout=15_000)
         assert handbacks == ['{"note":"use the third button"}']
         expect(page.locator("#message-send")).to_have_text("Send")
         deadline = time.monotonic() + 40
@@ -286,7 +286,7 @@ def test_the_hand_back_button_sends_the_composer_text_as_its_note(
         page.on("request", lambda req: handbacks.append(req.post_data or "") if req.url.endswith("/handback") else None)
         page.fill("#message-input", "go on")
         page.locator("#control-btn").click()
-        expect(page.locator("#control-btn")).to_have_text("Control", timeout=15_000)
+        expect(page.locator("#control-btn")).to_have_text("Take control", timeout=15_000)
         assert handbacks == ['{"note":"go on"}']
 
     _control_session(tmp_path, site, monkeypatch, None, body)

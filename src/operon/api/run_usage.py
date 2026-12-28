@@ -74,8 +74,10 @@ def usage_by_step(run_id: str, entries: list[Any] | None = None) -> dict[int | N
         if _usage_from_path(path) is None:
             part(_step_number(path.parent)).unreadable_usage_files += 1
     # The intent check's call (KAN-407) sits in the gate stage, in no step log's debug fields,
-    # and the planner model's calls (KAN-396) are in no step log either.
-    for pattern in ("step_*/intent_check_usage.json", "step_*/subtask_planner_*_usage.json"):
+    # and the planner model's calls (KAN-396) are in no step log either, nor is a lesson's (KAN-572).
+    for pattern in (
+        "step_*/intent_check_usage.json", "step_*/subtask_planner_*_usage.json", "step_*/lesson_usage.json"
+    ):
         for path in run_dir.glob(pattern):
             add(_step_number(path.parent), path)
     step_dir = latest_step_dir(run_dir)

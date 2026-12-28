@@ -10,6 +10,7 @@ from operon.agent.actions.translation import (
     BackendCompatibilityError,
     normalize_computer_use_function_call,
 )
+from operon.agent.channels import structure_problems
 from operon.agent.structure.backend import RawControl
 from operon.agent.structure.fake import FakeStructureBackend
 from operon.api.runtime import loops, services
@@ -98,7 +99,8 @@ async def test_the_wrapped_executor_reads_but_never_acts() -> None:
     assert (await executor.execute(_read())).success
     assert executor.structure_control_actions(_act(), "r1") == []
     result = await executor.execute(_act())
-    assert not result.success and "not offered" in result.detail
+    assert not result.success and "refused" in result.detail
+    assert structure_problems(result) == {"refused": 1}
     batch = AgentAction(action_type=ActionType.BATCH, actions=[_act()])
     assert not (await executor.execute(batch)).success
     assert backend.acts == []

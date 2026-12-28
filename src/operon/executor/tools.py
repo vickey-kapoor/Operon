@@ -122,7 +122,7 @@ class ToolExecutor:
             # KAN-562: never reaches the backend, so nothing can act by name.
             result = ToolOutput(
                 tool=action.tool, ok=False,
-                output=f"{action.tool} is not offered: controls can only be read. Use the normal pixel actions.",
+                output=f"{action.tool} refused: controls can only be read. Use the normal pixel actions.",
             )
             name = action.tool
             artifact_path = None

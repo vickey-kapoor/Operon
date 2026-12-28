@@ -125,7 +125,7 @@ class GuestProvider(EnvironmentProvider):
 
     runs_on_host = False
     #: True when the guest can read screen structure (the Linux guest's AT-SPI, KAN-272), so the host's
-    #: ``OPERON_STRUCTURE`` opt-in is passed to it. Windows guests have no structure backend yet (KAN-275).
+    #: ``OPERON_STRUCTURE`` and ``OPERON_STRUCTURE_READ`` opt-ins are passed to it. Windows guests have no structure backend yet (KAN-275).
     guest_structure: bool = False
     #: The heading of the guest's log lines in a start error.
     guest_log_title: str = "Guest log"
@@ -145,6 +145,8 @@ class GuestProvider(EnvironmentProvider):
 
             if get_settings().structure:
                 env["OPERON_STRUCTURE"] = "on"
+            if get_settings().structure_read:
+                env["OPERON_STRUCTURE_READ"] = "on"
         return env
 
     def guest_logs(self) -> str:

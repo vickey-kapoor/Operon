@@ -231,6 +231,8 @@ class Settings(BaseModel):
     tools: str | None = _env_field("OPERON_TOOLS")
     # Structure tools read_controls / act_on_controls (KAN-270); off by default.
     structure: bool = _env_field("OPERON_STRUCTURE", False)
+    # KAN-562: read_controls alone, with no acting by name; off by default.
+    structure_read: bool = _env_field("OPERON_STRUCTURE_READ", False)
     # KAN-397: let a task take uploaded files or one work folder; off by default.
     task_files: bool = _env_field("OPERON_TASK_FILES", False)
     zoom: str = _env_field("OPERON_ZOOM", "dense")
@@ -622,6 +624,7 @@ class _Parser:
             work_folder=self.text("OPERON_WORK_FOLDER").strip(),
             tools=self.raw("OPERON_TOOLS"),
             structure=self.flag("OPERON_STRUCTURE", "off"),
+            structure_read=self.flag("OPERON_STRUCTURE_READ", "off"),
             task_files=self.flag("OPERON_TASK_FILES", "off"),
             zoom=zoom_mode,
             zoom_min_side=max(1, self.number("OPERON_ZOOM_MIN_SIDE", str(zoom_mod.DEFAULT_MIN_SIDE), int, fatal=False)),

@@ -1,6 +1,8 @@
 # Structure tools (KAN-270)
 
-Two extra tools for the model, off by default. `OPERON_STRUCTURE=on` turns them on.
+Two extra tools for the model, off by default. `OPERON_STRUCTURE=on` turns both on.
+`OPERON_STRUCTURE_READ=on` turns on `read_controls` alone (KAN-562): `act_on_controls` is not offered and is
+refused if called, and the model is told to click the control on the screenshot with the normal pixel actions.
 
 - `read_controls(max_controls)` lists the labelled controls on screen, one line each:
   `a12 button "Save" [focused] value="..." (x,y,w,h)`. Ids (a1, a2, ...) are made by Operon in the order

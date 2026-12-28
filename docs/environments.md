@@ -122,7 +122,7 @@ Nothing changes unless `OPERON_ENVIRONMENT=waa`. It has not yet run against a re
   whatever the host runs on.
 - Vision-only. The OSWorld tool runner and structure backend are Linux-only, so `check()` refuses to start (and
   `operon envs` shows it not ready) while `OPERON_TOOLS` is on (it is on by default: set `OPERON_TOOLS=off`) or
-  `OPERON_STRUCTURE` is on.
+  `OPERON_STRUCTURE` or `OPERON_STRUCTURE_READ` is on.
 - Input scripts run with `python -c` (WAA's interpreter), not `python3`. Text pyautogui cannot type (non-ASCII, and `<`)
   is typed with `SendInput` Unicode key events, one UTF-16 unit at a time; no clipboard, and an error fails the step.
 - `launch_app` runs `cmd /c start "" <app>` for an app in the Windows catalog.
@@ -308,6 +308,7 @@ renamed into place when complete (Linux limits one command argument to about 128
 
 With `OPERON_STRUCTURE=on` the same wrapper also gives the model `read_controls` and `act_on_controls` on the
 VM (`environments/osworld_structure.py`, see `docs/structure-tools.md`), even when `OPERON_TOOLS` is off.
+`OPERON_STRUCTURE_READ=on` gives `read_controls` alone.
 
 ## Writing a provider
 
@@ -335,7 +336,7 @@ Nothing resumes automatically: a desktop run would take the mouse.
 
 ## Linux accessibility backend (KAN-272)
 
-With `OPERON_STRUCTURE=on`, `LinuxDesktopExecutor` exposes a structure backend
+With `OPERON_STRUCTURE=on` or `OPERON_STRUCTURE_READ=on`, `LinuxDesktopExecutor` exposes a structure backend
 (`LinuxAtspiBackend`, `src/operon/executor/atspi_backend.py`) that reads and acts on the Linux
 accessibility tree (AT-SPI). It runs `atspi_helper.py` with the system `/usr/bin/python3`
 (python3-gi and gir1.2-atspi-2.0; the project venv cannot import `gi`), with a 10 s limit per call.

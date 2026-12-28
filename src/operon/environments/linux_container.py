@@ -52,7 +52,7 @@ class LinuxContainerProvider(DockerGuestMixin, GuestProvider):
     name = "linux-container"
     summary = "A Linux (XFCE) desktop in a Docker container on this machine; needs Docker Desktop."
     throwaway = True
-    # The guest reads the accessibility tree (KAN-272), so it gets the host's OPERON_STRUCTURE opt-in.
+    # The guest reads the accessibility tree (KAN-272), so it gets the host's structure opt-ins.
     # Deliberate: the Windows guests have no structure backend yet (KAN-275), so they are not given it.
     guest_structure = True
     guest_log_title = "Container log"

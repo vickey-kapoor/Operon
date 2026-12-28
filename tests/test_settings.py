@@ -198,6 +198,7 @@ _EXPERIMENTAL_OFF = [
     ("running_plan", False),
     ("loop_flag", False),
     ("structure", False),
+    ("structure_read", False),
     ("focus_guard", False),
     ("trust_categories", False),
     ("secrets", False),

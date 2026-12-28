@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 import tempfile
@@ -195,16 +196,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-cost-usd", type=float, default=None,
-                        help=f"stop once the run has spent this much (default $MAX_RUN_COST_USD or {DEFAULT_MAX_COST_USD:g}; "
-                             "0: no cap)")
+                        help=f"stop once the run has spent this much; above 0 (default $MAX_RUN_COST_USD or {DEFAULT_MAX_COST_USD:g})")
     return parser
+
+
+def cost_cap(flag: float | None) -> float:
+    """The run's cost cap: the flag, else $MAX_RUN_COST_USD, else the default. A paid run always has one."""
+    raw = flag if flag is not None else os.getenv("MAX_RUN_COST_USD", "").strip() or DEFAULT_MAX_COST_USD
+    try:
+        cap = float(raw)
+    except ValueError:
+        cap = math.nan
+    if not math.isfinite(cap) or cap <= 0:
+        sys.exit(f"--max-cost-usd / MAX_RUN_COST_USD must be a number of US dollars above 0, not {raw!r}. Nothing ran.")
+    return cap
 
 
 async def run(args: argparse.Namespace, make_backend=None) -> int:
     """Render the screens into a temporary folder, ask the model once per target and save the report."""
-    cap = args.max_cost_usd
-    if cap is None:
-        cap = float(os.getenv("MAX_RUN_COST_USD", "").strip() or DEFAULT_MAX_COST_USD)
+    cap = cost_cap(args.max_cost_usd)
     model = current_gemini_model(args.model or os.getenv("OPERON_BROWSER_MODEL") or DEFAULT_MODEL)
     effort = args.effort or os.getenv("OPERON_BROWSER_THINKING", "low") or None
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

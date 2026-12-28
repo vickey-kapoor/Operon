@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
-from evals import live_bench, practice, practice_screens
+from evals import dashboard, live_bench, practice, practice_desktop, practice_screens
 from evals.fixture_site import FixtureSite
 from evals.live_bench import run_task, select_tasks, site_apps
 from evals.practice_sites import ADMIN, CITY, build_apps
@@ -198,3 +199,44 @@ def test_listing_the_screens_renders_nothing_and_has_small_targets(capsys, monke
         html = practice_screens.screen_html(target.screen)
         attr = practice_screens.element(target)[1:-1]
         assert html.count(attr) + html.count(attr.replace('"', "")) == 1, target.id
+
+
+@pytest.mark.parametrize(("flag", "env"), [
+    ("nan", None), ("inf", None), ("0", None), ("-1", "2"), (None, "abc"), (None, "nan"), (None, "inf"), (None, "0"),
+])
+def test_the_screens_run_refuses_a_cap_that_does_not_limit_spend(monkeypatch, flag, env) -> None:
+    def never(*args, **kwargs):
+        raise AssertionError("nothing may render or call a model")
+
+    monkeypatch.setattr(practice_screens, "generate", never)
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    if env is not None:
+        monkeypatch.setenv("MAX_RUN_COST_USD", env)
+    with pytest.raises(SystemExit, match="above 0"):
+        practice_screens.main(["run", *(["--max-cost-usd", flag] if flag else [])])
+
+
+@pytest.mark.parametrize("report", [
+    {"benchmark": "operon-practice-desktop"}, {"suite": "practice-mind2web"}, {"suite": "practice-webarena"},
+])
+def test_the_dashboard_skips_a_practice_report_and_imports_the_rest(tmp_path, monkeypatch, capsys, report) -> None:
+    body = {"summary": {}, "results": [], "started_at": "20261228T101500Z"}
+    (tmp_path / "practice-1.json").write_text(json.dumps({**body, **report}), encoding="utf-8")
+    (tmp_path / "partial-2.json").write_text(json.dumps({**body, **report}), encoding="utf-8")
+    (tmp_path / "apps-3.json").write_text(json.dumps({**body, "suite": "apps"}), encoding="utf-8")
+    stored: list[str] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "fill_changes", lambda conn: 0)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, r: stored.append(r["suite"]) or "key")
+    dashboard.import_reports([tmp_path], MagicMock(), {})
+    assert stored == ["apps"]
+    err = capsys.readouterr().err
+    assert "Skipping practice-1.json" in err and "Skipping partial-2.json" in err and "practice run" in err
+
+
+def test_the_refused_practice_suites_are_the_runners_own() -> None:
+    for suite in live_bench.PRACTICE_SUITES:
+        with pytest.raises(dashboard.UnusableReport):
+            dashboard.prepare({"suite": suite}, {})
+    with pytest.raises(dashboard.UnusableReport):
+        dashboard.prepare({"benchmark": practice_desktop.SPEC.benchmark}, {})

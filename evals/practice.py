@@ -8,10 +8,10 @@ For each benchmark it shows the practice tasks, the free check and the command t
 from __future__ import annotations
 
 import argparse
-import importlib
 import sys
 from dataclasses import dataclass
 
+from evals.practice_desktop import TASKS as DESKTOP_TASKS
 from evals.practice_screens import TARGETS
 from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS
 
@@ -35,13 +35,7 @@ def _live(suite: str) -> tuple[str, str]:
 
 
 def _desktop(part: str) -> Part:
-    try:
-        tasks = importlib.import_module("evals.practice_desktop").TASKS
-    except ModuleNotFoundError as exc:
-        if exc.name != "evals.practice_desktop":
-            raise
-        tasks = []  # until the desktop half of KAN-577 is merged
-    return Part(part, tuple((t["id"], t["instruction"]) for t in tasks if t["part"] == part),
+    return Part(part, tuple((t["id"], t["instruction"]) for t in DESKTOP_TASKS if t["part"] == part),
                 "python -m evals.practice_desktop_free", f"python -m evals.practice_desktop run --part {part}")
 
 

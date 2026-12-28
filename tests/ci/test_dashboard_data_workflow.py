@@ -25,7 +25,7 @@ PAID_NAMES = [
     "Run OSWorld 2.0 test tasks (own VM)",
     "Run Windows Agent Arena test tasks (own VM)",
     "Run OSWorld full list, one part (own VM)",
-    "Run our five sanity tasks with the real models (paid)",
+    "Run our sanity tasks with the real models (paid)",
 ]
 
 

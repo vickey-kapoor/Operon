@@ -10,7 +10,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 # cost cap, a benchmark run that failed, or this import failing.
 # Each run's summary gets its score with a 95% range and the change against the
 # previous run of the same grid cell (KAN-60).
-# The five-task sanity test is followed too (KAN-543): one row per model, mode "sanity", always flagged, so only its
+# The sanity test is followed too (KAN-543): one row per model, mode "sanity", always flagged, so only its
 # cost counts; a failed task there is no failed benchmark and sends no Slack message.
 # The nightly free score (KAN-248): a schedule (04:23 and 05:23 UTC, after the 02:23 nightly "Check code (tests, lint, types)"
 # run on main, which takes about 12-17 minutes) makes the "free-score" job look up the newest completed scheduled run of
@@ -36,7 +36,7 @@ run-name: Save run results to dashboard (${{ github.event.workflow_run.name || (
 on:
   # guarded: the import job skips runs from forks (head repository check) and skipped runs
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our five sanity tasks with the real models (paid)"]
+    workflows: ["Run Operon on test tasks (paid)", "Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)", "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)"]
     types: [completed]
   schedule:
     - cron: "23 4 * * *"

@@ -1,6 +1,6 @@
 # The start of the benchmark VM, operon-osworld on Google Cloud (KAN-224), shared by the benchmarks' own workflows
-# (KAN-511): osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml and osworld-full-bench.yml call it. It is only ever called, never started
-# by itself.
+# (KAN-511): osworld-bench.yml, osworld-v2-bench.yml, waa-bench.yml, osworld-full-bench.yml and the sanity test
+# (sanity.yml, KAN-605) call it. It is only ever called, never started by itself.
 #
 # It checks the model keys and tokens, picks a label for this run, signs in to Google Cloud, starts the VM and puts a
 # one-job (JIT) runner on it (KAN-195). The job waits for Vickey's Approve in the `paid-runs` environment (KAN-282),

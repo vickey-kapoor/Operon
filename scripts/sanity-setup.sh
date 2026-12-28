@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Set up a free GitHub runner (ubuntu-latest) for the sanity test (KAN-526; evals/sanity.py), for both
-# .github/workflows/sanity.yml and sanity-free.yml. The steps are those of osworld-free.yml's probe job.
-# Everything is downloaded here, so nothing is installed or pulled in a step that holds a model key.
+# Set up a free GitHub runner (ubuntu-latest) for the free check of the sanity tasks (KAN-526;
+# .github/workflows/sanity-free.yml). The paid test (sanity.yml) runs on the Google Cloud VM and uses
+# scripts/osworld-vm/setup.sh (KAN-605). The steps are those of osworld-free.yml's probe job.
+# Everything is downloaded here, so nothing is installed or pulled in a step that holds a key.
 # It needs uv on PATH. Under $RUNNER_TEMP it leaves:
 #   OSWorld/          OSWorld at the pinned commit
 #   osw-venv/         Python 3.11 with OSWorld's requirements (CPU-only torch), pinned by sanity-osworld.lock
@@ -41,7 +42,7 @@ echo "OSWorld commit: $(git -C "$osworld" rev-parse HEAD)"
 
 uv venv --python 3.11 "$RUNNER_TEMP/osw-venv"
 osw_python="$RUNNER_TEMP/osw-venv/bin/python"
-# The venv later holds a model key, so nothing goes in by name alone, and each install asks one index only.
+# The venv is later run with keys in the environment (fake ones here), so nothing goes in by name alone, and each install asks one index only.
 # torch and torchvision: the CPU-only builds, so torch does not pull CUDA wheels (several GB). Exact versions, with
 # no hash, because this index cannot be read where the lock is made.
 uv pip install --no-config --python "$osw_python" --no-deps --only-binary :all: \

@@ -517,6 +517,7 @@
       send.disabled = false;
       renderOptions();
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
+      clearAgain();
       $("schedule-note").textContent = "Scheduled for " + whenText(item.next_at) + ".";
       $("schedule-note").hidden = false;
       refreshSchedules();
@@ -542,7 +543,8 @@
       if (body) { given.maxFiles = body.max_files; given.maxBytes = body.max_bytes; }
       if (!given.on) { given.files = []; given.folder = null; }
       renderGiven();
-    }).catch(function () { /* the next visit to the home page tries again */ });
+      fillAgainFolder(true);
+    }).catch(function () { fillAgainFolder(false); /* the next visit to the home page tries again */ });
   }
 
   function fileChip(text, remove) {
@@ -751,6 +753,8 @@
     $("mode-hint").hidden = shown !== "auto";
     $("set-mode-hint").hidden = shown !== "auto";
     renderOptions();
+    renderAgain();
+    renderFollowHint(!!(lastRun && lastRun.done));
   }
 
   // ---- options of a new task ----
@@ -874,6 +878,7 @@
         $("review-plan").checked = false;
         // Keep a draft typed while this request was in flight (KAN-391), and files added meanwhile (KAN-397).
         if ($("task-input").value.trim() === intent) $("task-input").value = "";
+        clearAgain();
         given.files = given.files.filter(function (item) { return sent.indexOf(item) < 0; });
         if (given.folder === folder) given.folder = null;
         renderGiven();
@@ -1035,7 +1040,7 @@
 
   // The big line of the task page. ``rows`` are the steps' own masked fields, oldest first.
   function headlineFor(run, rows) {
-    if (run.done || run.over) return run.intent || "";
+    if (run.done || run.over) return endedHeadline(run, rows);
     if (run.in_takeover) return "You have control";
     if (run.state === "needs_you") {
       var asks = { approval: "Operon needs your OK", plan: "Check the plan", question: "Operon has a question",
@@ -1043,7 +1048,7 @@
       var kind = run.waiting && run.waiting.kind;
       return Object.prototype.hasOwnProperty.call(asks, kind) ? asks[kind] : "Operon needs you";
     }
-    if (run.state === "never_started") return run.state_label || "";
+    if (run.state === "never_started") return (run.state_note && run.state_note.title) || run.state_label || "";
     var now = ((run.plan && run.plan.steps) || []).filter(function (item) { return item.status === "now" && item.text; })[0];
     if (now) return doingWords(String(now.text));
     var done = rows.filter(function (row) { return row.checked_by !== "retried"; });
@@ -1061,7 +1066,7 @@
   function renderHeader(run) {
     var ended = !!(run.done || run.over);
     var title = $("run-title");
-    title.hidden = ended; // an ended task's own words are the headline
+    title.hidden = false;
     title.textContent = run.intent;
     title.title = run.intent;
     var headline = headlineFor(run, stepData(run));
@@ -1076,10 +1081,13 @@
     var words = run.over || run.state === "never_started" || run.done ? stepsText(run.step_count)
       : run.step_count > 0 ? "step " + run.step_count : "";
     counter.hidden = !words;
-    counter.textContent = words ? " \u00b7 " + words : "";
+    counter.textContent = words ? " \u00b7 " + words + endedCost(run) : "";
   }
 
   function renderRun(run) {
+    var held = document.activeElement; // before anything is drawn
+    var endsNow = !!(lastRun && !lastRun.done && !lastRun.over && (run.done || run.over))
+      && !!($("run").contains && $("run").contains(held));
     lastRun = run;
     document.title = run.intent + " - Operon";
     $("stop-run").hidden = !!(run.done || run.over);
@@ -1088,12 +1096,13 @@
     renderRunFiles(run);
     renderSteps(run);
     renderHeader(run);
-    renderAbandoned(run);
+    renderEnded(run);
     updateLiveView(run);
     // Taking control always shows the live picture again: input must never land on an old one.
     if (run.in_takeover && !run.done && !run.over && !control.was) view.picked = null;
     showPicture(); // before updateControl: the live box has to be on screen to take the keyboard
     updateControl(run);
+    if (endsNow) keepFocus(held);
   }
 
   // ---- step log (KAN-390) ----
@@ -1113,7 +1122,7 @@
     tail.textContent = "";
     box.appendChild(plan);
     box.appendChild(list);
-    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], reportLoads: 0 };
+    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], asked: {} };
   }
 
   function freeStepLog() {
@@ -1377,6 +1386,12 @@
     return String(label || "").replace(/the '.*' [a-z_]+/g, "a control").split(/, then |; /);
   }
 
+  // The site a part of a label says was visited, or "".
+  function visitedHost(part) {
+    var m = /^Visited ([^\s\u2026]+)(?: \(\+\d+ more\))?$/.exec(part);
+    return m ? m[1] : "";
+  }
+
   // The last site a step says it visited, up to step ``upto``. A click may have led elsewhere since,
   // so the words say when it was opened, never that it is the page on screen.
   function siteAddress(rows, upto) {
@@ -1384,8 +1399,8 @@
     rows.forEach(function (row) {
       if (row.checked_by === "retried" || (upto !== null && row.step > upto)) return;
       labelParts(row.label).forEach(function (part) {
-        var m = /^Visited ([^\s\u2026]+)(?: \(\+\d+ more\))?$/.exec(part);
-        if (m) found = m[1] + " \u00b7 opened in step " + row.step;
+        var host = visitedHost(part);
+        if (host) found = host + " \u00b7 opened in step " + row.step;
       });
     });
     return found;
@@ -1436,6 +1451,8 @@
     var mine = inControl();
     if (!mine) view.you = null;
     var at = mine ? (view.picked ? null : view.you) : pointerSpot(lastRun, stepRows(), view.picked);
+    // No pointer on the last picture of a task that is over; a picked step keeps its own.
+    if (!view.picked && lastRun && (lastRun.done || lastRun.over)) at = null;
     var box = $(view.picked ? "step-box" : "live-box");
     var img = $(view.picked ? "step-img" : "live-img");
     var natural = img.naturalWidth && img.naturalHeight ? { w: img.naturalWidth, h: img.naturalHeight }
@@ -1958,6 +1975,7 @@
       : hand ? "For example: I signed in, carry on" : "For example: use metres";
     if (draftHeld && !dead) showHeldNote();
     else if (off) $("message-note").hidden = true;
+    renderFollowHint(off && !dead);
   }
 
   function stopRun() {
@@ -2043,24 +2061,182 @@
     });
   }
 
-  // ---- finished run (KAN-394): banner, final answer, summary card, cleaned bundle ----
-  var abandonedSig = ""; // the banner drawn for a run nothing runs any more (KAN-580)
+  // ---- finished run (KAN-394, KAN-583): the answer first, the report when asked for, cleaned bundle ----
+  var SHORT_ANSWER = 120;
+  var ANSWER_CUT = 4000; // the server cuts a longer answer to this many characters, the last one "…"
+  var filesShown = "";
+
+  function over(run) { return !!(run && (run.done || run.over)); }
+
+  function lastAnswer(rows) {
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (rows[i].checked_by !== "retried" && rows[i].answer) return String(rows[i].answer);
+    }
+    return "";
+  }
+
+  function isShortAnswer(text) {
+    var said = text.trim();
+    return said.length <= SHORT_ANSWER && !/[\r\n]/.test(said);
+  }
+
+  // The headline of a task that is over: a short answer itself, else what became of the task.
+  function endedHeadline(run, rows) {
+    if (run.state !== "finished") return (run.state_note && run.state_note.title) || run.state_label || "";
+    var answer = lastAnswer(rows);
+    if (!answer.trim()) return "Operon finished this task";
+    return isShortAnswer(answer) ? answer.trim() : "Operon's answer is below";
+  }
+
+  // The report fetched since this task was last seen to end, never another run's.
+  function endedReport(run) {
+    var report = over(run) && stepLog && stepLog.report;
+    return report && report.run_id === run.run_id ? report : null;
+  }
+
+  function endedCost(run) {
+    var report = endedReport(run);
+    return report ? " \u00b7 " + costText(report.cost_usd) : "";
+  }
+
+  // What cannot have left a site. Anything else after a visit, and the site is not named.
+  var STAYS = /^(Read (text on the screen|the controls on screen|a file|the clipboard)|Scrolled (up|down|left|right)|Looked closer at the screen|Waited|Stopped|Stopped before typing|Typed text|Hovered over( \(-?\d+, -?\d+\))?)$/;
+
+  // The person's own clicks while in control are in no step, so a task with a takeover names no site,
+  // and none is named before the report says there was none.
+  function siteSentence(run, report) {
+    if (run.environment !== "browser" || !report || report.takeovers !== 0) return "";
+    var host = "", stays = false;
+    stepData(run).forEach(function (row) {
+      if (row.checked_by === "retried") return;
+      var label = String(row.label || "");
+      var visits = !row.action_type || row.action_type === "navigate" || row.action_type === "batch";
+      labelParts(label).forEach(function (part) {
+        var visit = visits ? visitedHost(part) : "";
+        if (visit) { host = visit; stays = !/\(\+\d+ more\)$/.test(part); } else if (!STAYS.test(part)) stays = false;
+      });
+      if (/\u2026$/.test(label)) stays = false;
+    });
+    return host && stays ? "Operon read this on " + host + ". " : "";
+  }
+
+  function writtenFiles(rows) {
+    var found = [];
+    rows.forEach(function (row) {
+      (row.tools || []).forEach(function (t) {
+        var m = t.name === "write_file" && t.ok !== false && /^Wrote \d+ bytes to ([\s\S]+)$/.exec(String(t.result || ""));
+        if (!m) return;
+        var path = m[1];
+        if (/\u2026$/.test(path)) { // cut: the call's own line may still hold it whole
+          var ran = /^write_file: (.+)$/.exec(String(t.ran || ""));
+          path = ran && !/\u2026$/.test(ran[1]) ? ran[1] : "";
+        }
+        if (path && found.indexOf(path) < 0) found.push(path);
+      });
+    });
+    return found;
+  }
+
+  function renderWritten(paths) {
+    var sig = JSON.stringify(paths);
+    var box = $("ended-files");
+    box.hidden = !paths.length;
+    if (sig === filesShown) return;
+    filesShown = sig;
+    box.textContent = "";
+    if (!paths.length) return;
+    box.appendChild(el("h2", null, "Files Operon wrote"));
+    var ul = box.appendChild(el("ul"));
+    paths.forEach(function (path) { ul.appendChild(el("li", null, path)); });
+  }
+
+  function renderEnded(run) {
+    var ended = over(run);
+    var finished = ended && run.state === "finished";
+    var report = endedReport(run);
+    var rows = stepData(run);
+    var answer = finished ? lastAnswer(rows) : "";
+    if (finished && !answer && report) answer = report.summary_card.final_answer || "Operon gave no final answer.";
+    // A short answer from the steps is the headline; the headline is not changed when the report comes.
+    var below = !!answer && !(isShortAnswer(answer) && lastAnswer(rows));
+    $("ended-answer").hidden = !below;
+    setText($("ended-answer"), below ? answer : "");
+    var line = "";
+    if (run.state_note) line = (finished ? siteSentence(run, report) : "") + run.state_note.text;
+    if (answer && /\u2026$/.test(answer) && Array.from(answer).length >= ANSWER_CUT) {
+      line += " This is only the start of the answer. Download the report to see all of it.";
+    }
+    $("ended-line").hidden = !line;
+    setText($("ended-line"), line);
+    var written = ended ? writtenFiles(rows) : [];
+    renderWritten(written);
+    $("ended").hidden = !(below || line || written.length);
+    $("run").classList.toggle("ended", ended);
+    $("run").classList.toggle("no-steps", ended && !run.step_count && !rows.length);
+    $("live-img").alt = ended ? "The last screen of this task" : "Live view of the run";
+    var again = $("again-btn");
+    again.hidden = !ended;
+    setText(again, run.state === "finished" ? "Run again" : "Try again");
+    renderReport(run);
+    // The step row's "Final answer:" line goes only while the page shows those words elsewhere.
+    if (answer || (ended && stepLog && stepLog.reportOpen && report)) $("run").setAttribute("data-final", "1");
+    else $("run").removeAttribute("data-final");
+  }
+
+  // Closed until asked for. Only a task that is over has one.
+  function renderReport(run) {
+    var box = $("report");
+    var log = stepLog;
+    var ended = over(run);
+    $("finish").hidden = !ended;
+    var open = !!(ended && log && log.reportOpen);
+    $("report-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    setText($("report-btn"), open ? "Hide report" : "Show report");
+    box.hidden = !open;
+    if (!ended) { box.textContent = ""; if (log) log.drawn = null; return; }
+    if (!open) return;
+    var report = endedReport(run);
+    if (!report) {
+      log.drawn = null;
+      setText(box, log.failed ? "The report could not be loaded." : "Loading the report...");
+    } else if (log.drawn !== report) { // a poll must not close what was opened inside it
+      log.drawn = report;
+      renderFinish(report);
+    }
+  }
+
+  function refreshEnded() {
+    if (!lastRun) return;
+    renderHeader(lastRun);
+    renderEnded(lastRun);
+  }
+
+  function toggleReport() {
+    var log = stepLog;
+    if (!log || !lastRun) return;
+    log.reportOpen = !log.reportOpen;
+    if (log.reportOpen && log.failed && !log.busy) fetchReport(lastRun, log, true);
+    renderEnded(lastRun);
+  }
 
   function clearFinish() {
-    abandonedSig = "";
-    var box = $("finish");
-    box.textContent = "";
-    box.hidden = true;
+    filesShown = "";
+    ["ended", "ended-answer", "ended-line", "ended-files", "finish", "report", "again-btn", "follow-hint"].forEach(function (id) {
+      $(id).hidden = true;
+    });
+    ["ended-answer", "ended-line", "ended-files", "report"].forEach(function (id) { $(id).textContent = ""; });
+    $("run").classList.toggle("ended", false);
+    $("run").classList.toggle("no-steps", false);
     $("run").removeAttribute("data-final");
-    if (stepLog) stepLog.finishId = null;
+    if (stepLog) stepLog.drawn = null;
   }
 
   function listCard(box, title, items, empty) {
-    box.appendChild(el("h3", null, title));
-    if (!items.length) { box.appendChild(el("p", "none", empty)); return; }
-    var ul = el("ul");
+    var part = box.appendChild(el("div", "report-part"));
+    part.appendChild(el("h2", null, title));
+    if (!items.length) { part.appendChild(el("p", "none", empty)); return; }
+    var ul = part.appendChild(el("ul"));
     items.forEach(function (text) { ul.appendChild(el("li", null, text)); });
-    box.appendChild(ul);
   }
 
   function withMore(items, more) {
@@ -2085,34 +2261,8 @@
         a.remove();
         setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
       })
-      .catch(function (e) { if (!(e && e.status === 401)) window.alert("Could not download the bundle."); })
+      .catch(function (e) { if (!(e && e.status === 401)) window.alert("Could not download the report."); })
       .then(function () { button.disabled = false; });
-  }
-
-  function drawBanner(box, state, note, button) {
-    var tones = { finished: "ok", couldnt_finish: "bad" };
-    var banner = el("div", "banner " + (tones[state] || "stopped"));
-    banner.setAttribute("role", "status");
-    banner.appendChild(el("span", "banner-text", note.title));
-    if (button) banner.appendChild(button);
-    banner.appendChild(el("p", "banner-why", note.text));
-    box.appendChild(banner);
-  }
-
-  // An abandoned run has no finished report: only the banner, until a poll says it is working after all.
-  function renderAbandoned(run) {
-    // The server gives a note to a run that is not done only when nothing is running it.
-    if (!(!run.done && run.state_note)) {
-      if (abandonedSig && !run.done) clearFinish();
-      return;
-    }
-    var sig = JSON.stringify([run.state, run.state_note]);
-    if (sig === abandonedSig) return;
-    var box = $("finish");
-    box.textContent = "";
-    drawBanner(box, run.state, run.state_note);
-    box.hidden = false;
-    abandonedSig = sig;
   }
 
   function plainText(text) {
@@ -2133,7 +2283,7 @@
       sum.appendChild(details);
     }
     if (said && !shown) {
-      sum.appendChild(el("h3", null, "What Operon said last"));
+      sum.appendChild(el("h2", null, "What Operon said last"));
       sum.appendChild(el("p", "final-answer", card.final_answer));
     }
   }
@@ -2166,49 +2316,159 @@
     return details;
   }
 
+  // What the open report holds. A finished task's answer is already higher up.
   function renderFinish(report) {
-    var box = $("finish");
+    var box = $("report");
     var card = report && report.summary_card;
-    if (!card || !report.state_note || currentRunId !== report.run_id) return;
+    if (!card || currentRunId !== report.run_id) return;
     box.textContent = "";
-    abandonedSig = "";
-    var dl = el("button", "btn-text", "Download cleaned bundle");
-    dl.type = "button";
-    dl.addEventListener("click", function () { downloadBundle(report.run_id, dl); });
-    drawBanner(box, report.state, report.state_note, dl);
-
-    var finished = report.state === "finished";
-    if (finished) {
-      var final = el("section", "final-card");
-      final.appendChild(el("p", "section-label", "FINAL ANSWER"));
-      final.appendChild(el("p", "final-answer", card.final_answer || "Operon gave no final answer."));
-      box.appendChild(final);
-    }
-
-    var sum = el("section", "summary-card");
-    listCard(sum, "What it did", withMore((card.done || []).map(plainLabel), card.done_more), "Nothing was done.");
-    listCard(sum, "Values it used", withMore((card.values || []).map(function (v) {
+    listCard(box, "What it did", withMore((card.done || []).map(plainLabel), card.done_more), "Nothing was done.");
+    listCard(box, "What it typed", withMore((card.values || []).map(function (v) {
       return "Step " + v.step + ": " + v.value;
     }), card.values_more), "No typed values.");
-    listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
-    listCard(sum, "What it couldn't do", withMore((card.could_not || []).map(plainLabel), card.could_not_more), "Nothing left over.");
-    if (!finished) unfinishedWords(sum, report.state, card);
-    box.appendChild(sum);
+    listCard(box, "How it was checked", card.checked || [], "Nothing was checked.");
+    listCard(box, "What it couldn't do", withMore((card.could_not || []).map(plainLabel), card.could_not_more), "Nothing left over.");
+    if (report.state !== "finished") {
+      var words = el("div", "report-part");
+      unfinishedWords(words, report.state, card);
+      if (words.firstChild) box.appendChild(words);
+    }
     if (report.step_table) box.appendChild(stepTimes(report.step_table));
-    box.hidden = false;
-    $("run").setAttribute("data-final", "1"); // the card holds the answer, so the stop row does not repeat it
-    if (stepLog) stepLog.finishId = report.run_id;
   }
 
+  // The words under "Ask for something more": a follow-up starts at once.
+  function renderFollowHint(shown) {
+    var hint = $("follow-hint");
+    hint.hidden = !shown;
+    if (!shown) return;
+    setText(hint, "Starts a new task right away. It knows what this one did."
+      + ((settings.mode || server.mode) === "auto"
+        ? " Ask me is set to never. Blocked actions still stop, and the intent check, if on, can still ask." : ""));
+  }
+
+  // The button that had the keyboard is gone or turned off: it goes to "Run again".
+  function keepFocus(held) {
+    if (held === $("live-keys") || held.disabled || held.isConnected === false
+        || (held.closest && held.closest("[hidden]")) || (held.getClientRects && !held.getClientRects().length)) {
+      $("again-btn").focus();
+    }
+  }
+
+  // ---- "Run again": fills Home from an ended task and starts nothing (KAN-583)
+  var again = null;
+
+  function runAgain() {
+    var run = lastRun;
+    if (!run) return;
+    var draft = $("task-input").value.trim();
+    var text = String(run.intent || "");
+    if (((draft && draft !== text.trim()) || given.files.length || given.folder)
+        && !window.confirm("Replace what you typed on Home with this task?")) return;
+    given.files = [];
+    given.folder = null;
+    again = { run: run, folder: run.work_folder ? "waiting" : "" };
+    navigate("/app");
+    $("task-input").value = text;
+    document.querySelector('input[name="env"][value="' + (run.environment === "desktop" ? "desktop" : "browser") + '"]').checked = true;
+    $("review-plan").checked = !!run.review_plan;
+    $("schedule-on").checked = false;
+    $("home-error").hidden = true;
+    renderGiven();
+    renderAgain();
+  }
+
+  // The folder waits for the server to say it takes folders.
+  function fillAgainFolder(answered) {
+    if (!again || again.folder !== "waiting") return;
+    var path = String(again.run.work_folder);
+    if (answered && given.on && !given.files.length && path.indexOf("[secret]") < 0) {
+      given.folder = { path: path };
+      again.folder = "";
+      renderGiven();
+    } else {
+      again.folder = "missed";
+    }
+    renderAgain();
+  }
+
+  // Everything the new task will not have as the earlier one had it.
+  function againText() {
+    var run = again.run;
+    var text = String(run.intent || "");
+    var lines = ["Filled in from your earlier task. Nothing starts until you press Start."];
+    if (!text) lines.push("The task text cannot be shown. Type it again.");
+    if (run.files && run.files.length) lines.push("Add these files again: " + run.files.join(", ") + ".");
+    if (again.folder === "missed") lines.push("The folder could not be filled in: " + run.work_folder + ".");
+    var now = settings.mode || server.mode;
+    var was = MODE_WORDS[run.permission_mode];
+    if (was && now !== run.permission_mode) {
+      lines.push("Ask me was \"" + was + "\"" + (now ? "; it is now \"" + MODE_WORDS[now] + "\"." : "."));
+    }
+    if (run.max_steps && run.max_steps !== settings.maxSteps) {
+      lines.push("The step limit was " + run.max_steps + "; it is now " + settings.maxSteps + ". You can change it in Settings.");
+    }
+    if (run.start_url) lines.push("It started at " + run.start_url + "; name the site in the task if it matters.");
+    if (run.follow_up) lines.push("It followed up on an earlier task. The new one will not know what that one did.");
+    if (text.indexOf("[secret]") >= 0) lines.push("A secret in the text is hidden as [secret]. Type it again before you start.");
+    return lines.join(" ");
+  }
+
+  function renderAgain() {
+    if (!again) return;
+    setText($("again-note"), againText());
+    $("again-note").hidden = false;
+  }
+
+  function clearAgain() {
+    again = null;
+    $("again-note").hidden = true;
+    setText($("again-note"), "");
+  }
+
+  function initEnded() {
+    $("again-btn").addEventListener("click", runAgain);
+    $("report-btn").addEventListener("click", toggleReport);
+    $("report-download").addEventListener("click", function () {
+      if (currentRunId) downloadBundle(currentRunId, $("report-download"));
+    });
+    $("task-input").addEventListener("input", function () { if (!$("task-input").value.trim()) clearAgain(); });
+    $("set-max").addEventListener("change", renderAgain);
+  }
+
+  // The report of a task that is over. While it runs, the same route only brings the older steps.
+  function fetchReport(run, log, ended) {
+    var turn = log.turn = (log.turn || 0) + (ended ? 1 : 0);
+    if (ended) { log.report = null; log.failed = false; log.busy = true; }
+    function stale() { return stepLog !== log || (ended && log.turn !== turn); }
+    api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/report").then(function (report) {
+      if (stale()) return;
+      mergeSteps((report && report.timeline) || []);
+      if (!ended) return;
+      log.busy = false;
+      if (report && report.run_id === run.run_id && report.summary_card) log.report = report;
+      else log.failed = true;
+      refreshEnded();
+    }).catch(function () { // the status window still shows the newest steps
+      if (stale() || !ended) return;
+      log.busy = false;
+      log.failed = true;
+      refreshEnded();
+    });
+  }
+
+  // Once while it runs, once when nothing runs it any more, once when it is done.
   function loadReportOnce(run) {
     var log = stepLog;
-    if (log.reportLoads >= 2 || (log.reportLoads === 1 && !run.done)) return;
-    log.reportLoads += 1;
-    api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/report").then(function (report) {
-      if (stepLog !== log) return;
-      mergeSteps((report && report.timeline) || []);
-      if (run.done) renderFinish(report);
-    }).catch(function () { /* the status window still shows the newest steps */ });
+    var phase = run.done ? "done" : run.over ? "over" : "start";
+    if (phase === "start" && (log.asked.over || log.asked.done)) { // working again: that report is old
+      log.asked.over = log.asked.done = false;
+      log.turn += 1;
+      log.report = null;
+      log.failed = log.busy = false;
+    }
+    if (log.asked[phase]) return;
+    log.asked[phase] = true;
+    fetchReport(run, log, phase !== "start");
   }
 
   function renderSteps(run) {
@@ -2688,6 +2948,7 @@
       b.type = "button";
       b.addEventListener("click", function () {
         $("task-input").value = text;
+        clearAgain();
         $("task-input").focus();
       });
       $("samples").appendChild(b);
@@ -2700,6 +2961,7 @@
     initTaskFiles();
     initSchedule();
     initReplay();
+    initEnded();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });

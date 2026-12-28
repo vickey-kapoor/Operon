@@ -615,6 +615,10 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "plan": plan_field(record),
         "files": [mask_for_api(Path(path).name) for path in getattr(record, "task_files", [])],
         "work_folder": mask_for_api(getattr(record, "work_folder", None)),
+        # KAN-583: what "Run again" fills the Home page from.
+        "start_url": mask_for_api(getattr(record, "start_url", None)),
+        "review_plan": getattr(record, "plan_review", None) is not None,
+        "follow_up": bool(getattr(record, "follow_up_of", None)),
     }
 
 
@@ -1208,8 +1212,10 @@ async def build_report(run_id: str) -> dict[str, Any]:
         summary += f", {takeovers} takeover{'s' if takeovers != 1 else ''}"
     summary += "."
     final_message = _final_message(steps, record)
+    state = run_state.state_fields(
+        record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None)
     card = None
-    if status in TERMINAL:
+    if status in TERMINAL or state["over"]:  # a task nothing runs any more has a report too (KAN-583)
         card = step_feed.finished_summary(
             feed,
             steps,
@@ -1225,8 +1231,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "status": status.value,
         "outcome": outcome,
         "done_checked": done_checked(record),
-        **run_state.state_fields(
-            record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None),
+        **state,
         "summary": summary,
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,

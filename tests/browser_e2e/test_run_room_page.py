@@ -106,7 +106,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             expect(page.locator("#live-caption")).to_have_text("The screen after step 3", timeout=15_000)
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
-            expect(page.locator("#step-counter")).to_have_text("\u00b7 3 steps")
+            expect(page.locator("#step-counter")).to_contain_text("\u00b7 3 steps")  # the cost follows once the report is in
             assert len(starts) == 1, "a repeated Ctrl+Enter started the task twice"
             expect(page.locator("#steps .step-row .step-answer")).to_have_text("Final answer: " + ANSWER)  # in the row, whole, not 80 characters
 

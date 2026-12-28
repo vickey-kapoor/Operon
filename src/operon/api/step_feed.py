@@ -613,7 +613,7 @@ def finished_summary(
         if done_checked is True:
             checked.append("A separate check agreed the task was done.")
         elif done_checked is False:
-            checked.append("Nothing checked it: the model said the task was done.")
+            checked.append("Nothing checked it. Operon itself said the task was done.")
         else:
             checked.append("No check was saved for this run.")
     else:

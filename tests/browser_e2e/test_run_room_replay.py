@@ -46,7 +46,7 @@ def test_a_finished_run_replays_step_by_step(tmp_path: Path, site, monkeypatch: 
             page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
             run_url = page.url
-            expect(page.locator("#finish .final-answer")).to_have_text(ANSWER, timeout=60_000)
+            expect(page.locator("#headline-text")).to_have_text(ANSWER, timeout=60_000)
             expect(page.locator("#steps .step-row .step-label")).to_have_count(5, timeout=15_000)
             labels = page.locator("#steps .step-row .step-label").all_inner_texts()
 

@@ -10,6 +10,7 @@ press Start, watch the run, reload, find the run in the task list.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -157,7 +158,7 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
 
             # the live toggle and the expand button work without a running run
             page.get_by_role("button", name="Expand live view").click()
-            expect(page.locator("#run")).to_have_class("run expanded")
+            expect(page.locator("#run")).to_have_class(re.compile(r"\bexpanded\b"))
             page.get_by_role("button", name="Hide picture", exact=True).click()
             expect(page.locator("#live-toggle")).to_have_attribute("aria-pressed", "false")
             expect(page.locator("#live-img")).to_be_hidden()

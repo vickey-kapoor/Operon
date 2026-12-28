@@ -199,6 +199,11 @@ const render = (r) => ctx.renderRun(r);
   render(run("working"));
   out.revived = [$("ended").hidden, $("finish").hidden, $("again-btn").hidden, $("step-counter").textContent,
     $("run").classList.contains("ended"), $("live-img").alt, $("report").textContent];
+  out.typing = [$("live-keys").hidden];
+  render(run("finished"));
+  out.typing.push($("live-keys").hidden);
+  ctx.clearFinish();
+  out.typing.push($("live-keys").hidden);
   render(run("finished"));
   out.ended_again = [calls.length, $("step-counter").textContent, shown("report")];
   await reply(report({ cost_usd: 1.25 }));
@@ -240,6 +245,8 @@ const render = (r) => ctx.renderRun(r);
   };
   out.focus = [focus((h) => { h.hidden = true; }), focus((h) => { h.disabled = true; }),
     focus((h) => { h.isConnected = false; }), focus(() => {})];
+  open(); $("run").children = [$("live-keys")]; render(run("working")); doc.activeElement = $("live-keys"); render(run("finished"));
+  out.typing_focus = doc.activeElement === $("again-btn");
   open(); $("run").children = [$("stop-run")]; doc.activeElement = null; render(run("finished"));
   out.focus.push(doc.activeElement === null ? "untouched" : "taken");
 
@@ -395,6 +402,7 @@ def test_the_report_is_asked_for_once_a_phase_and_again_after_a_failure(out: dic
 def test_a_task_that_works_again_loses_every_ended_part(out: dict) -> None:
     assert out["revived"] == [True, True, True, " \u00b7 step 3", False, "Live view of the run", ""]
     assert out["ended_again"] == [4, " \u00b7 3 steps", "Loading the report..."]
+    assert out["typing"] == [False, True, False]  # the live typing box goes with the task and comes back
     assert out["last"][0] == " \u00b7 3 steps \u00b7 $1.25" and out["last"][1] == -1  # the answer is not repeated
     assert out["last"][2] == "The last screen of this task"
     assert out["other"] == " \u00b7 3 steps"
@@ -408,6 +416,7 @@ def test_written_files_stay_in_sight_and_an_empty_task_shows_no_empty_parts(out:
 
 def test_the_keyboard_moves_only_when_what_held_it_is_gone(out: dict) -> None:
     assert out["focus"] == ["moved", "moved", "moved", "stayed", "untouched"]
+    assert out["typing_focus"] is True
 
 
 def test_run_again_fills_home_and_starts_nothing(out: dict) -> None:

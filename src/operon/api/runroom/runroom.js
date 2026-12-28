@@ -2191,6 +2191,7 @@
     $("run").classList.toggle("ended", ended);
     $("run").classList.toggle("no-steps", ended && !run.step_count && !rows.length);
     $("live-img").alt = ended ? "The last screen of this task" : "Live view of the run";
+    $("live-keys").hidden = ended; // nothing can be typed into a task that is over
     var again = $("again-btn");
     again.hidden = !ended;
     setText(again, run.state === "finished" ? "Run again" : "Try again");
@@ -2245,6 +2246,7 @@
     $("run").classList.toggle("ended", false);
     $("run").classList.toggle("no-steps", false);
     $("run").removeAttribute("data-final");
+    $("live-keys").hidden = false;
     if (stepLog) stepLog.drawn = null;
   }
 

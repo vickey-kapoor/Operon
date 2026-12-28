@@ -203,6 +203,30 @@ def test_the_answer_falls_back_to_words_only(tmp_path, monkeypatch, words, ratio
     assert live_bench._run_answer("x") == answer
 
 
+def _stop_row(rationale: str, text: str | None = None) -> dict:
+    """A STOP step as run.jsonl holds it."""
+    return {"policy_decision": {"words_only": None, "rationale": rationale},
+            "executed_action": {"action": {"action_type": "stop", "text": text}}}
+
+
+@pytest.mark.parametrize(
+    ("rows", "answer"),
+    [
+        ([_stop_row("I counted them.", "4")], "4"),  # done with an answer
+        ([_stop_row("There are 4.")], "There are 4."),  # completion words, no text
+        ([_stop_row("")], None),  # done that said nothing
+        ([_stop_row("Model gave up: I only saw 4 of them")], None),  # fail, give_up, a give-up in words
+        ([_stop_row("\n Model gave up: no reason given")], None),
+        ([_stop_row("", "Model gave up: stuck on 4")], None),
+        ([_stop_row("Done.", "4"), _stop_row("Model gave up: not sure")], None),
+    ],
+)
+def test_a_practice_answer_is_never_a_give_up_line(tmp_path, monkeypatch, rows, answer) -> None:
+    monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path)
+    (tmp_path / "run.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert live_bench._run_answer("x") == answer
+
+
 async def test_the_words_only_answer_survives_the_run_end_row(tmp_path, monkeypatch) -> None:
     store = FileBackedRunStore(tmp_path)
     run_id = store.create_run("How many are pending?").run_id

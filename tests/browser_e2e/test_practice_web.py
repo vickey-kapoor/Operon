@@ -28,6 +28,7 @@ from evals.gemini_stub import Stub, call, wait
 from evals.grounding import score
 from evals.practice_sites import ADMIN, CITY, build_apps
 from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS, grade
+from tests.evals.site_http import async_site_client
 
 TASKS = {t.name: t for t in [*MIND2WEB_TASKS, *WEBARENA_TASKS]}
 ALEX = "alex.kim@example.com"
@@ -274,8 +275,7 @@ async def test_the_real_server_and_live_bench_grade_a_practice_run(
         [sys.executable, "-m", "uvicorn", "operon.api.server:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers={"X-API-Key": key}, timeout=60,
-                                     verify=False) as client:
+        async with async_site_client(f"http://127.0.0.1:{port}", headers={"X-API-Key": key}, timeout=60) as client:
             await _wait_until_up(client, server)
             await live_bench.require_no_browser_profile(client)
             result = await live_bench.run_task(client, task, judge, timeout_s=90, approve_pauses=2, site=practice_site)

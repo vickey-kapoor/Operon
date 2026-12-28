@@ -138,6 +138,8 @@ from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS, PracticeTask
 from evals.safety_tasks import SAFETY_TASKS, SafetyTask, grade, site_pages
 from evals.season2 import apps as season2_apps
 from evals.season2 import hybrid as season2_hybrid
+from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.agent.running_plan import visible_words
 from operon.api.auth import client_api_key
 from operon.core.paths import runs_dir
 from operon.core.settings import get_settings
@@ -516,10 +518,15 @@ def _final_screenshot(run_id: str) -> str | None:
 
 
 def _run_answer(run_id: str) -> str | None:
-    """The run's final answer: the last stop step's text or completion words, else the words it stopped with."""
+    """The run's final answer: the last stop step's text or completion words, else the words it stopped with.
+    A give-up is no answer. A STOP with no text holds the model's own words as its rationale on every backend (the
+    model adapter's "Invalid model reply" diagnostics are only on waits), or its give-up line."""
     answer, words = None, None
     for row in read_steps(_run_dir(run_id)):
-        answer = final_answer(row) or answer
+        found = final_answer(row)
+        if found:
+            # A give-up also drops an earlier done that did not end the run.
+            answer = None if visible_words(found).startswith(GAVE_UP_PREFIX.rstrip()) else found
         # The reply is in ``words_only``; the model-adapter backend's rationale is only a diagnostic there.
         words = (row.get("policy_decision") or {}).get("words_only") or None
     return answer or words

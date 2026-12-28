@@ -68,6 +68,7 @@ const ctx = {
   control: { was: false, busy: false, picture: null },
   currentRunId: "r1", lastRun: null, recentRuns: [], answered: null,
   stepLog: { tail: el("div"), approvalSig: "" },
+  view: { picked: null, you: null }, showPicture() {},
   renderSidebar: () => renders++, renderRunFiles() {}, renderSteps() {}, controlError() {}, openLive() {},
   downloadBundle() {},
 };
@@ -279,11 +280,11 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     assert out["no_step"] == "Working" and out["one_step"] == "Stopped" + dot + "1 step"
     assert out["pill"] == {
         "working": ["Working", "pill progress"], "needs_you": ["Needs you", "pill waiting"],
-        "finished": ["Finished", "pill progress"], "couldnt_finish": ["Couldn't finish", "pill bad"],
+        "finished": ["Finished", "pill ok"], "couldnt_finish": ["Couldn't finish", "pill bad"],
         "stopped": ["Stopped", "pill"], "never_started": ["Never started", "pill"],
     }
     assert out["takeover"] == "Needs you"
-    assert out["counter"]["working"] == "Step 3 of 25" and out["counter"]["stopped"] == "3 steps"
+    assert out["counter"]["working"] == dot + "step 3" and out["counter"]["stopped"] == dot + "3 steps"
     assert out["synced"] == ["needs_you", 3, 1]
 
     finished, failed, same, stopped = (out[k] for k in ("finished", "failed", "same", "stopped"))
@@ -307,14 +308,14 @@ def test_the_run_room_shows_the_true_state(tmp_path: Path) -> None:
     assert out["back"] == {"stop": False, "control": False, "composer": False, "send": False, "finish": "", "tail": ""}
     for state, label in (("couldnt_finish", "Couldn't finish"), ("never_started", "Never started")):
         (ended, button, note_hidden), back, back_note_hidden = out["revived"][state]
-        assert ended[0] == label and ended[1] == "3 steps" and ended[2] is True and ended[3] is False
+        assert ended[0] == label and ended[1] == " \u00b7 3 steps" and ended[2] is True and ended[3] is False
         assert ended[5] == "This task has ended. Start a new one from the home page."
         assert button == "Send" and note_hidden  # no "Press Start follow-up again" on a box that cannot
-        assert back[:4] == ["Working", "Step 3 of 25", False, True] and back[4] == ""
-        assert back[5] == "Type a message, or press Stop" and back_note_hidden
+        assert back[:4] == ["Working", " \u00b7 step 3", False, True] and back[4] == ""
+        assert back[5] == "For example: use metres" and back_note_hidden
     assert out["interrupted"] == ["Needs you", False, "", False]
     assert out["cut"] == [
-        "Never started", "0 steps", False, "Cut\nPress Resume to start it.", False,
+        "Never started", " \u00b7 0 steps", False, "Cut\nPress Resume to start it.", False,
         "There is no picture for this task.", ["Resume"], "Never started \u00b7 you can resume it"]
     assert out["cut_back"] == ["", "Working"]
     assert "This task reached its dollar limit" in out["limits"]["cost"]

@@ -58,7 +58,11 @@ from operon.agent.intent_check import (
     check_intent,
 )
 from operon.agent.loop_flag import loop_note, record_loop_flag
-from operon.agent.perception import PerceptionLowQualityError, PerceptionService
+from operon.agent.perception import (
+    PerceptionLowQualityError,
+    PerceptionService,
+    smart_capture,
+)
 from operon.agent.perception.capture import CaptureService
 from operon.agent.perception.expect_check import (
     EXPECT_INSTRUCTION,
@@ -75,6 +79,7 @@ from operon.agent.perception.fresh_look import (
     spot_changed,
 )
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
+from operon.agent.perception.smart_capture import ReducedScreen
 from operon.agent.phone_limits import phone_refusal, refused_result
 from operon.agent.planner import (
     PLANNER_DEADLINE_S,
@@ -1010,6 +1015,9 @@ class RunScratch:
     expect_reminded: int = 0
     # KAN-426: the planner's steps as it wrote them, for the task note; ``plan.json`` holds a masked copy.
     plan_steps: list[str] | None = None
+    # KAN-571 (OPERON_SMART_CAPTURE): the last action's small frames, and the last step's screen made small.
+    small_frames: list[bytes] = field(default_factory=list)
+    last_screen: ReducedScreen | None = None
     # KAN-396, the planner model: why it is to be asked (kept until an ask succeeds), whether it has
     # answered in this process, and whether the current run of failed actions already made it ask.
     planner_reason: str | None = None
@@ -1028,6 +1036,8 @@ class RunScratch:
         self.dialog_skipped_fp = None
         self.planner_given = False
         self.planner_fail_asked = False
+        self.small_frames = []
+        self.last_screen = None
 
 
 def _planner_active(record) -> bool:
@@ -2388,6 +2398,7 @@ class AgentLoop:
         await self._warmup_stage(ctx)
         await self._consume_force_fresh_perception(ctx.record)
         await self._capture_stage(ctx)
+        await self._smart_capture_stage(ctx)
         self._consume_override_hint(ctx)
         self._add_task_note(ctx)
         self._add_secrets_hint(ctx)
@@ -2510,7 +2521,8 @@ class AgentLoop:
     async def _warmup_wait(self) -> None:
         """Wait before the first screenshot: until the screen is still (OPERON_SETTLE_DETECT), else 2.5 s."""
         settle_now = getattr(self.executor, "settle_now", None)
-        if not (get_settings().settle_detect and inspect.iscoroutinefunction(settle_now)):
+        settings = get_settings()
+        if not ((settings.settle_detect or settings.smart_capture) and inspect.iscoroutinefunction(settle_now)):
             await asyncio.sleep(_WARMUP_DELAY_S)
             return
         await settle_now(_WARMUP_DELAY_S, min_s=FIRST_STEP_MIN_WAIT_S)
@@ -2519,12 +2531,44 @@ class AgentLoop:
         pop = getattr(self.executor, "pop_change_note", None)
         if callable(pop):
             pop()
+        self._pop_small_frames()
 
     async def _capture_stage(self, ctx: StepContext) -> None:
         _trace("  1 CAPTURE", "taking screenshot via CaptureService")
         _t0 = time.perf_counter()
         ctx.frame = await self.capture_service.capture(ctx.record)
         _trace("  1 CAPTURE OK", f"{ctx.record_stage('capture', _t0):.2f}s  frame={type(ctx.frame).__name__}")
+
+    async def _smart_capture_stage(self, ctx: StepContext) -> None:
+        """OPERON_SMART_CAPTURE (KAN-571): hand the model, for this screenshot, the last action's small frames
+        and a close-up of what changed. Extra pictures only: a failure here never fails the step."""
+        add = getattr(self.perception_service, "add_step_images", None)
+        if not get_settings().smart_capture or not callable(add):
+            return
+        scratch = self._scratch(ctx.run_id)
+        images = smart_capture.frame_images(scratch.small_frames)
+        previous, scratch.small_frames, scratch.last_screen = scratch.last_screen, [], None
+        path = ctx.frame.artifact_path
+        try:
+            origin = (ctx.frame.monitor_left, ctx.frame.monitor_top)
+            current = scratch.last_screen = await asyncio.to_thread(smart_capture.reduce_screen, path, origin)
+            crop = await asyncio.to_thread(smart_capture.close_up, previous, current, path)
+            if crop is not None:
+                images.append(smart_capture.ExtraImage(crop, "image/png", "smart_closeup.png"))
+        except Exception as exc:
+            self._recovered(ctx.run_id, "smart_close_up", exc)
+        try:
+            add(images, ctx.run_id, path)
+            for image in images:
+                (Path(path).parent / image.name).write_bytes(image.data)
+        except Exception as exc:
+            self._recovered(ctx.run_id, "smart_capture", exc)
+
+    def _pop_small_frames(self) -> list[bytes]:
+        """The executor's small frames since the last call, forgotten there (KAN-571)."""
+        pop = getattr(self.executor, "pop_small_frames", None)
+        frames = pop() if callable(pop) else None
+        return frames if isinstance(frames, list) else []
 
     def _consume_override_hint(self, ctx: StepContext) -> None:
         """Hand the model any correction the user sent during a HITL pause.
@@ -3080,6 +3124,8 @@ class AgentLoop:
                 raise
             if not same:
                 self._peek(ctx.run_id).dialog_approved = None
+        # Frames of anything before this action (a start page, a wait before the screenshot) are not its effect.
+        self._pop_small_frames()
         try:
             self._set_dialog_policy(ctx)
             await self._execute_attempt(ctx)
@@ -3100,6 +3146,8 @@ class AgentLoop:
         self._absorb_dialog_message(ctx)
         self._note_cancelled_dialog(ctx)
         self._pass_on_change_note(ctx)
+        if frames := self._pop_small_frames():
+            self._scratch(ctx.run_id).small_frames = frames  # sent with the next screenshot
         await self._verify_attempt(ctx)
         if not await self._planner_report(ctx):
             await self._check_done_proof(ctx)

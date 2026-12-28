@@ -13,8 +13,9 @@ The loop is a small *frame stream*. Anything that wants the frames between steps
 subscribe as a :class:`FrameObserver`: the between-step change note (KAN-111) and a
 later UI detector (KAN-118) plug in here without changing the executors.
 
-Off by default: with ``OPERON_SETTLE_DETECT`` (and ``OPERON_CHANGE_NOTE``, which needs the
-same frames) unset, :func:`settle_after_action` is exactly the old ``asyncio.sleep``.
+Off by default: with ``OPERON_SETTLE_DETECT`` (and ``OPERON_CHANGE_NOTE`` and
+``OPERON_SMART_CAPTURE``, which need the same frames) unset, :func:`settle_after_action` is
+exactly the old ``asyncio.sleep``.
 """
 
 from __future__ import annotations
@@ -205,7 +206,7 @@ async def settle_after_action(
     runs for up to ``OPERON_SETTLE_MAX_S``.
     """
     settings = get_settings()
-    if not (settings.settle_detect or settings.change_note):
+    if not (settings.settle_detect or settings.change_note or settings.smart_capture):
         await asyncio.sleep(fallback_delay)
         return None
     result = await wait_until_settled(

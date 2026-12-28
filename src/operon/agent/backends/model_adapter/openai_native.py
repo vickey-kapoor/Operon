@@ -61,6 +61,7 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
+from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
@@ -399,6 +400,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         # What the last turn's calls came to, recorded on its history entry once the request succeeds.
         outcome = self._outcome(conv, state) if conv.pending else ""
         input_items, advice = await self._input(conv, state, image, outcome, restart=restart)
+        input_items = _with_step_images(input_items, self.step_images_for(state.run_id, screenshot.artifact_path))
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
         instructions = _instructions()
@@ -721,6 +723,18 @@ class OpenAIComputerUseBackend(AgentBackend):
         if hints:
             parts.append(ADVISORY_HEADING + "\n".join(f"- {h}" for h, _ in hints))
         return "\n".join(parts), kept_advice(hints)
+
+
+def _with_step_images(items: list[dict[str, Any]], images: list[ExtraImage]) -> list[dict[str, Any]]:
+    """The request's input with the step's extra pictures (KAN-571) after the screenshot; ``items`` itself when
+    there are none. They join the last user message, or one of their own after the call outputs."""
+    if not images:
+        return items
+    extra: list[dict[str, Any]] = [{"type": "input_text", "text": LABEL}]
+    extra += [{"type": "input_image", "image_url": i.data_url} for i in images]
+    if items and items[-1].get("role") == "user":
+        return [*items[:-1], {**items[-1], "content": [*items[-1]["content"], *extra]}]
+    return [*items, {"role": "user", "content": extra}]
 
 
 def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction]) -> str:

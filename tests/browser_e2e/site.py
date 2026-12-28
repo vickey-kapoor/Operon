@@ -203,6 +203,8 @@ class TestSite:
         if path == "/event":
             self.events.append(f"{request.get('kind')}:{request.get('value')}")
             return Reply("ok", content_type="text/plain")
+        if path == "/timed":
+            return self._timed_page()
         if path == "/delayed":
             body = (
                 f'<a id="late" class="btn" style="{_box_style("delayed_button")};display:none" '
@@ -245,6 +247,19 @@ class TestSite:
                 self.cart.clear()
             return redirect("/t/thanks")
         return None
+
+    def _timed_page(self) -> Reply:
+        """KAN-571: a button whose click moves a box across the page in timed steps, then it rests."""
+        return _page(
+            "Timed",
+            '<div id="start" style="position:absolute;left:40px;top:40px;width:160px;height:60px;background:#0a58ca">'
+            '</div><div id="box" style="position:absolute;left:100px;top:300px;width:120px;height:120px;'
+            'background:#d00"></div>',
+            script=(
+                "document.getElementById('start').onclick=()=>{let n=0;const t=setInterval(()=>{n+=1;"
+                "document.getElementById('box').style.left=(100+n*40)+'px';if(n===10)clearInterval(t)},100)}"
+            ),
+        )
 
     def _confirm_page(self) -> Reply:
         body = f'<div id="go" class="btn" style="{_box_style("confirm_btn")}">Delete everything</div>'

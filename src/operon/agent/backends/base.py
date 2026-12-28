@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from operon.agent.perception.smart_capture import ExtraImage
 from operon.agent.short_context import PersonNote, SummaryCache
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -87,6 +88,21 @@ class AgentBackend(ABC):
             caches = self._summary_caches = {}
         return caches.setdefault(run_id, SummaryCache())
 
+    # Each run's extra pictures (KAN-571, OPERON_SMART_CAPTURE) and the screenshot they were made for.
+    _step_images: dict[str, tuple[str, list[ExtraImage]]]
+
+    def add_step_images(self, images: list[ExtraImage], run_id: str, screenshot_path: str) -> None:
+        """The pictures to send beside ``screenshot_path`` (empty: none). The loop calls this every step."""
+        kept = getattr(self, "_step_images", None)
+        if kept is None:
+            kept = self._step_images = {}
+        kept[run_id] = (screenshot_path, list(images))
+
+    def step_images_for(self, run_id: str, screenshot_path: str) -> list[ExtraImage]:
+        """The pictures for this request: none for any other screenshot than the one they were made for."""
+        path, images = getattr(self, "_step_images", {}).get(run_id, ("", []))
+        return images if path == screenshot_path else []
+
     @property
     def model_label(self) -> str | None:
         """The model this backend talks to, for the step log. None when it does not know."""
@@ -134,7 +150,7 @@ class AgentBackend(ABC):
         self.discard_held_actions(run_id, f"Not executed: {reason}")
 
     # Per-run caches the backends keep, keyed by run_id.
-    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches")
+    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches", "_step_images")
 
     def release_run(self, run_id: str) -> None:
         """The run finished: drop everything kept for it (conversation, last frame,

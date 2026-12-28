@@ -22,6 +22,7 @@ from uuid import uuid4
 import mss
 import mss.tools
 import pyperclip
+from PIL import Image
 
 from operon.agent.app_catalog import APP_LAUNCH_TARGETS
 from operon.agent.perception.change_note import ChangeNoteBuffer
@@ -34,6 +35,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
+from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure.backend import StructureBackend
 from operon.core.held_keys import (
     held_key_pyautogui,
@@ -765,6 +767,7 @@ class DesktopExecutor(Executor):
         self._type_interval = type_interval
         self._post_action_delay = post_action_delay
         self._change_notes = ChangeNoteBuffer()
+        self._small_frames = SmallFrameBuffer()
         self._post_launch_delay = post_launch_delay
         self._current_run_id: str | None = None
         self._launched_processes: dict[str, list[subprocess.Popen]] = {}
@@ -1115,21 +1118,27 @@ class DesktopExecutor(Executor):
 
     async def settle_now(self, fallback_delay: float, *, min_s: float | None = None) -> None:
         """Wait for the screen to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
-        await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
+        await self._small_frames.settle(self._change_notes.settle, self._grab_signature, fallback_delay, min_s=min_s)
+
+    def pop_small_frames(self) -> list[bytes]:
+        """The small frames of a moving screen since the last call (OPERON_SMART_CAPTURE)."""
+        return self._small_frames.pop()
 
     def pop_change_note(self) -> str | None:
         """The change notes collected since the last call (OPERON_CHANGE_NOTE), or None."""
         return self._change_notes.pop()
 
-    async def _grab_signature(self) -> bytes | None:
-        """One small grayscale frame of the screen, for settle detection."""
-        return await asyncio.to_thread(self._grab_signature_sync)
+    async def _grab_signature(self, keep: Callable[[Image.Image], None] | None = None) -> bytes | None:
+        """One small grayscale frame of the screen, for settle detection; ``keep`` also gets the grabbed image."""
+        return await asyncio.to_thread(self._grab_signature_sync, keep)
 
-    def _grab_signature_sync(self) -> bytes | None:
+    def _grab_signature_sync(self, keep: Callable[[Image.Image], None] | None = None) -> bytes | None:
         try:
             with _mss() as sct:
                 monitor = _foreground_monitor() or sct.monitors[1]
                 shot = screen_grab.grab_rgb(sct, monitor)
+                if keep is not None:
+                    keep(Image.frombytes("RGB", shot.size, bytes(shot.rgb)))
                 return signature_from_rgb(bytes(shot.rgb), shot.size)
         except Exception as exc:  # settle falls back to a plain sleep
             logger.debug("settle: screen grab failed: %s", exc)

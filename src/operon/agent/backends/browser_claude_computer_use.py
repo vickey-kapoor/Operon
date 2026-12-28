@@ -35,6 +35,7 @@ from operon.agent.backends.base import (
 from operon.agent.batch_hint import batch_instruction
 from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
+from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
@@ -243,7 +244,12 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             try:
                 response = await self.client.generate_turn(
                     system=self._instructions(),
-                    messages=self._messages_to_send(conversation.messages, state.run_id),
+                    messages=_with_step_images(
+                        self._messages_to_send(conversation.messages, state.run_id),
+                        self.step_images_for(state.run_id, screenshot.artifact_path),
+                        # The step's own message, which holds the screenshot; zoom turns follow it.
+                        len(conversation.messages) - history_length,
+                    ),
                 )
             except AnthropicClientError as exc:
                 # Leave the conversation as it was so a later turn can answer the same calls.
@@ -692,6 +698,18 @@ def _hint_text(hints: list[str]) -> str:
     if not hints:
         return ""
     return "\nAdvisory hints:\n" + "\n".join(f"- {h}" for h in hints)
+
+
+def _with_step_images(messages: list[dict], images: list[ExtraImage], from_end: int) -> list[dict]:
+    """``messages`` with the step's extra pictures (KAN-571) at the end of the message ``from_end`` from the end,
+    in a copy; ``messages`` itself when there are none."""
+    if not images:
+        return messages
+    extra: list[dict[str, Any]] = [{"type": "text", "text": LABEL}]
+    extra += [{"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.b64}} for i in images]
+    sent = list(messages)
+    sent[-from_end] = {**sent[-from_end], "content": [*sent[-from_end]["content"], *extra]}
+    return sent
 
 
 def _without_images(message: dict[str, Any]) -> dict[str, Any]:

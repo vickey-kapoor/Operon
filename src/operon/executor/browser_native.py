@@ -36,6 +36,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import frame_signature
+from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure.backend import StructureBackend
 from operon.browser.keys import normalize_key
 from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
@@ -265,6 +266,7 @@ class NativeBrowserExecutor(Executor):
         self._record_video = record_video
         self._post_action_delay = post_action_delay
         self._change_notes = ChangeNoteBuffer()
+        self._small_frames = SmallFrameBuffer()
         # Per run: what the model should hear about tabs its clicks opened (KAN-314), handed to it
         # with the change notes at the next step.
         self._tab_notes: dict[str, list[str]] = {}
@@ -1305,7 +1307,11 @@ class NativeBrowserExecutor(Executor):
 
     async def settle_now(self, fallback_delay: float, *, min_s: float | None = None) -> None:
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
-        await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
+        await self._small_frames.settle(self._change_notes.settle, self._grab_signature, fallback_delay, min_s=min_s)
+
+    def pop_small_frames(self) -> list[bytes]:
+        """The small frames of a moving screen since the last call (OPERON_SMART_CAPTURE)."""
+        return self._small_frames.pop()
 
     def _record_page_arrivals(self, session: _BrowserSession) -> None:
         """Note when each new page of the session's context arrives (once per session)."""
@@ -1383,8 +1389,8 @@ class NativeBrowserExecutor(Executor):
             notes.extend(self._tab_notes.pop(self._current_run_id, []))
         return " ".join(notes) or None
 
-    async def _grab_signature(self) -> bytes | None:
-        """One small grayscale frame of the page, for settle detection.
+    async def _grab_signature(self, keep: Callable[[bytes], None] | None = None) -> bytes | None:
+        """One small grayscale frame of the page, for settle detection; ``keep`` also gets the grabbed image.
 
         With no browser open for the run yet, there is nothing to watch: return None (the
         settle wait then sleeps its fixed time) instead of launching the browser inside the
@@ -1398,6 +1404,8 @@ class NativeBrowserExecutor(Executor):
         except Exception as exc:  # settle falls back to a plain sleep
             logger.debug("settle: page grab failed: %s", exc)
             return None
+        if keep is not None:
+            keep(shot)
         return frame_signature(shot)
 
     async def context_reset(self) -> None:

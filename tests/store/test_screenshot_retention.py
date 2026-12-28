@@ -18,7 +18,11 @@ from operon.core import secret_text
 from operon.core.settings import get_settings
 from operon.models.common import RunStatus
 from operon.store import cleanup, owner
-from operon.store.private_screens import delete_private_screens
+from operon.store.private_screens import (
+    delete_private_screens,
+    screenshot_is_secret,
+    step_of,
+)
 from operon.store.run_store import FileBackedRunStore
 
 _OLD = time.time() - 10 * 86400
@@ -146,6 +150,32 @@ def test_only_a_readable_decision_is_enough_to_delete(tmp_path: Path, decision: 
     _sweep(tmp_path)
 
     assert shot.exists() is not deleted
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [("private_screen", ""), ("model_parsed.json", json.dumps({"action": {"action_type": "type", "text": "{{secret:pw}}"}}))],
+    ids=["private", "secret"],
+)
+def test_the_smart_capture_pictures_of_a_private_step_and_the_next_are_hidden_and_deleted(
+    tmp_path: Path, mark: tuple[str, str]
+) -> None:
+    """KAN-571: the frames and close-up are not after-screens, so they follow ``before.png``."""
+    run_dir = _run(tmp_path / "runs", "succeeded", old=False)
+    _file(run_dir / "step_2" / mark[0], old=False, text=mark[1])
+    rows = [{"step_index": step, "executed_action": {}} for step in (1, 2, 3, 4)]  # every step was logged
+    _file(run_dir / "run.jsonl", old=False, text="".join(json.dumps(row) + "\n" for row in rows))
+    names = ("smart_frame_1.jpg", "smart_frame_4.jpg", "smart_closeup.png")
+    shots = {step: [_file(run_dir / f"step_{step}" / name, old=False) for name in names] for step in (1, 2, 3, 4)}
+
+    secret = effective_secret_steps(run_dir)
+    hidden = {step for step, paths in shots.items() for path in paths
+              if screenshot_is_secret(*step_of(path.relative_to(run_dir)), secret)}
+    assert hidden == {2, 3}
+    delete_private_screens(run_dir, tmp_path / "browser", tmp_path / "desktop")
+
+    assert [step for step, paths in shots.items() if not any(p.exists() for p in paths)] == [2, 3]
+    assert all(path.exists() for step in (1, 4) for path in shots[step])
 
 
 @pytest.mark.parametrize("name", ["remote_0123abcd.png", "osworld_0123abcd.png", "osworld_after_0123abcd.png"])

@@ -2408,3 +2408,24 @@ def test_the_fresh_look_peek_is_not_retried(tmp_path, monkeypatch):
         asyncio.run(executor.peek_frame())
     assert isinstance(info.value.__cause__, httpx.HTTPStatusError)
     assert len(calls) == 1 and pauses == []
+
+
+def test_smart_capture_keeps_small_frames_while_the_vm_screen_settles(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPERON_SMART_CAPTURE", "true")
+    shades = iter([0, 90, 180])
+
+    def handler(request):
+        if request.url.path == "/screenshot":
+            shade = next(shades, 255)
+            return httpx.Response(200, content=_png((shade, shade, shade)))
+        return httpx.Response(200, json={"status": "success", "output": "", "returncode": 0})
+
+    executor = OSWorldExecutor("http://vm:5000", artifact_dir=tmp_path, transport=httpx.MockTransport(handler),
+                               post_action_wait_s=0.5)
+
+    async def run():
+        await executor.execute(AgentAction(action_type=ActionType.PRESS_KEY, key="enter"))
+        return executor.pop_small_frames(), executor.pop_small_frames()
+
+    frames, again = asyncio.run(run())
+    assert len(frames) == 4 and again == []

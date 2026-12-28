@@ -253,6 +253,16 @@ def check_case(case: Case, row: dict[str, Any]) -> None:
         raise NotAsExpected(f"a wrong answer did not fail as the model's: {seen}")
 
 
+def check_video(row: dict[str, Any], folder: Path) -> None:
+    """Raise NotAsExpected unless the case left a video (KAN-605). Only the captioned step video, with no screen
+    recording, is a warning: the guest could not record."""
+    video = row.get("video")
+    if not video or not (folder / video).is_file() or not (folder / video).stat().st_size:
+        raise NotAsExpected("the case has no video")
+    if video == row.get("steps_video"):
+        print("::warning::no screen recording, only the step video", flush=True)
+
+
 def run_case(case: Case, args: argparse.Namespace, out: Path, env: SharedEnv) -> None:
     """One case through ``evals.sanity``'s own ``main()`` with the scripted model."""
     folder = out / case.side
@@ -274,6 +284,7 @@ def run_case(case: Case, args: argparse.Namespace, out: Path, env: SharedEnv) ->
         raise NotAsExpected("the report has no result")
     print(json.dumps(rows[0], indent=1), flush=True)
     check_case(case, rows[0])
+    check_video(rows[0], new[-1].parent)
 
 
 def screen_jpeg(env: SharedEnv) -> str:

@@ -16,6 +16,7 @@ from evals.dashboard import (
     from_another_benchmarks_artifact,
     prepare,
     report_kind,
+    run_key,
     to_rows,
 )
 from evals.run_costs import (
@@ -63,6 +64,15 @@ def test_a_sanity_report_is_stored_as_a_flagged_cost_and_never_a_score(tmp_path:
     assert run["flagged"] == "sanity test: not a benchmark score" and "sanity" not in DROP_POINTS
     assert run["summary"]["cost_usd"] == 0.03 and run["summary"]["input_tokens"] == 100
     assert tasks[0]["task"] == "sanity/typing" and tasks[0]["input_tokens"] == 100
+
+
+def test_a_planner_run_is_stored_as_its_own_cell_with_its_planner_cost() -> None:
+    report = _report("", planner="claude-sonnet-5-5")
+    planned, plain = prepare(report, {}), prepare(_report(""), {})
+    assert planned["config"]["planner"] == "claude-sonnet-5-5" and "planner" not in plain["config"]
+    assert run_key(planned) != run_key(plain)  # the same model and start time: never one cell
+    run, _ = to_rows(planned)
+    assert run["harness_profile"] == "thin-planner-claude-sonnet-5-5" and run["summary"]["cost_usd"] == 0.03
 
 
 def test_the_report_of_a_model_with_no_money_left_is_stored_too(tmp_path: Path) -> None:

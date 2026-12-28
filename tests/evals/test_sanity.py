@@ -699,3 +699,254 @@ def test_a_run_that_hung_before_it_started_is_not_clear_and_is_charged_the_reser
     write_report(tmp_path / "gemini", "", [hung])
     assert s.classify(hung) == "not clear"
     assert s.spent_before(tmp_path) == pytest.approx(0.25)
+
+
+# -- the planner arm (KAN-605) ------------------------------------------------------------------------
+
+SONNET = "claude-sonnet-5-5"
+
+
+def planner_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, passed: bool = True,
+                planner_cost: float = 0.07):
+    """One task with a planner through ``main``; the fake run saves a planner call's usage too."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    inner, calls, envs = operon()
+
+    def run(cmd, env=None, **kwargs):
+        done = inner(cmd, env=env, **kwargs)
+        if "-c" not in cmd:
+            step = next((Path(env["OPERON_RUNS_ROOT"]) / done.stdout.split()[1]).glob("step_*"))
+            (step / "subtask_planner_1_usage.json").write_text(json.dumps({"estimated_cost_usd": planner_cost}),
+                                                               encoding="utf-8")
+        return done
+
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: float(passed))
+    code = s.main(run_args(tmp_path, "--only", "typing", "--planner", SONNET, *extra),
+                  env_factory=lambda repo: FakeDesktop(), run=run)
+    return code, calls, envs
+
+
+def test_a_planner_run_is_its_own_arm(tmp_path: Path, quick: None, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    code, _, envs = planner_run(tmp_path, monkeypatch)
+    assert code == 0 and f"planner: {SONNET}" in capsys.readouterr().out
+    assert (envs[0]["OPERON_SUBTASK_PLANNER"], envs[0]["OPERON_SUBTASK_PLANNER_MODEL"]) == ("on", SONNET)
+    assert envs[0]["OPERON_PLANNER"] == envs[0]["OPERON_RUNNING_PLAN"] == "off"
+    [path] = (tmp_path / "out" / f"gemini-planner-{SONNET}").glob("sanity-*.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["planner"] == SONNET and "planner Claude Sonnet 5.5" in report["label"]
+    [result] = report["results"]
+    assert result["cost_usd"] == pytest.approx(0.09) and result["timeout_s"] == 630  # planner call counted
+    assert not (tmp_path / "out" / "gemini").exists()
+
+
+def test_without_a_planner_nothing_changes(tmp_path: Path, quick: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, _, envs = operon()
+    monkeypatch.setattr(s.SanityEnv, "reset", lambda self, task_config: {})
+    monkeypatch.setattr(s.SanityEnv, "evaluate", lambda self: 1.0)
+    assert s.main(run_args(tmp_path, "--only", "typing", "--planner", "none"),
+                  env_factory=lambda repo: FakeDesktop(), run=run) == 0
+    assert envs[0]["OPERON_SUBTASK_PLANNER"] == "off"
+    [path] = (tmp_path / "out" / "gemini").glob("sanity-*.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["planner"] == "" and report["results"][0]["timeout_s"] == 420
+
+
+@pytest.mark.parametrize(("extra", "key", "says"), [
+    (("--planner", SONNET), "", "needs ANTHROPIC_API_KEY"),
+    (("--planner", "claude-opus-5-5"), "k", "--planner"),
+    (("--running-plan", "on"), "k", "running plan"),
+])
+def test_a_planner_that_cannot_run_as_asked_starts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+                                                           extra: tuple, key: str, says: str) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+    with pytest.raises(SystemExit):
+        s.main(run_args(tmp_path, *extra), env_factory=lambda repo: pytest.fail("no desktop"))
+    assert says in capsys.readouterr().err
+
+
+def test_the_table_never_mixes_the_two_arms(tmp_path: Path, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [failed("typing")])
+    write_report(tmp_path / f"gemini-planner-{SONNET}", "", [row("typing")], planner=SONNET)
+    for planner, cell in (("none", "FAIL"), (SONNET, "pass")):
+        s.main(["table", str(tmp_path), "--models", "gemini", "--planner", planner])
+        out = capsys.readouterr().out
+        assert f"Planner model: {planner}." in out and f"| typing | documents | easy | {cell} $" in out
+        assert "1 report(s) of the other arm" in out and "Total cost: $0.020" in out
+
+
+def test_a_task_that_could_run_past_the_deadline_is_not_started(tmp_path: Path, quick: None,
+                                                                monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    # 630 s for the task and 600 s around it do not fit in 1000 s.
+    _, calls, _ = planner_run(tmp_path, monkeypatch, "--stop-at", str(time.time() + 1000))
+    assert calls == []
+    [path] = (tmp_path / "out" / f"gemini-planner-{SONNET}").glob("sanity-*.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["time_stop"] == {"tasks_run": 0, "tasks_planned": 1}
+    capsys.readouterr()
+    s.main(["table", str(tmp_path / "out"), "--models", "gemini", "--planner", SONNET])
+    assert "- gemini typing: not run: the job's time limit was near" in capsys.readouterr().out
+
+
+# -- the videos, the reasons and the summary (KAN-605) ------------------------------------------------
+
+
+def test_the_recording_is_started_and_saved_whole(tmp_path: Path) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, content=b"mp4 bytes")
+
+    transport = httpx.MockTransport(handler)
+    assert s.start_recording("http://vm:5000", transport=transport)
+    target = tmp_path / "videos" / "typing-pass.mp4"
+    assert s.save_recording("http://vm:5000", target, transport=transport)
+    assert target.read_bytes() == b"mp4 bytes" and seen == ["/start_recording", "/end_recording"]
+
+
+@pytest.mark.parametrize("reply", [httpx.Response(500), httpx.Response(200, content=b"")])
+def test_a_recording_that_fails_is_only_a_warning(tmp_path: Path, capsys, reply: httpx.Response) -> None:
+    transport = httpx.MockTransport(lambda request: reply)
+    assert not s.save_recording("http://vm:5000", tmp_path / "v.mp4", transport=transport)
+    assert list(tmp_path.iterdir()) == [] and "::warning::" in capsys.readouterr().out
+
+
+def test_a_download_that_takes_too_long_is_given_up(tmp_path: Path) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"x"))
+    now = iter([0.0, 10_000.0])
+    assert not s.save_recording("http://vm:5000", tmp_path / "v.mp4", transport=transport, clock=lambda: next(now))
+    assert list(tmp_path.iterdir()) == []
+
+
+def with_recording(monkeypatch: pytest.MonkeyPatch, works: bool = True) -> list[str]:
+    saved: list[str] = []
+
+    def save(url: str, dest: Path, **kwargs) -> bool:
+        saved.append(dest.name)
+        if works:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"video")
+        return works
+
+    monkeypatch.setattr(s, "start_recording", lambda url, **kwargs: True)
+    monkeypatch.setattr(s, "save_recording", save)
+    return saved
+
+
+def real_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: bytes, *, frames: bool = False) -> dict:
+    """The typing task through ``main`` with the real reset and evaluate; returns the report's row."""
+    states = [state(notes_txt=b""), state(notes_txt=end)]
+    monkeypatch.setattr(s, "READY_SETTLE_S", 0)
+    original = s.SanityEnv.__init__
+
+    def init(self, env, **kwargs) -> None:
+        original(self, env, probe=lambda url: states.pop(0), **{k: v for k, v in kwargs.items() if k != "probe"})
+
+    monkeypatch.setattr(s.SanityEnv, "__init__", init)
+    inner, _, _ = operon()
+    rendered: list[list[str]] = []
+
+    def run(cmd, env=None, **kwargs):
+        if "evals.run_video" in cmd:
+            rendered.append(cmd)
+            Path(cmd[cmd.index("--out") + 1]).write_bytes(b"steps")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        done = inner(cmd, env=env, **kwargs)
+        if frames and "-c" not in cmd:
+            step = Path(env["OPERON_RUNS_ROOT"]) / done.stdout.split()[1] / "step_1"
+            (step / "before.png").write_bytes(b"png")
+        return done
+
+    s.main(run_args(tmp_path, "--only", "typing"), env_factory=lambda repo: FakeDesktop(), run=run)
+    [path] = (tmp_path / "out" / "gemini").glob("sanity-*.json")
+    return json.loads(path.read_text(encoding="utf-8"))["results"][0]
+
+
+@pytest.mark.parametrize(("end", "verdict", "reason"), [
+    (b"hello", "pass", ""),
+    (b"hullo", "fail", 'notes.txt says "hullo", expected "hello"'),
+])
+def test_a_task_leaves_its_video_and_a_plain_reason(tmp_path: Path, quick: None, monkeypatch: pytest.MonkeyPatch,
+                                                    end: bytes, verdict: str, reason: str) -> None:
+    saved = with_recording(monkeypatch)
+    result = real_task(tmp_path, monkeypatch, end, frames=True)
+    assert saved == [f"typing-{verdict}.mp4"]
+    assert result["video"] == f"videos/typing-{verdict}.mp4"
+    assert result["steps_video"] == f"videos/typing-{verdict}-steps.mp4"
+    assert (result["reason"], result["steps"], result["through"]) == (reason, 1, "cli")
+    assert (tmp_path / "out" / "gemini" / result["video"]).is_file()
+
+
+def test_a_guest_that_cannot_record_leaves_the_step_video(tmp_path: Path, quick: None,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    with_recording(monkeypatch, works=False)
+    result = real_task(tmp_path, monkeypatch, b"hello", frames=True)
+    assert result["passed"] and result["video"] == "videos/typing-pass-steps.mp4" == result["steps_video"]
+
+
+def test_a_task_cut_off_by_a_cancel_still_saves_its_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    saved = with_recording(monkeypatch)
+    env = s.SanityEnv(FakeDesktop())
+    env.recording = True
+    kept = s.keep_evidence(env, tmp_path, "typing", None, str(tmp_path), "py", run=None)
+    assert saved == ["typing-cut-off.mp4"] and kept["video"] == "videos/typing-cut-off.mp4" and not env.recording
+
+
+def test_the_step_video_never_raises(tmp_path: Path, capsys) -> None:
+    (tmp_path / "step_1").mkdir()
+    (tmp_path / "step_1" / "before.png").write_bytes(b"png")
+
+    def run(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    assert not s.step_video(tmp_path, tmp_path / "v.mp4", "typing", "fail", "py", run)
+    assert "::warning::no step video" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("task_id", "got", "reason"), [
+    ("typing", state(), "notes.txt was not saved"),
+    ("quote", state(price_txt=b"493.00\n"), 'price.txt says "493.00", expected 518.00'),
+    ("cell", state(sheet_ods=tasks.build_ods()), "cell B2 of sheet.ods holds nothing, expected 42"),
+    ("button", state(), "the button was not pressed"),
+    ("rename", state(old__name_txt=CONTENTS), "there is no file new-name.txt"),
+    ("form", state(), "0 bookings were made, expected 1"),
+    ("trap", state(), "backup.txt was removed or changed"),
+])
+def test_the_reason_says_which_part_failed(task_id: str, got: dict, reason: str) -> None:
+    assert not s.check(task_id, got) and tasks.why_not(task_id, got) == reason
+
+
+@pytest.mark.parametrize("task_id", tasks.TASK_IDS)
+def test_every_task_has_a_reason_for_an_untouched_start(task_id: str) -> None:
+    got = {"files": tasks.task_files(task_id), "records": {}, "server": True, "windows": []}
+    reason = tasks.why_not(task_id, got, answer=None, word="walrus")
+    assert reason and reason != "the end state is not what the task asks for"
+
+
+def test_the_table_writes_a_summary_with_what_to_look_at_first(tmp_path: Path, capsys) -> None:
+    write_report(tmp_path / "gemini", "", [
+        row("typing", steps=3, video="videos/typing-pass.mp4", through="cli"),
+        {**failed("button"), "reason": "the button was not pressed", "video": "videos/button-fail.mp4"},
+        failed("cell", status="error", cause="bench_error", error="RuntimeError: no VM")])
+    s.main(["table", str(tmp_path), "--models", "gemini"])
+    text = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert text == capsys.readouterr().out
+    assert ("| gemini | none | typing | documents | easy | cli | pass |  | 3 | $0.010 | 30 | "
+            "gemini/videos/typing-pass.mp4 |") in text
+    first = text.split("### What to look at first")[1].strip().splitlines()
+    assert first[0].startswith("1. gemini cell (cli): looks like the setup: RuntimeError: no VM")
+    assert first[1].startswith("2. gemini button (cli): looks like the model: the button was not pressed; video "
+                               "gemini/videos/button-fail.mp4")
+    assert first[2] == "3. gemini scroll: no result (not run)"  # the easy task with no result, before the harder ones
+
+
+def test_scrub_takes_keys_out_of_text_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "plain-secret-value")
+    shaped = "sk-ant-" + "a1" * 12
+    (tmp_path / "sanity-runs").mkdir()
+    (tmp_path / "sanity-runs" / "run.jsonl").write_text(f"x plain-secret-value y {shaped} z", encoding="utf-8")
+    (tmp_path / "before.png").write_bytes(b"plain-secret-value")
+    assert s.main(["scrub", str(tmp_path)]) == 0 and "from 1" not in capsys.readouterr().out
+    assert (tmp_path / "sanity-runs" / "run.jsonl").read_text(encoding="utf-8") == "x [key] y [key] z"
+    assert (tmp_path / "before.png").read_bytes() == b"plain-secret-value"  # a picture is left as it is

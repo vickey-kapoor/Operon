@@ -61,6 +61,20 @@ jobs:
           cd "$RUNNER_TEMP"
           PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-free-out/right --models gemini --level "$LEVEL"
 
+      # The videos of every case (KAN-605), with the reports and the summary; made-up data and no key.
+      - name: Upload the videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sanity-free-videos-${{ matrix.level }}
+          path: |
+            ${{ runner.temp }}/sanity-free-out/**/videos/*.mp4
+            ${{ runner.temp }}/sanity-free-out/**/videos/*.webm
+            ${{ runner.temp }}/sanity-free-out/**/sanity-*.json
+            ${{ runner.temp }}/sanity-free-out/**/summary.md
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Remove the desktop containers
         if: always()
         run: docker ps -aq | xargs -r docker rm -f -v || true

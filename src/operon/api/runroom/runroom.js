@@ -902,7 +902,10 @@
   }
 
   // ---- run page ----
-  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null };
+  var live = { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null,
+    frame: null, frameAt: 0, shownFrame: false, stepNo: 0, stepAt: 0 };
+  // KAN-582: the step the person picked (its key), and where they last clicked while in control.
+  var view = { picked: null, you: null };
   var lastRun = null;
 
   function stopRunWork() {
@@ -912,6 +915,8 @@
     // The next run must never show this run's screen as its own.
     clearImage();
     showLiveNote("");
+    live.stepNo = 0;
+    live.stepAt = 0;
     freeStepLog();
   }
 
@@ -939,6 +944,11 @@
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
     $("stop-run").hidden = true;
+    $("spinner").hidden = true;
+    $("working-row").hidden = true;
+    $("composer").hidden = false;
+    setText($("headline-text"), "Loading the task");
+    $("headline-text").title = "";
     setPill(""); // no state is known before the first answer
     setLiveButton();
     showLiveNote("Loading...");
@@ -956,6 +966,7 @@
       if (runPoll !== token) return;
       if (e && e.status === 404) {
         setPill("Run not found", "bad");
+        setText($("headline-text"), "This task is not here");
         showLiveNote("This run is not on this computer.");
         return;
       }
@@ -970,35 +981,124 @@
   }
 
   function pillFor(run) {
-    var kinds = { working: "progress", needs_you: "waiting", finished: "progress", couldnt_finish: "bad" };
+    var kinds = { working: "progress", needs_you: "waiting", finished: "ok", couldnt_finish: "bad" };
     return { text: run.state_label || "", kind: kinds[run.state] || "" };
+  }
+
+  // KAN-582: a label without the screen positions, for everywhere outside a step's Details.
+  function plainLabel(label) {
+    return String(label || "").replace(/ to \(-?\d+, -?\d+\)/g, "").replace(/ \(-?\d+, -?\d+\)/g, "");
+  }
+
+  var DOING = {
+    "Search": "Searching", "Open": "Opening", "Go": "Going", "Find": "Finding", "Click": "Clicking",
+    "Type": "Typing", "Read": "Reading", "Check": "Checking", "Enter": "Entering", "Select": "Selecting",
+    "Choose": "Choosing", "Scroll": "Scrolling", "Look": "Looking", "Visit": "Visiting", "Fill": "Filling",
+    "Write": "Writing", "Save": "Saving", "Close": "Closing", "Press": "Pressing", "Compare": "Comparing",
+    "Get": "Getting", "Navigate": "Navigating", "Download": "Downloading", "Upload": "Uploading",
+    "Submit": "Submitting", "Wait": "Waiting", "Copy": "Copying", "Create": "Creating", "Add": "Adding",
+    "Set": "Setting", "Review": "Reviewing", "Confirm": "Confirming", "Use": "Using", "Extract": "Extracting",
+    "Collect": "Collecting", "Note": "Noting", "Report": "Reporting",
+    "Clicked": "Clicking", "Double-clicked": "Double-clicking", "Triple-clicked": "Triple-clicking",
+    "Right-clicked": "Right-clicking", "Hovered": "Hovering", "Typed": "Typing", "Visited": "Opening",
+    "Pressed": "Pressing", "Dragged": "Dragging", "Scrolled": "Scrolling", "Waited": "Waiting",
+    "Chose": "Choosing", "Opened": "Opening", "Copied": "Copying", "Looked": "Looking",
+    "Uploaded": "Uploading", "Listed": "Listing", "Wrote": "Writing", "Ran": "Running",
+    "Fetched": "Fetching", "Used": "Using"
+  };
+  var NEXT_STEP = "Working on the next step";
+
+  // These say nothing about where, so the headline says "on the page".
+  var ALONE = {
+    "Clicked": "Clicking on the page", "Double-clicked": "Double-clicking on the page",
+    "Triple-clicked": "Triple-clicking on the page", "Right-clicked": "Right-clicking on the page",
+    "Hovered over": "Hovering over the page", "Dragged": "Dragging on the page"
+  };
+
+  function doingLabel(label) {
+    // A control's own name is in quotes and may hold "and", commas or semicolons: look past it.
+    var bare = label.replace(/'.*?' ([a-z_]+)(?=$|, | and |; | \(\+)/g, "'' $1");
+    if (/, then |;|\(\+\d+ more\)|(?: and |, )(?=Clicked |Typed |Chose )|^(Tried to|Done not accepted|Waiting for you)/.test(bare)) {
+      return NEXT_STEP;
+    }
+    var plain = plainLabel(label);
+    if (Object.prototype.hasOwnProperty.call(ALONE, plain)) return ALONE[plain];
+    if (plain === "Typed text and pressed Enter") return "Typing text and pressing Enter";
+    return Object.prototype.hasOwnProperty.call(DOING, plain.split(" ")[0]) ? doingWords(plain) : NEXT_STEP;
+  }
+
+  // Only the first word changes; a line that starts with a word not in the table is shown as it is.
+  function doingWords(line) {
+    var first = line.split(" ")[0];
+    return Object.prototype.hasOwnProperty.call(DOING, first) ? DOING[first] + line.slice(first.length) : line;
+  }
+
+  // The big line of the task page. ``rows`` are the steps' own masked fields, oldest first.
+  function headlineFor(run, rows) {
+    if (run.done || run.over) return run.intent || "";
+    if (run.in_takeover) return "You have control";
+    if (run.state === "needs_you") {
+      var asks = { approval: "Operon needs your OK", plan: "Check the plan", question: "Operon has a question",
+        interrupted: "Cut off by a restart" };
+      var kind = run.waiting && run.waiting.kind;
+      return Object.prototype.hasOwnProperty.call(asks, kind) ? asks[kind] : "Operon needs you";
+    }
+    if (run.state === "never_started") return run.state_label || "";
+    var now = ((run.plan && run.plan.steps) || []).filter(function (item) { return item.status === "now" && item.text; })[0];
+    if (now) return doingWords(String(now.text));
+    var done = rows.filter(function (row) { return row.checked_by !== "retried"; });
+    var label = done.length ? String(done[done.length - 1].label || "") : "";
+    return label ? doingLabel(label) : "Getting started";
+  }
+
+  function stepData(run) {
+    if (stepLog && stepLog.order && stepLog.order.length) {
+      return stepLog.order.map(function (key) { return stepLog.rows[key].data; });
+    }
+    return run.recent_steps || [];
+  }
+
+  function renderHeader(run) {
+    var ended = !!(run.done || run.over);
+    var title = $("run-title");
+    title.hidden = ended; // an ended task's own words are the headline
+    title.textContent = run.intent;
+    title.title = run.intent;
+    var headline = headlineFor(run, stepData(run));
+    setText($("headline-text"), headline);
+    $("headline-text").title = headline;
+    var busy = run.state === "working" && !ended && !run.in_takeover;
+    $("spinner").hidden = !busy;
+    $("working-row").hidden = !busy;
+    var p = pillFor(run);
+    setPill(p.text, p.kind);
+    var counter = $("step-counter");
+    var words = run.over || run.state === "never_started" || run.done ? stepsText(run.step_count)
+      : run.step_count > 0 ? "step " + run.step_count : "";
+    counter.hidden = !words;
+    counter.textContent = words ? " \u00b7 " + words : "";
   }
 
   function renderRun(run) {
     lastRun = run;
-    var title = $("run-title");
-    title.hidden = false;
-    title.textContent = run.intent;
-    title.title = run.intent;
     document.title = run.intent + " - Operon";
-    var p = pillFor(run);
-    setPill(p.text, p.kind);
-    var counter = $("step-counter");
-    counter.hidden = false;
-    counter.textContent = run.over || run.state === "never_started" ? stepsText(run.step_count) : "Step " + run.step_count + " of " + run.max_steps;
     $("stop-run").hidden = !!(run.done || run.over);
     if (syncRow(run)) renderSidebar();
     setComposer(run);
     renderRunFiles(run);
     renderSteps(run);
+    renderHeader(run);
     renderAbandoned(run);
     updateLiveView(run);
+    // Taking control always shows the live picture again: input must never land on an old one.
+    if (run.in_takeover && !run.done && !run.over && !control.was) view.picked = null;
+    showPicture(); // before updateControl: the live box has to be on screen to take the keyboard
     updateControl(run);
   }
 
   // ---- step log (KAN-390) ----
-  // Only the server's masked fields are read here: label, channel, thought, answer, tools, screenshot_url and
-  // environment_block. The raw action, detail, why and text keys of a step are never shown.
+  // Only the server's masked fields are read here: label, channel, thought, answer, tools, screenshot_url,
+  // screen_before, ok, step, checked_by and environment_block. The raw action, detail, why and text keys of a step are never shown.
   var CHANNEL_NAMES = { pixels: "Pixels", structure: "Screen structure", code: "Code" };
   var RESULT_SHORT = 160;
   var stepLog = null;
@@ -1009,24 +1109,29 @@
     var plan = el("section", "plan-card");
     plan.hidden = true;
     var list = el("div", "step-list");
-    var tail = el("div", "step-tail");
+    var tail = $("run-ask"); // what waits for the person sits under the header, not among the steps
+    tail.textContent = "";
     box.appendChild(plan);
     box.appendChild(list);
-    box.appendChild(tail);
-    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], groups: {}, reportLoads: 0 };
+    stepLog = { plan: plan, planSig: "", list: list, tail: tail, rows: {}, order: [], reportLoads: 0 };
   }
 
   function freeStepLog() {
     closeReplay();
     $("replay-btn").hidden = true;
-    if (!stepLog) return;
-    Object.keys(stepLog.rows).forEach(function (k) {
-      var row = stepLog.rows[k];
-      if (row.blobUrl) URL.revokeObjectURL(row.blobUrl);
-      row.blobUrl = null;
-    });
-    closeLightbox();
-    stepLog = null;
+    $("run-ask").textContent = "";
+    view.picked = null;
+    view.you = null;
+    if (stepLog) {
+      Object.keys(stepLog.rows).forEach(function (k) {
+        var row = stepLog.rows[k];
+        if (row.blobUrl) URL.revokeObjectURL(row.blobUrl);
+        row.blobUrl = null;
+      });
+      closeLightbox();
+      stepLog = null;
+    }
+    showPicture();
   }
 
   function stepKey(s, seenRetries) {
@@ -1092,26 +1197,58 @@
   }
 
   function buildRow(key, s) {
-    var node = el("div", "step-row" + (s.ok === false ? " bad" : ""));
-    var head = el("div", "step-head");
-    head.appendChild(el("span", "step-num", String(s.step)));
-    head.appendChild(el("span", "step-label", s.label || ""));
-    var chip = CHANNEL_NAMES[s.channel];
-    if (chip) head.appendChild(el("span", "chip-tag " + s.channel, chip));
-    node.appendChild(head);
+    var node = el("div", "step-row");
+    var button = el("button", "step-button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", "false");
+    var mark = el("span", "step-mark");
+    mark.setAttribute("aria-hidden", "true");
+    var said = el("span", "sr-only");
+    var label = el("span", "step-label");
+    button.appendChild(mark);
+    button.appendChild(said);
+    button.appendChild(label);
+    var answer = el("p", "step-answer");
+    var more = el("details", "step-more");
+    more.appendChild(el("summary", "", "Details"));
     var body = el("div", "step-body");
-    if (s.answer) body.appendChild(el("p", "step-answer", "Final answer: " + s.answer));
+    more.appendChild(body);
+    more.hidden = true;
+    node.appendChild(button);
+    node.appendChild(answer);
+    node.appendChild(more);
+    button.addEventListener("click", function () { pickStep(key); });
+    var row = { key: key, node: node, button: button, mark: mark, said: said, label: label, answer: answer, more: more,
+      body: body, shot: null, sig: "", shotUrl: null, blobUrl: null, size: null, inflight: false, tries: 0 };
+    fillRow(row, s);
+    return row;
+  }
+
+  // Updates a row in place, so the keyboard stays on its button.
+  function fillRow(row, s) {
+    var failed = s.ok === false;
+    row.node.className = "step-row" + (failed ? " bad" : "");
+    row.mark.textContent = failed ? "\u2717" : "\u2713";
+    row.said.textContent = failed ? "Failed" : "Done";
+    row.label.textContent = plainLabel(s.label);
+    row.answer.className = s.answer ? "step-answer" : "no-answer"; // only an answer is a .step-answer
+    row.answer.textContent = s.answer ? "Final answer: " + s.answer : "";
+    row.answer.hidden = !s.answer;
+    var body = row.body;
+    body.textContent = "";
+    if (CHANNEL_NAMES[s.channel]) body.appendChild(el("p", "detail-line", "How it acted: " + CHANNEL_NAMES[s.channel]));
+    if (s.environment_block) body.appendChild(el("p", "detail-line", s.environment_block));
+    body.appendChild(el("p", "detail-line", s.label || ""));
     if (s.thought) {
       var d = el("details", "thought");
       d.appendChild(el("summary", "", "Thought"));
       d.appendChild(el("p", "thought-text", s.thought));
       body.appendChild(d);
     }
+    if (s.answer) body.appendChild(el("p", "detail-answer", "Final answer: " + s.answer));
     (s.tools || []).forEach(function (t) { body.appendChild(toolCard(t)); });
-    var shot = el("div", "step-shot");
-    body.appendChild(shot);
-    node.appendChild(body);
-    return { key: key, node: node, shot: shot, sig: "", shotUrl: null, blobUrl: null, inflight: false, tries: 0, block: s.environment_block || null };
+    row.shot = el("div", "step-shot");
+    body.appendChild(row.shot);
   }
 
   function rowSig(s) {
@@ -1125,11 +1262,14 @@
     row.inflight = false;
     row.shotUrl = null;
     row.tries = 0;
+    row.size = null;
     row.shot.textContent = "";
-    if (!row.blobUrl) return;
-    if (lightboxSrc === row.blobUrl) closeLightbox();
-    URL.revokeObjectURL(row.blobUrl);
-    row.blobUrl = null;
+    if (row.blobUrl) {
+      if (lightboxSrc === row.blobUrl) closeLightbox();
+      URL.revokeObjectURL(row.blobUrl);
+      row.blobUrl = null;
+    }
+    showPicture(); // a picked step's picture goes with it
   }
 
   function loadThumb(row, url) {
@@ -1151,14 +1291,20 @@
         row.shot.textContent = "";
         var img = el("img", "thumb");
         img.alt = "Screenshot of this step";
+        img.addEventListener("load", function () {
+          if (row.blobUrl !== img.src) return;
+          row.size = { w: img.naturalWidth, h: img.naturalHeight };
+          showPicture();
+        });
         img.src = row.blobUrl;
         img.tabIndex = 0;
         img.addEventListener("click", function () { openLightbox(row.blobUrl); });
         img.addEventListener("keydown", function (ev) { if (ev.key === "Enter") openLightbox(row.blobUrl); });
         row.shot.appendChild(img);
         if (old) URL.revokeObjectURL(old);
+        showPicture();
       })
-      .catch(function () { if (row.token === token) row.inflight = false; });
+      .catch(function () { if (row.token === token) { row.inflight = false; showPicture(); } });
   }
 
   var lightbox = null;
@@ -1198,22 +1344,17 @@
       var sig = rowSig(s);
       if (row.sig !== sig) {
         if (row.sig) {
-          var fresh = buildRow(key, s);
-          row.node.className = fresh.node.className;
-          row.node.textContent = "";
-          while (fresh.node.firstChild) row.node.appendChild(fresh.node.firstChild);
-          row.shot = fresh.shot;
+          fillRow(row, s);
           row.shotUrl = null;
           row.tries = 0;
-          if (row.block !== fresh.block) added = true;
         }
         row.sig = sig;
-        row.block = s.environment_block || null;
       }
       loadThumb(row, s.screenshot_url);
     });
     if (added) layoutSteps();
     syncReplay();
+    showPicture();
   }
 
   function layoutSteps() {
@@ -1222,34 +1363,147 @@
       var x = sortKey(a), y = sortKey(b);
       return x[0] - y[0] || x[1] - y[1];
     });
-    var current = null;
-    var wanted = [];
-    log.order.forEach(function (key) {
-      var row = log.rows[key];
-      if (row.block) {
-        if (!current || current.block !== row.block) {
-          var gid = row.block + "@" + key;
-          var group = log.groups[gid];
-          if (!group) {
-            var node = el("details", "env-group");
-            node.open = true;
-            node.appendChild(el("summary", "", row.block));
-            group = { node: node, block: row.block };
-            log.groups[gid] = group;
-          }
-          current = group;
-          wanted.push(group.node);
-        }
-        current.node.appendChild(row.node);
-      } else {
-        current = null;
-        wanted.push(row.node);
-      }
-    });
-    wanted.forEach(function (node, i) {
+    log.order.forEach(function (key, i) {
+      var node = log.rows[key].node;
       if (log.list.children[i] !== node) log.list.insertBefore(node, log.list.children[i] || null);
     });
-    while (log.list.children.length > wanted.length) log.list.removeChild(log.list.lastChild);
+  }
+
+  // ---- the shown picture: a picked step, the address and the pointer (KAN-582) ----
+  var NO_STEP_PICTURE = "There is no picture for this step. It may be private, or it was not kept.";
+
+  // A control's name is the page's own text: it must not pass for a visit or a click of Operon's.
+  function labelParts(label) {
+    return String(label || "").replace(/the '.*' [a-z_]+/g, "a control").split(/, then |; /);
+  }
+
+  // The last site a step says it visited, up to step ``upto``. A click may have led elsewhere since,
+  // so the words say when it was opened, never that it is the page on screen.
+  function siteAddress(rows, upto) {
+    var found = "";
+    rows.forEach(function (row) {
+      if (row.checked_by === "retried" || (upto !== null && row.step > upto)) return;
+      labelParts(row.label).forEach(function (part) {
+        var m = /^Visited ([^\s\u2026]+)(?: \(\+\d+ more\))?$/.exec(part);
+        if (m) found = m[1] + " \u00b7 opened in step " + row.step;
+      });
+    });
+    return found;
+  }
+
+  // Where a step's label says it clicked, in pixels of that step's screenshot. undefined: no click.
+  // null: a click, or actions the label leaves out, whose place is not known.
+  function clickSpot(label) {
+    var spot;
+    var text = String(label || "");
+    labelParts(text).forEach(function (part) {
+      if (!/^(Clicked|Double-clicked|Triple-clicked|Right-clicked)\b/.test(part)) return;
+      var m = /^[A-Za-z-]+ \((\d+), (\d+)\)(?: \(\+\d+ more\))?$/.exec(part);
+      spot = m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+    });
+    if (/\(\+\d+ more\)|\u2026$/.test(text)) return null;
+    return spot;
+  }
+
+  // Operon's pointer as fractions of the screenshot, or null when its place is not known.
+  function pointerSpot(run, rows, picked) {
+    if (!run || (run.environment !== "browser" && !run.live_view)) return null; // a second monitor shifts a desktop
+    var list = rows.filter(function (row) { return picked ? row.key === picked : row.data.checked_by !== "retried"; });
+    for (var i = list.length - 1; i >= 0; i--) {
+      var spot = clickSpot(list[i].data.label);
+      if (spot === undefined) continue;
+      var size = list[i].data.screenshot_url && list[i].size;
+      if (!spot || !size || !size.w || !size.h || spot.x >= size.w || spot.y >= size.h) return null;
+      return { x_ratio: spot.x / size.w, y_ratio: spot.y / size.h };
+    }
+    return null;
+  }
+
+  // The inverse of imageRatio: where a fraction of the picture lies in an image element of this size.
+  function spotOnBox(ratio, natural, boxWidth, boxHeight) {
+    var scale = Math.min(boxWidth / natural.w, boxHeight / natural.h);
+    var w = natural.w * scale, h = natural.h * scale;
+    return { x: (boxWidth - w) / 2 + ratio.x_ratio * w, y: (boxHeight - h) / 2 + ratio.y_ratio * h };
+  }
+
+  function stepRows() {
+    if (!stepLog || !stepLog.order) return [];
+    return stepLog.order.map(function (key) { return stepLog.rows[key]; });
+  }
+
+  function placePointer(jump) {
+    var node = $("pointer");
+    var mine = inControl();
+    if (!mine) view.you = null;
+    var at = mine ? (view.picked ? null : view.you) : pointerSpot(lastRun, stepRows(), view.picked);
+    var box = $(view.picked ? "step-box" : "live-box");
+    var img = $(view.picked ? "step-img" : "live-img");
+    var natural = img.naturalWidth && img.naturalHeight ? { w: img.naturalWidth, h: img.naturalHeight }
+      : view.picked ? null : control.picture; // a live frame still loading reports size 0
+    if (!at || img.hidden || !natural || !img.clientWidth || !img.clientHeight) { node.hidden = true; return; }
+    var spot = spotOnBox(at, natural, img.clientWidth, img.clientHeight);
+    var first = node.hidden || jump;
+    if (first) node.classList.add("placing"); // never slides in from the corner
+    setText($("pointer-label"), mine ? "You" : "Operon");
+    node.style.transform = "translate(" + (box.offsetLeft + img.offsetLeft + spot.x) + "px, " +
+      (box.offsetTop + img.offsetTop + spot.y) + "px)";
+    node.hidden = false;
+    if (first) {
+      void node.offsetWidth;
+      node.classList.remove("placing");
+    }
+  }
+
+  // Shows the picked step in its own box, so input on the live picture can never land on an old one.
+  function showPicture() {
+    var row = view.picked && stepLog ? stepLog.rows[view.picked] : null;
+    if (!row) view.picked = null;
+    $("live-box").hidden = !!row;
+    $("live-caption").hidden = !!row;
+    $("step-box").hidden = !row;
+    $("step-caption").hidden = !row;
+    var back = $("live-back");
+    back.hidden = !row;
+    setText(back, lastRun && (lastRun.done || lastRun.over) ? "Show the last picture" : "Back to live picture");
+    var keys = $("live-keys");
+    if (row) keys.blur();
+    keys.tabIndex = !row && drivesLive() ? 0 : -1;
+    var url = row && row.data.screenshot_url;
+    var src = live.on && url && row.blobUrl;
+    var img = $("step-img");
+    if (src) {
+      if (img.getAttribute("src") !== src) img.src = src;
+    } else {
+      img.removeAttribute("src");
+    }
+    img.hidden = !src;
+    var note = !row || src ? "" : !live.on ? "The picture is hidden." : !url ? NO_STEP_PICTURE
+      : row.tries >= 3 && !row.inflight ? "The picture could not be loaded." : "Loading the picture...";
+    setText($("step-note"), note);
+    $("step-note").hidden = !note;
+    setText($("step-caption"), row && url && live.on
+      ? "The screen " + (row.data.screen_before ? "before" : "after") + " step " + row.data.step : "");
+    stepRows().forEach(function (other) {
+      var on = other === row;
+      other.button.setAttribute("aria-pressed", on ? "true" : "false");
+      other.more.hidden = !on;
+    });
+    var address = lastRun && lastRun.environment === "browser"
+      ? siteAddress(stepRows().map(function (other) { return other.data; }), row ? row.data.step : null) : "";
+    setText($("site-address"), address);
+    $("site-address").title = address;
+    $("site-address").hidden = !address;
+    placePointer();
+  }
+
+  function pickStep(key) {
+    view.picked = view.picked === key ? null : key;
+    var row = view.picked && stepLog.rows[key];
+    if (row) {
+      if (!row.blobUrl) row.tries = 0; // a picture that failed to load is asked for again
+      loadThumb(row, row.data.screenshot_url);
+    }
+    showPicture();
   }
 
   // ---- replay (KAN-567) ----
@@ -1294,7 +1548,7 @@
     var at = keys.indexOf(replay.key);
     var s = stepLog.rows[replay.key].data;
     $("replay-count").textContent = "Step " + (at + 1) + " of " + keys.length;
-    $("replay-label").textContent = s.label || "";
+    $("replay-label").textContent = plainLabel(s.label);
     $("replay-answer").textContent = s.answer ? "Final answer: " + s.answer : "";
     $("replay-answer").hidden = !s.answer;
     $("replay-before").hidden = !(s.screenshot_url && s.screen_before);
@@ -1559,7 +1813,7 @@
     card.setAttribute("aria-label", "Question from Operon");
     card.appendChild(el("h3", "approve-title", "Operon has a question"));
     card.appendChild(el("p", "approve-why", w.reason || "Paused."));
-    card.appendChild(el("p", "approve-why", "Don't type a password or code here; press Control and type it on screen."));
+    card.appendChild(el("p", "approve-why", "Don't type a password or code here; press Take control and type it on screen."));
     var form = el("form", "decline-form");
     var box = el("input", "text-input");
     box.type = "text";
@@ -1617,6 +1871,17 @@
     return card;
   }
 
+  // A new card can be drawn above what the person has scrolled to. Only the page moves, never the keyboard.
+  function bringIntoView(card) {
+    if (!card.getBoundingClientRect) return;
+    setTimeout(function () { // the header above it is drawn after the card in the same poll
+      var box = card.getBoundingClientRect(), main = $("main").getBoundingClientRect();
+      if (box.top >= main.top && box.bottom <= main.bottom) return;
+      var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      card.scrollIntoView({ block: box.height > main.height ? "start" : "nearest", behavior: still ? "auto" : "smooth" });
+    }, 0);
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
     if (run.over && !run.done) { // nothing runs it: nothing to answer and nothing to wait for
@@ -1639,8 +1904,10 @@
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
         var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion : w.kind === "interrupted" ? buildInterrupted : buildApproval;
-        tail.appendChild(build(run));
+        var card = build(run);
+        tail.appendChild(card);
         stepLog.approvalSig = sig;
+        bringIntoView(card);
       }
       return;
     }
@@ -1679,15 +1946,16 @@
     composerRunning = !off;
     if (!off) draftHeld = false; // a run thought to be over is working after all
     // KAN-554: after a run ends, the same box takes a follow-up task.
+    $("composer").hidden = dead;
     $("message-input").disabled = dead;
     $("message-send").disabled = dead || followUpSending;
-    $("composer-stop").disabled = off;
     // While the person is in control the server refuses /message, so the composer hands back with the text as its note.
     var hand = !off && !!run.in_takeover;
-    $("message-send").textContent = off && !dead ? "Start follow-up" : hand ? "Hand back with note" : "Send";
+    setText($("message-label"), off && !dead ? "Ask for something more" : "Tell Operon something");
+    $("message-send").textContent = off && !dead ? "Start follow-up" : hand ? "Give back with this note" : "Send";
     $("message-input").placeholder = dead ? "This task has ended. Start a new one from the home page."
       : off ? "Now also do this..."
-      : hand ? "Type a note to hand back with, or press Hand back" : "Type a message, or press Stop";
+      : hand ? "For example: I signed in, carry on" : "For example: use metres";
     if (draftHeld && !dead) showHeldNote();
     else if (off) $("message-note").hidden = true;
   }
@@ -1891,7 +2159,7 @@
       [step, what, typeof part.seconds === "number" ? part.seconds.toFixed(1) + " s" : "not recorded",
         stepCostText(part.cost_usd), models].forEach(function (text) { tr.appendChild(el("td", null, text)); });
     }
-    data.rows.forEach(function (part) { row(String(part.step), part.label, part); });
+    data.rows.forEach(function (part) { row(String(part.step), plainLabel(part.label), part); });
     if (data.other) row("", "Other (planning, waiting, between steps)", data.other);
     row("", "Total", data.total);
     details.appendChild(table);
@@ -1918,12 +2186,12 @@
     }
 
     var sum = el("section", "summary-card");
-    listCard(sum, "What it did", withMore(card.done || [], card.done_more), "Nothing was done.");
+    listCard(sum, "What it did", withMore((card.done || []).map(plainLabel), card.done_more), "Nothing was done.");
     listCard(sum, "Values it used", withMore((card.values || []).map(function (v) {
       return "Step " + v.step + ": " + v.value;
     }), card.values_more), "No typed values.");
     listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
-    listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
+    listCard(sum, "What it couldn't do", withMore((card.could_not || []).map(plainLabel), card.could_not_more), "Nothing left over.");
     if (!finished) unfinishedWords(sum, report.state, card);
     box.appendChild(sum);
     if (report.step_table) box.appendChild(stepTimes(report.step_table));
@@ -1945,14 +2213,11 @@
 
   function renderSteps(run) {
     if (!stepLog) newStepLog();
-    var box = $("steps");
-    var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     var steps = run.recent_steps || [];
     renderPlan(run.plan, run.over);
     mergeSteps(steps);
     renderTail(run, steps);
     loadReportOnce(run);
-    if (nearBottom) box.scrollTop = box.scrollHeight;
   }
 
   // ---- live view ----
@@ -1986,6 +2251,7 @@
     var img = $("live-img");
     var old = live.objectUrl;
     live.objectUrl = url;
+    live.shownFrame = false;
     img.src = url;
     img.hidden = false;
     setCaption(caption);
@@ -1995,6 +2261,8 @@
 
   function clearImage() {
     $("live-img").hidden = true;
+    $("pointer").hidden = true;
+    live.shownFrame = false;
     $("live-img").removeAttribute("src");
     if (live.objectUrl) { URL.revokeObjectURL(live.objectUrl); live.objectUrl = null; }
     // Forget the loaded screenshot and drop any fetch in flight, so it loads again when shown.
@@ -2006,6 +2274,8 @@
 
   function closeLive() {
     staleFrame();
+    live.frame = null;
+    live.frameAt = 0;
     if (live.retry) { clearTimeout(live.retry); live.retry = null; }
     if (live.ws) {
       var ws = live.ws;
@@ -2045,11 +2315,16 @@
         }
         if (live.taken === runId) return; // another run owns the stream: never show its frames here
         live.shotPath = null; // so the step's own screenshot loads again over this frame later
+        live.shotToken++; // a screenshot still on its way is older than this frame
+        live.frame = ev.data;
+        live.frameAt = Date.now();
         showFrameUrl(URL.createObjectURL(ev.data), "On screen now");
+        live.shownFrame = true;
       };
       ws.onclose = function () {
         if (live.ws !== ws) return;
         live.ws = null;
+        live.frameAt = 0;
         staleFrame();
         if (live.on && currentRunId === runId && !(lastRun && (lastRun.done || lastRun.over))) {
           live.retry = setTimeout(function () { live.retry = null; openLive(); }, 1500);
@@ -2107,9 +2382,50 @@
       }
       return;
     }
-    if (!live.ws) {
-      if (!live.objectUrl) showLiveNote("Waiting for the first frame...");
-      openLive();
+    if (!live.ws) openLive();
+    showCurrent(run);
+  }
+
+  function waitingText(run) {
+    return run.environment === "browser" && run.state === "working" && !run.step_count
+      ? "Getting a clean browser ready" : "Waiting for the first picture";
+  }
+
+  // "On screen now" is said only of a frame that came after the newest step was seen. When none comes
+  // within a second, the step's own screenshot is shown until the next frame, with the socket left open.
+  function showCurrent(run) {
+    var steps = run.recent_steps || [];
+    var newest = steps.length ? steps[steps.length - 1].step : 0;
+    if (newest > (live.stepNo || 0)) {
+      live.stepNo = newest;
+      live.stepAt = Date.now();
+    }
+    var fresh = !!live.frameAt && live.frameAt >= (live.stepAt || 0);
+    if (run.in_takeover) { // the person drives the live picture: never put an old screenshot under their hand
+      live.shotToken++;
+      live.shotPath = null;
+      if (!live.frame) {
+        if (live.objectUrl) clearImage();
+        showLiveNote("Waiting for the live picture");
+        return;
+      }
+      if (!live.shownFrame) {
+        showFrameUrl(URL.createObjectURL(live.frame), "");
+        live.shownFrame = true;
+      }
+      setCaption(fresh ? "On screen now" : "The last live picture");
+      return;
+    }
+    if (fresh) return;
+    if (live.shownFrame) setCaption("The last live picture");
+    if (live.frameAt && Date.now() - live.stepAt < 1000) return;
+    if (lastShotUrl(run)) {
+      loadShot(run);
+    } else if (steps.length) {
+      clearImage();
+      showLiveNote("No picture for this step.");
+    } else if (!live.objectUrl) {
+      showLiveNote(waitingText(run));
     }
   }
 
@@ -2130,23 +2446,25 @@
     var btn = $("control-btn");
     var on = !!run.in_takeover && !run.done && !run.over;
     btn.hidden = !!(run.done || run.over);
-    btn.textContent = on ? "Hand back" : "Control";
+    btn.textContent = on ? "Give back control" : "Take control";
     btn.classList.toggle("on", on);
     btn.disabled = control.busy;
     $("control-banner").hidden = !on;
     $("live-box").classList.toggle("in-control", on);
+    $("frame").classList.toggle("in-control", on);
     var img = $("live-img");
     var keys = $("live-keys");
     var drive = on && !!run.live_view;
     img.classList.toggle("drivable", drive);
     $("live-box").classList.toggle("drivable", drive);
-    keys.tabIndex = drive ? 0 : -1;
+    keys.tabIndex = drive && !$("live-box").hidden ? 0 : -1;
     keys.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "Type into the live view");
     setText($("control-hint"), run.live_view
-      ? "Click and type in the live view. Press Ctrl+Escape to leave the live view, then Hand back when you are done."
+      ? "Click and type in the picture. Operon waits until you give control back."
       : run.environment === "desktop"
-        ? "Use your own mouse and keyboard. Press Hand back when you are done."
-        : "Input cannot be sent from here: the live view is not showing this run. Press Hand back when you are done.");
+        ? "Use your own mouse and keyboard. Press Give back control when you are done."
+        : "Input cannot be sent from here: the live view is not showing this run. Press Give back control when you are done.");
+    $("control-escape").hidden = !run.live_view;
     if (on && !control.was && drive && !img.hidden) keys.focus();
     if (!drive) { keys.blur(); keys.value = ""; }
     if (!on) controlError("");
@@ -2409,15 +2727,31 @@
     });
 
     $("stop-run").addEventListener("click", stopRun);
-    $("composer-stop").addEventListener("click", stopRun);
     $("composer").addEventListener("submit", sendMessage);
 
     $("live-toggle").addEventListener("click", function () {
       live.on = !live.on;
       setLiveButton();
       if (lastRun) updateLiveView(lastRun);
+      showPicture();
     });
     initControl();
+    $("live-back").addEventListener("click", function () {
+      view.picked = null;
+      showPicture();
+      $("expand").focus(); // its own button is gone
+    });
+    // Only drawn: the click itself is sent by initControl, from the same fractions.
+    $("live-img").addEventListener("click", function (ev) {
+      var at = drivesLive() && imageRatio(ev);
+      if (!at) return;
+      view.you = at;
+      placePointer();
+    });
+    ["live-img", "step-img"].forEach(function (id) {
+      $(id).addEventListener("load", function () { placePointer(); });
+    });
+    if (window.ResizeObserver) new window.ResizeObserver(function () { placePointer(true); }).observe($("stage"));
     $("expand").addEventListener("click", function () {
       var expanded = $("run").classList.toggle("expanded");
       $("expand").setAttribute("aria-pressed", expanded ? "true" : "false");

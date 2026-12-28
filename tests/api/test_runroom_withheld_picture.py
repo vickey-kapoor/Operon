@@ -41,7 +41,7 @@ const ctx = {
   currentRunId: "r1",
   $: (id) => nodes[id] || (nodes[id] = node()),
   el: () => node(), document: { body: { appendChild: (o) => overlays.push(o) } },
-  getKey: () => "k", closePicker() {}, closeReplay() {}, closeLive() {}, openLive() {}, setCaption() {},
+  getKey: () => "k", showPicture() {}, closePicker() {}, closeReplay() {}, closeLive() {}, openLive() {}, setCaption() {},
   stepCaption: () => "", showLiveNote: (t) => { note = t; },
   showFrameUrl: (url) => { ctx.live.objectUrl = url; nodes["live-img"].src = url; nodes["live-img"].hidden = false; },
   URL: { createObjectURL: () => "blob:" + (++made), revokeObjectURL: (u) => revoked.push(u) },

@@ -459,6 +459,19 @@ async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
         sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_PROFILE=off for benchmarks.")
 
 
+async def require_no_lessons(client: httpx.AsyncClient) -> None:
+    """One task must not learn from another (KAN-572). The running server holds OPERON_LESSONS, so ask it.
+    Only its own "off" lets a run start, as for the browser profile."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("lessons") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "keeps lessons between tasks" if value == "on" else "did not say whether it keeps lessons between tasks"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_LESSONS=off for benchmarks.")
+
+
 def server_mode(mode: str) -> str:
     """The server settings a mode runs on: a hybrid run is a desktop run (OPERON_DESKTOP_*)."""
     return "desktop" if mode == "hybrid" else mode
@@ -1346,6 +1359,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
             (await client.get("/health")).raise_for_status()
             if args.mode == "browser":
                 await require_no_browser_profile(client)
+            await require_no_lessons(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":

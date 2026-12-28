@@ -75,6 +75,7 @@ from operon.agent.perception.fresh_look import (
     spot_changed,
 )
 from operon.agent.perception.settle import FIRST_STEP_MIN_WAIT_S
+from operon.agent.phone_limits import phone_refusal, refused_result
 from operon.agent.planner import (
     PLANNER_DEADLINE_S,
     PLANNER_USAGE_FILE,
@@ -88,6 +89,7 @@ from operon.agent.policy.file_guard import (
     blocked_file_path,
     limit_message,
     reaches_browser_profile,
+    writes_remote_access,
     writes_run_record,
     writes_schedules,
 )
@@ -455,6 +457,11 @@ def _shown_match(matched: str, *urls: str | None) -> str:
         if url and matched and matched in url.lower() and matched not in _masked_or_withheld(url).lower():
             return "a site whose address holds a secret"
     return matched
+
+
+def _refused_for_phone(run, action: AgentAction) -> str | None:
+    """Why this run, started from a phone, may not run ``action`` (KAN-557); None for any other run."""
+    return phone_refusal(action) if getattr(run, "from_phone", False) is True else None
 
 
 def _saved_fingerprint(fingerprint: str) -> str:
@@ -1186,6 +1193,7 @@ class AgentLoop:
             benchmark=request.benchmark,
             mode=request.mode,
             max_steps=request.max_steps,
+            from_phone=request.from_phone,
         )
         try:
             return await self._start_saved_run(record, request, start_check, given, earlier)
@@ -1343,12 +1351,12 @@ class AgentLoop:
             self._notify_person(run_id, intent=record.intent, page_hint="unknown", message=reason, url=url)
         return updated
 
-    def _remember_pending_approval(self, record) -> None:
+    def _remember_pending_approval(self, record, *, uses_secret: bool = False) -> None:
         """Copy what the run waits on into its state, so a restart keeps it (KAN-226)."""
         run_id = record.run_id
         pending = self._peek(run_id).pending_gate
         audit = self._peek(run_id).pending_audit
-        if pending is None and audit is None:
+        if pending is None and audit is None and not uses_secret:
             record.pending_approval = None
             return
         dialog = self._peek(run_id).dialog_pause
@@ -1364,12 +1372,23 @@ class AgentLoop:
             start_url=self._peek(run_id).pending_start_url,
             audit=dict(audit) if audit is not None else None,
             reason=record.pause_reason,
+            uses_secret=uses_secret,
         )
 
-    async def _save_pending_approval(self, updated) -> None:
+    def _pause_uses_secret(self, run_id: str, action: AgentAction) -> bool:
+        """Whether a yes to this pause could type a saved secret (KAN-557): the step's action, or the calls
+        a backend holds for that yes. Held calls that cannot be read count as typing one."""
+        if action_uses_secret(action):
+            return True
+        if not self._has_held_actions(run_id):
+            return False
+        held = self._held_action(run_id)
+        return held is None or action_uses_secret(held)
+
+    async def _save_pending_approval(self, updated, *, uses_secret: bool = False) -> None:
         """Save the pause's pending approval, only while the run stands paused."""
         if updated.status is RunStatus.WAITING_FOR_USER:
-            self._remember_pending_approval(updated)
+            self._remember_pending_approval(updated, uses_secret=uses_secret)
             await self.run_store.save_state(updated)
 
     def restore_pending_approval(self, record, *, force: bool = False) -> None:
@@ -1704,7 +1723,8 @@ class AgentLoop:
         action, so the next step may run it once. Pass False when resuming with a
         correction instead (override).
 
-        ``question``: the ``question_id`` the person answered. A yes for another question, or one given
+        ``question``: the ``question_id`` the person answered. A yes (or a no that names one, KAN-557) for another
+        question, or one given
         while the question is being written, is refused with nothing changed (KAN-473).
 
         ``answer``: the person's reply to the model's own question (KAN-575). It is never an approval.
@@ -1726,7 +1746,7 @@ class AgentLoop:
             if not asked:
                 raise ValueError(f"Run {run_id!r} is not waiting on a question")
             approve_gated_action = False
-        if approve_gated_action or answer is not None:
+        if approve_gated_action or answer is not None or question is not None:
             check_question(self, record, question)
         self._set_person_driving(run_id, False)
         self.check_resume_environment(record)
@@ -4321,6 +4341,12 @@ class AgentLoop:
                         "is Operon's list of scheduled tasks, which a run may not change. "
                         "Correct it to write to another file, or stop the run."
                     )
+                if writes_remote_access(leaf) is not None:
+                    return (
+                        f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
+                        "is Operon's list of paired phones, which a run may not change. "
+                        "Correct it to write to another file, or stop the run."
+                    )
                 if reaches_browser_profile(leaf) is not None:
                     return (
                         f"Blocked {leaf.tool or leaf.action_type.value}: the path {_masked_or_withheld(blocked_path)!r} "
@@ -4410,6 +4436,11 @@ class AgentLoop:
         if decision.action.action_type is ActionType.WAIT_FOR_USER:
             _trace("  3 POLICY -> WAIT_FOR_USER", "pausing run")
             return decision
+
+        # KAN-557: what a phone run may not do is not asked about; it fails where it would run.
+        if _refused_for_phone(state, decision.action) is not None:
+            self._peek(record.run_id).approved_gate_action = None
+            return None
 
         # Retry Exhaustion / Coordinate Thrash guard: if this action targets a (x, y)
         # that has already failed 3 times, escalate to HITL instead of attempting again.
@@ -4961,7 +4992,10 @@ class AgentLoop:
                 event = request_event(record.run_id, step_index, category)
                 self._scratch(record.run_id).pending_audit = event
                 append_event(self._approval_audit_path(record.run_id), event)
-            await self._save_pending_approval(updated)
+            await self._save_pending_approval(
+                updated,
+                uses_secret=step_ctx is None or self._pause_uses_secret(record.run_id, step_ctx.decision.action),
+            )
 
         self._notify_person(
             record.run_id,
@@ -5385,7 +5419,11 @@ class AgentLoop:
     ):
         """Run the model's action once, exactly as chosen."""
         executor_runner = self.executor_adapter if use_unified_executor else self.executor
-        executed_action = await executor_runner.execute(decision_action)
+        refusal = _refused_for_phone(state, decision_action) or _refused_for_phone(record, decision_action)
+        if refusal is not None:
+            executed_action = refused_result(decision_action, refusal)
+        else:
+            executed_action = await executor_runner.execute(decision_action)
         executed_action = self._apply_no_progress_detection(state, executed_action)
         return state, self._persist_execution_trace(record.run_id, step_index, executed_action)
 

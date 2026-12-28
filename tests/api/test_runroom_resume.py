@@ -46,7 +46,7 @@ const els = {};
 const calls = [], went = [], alerts = [];
 let listed = [], answer;
 const ctx = {
-  el, $: (id) => els[id], stepLog: { tail: el("div"), approvalSig: "" }, currentRunId: null,
+  el, $: (id) => els[id], document: { activeElement: null }, stepLog: { tail: el("div"), approvalSig: "" }, currentRunId: null,
   getKey: () => "k", encodeURIComponent,
   navigate: (to) => went.push(to),
   refreshNow() {}, refreshRuns() {},

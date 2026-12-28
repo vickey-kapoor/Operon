@@ -821,6 +821,9 @@ def _serve(args: argparse.Namespace) -> int:
     else:
         print("Authentication is off")
     _configure_server_logging(args.log_level)
+    from operon.core.runtime import current_runtime
+
+    current_runtime().api_port = args.port  # KAN-557: the phone port must not take it
     uvicorn.run("operon.api.server:app", host=args.host, port=args.port, log_level=args.log_level)
     return 0
 
@@ -933,6 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
     from operon import (
         browser_profile_command,
         keys_command,
+        remote_command,
         schedule_command,
         secrets_command,
     )
@@ -942,6 +946,7 @@ def build_parser() -> argparse.ArgumentParser:
     secrets_command.add_parser(sub)
     keys_command.add_parser(sub)
     browser_profile_command.add_parser(sub)
+    remote_command.add_parser(sub)
     schedule_command.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)

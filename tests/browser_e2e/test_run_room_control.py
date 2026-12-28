@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, say
-from .run_room_server import KEY, serve_run_room
+from .run_room_server import KEY, open_options, serve_run_room
 from .site import BOX, VIEWPORT, grid_point
 
 
@@ -54,8 +54,9 @@ def test_take_control_click_and_hand_back(tmp_path: Path, site, app, monkeypatch
 
             page.goto(f"{url}/app#key={KEY}")
             page.fill("#task-input", "Click the button labelled C")
+            open_options(page)
             page.select_option("#mode-select", "ask")
-            page.get_by_role("button", name="Send").click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
 
             # The first action (navigate) waits for approval; approve it so the browser has a page.
@@ -132,8 +133,9 @@ def _reach_the_second_pause(page, url: str, model) -> None:
 
     page.goto(f"{url}/app#key={KEY}")
     page.fill("#task-input", "Click the button labelled C")
+    open_options(page)
     page.select_option("#mode-select", "ask")
-    page.get_by_role("button", name="Send").click()
+    page.get_by_role("button", name="Start", exact=True).click()
     page.wait_for_url("**/app/runs/*")
     card = page.locator(".approve-card")
     expect(card).to_be_visible(timeout=30_000)

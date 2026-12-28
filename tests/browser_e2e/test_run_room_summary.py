@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from .harness import call, say
-from .run_room_server import KEY, serve_run_room
+from .run_room_server import KEY, open_options, serve_run_room
 from .site import grid_point
 
 INTENT = "Click the button labelled B"
@@ -36,8 +36,9 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
 
             page.goto(f"{url}/app#key={KEY}")
             page.fill("#task-input", INTENT)
+            open_options(page)
             page.select_option("#mode-select", "auto")
-            page.get_by_role("button", name="Send").click()
+            page.get_by_role("button", name="Start", exact=True).click()
             page.wait_for_url("**/app/runs/*")
             run_url = page.url
 

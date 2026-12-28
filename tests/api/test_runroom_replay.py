@@ -31,7 +31,7 @@ function node() {
 const nodes = {}, fetches = [], timers = [], revoked = [];
 let made = 0;
 const ctx = {
-  stepLog: null, document: { activeElement: null },
+  stepLog: null, document: { activeElement: null }, plainLabel: (label) => label || "",
   $: (id) => nodes[id] || (nodes[id] = node()),
   el: (tag, cls, text) => { const n = node(); n.tag = tag; if (text !== undefined) n.text = text; return n; },
   getKey: () => "k", closeLightbox() {}, showConnect() {}, ApiError: function () {}, wrapTab() {},

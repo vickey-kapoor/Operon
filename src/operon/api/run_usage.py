@@ -102,8 +102,8 @@ def summarize_run_usage(run_id: str) -> UsageAggregate:
 
 
 def known_cost(usage: UsageAggregate, places: int) -> float | None:
-    """The cost, or None when a call's cost is missing: the sum would read as less than it was (KAN-177)."""
-    if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls:
+    """The cost, or None when a call's cost is missing: the sum would read as less than it was (KAN-177, KAN-597)."""
+    if usage.steps_without_usage or usage.unreadable_usage_files or usage.lost_calls or usage.unpriced_calls:
         return None
     return round(usage.estimated_cost_usd, places)
 
@@ -240,7 +240,10 @@ def _merge_usage(aggregate: UsageAggregate, usage: ModelUsage) -> None:
         bucket.total_tokens += usage.total_tokens or 0
         bucket.cache_creation_input_tokens += usage.cache_creation_input_tokens or 0
         bucket.cache_read_input_tokens += usage.cache_read_input_tokens or 0
-        bucket.estimated_cost_usd = round(bucket.estimated_cost_usd + (usage.estimated_cost_usd or 0.0), 8)
+        if usage.estimated_cost_usd is None:
+            bucket.unpriced_calls += usage.request_count  # no known price is a gap, not $0 (KAN-597)
+        else:
+            bucket.estimated_cost_usd = round(bucket.estimated_cost_usd + usage.estimated_cost_usd, 8)
 
 
 def _merge_aggregate(target: UsageAggregate, source: UsageAggregate) -> None:
@@ -258,3 +261,4 @@ def _merge_aggregate(target: UsageAggregate, source: UsageAggregate) -> None:
         into.estimated_cost_usd = round(into.estimated_cost_usd + src.estimated_cost_usd, 8)
         into.steps_without_usage += src.steps_without_usage
         into.unreadable_usage_files += src.unreadable_usage_files
+        into.unpriced_calls += src.unpriced_calls

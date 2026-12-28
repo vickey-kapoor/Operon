@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from operon.api import observer, run_usage
+from operon.api import frontdoor, observer, run_usage
 from operon.api.server import app
 from operon.models.common import RunStatus
 from operon.models.execution import ExecutedAction
@@ -335,3 +335,30 @@ def test_step_parts_add_up_to_the_run_totals(monkeypatch, tmp_path) -> None:
     assert sum(part.total_tokens for part in parts.values()) == total.total_tokens == 760
     assert sum(part.request_count for part in parts.values()) == total.request_count == 4
     assert total.steps_without_usage == parts[3].steps_without_usage == 1
+
+
+def test_a_call_with_no_known_price_reads_as_cost_not_recorded(monkeypatch, tmp_path) -> None:
+    """KAN-597: a model with no known price is a gap, not $0; a free call with a price of 0 is not a gap."""
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    run = tmp_path / "run-1"
+    _log_step(run, 1, _usage("gemini", "model-a", "policy", total_tokens=200, estimated_cost_usd=0.01))
+    unpriced = _usage("gemini", "model-x", "policy", total_tokens=300, estimated_cost_usd=0.0)
+    _log_step(run, 2, unpriced.model_copy(update={"estimated_cost_usd": None}))
+
+    timing = run_usage.step_timing("run-1")
+    total = run_usage.summarize_run_usage("run-1")
+    cost, table = frontdoor._cost_and_step_table("run-1", [], None)
+
+    assert timing[1]["cost_usd"] == 0.01
+    assert timing[2]["cost_usd"] is None
+    assert run_usage.known_cost(total, 4) is None and run_usage.known_cost(total.by_model["model-x"], 4) is None
+    assert run_usage.known_cost(total.by_model["model-a"], 4) == 0.01
+    assert cost is None and table is not None and table["total"]["cost_usd"] is None
+    assert [row["cost_usd"] for row in table["rows"]] == [0.01, None]
+    report = {"outcome": "Done", "intent": "x", "summary": "s", "permission_mode": "ask", "run_dir": "d", "cost_usd": cost}
+    assert "cost not recorded" in frontdoor.format_report(report)
+
+    free = tmp_path / "run-2"
+    _log_step(free, 1, _usage("gemini", "model-free", "policy", total_tokens=200, estimated_cost_usd=0.0))
+    assert run_usage.step_timing("run-2")[1]["cost_usd"] == 0.0
+    assert frontdoor._cost_and_step_table("run-2", [], None)[0] == 0.0

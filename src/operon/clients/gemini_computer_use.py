@@ -6,6 +6,9 @@ import json
 import logging
 import mimetypes
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +22,35 @@ from operon.models.usage import ModelUsage, estimate_usage_cost
 
 logger = logging.getLogger(__name__)
 
+# KAN-574: the model the calls of this context go to, in place of the client's own. Context-local, so runs that
+# share one client are not affected.
+_model_override: ContextVar[str | None] = ContextVar("gemini_computer_use_model_override", default=None)
+
+
+@contextmanager
+def use_model(model: str | None) -> Iterator[None]:
+    """Send this context's calls to ``model``; None changes nothing."""
+    if model is None:
+        yield
+        return
+    token = _model_override.set(model)
+    try:
+        yield
+    finally:
+        _model_override.reset(token)
+
+
+def current_model_override() -> str | None:
+    return _model_override.get()
+
 
 class GeminiComputerUseError(RuntimeError):
     """Raised when the Computer Use client cannot complete a request."""
+
+    def __init__(self, message: str, *, status: int | None = None, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP status, when the API answered with an error
+        self.timed_out = timed_out  # no answer in time: the request may still be billed
 
 
 class GeminiPromptBlockedError(GeminiComputerUseError):
@@ -95,6 +124,15 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         self._client: httpx.AsyncClient | None = None
         self._last_usage: ModelUsage | None = None
 
+    @property
+    def model(self) -> str:
+        """The model of the next call: the client's own, unless ``use_model`` names another here."""
+        return _model_override.get() or self._model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._model = value
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
@@ -135,7 +173,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         if self.function_declarations:
             tools.append({"functionDeclarations": self.function_declarations})
         generation_config: dict[str, Any] = {"temperature": 0}
-        if self.thinking_level and not self.model.startswith("gemini-2"):
+        # A Gemini 2 setting is a token budget, not a level: never pass it on to a model named by ``use_model``.
+        if self.thinking_level and not any(m.startswith("gemini-2") for m in (self.model, self._model)):
             generation_config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
         payload: dict[str, Any] = {
             "contents": contents,
@@ -232,7 +271,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     detail = response.text
                     retryable = response.status_code == 408 or response.status_code == 429 or 500 <= response.status_code < 600
                     last_error = GeminiComputerUseError(
-                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}"
+                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}",
+                        status=response.status_code,
                     )
                     delay = (
                         schedule.next_delay(
@@ -263,7 +303,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     return body
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
                 last_error = GeminiComputerUseError(
-                    f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds."
+                    f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds.",
+                    timed_out=True,
                 )
                 delay = schedule.next_delay()
                 call.record("timeout", wait_s=delay)

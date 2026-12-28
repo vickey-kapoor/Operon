@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import sys
 from dataclasses import asdict, dataclass
+from datetime import date
 
 from operon.core.settings import Settings, get_settings
+from operon.models.catalog import catalog
 
 # computer_use (Gemini computer use, the default), or "model": the registry profile named
 # by OPERON_MODEL_PROFILE (Claude, GPT; src/operon/agent/backends/model_adapter/models.yaml),
@@ -75,7 +77,17 @@ def validate_modes(settings: Settings | None = None) -> list[str]:
                 f"OPERON_{mode}_MODEL={model!r} is not a Gemini model; Operon runs Gemini only "
                 f"(remove it from .env to use {_DEFAULT_MODEL})"
             )
+    errors.extend(_stuck_model_problems(settings.stuck_model))
     return errors
+
+
+def _stuck_model_problems(model: str) -> list[str]:
+    """OPERON_STUCK_MODEL must be a priced Gemini model: an unpriced one would count $0 against the dollar cap."""
+    if not model:
+        return []
+    if not model.startswith("gemini-") or catalog().price("gemini", model, date.today()) is None:
+        return [f"OPERON_STUCK_MODEL={model!r} is not a Gemini model with a price in the model catalog"]
+    return []
 
 
 def _model_profile_problems(environment: str) -> list[str]:

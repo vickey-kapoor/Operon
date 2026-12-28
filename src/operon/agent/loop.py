@@ -976,6 +976,10 @@ class _TrustApproved:
         return value
 
 
+# KAN-574: this many failed checks in a row and the next step asks the stronger model (OPERON_STUCK_MODEL).
+FAILED_CHECKS_BEFORE_STRONGER = 2
+
+
 @dataclass
 class RunScratch:
     """Everything the loop keeps in memory for one run (KAN-366), in one place.
@@ -1033,6 +1037,12 @@ class RunScratch:
     planner_reason: str | None = None
     planner_given: bool = False
     planner_fail_asked: bool = False
+    # KAN-574 (OPERON_STUCK_MODEL): failed checks in a row, whether the last step was in a loop, why the next
+    # model turn goes to the stronger model, and whether the step under way is that turn's.
+    failed_checks: int = 0
+    was_looping: bool = False
+    stuck_reason: str | None = None
+    strong_step: bool = False
 
     def release_backend_state(self) -> None:
         """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
@@ -1048,6 +1058,10 @@ class RunScratch:
         self.planner_fail_asked = False
         self.small_frames = []
         self.last_screen = None
+        self.failed_checks = 0
+        self.was_looping = False
+        self.stuck_reason = None
+        self.strong_step = False
         self.file_guard_blocked = False
 
 
@@ -1894,6 +1908,7 @@ class AgentLoop:
                 hint_for = answered_hint if answer is not None else unanswered_hint
                 add_hints([hint_for(asked)], source=ASK_USER, run_id=run_id)
         self._peek(run_id).pause_requested = False
+        self._forget_failed_checks(run_id)
         record.reopen()  # KAN-257, KAN-378: one place clears every end-of-run field
         record.hitl_message = None  # KAN-473: answered; a later pause with no reason of its own must not show it
         if reviewing:
@@ -2414,7 +2429,8 @@ class AgentLoop:
         await self._consume_force_fresh_perception(ctx.record)
         await self._capture_stage(ctx)
         await self._smart_capture_stage(ctx)
-        self._consume_override_hint(ctx)
+        if self._consume_override_hint(ctx):
+            self._forget_failed_checks(ctx.run_id)
         self._add_task_note(ctx)
         self._add_secrets_hint(ctx)
         await self._add_lessons_hint(ctx)
@@ -2595,11 +2611,12 @@ class AgentLoop:
         frames = pop() if callable(pop) else None
         return frames if isinstance(frames, list) else []
 
-    def _consume_override_hint(self, ctx: StepContext) -> None:
+    def _consume_override_hint(self, ctx: StepContext) -> bool:
         """Hand the model any correction the user sent during a HITL pause.
 
-        Runs before perceive(): combined backends (Gemini) choose the action inside
-        perceive(), so a hint added after it would only reach the model a step late.
+        Returns whether the person's words were consumed. Runs before perceive(): combined
+        backends (Gemini) choose the action inside perceive(), so a hint added after it would
+        only reach the model a step late.
         """
         pending = run_control.pending_items(ctx.run_id)  # both read before anything is consumed
         arrived = run_control.pending_in_arrival_order(ctx.run_id)
@@ -2652,6 +2669,8 @@ class AgentLoop:
         if override_hint or note:
             # A person answered the model: its words-only streak starts over (KAN-204).
             ctx.record.words_only_streak = 0
+            return True
+        return False
 
     @staticmethod
     def _planner_of(record) -> SubtaskPlannerState:
@@ -2966,6 +2985,7 @@ class AgentLoop:
         record = ctx.record
         _trace("  2 PERCEIVE", f"sending screenshot to Gemini  backend={type(self.perception_service).__name__}")
         _t0 = time.perf_counter()
+        self._choose_step_model(ctx.run_id)
         try:
             perception = await self._perceive_with_liveness_retry(record, ctx.frame)
         except Exception as exc:
@@ -2993,6 +3013,7 @@ class AgentLoop:
         _trace("  3 POLICY", "ThinPolicy -> the backend's decision, unchanged")
         _t0 = time.perf_counter()
         decision = await self.policy_service.choose_action(ctx.state, ctx.perception)
+        self._note_stronger_call(ctx)
         # The model's coordinates are monitor-local; the executor needs virtual-desktop ones.
         _enriched = self._apply_monitor_origin(decision.action, ctx.perception)
         if _enriched is not decision.action:
@@ -3574,6 +3595,58 @@ class AgentLoop:
         if callable(add_hints):
             add_hints([loop_note(progress_trace.no_progress_streak, pattern)], source="loop_flag", run_id=ctx.run_id)
 
+    def _forget_failed_checks(self, run_id: str) -> None:
+        """KAN-574: the person answered or corrected the run, so failures from before do not escalate. A stronger
+        step still replaying its approved calls stays the stronger one (``strong_step``)."""
+        scratch = self._peek(run_id)
+        scratch.failed_checks = 0
+        scratch.stuck_reason = None
+
+    def _choose_step_model(self, run_id: str) -> None:
+        """KAN-574: tell the backend, every step, whether this turn goes to the stronger model."""
+        use = getattr(self.perception_service, "use_stronger_model", None)
+        if not callable(use):
+            return
+        held = getattr(self.perception_service, "has_held_actions", None)
+        scratch = self._peek(run_id)
+        if not (callable(held) and held(run_id)):
+            scratch.strong_step = False  # a new model turn, not a replay of the last one's calls
+        use(run_id, scratch.stuck_reason is not None)
+
+    def _note_stronger_call(self, ctx: StepContext) -> None:
+        """Record on the run that this step asked the stronger model, and why (KAN-574)."""
+        take = getattr(self.perception_service, "take_stronger_call", None)
+        call = take(ctx.run_id) if callable(take) else None
+        if not isinstance(call, dict):  # a test's stand-in backend answers with a mock
+            return
+        scratch = self._scratch(ctx.run_id)
+        entry = {"step": ctx.step_index, "model": call["model"], "reason": scratch.stuck_reason}
+        entry["fell_back"] = call["fell_back"]
+        ctx.state.stuck_model_steps = [*(ctx.state.stuck_model_steps or []), entry]
+        _trace("  3 STRONGER MODEL", f"model={entry['model']!r}  reason={entry['reason']}  fell_back={entry['fell_back']}")
+        scratch.stuck_reason = None
+        scratch.strong_step = True
+
+    def _watch_for_stuck(self, ctx: StepContext, progress_trace: ProgressTrace) -> None:
+        """KAN-574: after two failed checks in a row, or a new loop, the next model turn goes to the stronger
+        model. It changes only which model is asked."""
+        if not get_settings().stuck_model:
+            return
+        scratch = self._scratch(ctx.run_id)
+        looping = bool(progress_trace.loop_pattern_detected)
+        new_loop = looping and not scratch.was_looping
+        scratch.was_looping = looping
+        if scratch.strong_step:  # its own result is not counted, so it is never strong two steps running
+            scratch.strong_step = False
+            scratch.failed_checks = 0
+            return
+        failed = ctx.verification.status is not VerificationStatus.SUCCESS
+        scratch.failed_checks = scratch.failed_checks + 1 if failed else 0
+        if scratch.failed_checks >= FAILED_CHECKS_BEFORE_STRONGER:
+            scratch.stuck_reason = "failed_checks"
+        elif new_loop:
+            scratch.stuck_reason = "loop"
+
     def _send_expect_instruction(self, run_id: str, step_index: int = 0) -> None:
         """Ask the model to write an ``Expect:`` line before each action (OPERON_EXPECT_CHECK)."""
         if not get_settings().expect_check:
@@ -4102,6 +4175,7 @@ class AgentLoop:
             }
         )
         self._flag_loop(ctx, progress_trace)
+        self._watch_for_stuck(ctx, progress_trace)
         ctx.recovery = recovery
         ctx.progress_trace_artifact_path = self._persist_progress_trace(ctx.run_id, ctx.step_index, progress_trace)
 
@@ -4275,6 +4349,8 @@ class AgentLoop:
             efficiency = await asyncio.to_thread(run_efficiency, safe_run_dir(root, state.run_id))
             if getattr(state, "loop_flag", None):
                 efficiency["loop_flag"] = dict(state.loop_flag)
+            if getattr(state, "stuck_model_steps", None):
+                efficiency["stuck_model_steps"] = list(state.stuck_model_steps)
             (safe_run_dir(root, state.run_id) / "efficiency.json").write_text(
                 json.dumps(efficiency, indent=2) + "\n", encoding="utf-8"
             )

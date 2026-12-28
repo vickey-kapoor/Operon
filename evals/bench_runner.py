@@ -100,6 +100,7 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
     "OPERON_GIVE_UP_LINE": "off",
+    "OPERON_STUCK_MODEL": "",  # KAN-574: no step goes to a model the label does not name
     "OPERON_ASK_USER": "off",  # KAN-575: nobody can answer a benchmark's question
     "OPERON_BROWSER_PROFILE": "off",  # KAN-573: no task starts with the sign-ins another one left
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.

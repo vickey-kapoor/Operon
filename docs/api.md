@@ -19,6 +19,9 @@ Any `Host` other than loopback or `OPERON_ALLOWED_HOSTS` gets 400, which blocks 
 `OPERON_ALLOW_UNAUTHENTICATED=true` turns authentication off, which is only safe on a throwaway
 machine. See [configuration.md](configuration.md).
 
+With `OPERON_REMOTE` on, the server also listens on a second loopback port for a paired phone, with its own
+short route list and device keys; none of the routes or keys above work there. See [remote.md](remote.md).
+
 ## `operon run` and the run API
 
 Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-user file).

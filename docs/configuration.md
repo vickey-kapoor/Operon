@@ -151,6 +151,9 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_RUNS_RETAIN_DAYS` | `14` | Days of run directories and browser videos kept by the sweep (at startup, and once a day while the server runs). `operon run` on this machine removes old browser videos, but never a run folder. `-1` disables it. |
 | `OPERON_SCREENSHOTS_RETAIN_DAYS` | `7` | Days screenshots and recordings are kept by the same sweep; the text logs stay. `-1` keeps them until their run folder is removed. Private screenshots are deleted when their run ends, whatever this says. `operon run` on this machine sweeps screenshots and recordings too, before it starts. |
 | `HITL_WEBHOOK_URL` | unset | POST endpoint called when a run pauses for a human |
+| `OPERON_REMOTE` | `off` | Start and follow browser tasks from a paired phone ([remote.md](remote.md), RFC 0005). Off: no second port and no pairing |
+| `OPERON_REMOTE_PORT` | `8081` | The phone's port, on 127.0.0.1 only. Point `tailscale serve` at this one, never at the main port |
+| `OPERON_REMOTE_USER` | unset | The Tailscale login allowed in (an email address). Empty: the phone's port is not opened |
 | `OPERON_PHONE_NOTIFY_URL` | unset | An ntfy topic address such as `https://ntfy.sh/<long-random-name>` (free, no account: install the ntfy app and subscribe to that topic). The phone gets a notice when a run finishes, fails or needs you, with the task text and the pause message, stored secrets masked. The address is a secret: anyone who knows it can read the notices |
 
 `.env.example` lists every setting the server reads, with comments.

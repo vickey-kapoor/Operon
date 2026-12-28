@@ -43,6 +43,7 @@ class RunStore(ABC):
         benchmark: str | None = None,
         mode: str = "batch",
         max_steps: int = 25,
+        from_phone: bool = False,
     ) -> AgentState:
         """Create and store a new run."""
 
@@ -84,6 +85,7 @@ class FileBackedRunStore(RunStore):
         benchmark: str | None = None,
         mode: str = "batch",
         max_steps: int = 25,
+        from_phone: bool = False,
     ) -> AgentState:
         """Create and store a new run record."""
         run_id = str(uuid4())
@@ -95,6 +97,7 @@ class FileBackedRunStore(RunStore):
             benchmark=benchmark,
             mode=mode,
             max_steps=max_steps,
+            from_phone=from_phone,  # KAN-557: in the first write, so no restart loses it
             status=RunStatus.PENDING,
             environment=self.environment,
             started_at=datetime.now(UTC),

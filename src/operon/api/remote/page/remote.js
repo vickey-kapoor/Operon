@@ -1,0 +1,185 @@
+"use strict";
+
+// The device key is sent in a header only, never in the address or a cookie.
+const KEY = "operon-device";
+const $ = (id) => document.getElementById(id);
+let runId = null;
+let question = null;
+let timer = null;
+let shownShot = "";
+
+function say(text) { $("note").textContent = text; }
+
+function show(id) {
+  for (const section of ["pair", "home", "run"]) $(section).hidden = section !== id;
+}
+
+async function call(path, body) {
+  const headers = {};
+  const key = localStorage.getItem(KEY);
+  if (key) headers.Authorization = "Bearer " + key;
+  const options = { headers, credentials: "omit" };
+  if (body !== undefined) {
+    options.method = "POST";
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  if (response.ok) return response;
+  if (response.status === 401 && path !== "/api/pair") {
+    localStorage.removeItem(KEY);
+    stopPolling();
+    show("pair");
+  }
+  let detail = "";
+  try { detail = (await response.json()).detail; } catch (error) { detail = response.statusText; }
+  throw new Error(detail || "Request refused");
+}
+
+async function json(path, body) { return (await call(path, body)).json(); }
+
+async function attempt(action) {
+  try {
+    say("");
+    await action();
+  } catch (error) {
+    say(error.message);
+  }
+}
+
+function stopPolling() {
+  clearTimeout(timer);
+  timer = null;
+}
+
+async function home() {
+  stopPolling();
+  runId = null;
+  show("home");
+  const { runs } = await json("/api/runs");
+  $("runs").replaceChildren(...runs.map((run) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = run.intent + " (" + run.state_label + ")";
+    button.addEventListener("click", () => attempt(() => open(run.run_id)));
+    const item = document.createElement("li");
+    item.append(button);
+    return item;
+  }));
+}
+
+async function open(id) {
+  stopPolling();
+  runId = id;
+  question = null;
+  shownShot = "";
+  $("shot").hidden = true;
+  $("steps").replaceChildren();
+  $("report").textContent = "";
+  show("run");
+  await refresh();
+}
+
+function base() { return "/api/runs/" + encodeURIComponent(runId); }
+
+async function refresh() {
+  stopPolling();
+  const id = runId;
+  if (!id) return;
+  try {
+    const run = await json(base());
+    if (id !== runId) return;
+    render(run);
+    await picture(run);
+    if (id === runId && !run.done) timer = setTimeout(() => attempt(refresh), 3000);
+  } catch (error) {
+    say(error.message);
+    if (id === runId && localStorage.getItem(KEY)) timer = setTimeout(() => attempt(refresh), 10000);
+  }
+}
+
+function render(run) {
+  $("run-intent").textContent = run.intent;
+  $("run-state").textContent = run.state_label + " (step " + run.step_count + " of " + run.max_steps + ")";
+  const waiting = run.waiting;
+  $("waiting").hidden = !waiting;
+  if (waiting) {
+    question = waiting.question || null;
+    $("waiting-reason").textContent = waiting.reason;
+    const asked = waiting.kind === "question";
+    $("answer-form").hidden = !asked;
+    $("yes-no").hidden = asked || !question;
+    $("pc-only").hidden = !waiting.pc_only;
+    $("approve").hidden = waiting.pc_only;
+  }
+  $("controls").hidden = run.done;
+  $("steps").replaceChildren(...run.steps.map((step) => {
+    const item = document.createElement("li");
+    item.value = step.step;
+    item.textContent = [step.label, step.ok ? "" : "(failed)", step.answer || step.thought].filter(Boolean).join(" ");
+    return item;
+  }));
+}
+
+// The picture needs the header, so it is fetched and shown from memory.
+async function picture(run) {
+  const last = [...run.steps].reverse().find((step) => step.screenshot);
+  if (!last) return;
+  const path = base() + "/steps/" + last.step + "/screenshot";
+  if (path === shownShot) return;
+  let blob;
+  try { blob = await (await call(path)).blob(); } catch (error) { return; }
+  if ($("shot").src) URL.revokeObjectURL($("shot").src);
+  $("shot").src = URL.createObjectURL(blob);
+  $("shot").hidden = false;
+  shownShot = path;
+}
+
+function on(id, event, action) {
+  $(id).addEventListener(event, (happened) => {
+    happened.preventDefault();
+    attempt(action);
+  });
+}
+
+async function act(path, body) {
+  await call(base() + path, body);
+  await refresh();
+}
+
+on("pair-form", "submit", async () => {
+  const device = await json("/api/pair", { code: $("code").value });
+  localStorage.setItem(KEY, device.token);
+  $("code").value = "";
+  await home();
+});
+on("start-form", "submit", async () => {
+  const task = { intent: $("intent").value, permission_mode: $("ask").checked ? "ask" : "risky" };
+  if ($("start-url").value) task.start_url = $("start-url").value;
+  const run = await json("/api/runs", task);
+  $("intent").value = "";
+  await open(run.run_id);
+});
+on("back", "click", home);
+on("pause", "click", () => act("/pause", {}));
+on("stop", "click", () => act("/stop", {}));
+on("approve", "click", () => act("/approve", { question }));
+on("decline", "click", () => act("/decline", { question }));
+on("answer-form", "submit", async () => {
+  await act("/answer", { question, text: $("answer").value });
+  $("answer").value = "";
+});
+on("message-form", "submit", async () => {
+  await act("/message", { note: $("message").value });
+  $("message").value = "";
+});
+on("report-button", "click", async () => {
+  const report = await json(base() + "/report");
+  $("report").textContent = [report.summary, report.final_message,
+    report.cost_usd === null ? "" : "Cost about $" + report.cost_usd].filter(Boolean).join("\n\n");
+});
+
+attempt(async () => {
+  if (localStorage.getItem(KEY)) await home();
+  else show("pair");
+});

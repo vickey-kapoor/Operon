@@ -1,0 +1,13 @@
+body { font: 16px/1.45 system-ui, sans-serif; margin: 0 auto; padding: 12px; max-width: 32rem; color: #1a1a1a; }
+[hidden] { display: none !important; }
+input, textarea, button { font: inherit; box-sizing: border-box; padding: 10px; margin: 4px 0; }
+input:not([type=checkbox]), textarea { width: 100%; }
+button { min-width: 6rem; }
+#note { color: #a40000; min-height: 1.45em; }
+#waiting { border: 2px solid #c77700; border-radius: 8px; padding: 8px; }
+#shot { width: 100%; border: 1px solid #ccc; }
+#runs { list-style: none; padding: 0; }
+#runs button { width: 100%; text-align: left; }
+#steps li { margin-bottom: 6px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+p, li, h2 { overflow-wrap: anywhere; }

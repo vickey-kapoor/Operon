@@ -780,11 +780,14 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     ]
 
 
-async def decline(run_id: str, hint: str | None = None, question: str | None = None) -> dict[str, Any]:
+async def decline(
+    run_id: str, hint: str | None = None, question: str | None = None, *, same_question: bool = False
+) -> dict[str, Any]:
     """Refuse the paused action; the model gets the person's correction instead.
 
     Words are kept as the person's newest instruction, so they count only for the ``question`` they were
-    written for (KAN-473). A bare no is always accepted.
+    written for (KAN-473). A bare no is always accepted, except with ``same_question`` (the phone, KAN-557):
+    then it too counts only for ``question``, checked again where the run resumes.
 
     At the model's own question (KAN-575) there is no action to refuse: a note is the answer, and no note
     continues without one."""
@@ -799,13 +802,14 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
     if getattr(record, "in_takeover", False):
         raise FrontDoorError("You are in control; hand back instead")
     _refuse_cut_off(record)
+    bound = question if same_question else None
     if record.model_question:
         if note:
             return await answer(run_id, note, question)
-        await _resume(loop, record, approve=False)
+        await _resume(loop, record, approve=False, question=bound)
         _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
         return await run_status(run_id)
-    if note:
+    if note or same_question:
         try:
             check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind
         except QuestionChangedError as exc:
@@ -816,7 +820,7 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
         text += f"{run_control.DECLINE_INSTEAD}{note}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
-        await _resume(loop, record, approve=False)
+        await _resume(loop, record, approve=False, question=bound)
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
 
@@ -1011,12 +1015,12 @@ def outcome_banner(record) -> dict[str, str]:
     return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
 
 
-def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any]]:
+def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool = False) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
     Reads each run's ``state.json`` under the runs directory, which both loops share.
     ``root`` is resolved on the event loop by the route, so this disk read can run in a worker
-    without building the browser loop there."""
+    without building the browser loop there. ``from_phone`` lists only runs started from a phone (KAN-557)."""
     from operon.models.state import AgentState
 
     root = Path(root) if root is not None else runs_root()
@@ -1039,6 +1043,8 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             continue
         if state.run_id != run_dir.name:
             continue  # a state copied or hand-edited under another folder name
+        if from_phone and not state.from_phone:
+            continue
         shown = run_state.state_fields(state, run_state.gather(state, root))
         runs.append({
             "run_id": state.run_id,

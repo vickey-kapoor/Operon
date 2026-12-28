@@ -90,6 +90,10 @@ class Settings(BaseModel):
     stream_token_ttl_s: int = _env_field("OPERON_STREAM_TOKEN_TTL_S", 600)
     hitl_webhook_url: str = _env_field("HITL_WEBHOOK_URL", "")
     phone_notify_url: str = _env_field("OPERON_PHONE_NOTIFY_URL", "")  # KAN-555: an ntfy topic address; secret
+    # KAN-557 (RFC 0005): start tasks from a paired phone, through a second loopback port.
+    remote: bool = _env_field("OPERON_REMOTE", False)
+    remote_port: int = _env_field("OPERON_REMOTE_PORT", 8081)
+    remote_user: str = _env_field("OPERON_REMOTE_USER", "")  # the Tailscale login allowed in
 
     # --- Folders (None: the default under runtime_dir()) -----------------------------
     config_dir: Path | None = _env_field("OPERON_CONFIG_DIR")
@@ -441,6 +445,13 @@ class _Parser:
             return float(default)
         return value
 
+    def port(self, name: str, default: int) -> int:
+        value = int(self.number(name, str(default), int, fatal=False))
+        if not 0 < value < 65536:
+            self.warnings.append(f"{name}={value} is not a port number; using {default}")
+            return default
+        return value
+
     def headers(self, name: str) -> dict[str, str]:
         """A JSON object of header name to text value. The errors never show a value: it may be a sign-in."""
         raw = self.stripped(name)
@@ -525,6 +536,9 @@ class _Parser:
             stream_token_ttl_s=max(10, min(self.number("OPERON_STREAM_TOKEN_TTL_S", "600", int, fatal=False), 86400)),
             hitl_webhook_url=self.text("HITL_WEBHOOK_URL").strip(),
             phone_notify_url=self.text("OPERON_PHONE_NOTIFY_URL").strip(),
+            remote=self.flag("OPERON_REMOTE", "off"),
+            remote_port=self.port("OPERON_REMOTE_PORT", 8081),
+            remote_user=self.text("OPERON_REMOTE_USER").strip(),
             config_dir=self.path("OPERON_CONFIG_DIR"),
             runtime_root=self.path("OPERON_RUNTIME_ROOT"),
             runs_root=self.path("OPERON_RUNS_ROOT"),

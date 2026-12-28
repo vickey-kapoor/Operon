@@ -401,6 +401,8 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     task_note.txt   (when that feature is on)
     subtask_planner_<call>.json, _prompt.txt, _raw.txt, _usage.json
                      (when OPERON_SUBTASK_PLANNER asked the planner model at this step)
+    lesson.json, lesson_prompt.txt, lesson_raw.txt, lesson_usage.json
+                     (when OPERON_LESSONS asked for a lesson after the run failed; in the last step's folder)
     intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json
                      (when OPERON_INTENT_CHECK checked a risky action auto mode let through)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
@@ -412,6 +414,12 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
 
 Memory is stored under the runs folder, in `.var/runs/memory/memory.jsonl`. The loop writes it but does not read it
 back into a run.
+
+Lessons (KAN-572, `OPERON_LESSONS`, off by default) are one Markdown file each in `.var/runs/memory/lessons/`, masked,
+and tagged with the site (the page's host, or `desktop`), the last page type and the task type. After a run fails, one
+text call writes one (not after a limit, an API or environment error, or a crash). A run that matches gets at most
+three as notes, never as instructions, and lists them in `lessons_used.json`; success adds 1 to each score, a failure
+takes 1 away. A lesson at -2 or not touched for 30 days is deleted, and at most 100 are kept.
 
 Browser session videos are written under `.var/browser-artifacts/` by default. Desktop artifacts use `.var/desktop-artifacts/`. Set `OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`, `OPERON_BROWSER_ARTIFACTS_ROOT`, or `OPERON_DESKTOP_ARTIFACTS_ROOT` to override these locations. Screenshots capture the whole screen, so review a run folder before sharing it.
 
@@ -491,6 +499,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-haiku-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
 | `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
+| `OPERON_LESSONS` / `OPERON_LESSON_MODEL` | off / `gemini-3.5-flash-lite` | A failed run leaves a short masked lesson; later runs that match are sent up to three as notes (KAN-572) |
 | `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
 | `OPERON_CHECKPOINTS` | on | Mark interrupted runs at startup; resume on request |

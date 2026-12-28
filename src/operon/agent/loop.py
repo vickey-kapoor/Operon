@@ -19,7 +19,7 @@ from typing import Any, NamedTuple, ParamSpec, TypeVar, cast
 from uuid import uuid4
 
 from operon.agent import control as run_control
-from operon.agent import follow_up, task_files
+from operon.agent import follow_up, lessons, task_files
 from operon.agent.artifacts.step_artifacts import StepArtifactsManager
 from operon.agent.ask_user import ASK_USER, answered_hint, unanswered_hint
 from operon.agent.backends.base import AgentBackend, ModelBlockedError
@@ -210,11 +210,12 @@ from operon.models.verification import (
     VerificationResult,
     VerificationStatus,
 )
+from operon.store import lessons as lesson_store
 from operon.store.approval_audit import append_event, request_event
 from operon.store.background_writer import bg_writer
 from operon.store.cleanup import ENDED_STATUSES
 from operon.store.masked import masked_row, masked_to_compare, scrub_typed_secrets
-from operon.store.memory import MemoryStore
+from operon.store.memory import GENERIC_TASK, MemoryStore
 from operon.store.private_screens import delete_private_screens
 from operon.store.run_lifecycle import ending_in_step
 from operon.store.run_logger import append_step_log, append_step_log_critical
@@ -818,6 +819,11 @@ def _instructions_for_checker(state: AgentState) -> list[str] | None:
     return [text for _, text in listed]
 
 
+def _last_screen(state: AgentState) -> str:
+    """The page type the model last reported, "unknown" before its first look (KAN-572)."""
+    return state.observation_history[-1].page_hint.value if state.observation_history else "unknown"
+
+
 def _intent_check_line(
     leaf: AgentAction,
     frame: CaptureFrame | None,
@@ -1061,6 +1067,7 @@ class AgentLoop:
         planner_client: Any = None,
         done_check_client: Any = None,
         intent_check_client: Any = None,
+        lesson_client: Any = None,
         subtask_planner_client: Any = None,
         environment: UnifiedEnvironment = UnifiedEnvironment.BROWSER,
     ) -> None:
@@ -1081,6 +1088,7 @@ class AgentLoop:
         self.planner_client = planner_client
         self.done_check_client = done_check_client
         self.intent_check_client = intent_check_client
+        self.lesson_client = lesson_client
         # KAN-396: an injected planner client (tests), and the one built once from the settings.
         self.subtask_planner_client = subtask_planner_client
         self._own_planner_client: Any = None
@@ -2258,7 +2266,9 @@ class AgentLoop:
                 return
             run_dir = self._run_dir(run_id)
             memory = getattr(self.memory_store, "memory_path", None)
-            extra = (memory,) if isinstance(memory, Path) else ()
+            extra: tuple[Path, ...] = (memory,) if isinstance(memory, Path) else ()
+            # Lessons outlive the run too (KAN-572).
+            extra += tuple(lesson_store.LessonStore(self.run_store.root_dir).root.glob("*.md"))
             await bg_writer.run(lambda: scrub_typed_secrets(run_dir, extra, ended=ended))
             if not ended:
                 self._scratch(run_id).typed_scrubbed = version
@@ -2391,6 +2401,7 @@ class AgentLoop:
         self._consume_override_hint(ctx)
         self._add_task_note(ctx)
         self._add_secrets_hint(ctx)
+        await self._add_lessons_hint(ctx)
         if (early := await self._planner_stage(ctx)) is not None:
             return early
         if get_settings().subtask_planner and (early := await self._stop_at_cost_limit(ctx)) is not None:
@@ -3274,6 +3285,151 @@ class AgentLoop:
         if callable(add_hints):
             add_hints([secrets_hint(names)], source="secrets", run_id=ctx.run_id)
 
+    async def _lesson_site(self, record: AgentState) -> str | None:
+        """What a lesson is filed under (KAN-572): "desktop", or the host of the run's page; None without one."""
+        if self.environment is UnifiedEnvironment.DESKTOP:
+            return lesson_store.DESKTOP_SITE
+        url = None
+        if hasattr(self.executor, "current_url_for_run"):
+            try:
+                url = await self.executor.current_url_for_run(record.run_id)
+            except Exception as exc:
+                self._recovered(record.run_id, "lessons_url", exc, level=logging.DEBUG)
+        return site_of(url) or site_of(record.start_url)
+
+    def _used_lesson_ids(self, run_id: str) -> set[str]:
+        """The lessons this run was sent, from ``lessons_used.json`` (so a restart keeps them)."""
+        run_dir = self._run_dir(run_id)
+        if run_dir is None:
+            return set()
+        try:
+            data = json.loads((run_dir / lessons.USED_FILE).read_text(encoding="utf-8"))
+            return {item for item in data["ids"] if isinstance(item, str)}
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._recovered(run_id, "lessons_used", exc)
+            return set()
+
+    async def _add_lessons_hint(self, ctx: StepContext) -> None:
+        """Send the lessons from earlier failed runs that match this one (OPERON_LESSONS, KAN-572).
+
+        Allowed in the thin harness: it changes what the model sees, never its action."""
+        if not get_settings().lessons:
+            return
+        try:
+            add_hints = getattr(self.perception_service, "add_advisory_hints", None)
+            site = await self._lesson_site(ctx.record)
+            if not callable(add_hints) or site is None:
+                return
+            state = ctx.record
+            found = lesson_store.LessonStore(self.run_store.root_dir).match(
+                site=site,
+                screen=_last_screen(state),
+                task_type=state.benchmark or GENERIC_TASK,
+                intent=state.intent,
+            )
+            if not found:
+                return
+            add_hints([lessons.lessons_hint(found)], source="lessons", run_id=ctx.run_id)
+            run_dir = self._run_dir(ctx.run_id)
+            if run_dir is not None:
+                ids = self._used_lesson_ids(ctx.run_id) | {item.id for item in found}
+                (run_dir / lessons.USED_FILE).write_text(json.dumps({"ids": sorted(ids)}), encoding="utf-8")
+        except Exception as exc:
+            self._recovered(ctx.run_id, "lessons_hint", exc)
+
+    async def _learn_from_run(self, run_id: str, site: str | None) -> None:
+        """Score the lessons an ended run was sent, and write one from a failed run (KAN-572).
+
+        ``site`` is read by the caller while the run's page is still open."""
+        if not get_settings().lessons:
+            return
+        try:
+            state = await self.run_store.get_run(run_id)
+            if state is None or state.status not in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+                return
+            failed = state.status is RunStatus.FAILED
+            if failed and state.failure_cause in lessons.NOT_THE_TASKS_FAULT:
+                return
+            store = lesson_store.LessonStore(self.run_store.root_dir)
+            sent: set[str] = set()
+            if used := self._used_lesson_ids(run_id):
+                sent = {item.text for item in store.load() if item.id in used}
+                store.score(used, -1 if failed else 1)  # before this run's own lesson is written
+            if failed and site is not None:
+                await self._write_lesson(state, site, store, sent)
+        except Exception as exc:
+            self._recovered(run_id, "lessons", exc)
+
+    async def _write_lesson(
+        self, state: AgentState, site: str, store: lesson_store.LessonStore, sent: set[str]
+    ) -> None:
+        """One text call for a failed run's lesson; the call's files and cost go in the last step's folder."""
+        run_id = state.run_id
+        run_dir = self._run_dir(run_id)
+        if state.max_cost_usd is not None and run_dir is not None:
+            await bg_writer.flush()  # backends queue their usage files
+            if await asyncio.to_thread(run_spend_usd, run_dir) >= state.max_cost_usd:
+                return
+        settings = get_settings()
+        client = self.lesson_client
+        if client is None:
+            from operon.clients.gemini import GeminiHttpClient
+
+            client = GeminiHttpClient(
+                model=settings.lesson_model, timeout_seconds=lessons.LESSON_DEADLINE_S - 2, max_retries=0
+            )
+        history = build_task_note(
+            state.intent,
+            state.step_count,
+            state.action_history,
+            state.verification_history,
+            plan_steps=self._saved_plan_steps(run_id),
+            max_items=settings.task_note_max_items,
+        )
+        cause = state.failure_cause.value if state.failure_cause else "unknown"
+        result = await lessons.write_lesson(
+            client, lessons.build_prompt(state.intent, cause, state.failure_detail, history)
+        )
+        step_index = max(1, state.step_count)
+        step_dir = Path(self._artifacts.before_path(run_id, step_index)).resolve().parent
+        step_dir.mkdir(parents=True, exist_ok=True)
+        # The call's files first: its cost is kept even if the lesson cannot be saved.
+        raw = result.raw
+        if raw is None and result.usage is None:
+            # Nothing says what the call cost: a raw file with no usage file is reported as a gap (KAN-177).
+            raw = f"(no answer: {result.error})"
+        (step_dir / "lesson_prompt.txt").write_text(saved_text(result.prompt or ""), encoding="utf-8")
+        if raw is not None:
+            (step_dir / "lesson_raw.txt").write_text(saved_text(raw), encoding="utf-8")
+        if result.usage is not None:
+            (step_dir / lessons.LESSON_USAGE_FILE).write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+        text = lesson_store.clean_line(result.lesson, lesson_store.MAX_LESSON_CHARS)
+        saved_id = None
+        if text and text not in sent:  # one the run already had did not help: not written anew
+            saved_id = store.add(
+                site=site,
+                screen=_last_screen(state),
+                task_type=state.benchmark or GENERIC_TASK,
+                task=state.intent,
+                text=text,
+            )
+        (step_dir / "lesson.json").write_text(
+            saved_json(
+                {
+                    "step_index": step_index,
+                    "model": settings.lesson_model,
+                    "lesson": text,
+                    "saved_id": saved_id,
+                    "error": result.error,
+                    "usage": result.usage.model_dump(mode="json") if result.usage is not None else None,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
     def _add_task_note(self, ctx: StepContext) -> None:
         """Send the running task note with this step (OPERON_TASK_NOTE, KAN-102).
 
@@ -4015,10 +4171,13 @@ class AgentLoop:
         with ending_in_step():  # the step row is written; this ending must not clear its done
             updated = await self.run_store.set_status(run_id, final_status)
         if final_status in {RunStatus.SUCCEEDED, RunStatus.FAILED}:
+            lesson_site = await self._lesson_site(state) if get_settings().lessons else None
             try:
                 await self._cleanup_completed_run(run_id)
             except Exception as exc:
                 self._recovered(run_id, f"cleanup_after_{final_status.value}", exc)
+            # After the cleanup, so the browser is not held open by the call; before the run is scored.
+            await self._learn_from_run(run_id, lesson_site)
 
         # Persist per-stage durations for tail-latency analysis. Best-effort —
         # the step has already completed by this point.
@@ -5079,7 +5238,10 @@ class AgentLoop:
             category=FailureCategory.MAX_STEP_LIMIT_REACHED,
             message=message,
         )
-        return await self.run_store.set_status(record.run_id, RunStatus.FAILED)
+        updated = await self.run_store.set_status(record.run_id, RunStatus.FAILED)
+        if get_settings().lessons:  # the callers clean the run up, so its page is still open here
+            await self._learn_from_run(record.run_id, await self._lesson_site(record))
+        return updated
 
     async def _record_pre_step_perception_failure(
         self,

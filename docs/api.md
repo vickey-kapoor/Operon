@@ -82,8 +82,9 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   intent check does not accept, KAN-407). Deny rules and the domain allowlist block in every mode, and so
   does a vendor safety confirmation. `ask` asks even when `OPERON_TRUST_GATE=off`.
 - **Report.** `GET /app/api/runs/{run_id}/report` gives the outcome, steps, approvals and
-  takeovers once the run ends, and in `step_table` the time, cost, models and calls per step,
-  `other` (calls and time that belong to no step) and the total (KAN-576). A finished run whose "done" nothing checked (the default thin
+  takeovers once the run ends (or nothing runs it any more: `over: true`), and in `step_table` the time, cost, models and calls per step,
+  `other` (calls and time that belong to no step) and the total (KAN-576). The run status also carries
+  `start_url` (masked), `review_plan` and `follow_up`, which "Run again" in the Run room fills the home page from. A finished run whose "done" nothing checked (the default thin
   harness takes the model's word) has the outcome "Model says done" and `done_checked: false`;
   a run whose done was checked (for example by `OPERON_DONE_CHECK`) says "Done". Its status is
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the

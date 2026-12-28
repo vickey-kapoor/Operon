@@ -201,13 +201,13 @@ def test_every_failure_cause_has_a_note_that_never_quotes_the_error() -> None:
 @pytest.mark.parametrize(("cause", "title", "words", "below"), [
     (RunFailureCause.COST_LIMIT, "This task reached its dollar limit", "OPERON_MAX_TASK_USD", None),
     (RunFailureCause.TIME_LIMIT, "This task reached a time limit", "OPERON_MAX_STEP_SECONDS",
-     "The exact limit is in the summary below."),
+     "The exact limit is in the report below."),
     (RunFailureCause.MODEL_GAVE_UP, "Operon gave up on this task", "more detail",
-     "What it said is in the summary below."),
+     "What it said is in the report below."),
     (RunFailureCause.RUN_CRASHED, "Operon hit an error of its own", "Try again.",
-     "The exact error is in the summary below."),
+     "The exact error is in the report below."),
     (RunFailureCause.OTHER, "Operon couldn't finish this task", "word the task differently",
-     "Details are in the summary below."),
+     "Details are in the report below."),
 ])
 def test_a_note_points_below_only_when_the_run_saved_something(cause, title, words, below) -> None:
     def note(**kw) -> dict:
@@ -216,7 +216,7 @@ def test_a_note_points_below_only_when_the_run_saved_something(cause, title, wor
 
     bare, saved = note(), note(failure_detail="what happened")
     assert bare["title"] == saved["title"] == title
-    assert words in bare["text"] and "summary below" not in bare["text"]
+    assert words in bare["text"] and "report below" not in bare["text"]
     assert saved["text"] == (f"{bare['text']} {below}" if below else bare["text"])
     # A bare stop reason gives the summary a line of details, but not the run's own words.
     stopped = note(stop_reason=StopReason.COMPLETION_UNVERIFIED)["text"]

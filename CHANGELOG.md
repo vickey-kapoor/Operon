@@ -11,6 +11,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Changed
+- A new switch, `OPERON_SMART_CAPTURE` (off by default), waits for a still screen and sends the model small
+  frames of what moved and a sharp close-up of what changed (KAN-571).
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the
   other choices under Options and the server's real "Ask me" setting (KAN-581).
 - You stay signed in to websites between tasks: browser runs, the chat page and app window included, now use

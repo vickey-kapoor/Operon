@@ -198,6 +198,11 @@ const step = (n, label, extra) => Object.assign({ step: n, label, screenshot_url
   ctx.lastRun = run(Object.assign({ in_takeover: true }, two));
   ctx.updateLiveView(ctx.lastRun);
   out.held = seen().concat([$("live-img").src === "blob:" + made]);
+  const kept = ctx.live.frame;
+  ctx.live.frame = null;
+  ctx.updateLiveView(ctx.lastRun);
+  out.heldNone = [$("live-img").hidden, $("live-note").textContent];
+  ctx.live.frame = kept;
   ctx.lastRun = null;
   now += 100; frame(); ctx.updateLiveView(run(two));
   out.back = seen();
@@ -315,6 +320,57 @@ def test_on_screen_now_is_only_said_of_a_frame_newer_than_the_newest_step(out: d
     assert out["asked"][1] == ["/shot/2"]
     assert out["swapped"][0] == "The screen before step 2"
     assert out["held"][0] == "The last live picture" and out["held"][1] == [] and out["held"][4] is True
+    assert out["heldNone"] == [True, "Waiting for the live picture"]
     assert out["back"][0] == "On screen now"
     assert out["late"] == ["On screen now", True]
     assert out["noShot"][:2] == [True, "No picture for this step."]
+
+
+SCROLL = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const a = src.indexOf("  var CATEGORY_WORDS"), b = src.indexOf("  function refreshNow()", a);
+let cardTop = -300, still = false, focused = 0;
+const scrolls = [];
+function el(tag, cls, text) {
+  return {
+    tag, className: cls || "", children: [], textContent: text || "",
+    appendChild(c) { this.children.push(c); return c; },
+    setAttribute() {}, addEventListener() {}, focus() { focused++; },
+    get firstChild() { return this.children[0] || null; },
+    querySelector() { return null; },
+    getBoundingClientRect: () => ({ top: cardTop, bottom: cardTop + 200, height: 200 }),
+    scrollIntoView: (how) => scrolls.push(how),
+  };
+}
+const ctx = {
+  el, stepLog: { tail: el("div"), approvalSig: "" }, setTimeout: (fn) => fn(),
+  $: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: 800, height: 800 }) }),
+  window: { matchMedia: () => ({ matches: still }) },
+};
+vm.createContext(ctx);
+vm.runInContext(src.slice(a, b), ctx);
+const ask = (question) => ctx.renderTail({ run_id: "r", status: "waiting_for_user", step_count: 1,
+  waiting: { kind: "question", reason: "Which?", question } }, []);
+const out = [];
+ask("q1"); ask("q1"); out.push(scrolls.splice(0));
+still = true; ask("q2"); out.push(scrolls.splice(0));
+cardTop = 100; ask("q3"); out.push(scrolls.splice(0));
+console.log(JSON.stringify({ scrolls: out, focused }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_new_card_out_of_view_is_scrolled_to_once_without_taking_the_keyboard(tmp_path: Path) -> None:
+    driver = tmp_path / "scroll.js"
+    driver.write_text(SCROLL, encoding="utf-8")
+    done = subprocess.run(
+        ["node", str(driver), str(ROOM / "runroom.js")], capture_output=True, text=True, timeout=60,
+        encoding="utf-8", check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "scrolls": [[{"block": "nearest", "behavior": "smooth"}], [{"block": "nearest", "behavior": "auto"}], []],
+        "focused": 0,
+    }

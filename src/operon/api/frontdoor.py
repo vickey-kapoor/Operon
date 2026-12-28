@@ -518,7 +518,7 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if record.status is not RunStatus.WAITING_FOR_USER:
         return None
     if getattr(record, "in_takeover", False):
-        return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+        return {"kind": "takeover", "reason": "You are in control. Give control back when you are done."}
     if _cut_off(record):
         reason = getattr(record, "pause_reason", None) or "Interrupted by a restart."
         return {"kind": "interrupted", "gate": None, "reason": mask_for_api(reason)}
@@ -713,7 +713,7 @@ async def approve(run_id: str, plan: list[str] | None = None, question: str | No
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back instead")
+        raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
     try:
         check_question(loop, record, question)  # here too: an edited plan resumes without a yes
@@ -800,7 +800,7 @@ async def decline(
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back instead")
+        raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
     bound = question if same_question else None
     if record.model_question:
@@ -843,7 +843,7 @@ async def send_message(run_id: str, note: str) -> dict[str, Any]:
     if record.status in TERMINAL:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to steer")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back with a note instead")
+        raise FrontDoorError("You are in control; give control back with a note instead")
     run_control.queue_note(run_id, text)
     return {"ok": True}
 
@@ -864,7 +864,7 @@ async def answer(run_id: str, text: str, question: str | None = None) -> dict[st
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to answer")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back instead")
+        raise FrontDoorError("You are in control; give control back instead")
     _refuse_cut_off(record)
     if not record.model_question:
         raise FrontDoorError("Run is not waiting on a question")

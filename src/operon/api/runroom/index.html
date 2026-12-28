@@ -111,7 +111,6 @@
         <div id="run-ask" class="run-ask step-tail"></div>
         <section id="finish" class="finish" aria-label="Run summary" hidden></section>
         <ul id="run-files" class="file-chips run-files" aria-label="Given to this task" hidden></ul>
-        <button id="replay-btn" class="btn-text replay-btn" type="button" aria-controls="replay-panel" hidden>Replay</button>
         <div class="run-parts">
           <div class="run-picture">
             <div id="frame" class="frame">
@@ -144,7 +143,10 @@
             </div>
           </div>
           <div class="run-steps">
-            <h2 class="steps-title">Steps</h2>
+            <div class="steps-head">
+              <h2 class="steps-title">Steps</h2>
+              <button id="replay-btn" class="btn-text replay-btn" type="button" aria-controls="replay-panel" hidden>Replay</button>
+            </div>
             <section id="steps" class="steps" aria-label="Steps"></section>
             <p id="working-row" class="working-row" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> Working on the next step</p>
             <form id="composer" class="composer" novalidate>

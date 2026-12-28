@@ -1854,6 +1854,17 @@
     return card;
   }
 
+  // A new card can be drawn above what the person has scrolled to. Only the page moves, never the keyboard.
+  function bringIntoView(card) {
+    if (!card.getBoundingClientRect) return;
+    setTimeout(function () { // the header above it is drawn after the card in the same poll
+      var box = card.getBoundingClientRect(), main = $("main").getBoundingClientRect();
+      if (box.top >= main.top && box.bottom <= main.bottom) return;
+      var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      card.scrollIntoView({ block: box.height > main.height ? "start" : "nearest", behavior: still ? "auto" : "smooth" });
+    }, 0);
+  }
+
   function renderTail(run, steps) {
     var tail = stepLog.tail;
     if (run.over && !run.done) { // nothing runs it: nothing to answer and nothing to wait for
@@ -1876,8 +1887,10 @@
       if (stepLog.approvalSig !== sig) {
         tail.textContent = "";
         var build = w.kind === "plan" ? buildPlanReview : w.kind === "question" ? buildQuestion : w.kind === "interrupted" ? buildInterrupted : buildApproval;
-        tail.appendChild(build(run));
+        var card = build(run);
+        tail.appendChild(card);
         stepLog.approvalSig = sig;
+        bringIntoView(card);
       }
       return;
     }
@@ -2161,7 +2174,7 @@
       return "Step " + v.step + ": " + v.value;
     }), card.values_more), "No typed values.");
     listCard(sum, "How I checked it was done", card.checked || [], "Nothing was checked.");
-    listCard(sum, "What it couldn't do", withMore(card.could_not || [], card.could_not_more), "Nothing left over.");
+    listCard(sum, "What it couldn't do", withMore((card.could_not || []).map(plainLabel), card.could_not_more), "Nothing left over.");
     if (!finished) unfinishedWords(sum, report.state, card);
     box.appendChild(sum);
     if (report.step_table) box.appendChild(stepTimes(report.step_table));
@@ -2376,7 +2389,7 @@
       live.shotPath = null;
       if (!live.frame) {
         if (live.objectUrl) clearImage();
-        showLiveNote(waitingText(run));
+        showLiveNote("Waiting for the live picture");
         return;
       }
       if (!live.shownFrame) {

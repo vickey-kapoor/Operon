@@ -121,6 +121,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .run-parts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 32px; }
 .run-picture { flex: 3 1 480px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .run-steps { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.steps-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .steps-title { margin: 0; font: 500 20px/1.2 var(--head); }
 .section-label { margin: 0 0 8px; font: 600 12px/1.2 var(--font); color: #4B5260; letter-spacing: 0.04em; }
 .plan-card { margin-bottom: 14px; padding: 14px 16px; background: #FAFBFC; border: 1px solid #E3E6EB; border-radius: 12px; }
@@ -193,7 +194,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .composer { padding: 16px; background: #F4F6FA; border-radius: 16px; }
 .composer-label { display: block; margin-bottom: 8px; font: 500 16px/1.3 var(--head); }
 .composer-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.composer-input { flex: 1 1 180px; min-width: 0; min-height: 46px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 12px; background: #fff; }
+.composer-input { flex: 1 1 230px; min-width: 0; min-height: 46px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 12px; background: #fff; }
 .composer-input:disabled { opacity: 0.5; cursor: not-allowed; }
 .composer-note { margin: 0 0 8px; font-size: 13px; color: var(--text2); }
 .btn-dark { background: var(--text); color: #fff; }
@@ -283,7 +284,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .folder-list li.field-value { padding: 10px 12px; }
 .folder-item { width: 100%; min-height: 40px; padding: 6px 12px; text-align: left; background: none; border: 0; cursor: pointer; overflow-wrap: anywhere; }
 .folder-item:hover { background: var(--panel); }
-.replay-btn { align-self: flex-start; }
+.replay-btn { margin-left: auto; }
 .replay-dialog { padding: 0; border: 0; background: transparent; max-width: none; max-height: none; }
 .replay-dialog::backdrop { background: rgba(20, 22, 26, 0.6); }
 .replay-card { display: flex; flex-direction: column; gap: 8px; width: 900px; max-width: calc(100vw - 20px); max-height: calc(100vh - 20px); overflow-y: auto; background: #fff; border-radius: 16px; padding: 14px; }

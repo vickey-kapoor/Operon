@@ -35,6 +35,7 @@
         <form id="task-form" class="card" novalidate>
           <label for="task-input" class="sr-only">Task</label>
           <textarea id="task-input" rows="3" maxlength="4000" placeholder="For example: find the opening hours of the Field Museum"></textarea>
+          <p id="again-note" class="schedule-line" role="status" hidden></p>
           <div class="start-row">
             <button id="options-btn" class="btn-text options-btn" type="button" aria-controls="options" aria-expanded="false">Options</button>
             <button id="send" class="btn-primary btn-send" type="submit">Start</button>
@@ -100,6 +101,7 @@
           <div class="run-actions">
             <button id="control-btn" class="btn-control" type="button" hidden>Take control</button>
             <button id="stop-run" class="btn-stop" type="button" hidden>Stop</button>
+            <button id="again-btn" class="btn-soft" type="button" hidden>Run again</button>
           </div>
         </header>
         <div id="control-banner" class="control-banner" role="status" aria-live="polite" hidden>
@@ -108,8 +110,12 @@
           <span id="control-escape" class="control-escape">Press Ctrl+Escape to leave the picture.</span>
           <span id="control-error" class="control-error"></span>
         </div>
+        <div id="ended" class="ended" hidden>
+          <p id="ended-answer" class="ended-answer" hidden></p>
+          <p id="ended-line" class="ended-line" hidden></p>
+          <div id="ended-files" class="ended-files" hidden></div>
+        </div>
         <div id="run-ask" class="run-ask step-tail"></div>
-        <section id="finish" class="finish" aria-label="Run summary" hidden></section>
         <ul id="run-files" class="file-chips run-files" aria-label="Given to this task" hidden></ul>
         <div class="run-parts">
           <div class="run-picture">
@@ -151,6 +157,7 @@
             <p id="working-row" class="working-row" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> Working on the next step</p>
             <form id="composer" class="composer" novalidate>
               <label id="message-label" for="message-input" class="composer-label">Tell Operon something</label>
+              <p id="follow-hint" class="composer-note" hidden></p>
               <p id="message-note" class="composer-note" role="status" aria-live="polite" hidden></p>
               <div class="composer-row">
                 <input id="message-input" class="composer-input" type="text" maxlength="1000" autocomplete="off" placeholder="For example: use metres">
@@ -159,6 +166,13 @@
             </form>
           </div>
         </div>
+        <section id="finish" class="report-area" aria-label="Report" hidden>
+          <div class="report-actions">
+            <button id="report-btn" class="btn-soft" type="button" aria-expanded="false" aria-controls="report">Show report</button>
+            <button id="report-download" class="btn-soft" type="button">Download report</button>
+          </div>
+          <div id="report" class="report" hidden></div>
+        </section>
       </section>
     </main>
 

@@ -1,15 +1,22 @@
-name: Run our five sanity tasks with the real models (paid)
-run-name: Sanity test (manual)
+name: Run our sanity tasks with the real models (paid)
+run-name: Sanity test (manual)${{ inputs.planner != 'none' && format(', planner {0}', inputs.planner) || '' }}
 
-# Five tiny tasks of our own (evals/sanity.py, KAN-526; Vickey, 2026-12-24) on the OSWorld docker desktop of a free
-# GitHub runner, run by the real `operon run` with the real models (Gemini, claude-haiku-5-5, gpt-6-luna) and checked
-# by plain code. A stop sign before a paid benchmark, not a score: "Save run results to dashboard" records what it cost
-# (KAN-543) and the dashboard never shows it as a result. Every run
-# spends model credits, so nothing starts it for you: it is started by hand. The three models share max_cost_usd.
+# Fifteen tasks of our own (evals/sanity.py, KAN-605; Vickey, 2026-12-27: documents, web, spreadsheets, files and
+# judgment, one easy, medium and hard each, in the browser and on the desktop) on the OSWorld docker desktop of the
+# shared Google Cloud VM operon-osworld, run by the real `operon run` with the real models (Gemini, claude-haiku-5-5,
+# gpt-6-luna) and checked by plain code. The five easy tasks are the stop sign before a paid benchmark; a failed
+# medium or hard one is information about the model. Never a score: "Save run results to dashboard" records what it
+# cost (KAN-543) and the dashboard never shows it as a result. Every run spends model credits and machine time, so
+# nothing starts it for you: it is started by hand, after Vickey's OK. The models share max_cost_usd.
 #
-# check-inputs checks the run settings first, with no key and outside paid-runs, so a bad input costs nothing.
-# Then one job waits for Vickey's Approve in the paid-runs environment (KAN-282). It checks out the default branch
-# only, and each model's step holds only that model's key.
+# Jobs: check-inputs (free, no key, outside paid-runs), then start-vm, run and stop-vm. start-vm and stop-vm are
+# shared with the benchmarks on this VM (osworld-vm-start.yml, osworld-vm-stop.yml). start-vm and run each wait for
+# Vickey's Approve in paid-runs (KAN-282), so a run needs two Approve clicks; the VM bills from the first one. run
+# checks out the default branch only, and each model's step holds only that model's key (and, with a planner, the
+# Anthropic key).
+#
+# planner (KAN-605): claude-sonnet-5-5 plans over each screen model. It is a second arm with its own folders, labels
+# and artifact name, never compared with a run without it. Each task then gets 1.5 times its time limit.
 # A paid run cannot be re-run, since a re-run would spend a whole new cap: start a new one. A dry run can be re-run.
 
 on:
@@ -20,11 +27,16 @@ on:
         type: choice
         options: ["all", "gemini", "claude", "gpt"]
         default: "all"
+      planner:
+        description: "Planner model over each screen model (spends Anthropic credits on top; three models with it are estimated, never measured, at $4 to $7)"
+        type: choice
+        options: ["none", "claude-sonnet-5-5"]
+        default: "none"
       max_cost_usd:
-        description: "The cap for the whole run, all models together, in USD (0.25 to 2); a run can end a little over, by at most one task"
+        description: "The cap for the whole run, all models together, in USD (0.25 to 2; at least 0.75 with all three, which get an equal share each); a run can end a little over, by at most one task"
         default: "1"
       dry_run:
-        description: "Check the keys and stop: no checkout of evaluated code, no model call (KAN-282 gate check)"
+        description: "Check the settings, the model keys (not the runner token) and the Google sign-in, then stop: no VM start, no model call (KAN-282 gate check)"
         type: choice
         options: ["false", "true"]
         default: "false"
@@ -32,25 +44,27 @@ on:
 permissions:
   contents: read
 
-# Two runs never overlap; a running one is never cancelled.
+# One run on the VM at a time (the same group as the benchmarks on it): a finished run stops the machine.
 concurrency:
-  group: sanity-paid
+  group: gcp-osworld-vm
   cancel-in-progress: false
 
 jobs:
   check-inputs:
     name: Check the run settings
-    if: ${{ inputs.dry_run != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     env:
       MODEL: ${{ inputs.model }}
+      PLANNER: ${{ inputs.planner }}
       MAX_COST_USD: ${{ inputs.max_cost_usd }}
+      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Check the run settings
         run: |
           case "$MODEL" in (all | gemini | claude | gpt) ;; (*) echo "::error::model must be all, gemini, claude or gpt"; exit 1;; esac
+          case "$PLANNER" in (none | claude-sonnet-5-5) ;; (*) echo "::error::planner must be none or claude-sonnet-5-5"; exit 1;; esac
           # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
           if ! [[ "$MAX_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap > 0 && cap <= 2) }'; then
             echo "::error::max_cost_usd must be a number above 0 and at most 2"; exit 1
@@ -59,91 +73,137 @@ jobs:
           if ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.25) }'; then
             echo "::error::max_cost_usd must be at least 0.25: no task starts with less, so nothing would run"; exit 1
           fi
+          # With all three, the first model's cap is a share of this one, and three times RESERVE_USD leaves each something to spend.
+          if [ "$MODEL" = all ] && ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.75) }'; then
+            echo "::error::max_cost_usd must be at least 0.75 with all three models: each gets a share, and no task starts with less than 0.25 left"; exit 1
+          fi
 
-      # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so start-vm and run refuse it in
+      # their own `if`.
       - name: Refuse to run again
         run: |
-          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$DRY_RUN" != true ]; then
             echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
           fi
 
+  # Shared (osworld-vm-start.yml): waits for the first Approve, checks the keys, then starts the VM, which bills from
+  # then on. In a dry run it checks the keys and the Google sign-in and starts nothing.
+  start-vm:
+    name: Start the Google Cloud VM
+    needs: check-inputs
+    # No status function, so success() of check-inputs still holds.
+    if: ${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-start.yml
+    with:
+      # The shared start checks keys by model name, and always Gemini's. It takes one screen model and one planner,
+      # so "all" names GPT as the model and Claude as the planner: then all three keys are checked before the VM
+      # starts. Without the planner input no planner runs, and the name is only for the key check. A chosen planner is
+      # named instead: it needs the same Anthropic key.
+      model: ${{ inputs.model == 'claude' && 'claude-haiku-5-5' || (inputs.model == 'gpt' || inputs.model == 'all') && 'gpt-6-luna' || '' }}
+      planner: ${{ inputs.planner != 'none' && inputs.planner || inputs.model == 'all' && 'claude-haiku-5-5' || '' }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      RUNNER_ADMIN_TOKEN: ${{ secrets.RUNNER_ADMIN_TOKEN }}
+
   run:
     name: Run the sanity tasks
-    needs: check-inputs
-    # No status function, so success() of check-inputs still holds. A re-run of this job alone is skipped here.
-    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
-    runs-on: ubuntu-latest
-    # Worst case, as bench_runner.job_minutes counts it: 30 min of setup, then 15 tasks (three models, five each) of
-    # 17 min: the 420 s task limit and 600 s for the reset, boot, desktop wait (150 s), ready wait (90 s), settles and
-    # check. 30 + 15 * 17 = 285, which is more than 180; 300 leaves a little room.
-    timeout-minutes: 300
+    needs: [check-inputs, start-vm]
+    if: ${{ !cancelled() && needs.start-vm.result == 'success' && inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    # The one-job runner start-vm put on operon-osworld (docs/osworld-runner.md), under this run's own label.
+    runs-on: ${{ needs.start-vm.outputs.runner_label }}
+    # Worst case, as bench_runner.job_minutes counts it: 30 min of setup, then five tasks of each level for each of
+    # the three models, each its time limit (easy 420 s, medium 600 s, hard 900 s: 8 h in all) and 10 min for the
+    # reset, waits and check (7.5 h). 30 + 480 + 450 = 960. With a planner each task gets 1.5 times its limit, and
+    # that worst case (1215 min) does not fit.
+    # Google stops the VM 1020 min after it boots (max_run_duration, infra/gcp), which is before this job starts,
+    # and a late second Approve eats further into that. So in both arms the run starts no task that could still be
+    # running 940 min into this job, or less than 60 min before Google stops the VM (--stop-at), and shows the rest
+    # as not run.
+    timeout-minutes: 960
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
     environment: paid-runs
     env:
       PYTHONUNBUFFERED: "1"
       MODEL: ${{ inputs.model }}
+      PLANNER: ${{ inputs.planner }}
       MAX_COST_USD: ${{ inputs.max_cost_usd }}
     steps:
-      - name: Check the keys of the chosen models before anything is installed
-        env:
-          GEMINI_API_KEY: ${{ (inputs.model == 'all' || inputs.model == 'gemini') && secrets.GEMINI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ (inputs.model == 'all' || inputs.model == 'claude') && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENAI_API_KEY: ${{ (inputs.model == 'all' || inputs.model == 'gpt') && secrets.OPENAI_API_KEY || '' }}
-        run: |
-          missing=""
-          if { [ "$MODEL" = all ] || [ "$MODEL" = gemini ]; } && [ -z "$GEMINI_API_KEY" ]; then missing="$missing GEMINI_API_KEY"; fi
-          if { [ "$MODEL" = all ] || [ "$MODEL" = claude ]; } && [ -z "$ANTHROPIC_API_KEY" ]; then missing="$missing ANTHROPIC_API_KEY"; fi
-          if { [ "$MODEL" = all ] || [ "$MODEL" = gpt ]; } && [ -z "$OPENAI_API_KEY" ]; then missing="$missing OPENAI_API_KEY"; fi
-          if [ -n "$missing" ]; then echo "::error::Missing from the paid-runs environment:$missing"; exit 1; fi
-
       # Always the default branch: a PR's code never runs with a key.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.14.0"
-          enable-cache: false
+      # Before the setup, whose time counts too. 940 min into this job, and 60 min before Google stops the VM
+      # (1020 min after its boot, max_run_duration in infra/gcp) to save and upload, whichever comes first.
+      - name: Note when to stop starting tasks
+        run: |
+          read -r up _ < "${UPTIME_FILE:-/proc/uptime}"
+          up="${up%.*}"
+          case "$up" in (*[!0-9]* | "") echo "::error::Could not read the VM's uptime: no task was run"; exit 1;; esac
+          left=$(( 1020 - 60 - (up + 59) / 60 ))
+          if [ "$left" -gt 940 ]; then left=940; fi
+          echo "STOP_AT=$(( $(date +%s) + left * 60 ))" >> "$GITHUB_ENV"
 
-      # Everything is installed and pulled here, with no key.
-      - name: Set up OSWorld, Operon and the desktop image
+      # Everything is installed here, with no key. The reports of an earlier run are removed first: they would count
+      # against this run's cap (evals.sanity.spent_before reads the folder).
+      - name: Set up the VM (idempotent)
         id: setup
-        run: scripts/sanity-setup.sh
+        run: |
+          rm -rf .var/bench/sanity
+          scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
+          scripts/osworld-vm/setup-app.sh   # KAN-605: the Chromium of the tasks that run through the app
+          ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
 
-      # A failing model never stops the next one; the table step decides the job.
+      # A failing model never stops the next one; the table step decides the job. --total-cost-usd is what the whole
+      # run may have spent when this model ends, so with all three each gets an equal share of the
+      # cap. No task starts with less than 0.25 left (RESERVE_USD), so that part is kept out of the split: otherwise the
+      # first model would stop far earlier than the last. A costly model cannot leave the next with nothing.
       - name: Run Gemini
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && (inputs.model == 'all' || inputs.model == 'gemini') }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ inputs.planner != 'none' && secrets.ANTHROPIC_API_KEY || '' }}
         run: |
-          cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model "" --osworld-repo OSWorld \
-            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
+          cap="$MAX_COST_USD"
+          if [ "$MODEL" = all ]; then cap="$(awk -v cap="$MAX_COST_USD" 'BEGIN { printf "%.6f", 0.25 + (cap - 0.25) / 3 }')"; fi
+          "$HOME/osw-venv/bin/python" -m evals.sanity run --model "" --osworld-repo "$HOME/OSWorld" \
+            --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench/sanity" --total-cost-usd "$cap" \
+            --planner "$PLANNER" --stop-at "$STOP_AT"
 
       - name: Run Claude
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && (inputs.model == 'all' || inputs.model == 'claude') }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model claude-haiku-5-5 --osworld-repo OSWorld \
-            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
+          cap="$MAX_COST_USD"
+          if [ "$MODEL" = all ]; then cap="$(awk -v cap="$MAX_COST_USD" 'BEGIN { printf "%.6f", 0.25 + (cap - 0.25) * 2 / 3 }')"; fi
+          "$HOME/osw-venv/bin/python" -m evals.sanity run --model claude-haiku-5-5 --osworld-repo "$HOME/OSWorld" \
+            --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench/sanity" --total-cost-usd "$cap" \
+            --planner "$PLANNER" --stop-at "$STOP_AT"
 
       - name: Run GPT
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && (inputs.model == 'all' || inputs.model == 'gpt') }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ inputs.planner != 'none' && secrets.ANTHROPIC_API_KEY || '' }}
         run: |
-          cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity run --model gpt-6-luna --osworld-repo OSWorld \
-            --operon-python "$RUNNER_TEMP/operon-venv/bin/python" --out sanity-out --total-cost-usd "$MAX_COST_USD"
+          "$HOME/osw-venv/bin/python" -m evals.sanity run --model gpt-6-luna --osworld-repo "$HOME/OSWorld" \
+            --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench/sanity" --total-cost-usd "$MAX_COST_USD" \
+            --planner "$PLANNER" --stop-at "$STOP_AT"
 
       # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.
       - name: Keep the cost of a task that was cut off
         if: always()
-        run: python3 -m evals.stopped_cost --bench-dir "$RUNNER_TEMP/sanity-out"
+        run: python3 -m evals.stopped_cost --bench-dir .var/bench/sanity
 
       # always(), so a cancelled job or one at its time limit still says what it spent.
       - name: Results table
@@ -152,42 +212,49 @@ jobs:
           set -o pipefail
           models="$MODEL"
           if [ "$MODEL" = all ]; then models="gemini,claude,gpt"; fi
-          cd "$RUNNER_TEMP"
-          PYTHONPATH="$GITHUB_WORKSPACE" osw-venv/bin/python -m evals.sanity table sanity-out --models "$models" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$HOME/osw-venv/bin/python" -m evals.sanity table .var/bench/sanity --models "$models" --planner "$PLANNER" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The reports and task logs only, not the run folders. The "Save run results to dashboard" workflow imports
-      # the reports for their cost (KAN-543).
-      - name: Upload the report
+      # The repository is public and a signed-in user can download the artifact: take any key out of the text files
+      # first. The system Python, so it also runs after a failed setup. It holds no key; each run step already took
+      # its own keys out by value.
+      - name: Take any key out of the files to upload
+        id: scrub
         if: always()
+        run: python3 -m evals.sanity scrub .var/bench/sanity
+
+      # The reports (the "Save run results to dashboard" workflow imports them for their cost, KAN-543), the task logs,
+      # the videos, the run folders (each step's screenshots and decisions) and the summary. Only these: the data is
+      # made up, and nothing else under the folder is public.
+      - name: Upload the report
+        if: ${{ always() && steps.scrub.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: sanity-report
+          name: sanity-report${{ inputs.planner != 'none' && format('-planner-{0}', inputs.planner) || '' }}
           path: |
-            ${{ runner.temp }}/sanity-out/**/sanity-*.json
-            ${{ runner.temp }}/sanity-out/**/sanity-logs/*.log
+            .var/bench/sanity/**/sanity-*.json
+            .var/bench/sanity/**/sanity-logs/*.log
+            .var/bench/sanity/**/sanity-runs/**
+            .var/bench/sanity/**/videos/*.mp4
+            .var/bench/sanity/**/videos/*.webm
+            .var/bench/sanity/**/summary.md
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 30
 
-      - name: Remove the desktop containers
+      - name: Close any task machine left running
         if: always()
-        run: docker ps -aq | xargs -r docker rm -f -v || true
+        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
 
-  # The gate check: waits for Approve on paid-runs, checks the keys arrived, and stops. It checks out nothing, installs
-  # nothing and calls no model; it prints no value.
-  dry-run:
-    name: Dry run, check the keys only
-    if: ${{ inputs.dry_run == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: paid-runs
-    env:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-    steps:
-      - name: Check the keys and stop
-        run: |
-          if [ -z "$GEMINI_API_KEY" ] || [ -z "$ANTHROPIC_API_KEY" ] || [ -z "$OPENAI_API_KEY" ]; then
-            echo "::error::GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY is missing from the paid-runs environment."; exit 1
-          fi
-          echo "Dry run: keys present, nothing run" >> "$GITHUB_STEP_SUMMARY"
+  # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up, and the VM must
+  # not keep billing. In a dry run it only signs in and reads the VM's status.
+  stop-vm:
+    name: Stop the Google Cloud VM
+    needs: [start-vm, run]
+    if: ${{ always() && needs.start-vm.result != 'skipped' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/osworld-vm-stop.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
+      result: ${{ needs.run.result }}
+      show_memory_log: ${{ needs.run.result != 'success' && 'true' || 'false' }}

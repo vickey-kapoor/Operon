@@ -1,4 +1,4 @@
-# What the sanity test installs for OSWorld (KAN-526), used by scripts/sanity-setup.sh with --require-hashes from PyPI.
+# What the free check of the sanity tasks installs for OSWorld (KAN-526), used by scripts/sanity-setup.sh with --require-hashes from PyPI.
 # It is OSWorld's requirements.txt at the commit below as resolved by GitHub run 51809527205 (Python 3.11, x86_64 Linux),
 # without torch and torchvision, which the setup takes from PyTorch's CPU index. Not named *.txt on purpose, so that
 # Dependabot opens no alerts for it: these are OSWorld's packages, and it moves with osworld_commit, not on its own.

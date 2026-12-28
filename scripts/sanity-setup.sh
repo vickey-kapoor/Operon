@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Set up a free GitHub runner (ubuntu-latest) for the sanity test (KAN-526; evals/sanity.py), for both
-# .github/workflows/sanity.yml and sanity-free.yml. The steps are those of osworld-free.yml's probe job.
-# Everything is downloaded here, so nothing is installed or pulled in a step that holds a model key.
+# Set up a free GitHub runner (ubuntu-latest) for the free check of the sanity tasks (KAN-526;
+# .github/workflows/sanity-free.yml). The paid test (sanity.yml) runs on the Google Cloud VM and uses
+# scripts/osworld-vm/setup.sh (KAN-605). The steps are those of osworld-free.yml's probe job.
+# Everything is downloaded here, so nothing is installed or pulled in a step that holds a key.
 # It needs uv on PATH. Under $RUNNER_TEMP it leaves:
 #   OSWorld/          OSWorld at the pinned commit
 #   osw-venv/         Python 3.11 with OSWorld's requirements (CPU-only torch), pinned by sanity-osworld.lock
 #                     and sanity-build.lock
 #   operon-venv/      Python 3.14 with Operon, the exact versions of uv.lock
 #   docker_vm_data/   OSWorld's desktop image (run evals from $RUNNER_TEMP to use it)
+# SANITY_APP_ONLY=1 stops after operon-venv and its Chromium: the browser tasks run through the app and need no
+# OSWorld, Docker or KVM.
 set -euo pipefail
 
 for key in GEMINI_API_KEY ANTHROPIC_API_KEY OPENAI_API_KEY; do
@@ -18,6 +21,17 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 # The same commit as osworld-free.yml. Bump it on purpose, and remake sanity-osworld.lock with it (its header says how).
 osworld_commit=824274da89357f35f0be3d2dcb5c1f568c0ebf80
 osworld="$RUNNER_TEMP/OSWorld"
+
+# Operon's venv, and the Chromium of its locked Playwright (the browser tasks drive the app with it).
+operon_venv() {
+  (cd "$repo" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/operon-venv" uv sync --locked --python 3.14)
+  "$RUNNER_TEMP/operon-venv/bin/python" -m playwright install --with-deps chromium
+}
+if [ "${SANITY_APP_ONLY:-}" = 1 ]; then
+  operon_venv
+  echo "setup done (the app tasks only)"
+  exit 0
+fi
 
 # KVM for every user.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -41,7 +55,7 @@ echo "OSWorld commit: $(git -C "$osworld" rev-parse HEAD)"
 
 uv venv --python 3.11 "$RUNNER_TEMP/osw-venv"
 osw_python="$RUNNER_TEMP/osw-venv/bin/python"
-# The venv later holds a model key, so nothing goes in by name alone, and each install asks one index only.
+# The venv is later run with keys in the environment (fake ones here), so nothing goes in by name alone, and each install asks one index only.
 # torch and torchvision: the CPU-only builds, so torch does not pull CUDA wheels (several GB). Exact versions, with
 # no hash, because this index cannot be read where the lock is made.
 uv pip install --no-config --python "$osw_python" --no-deps --only-binary :all: \
@@ -62,7 +76,7 @@ if ! check="$(uv pip install --no-config --python "$osw_python" --offline --dry-
   exit 1
 fi
 
-(cd "$repo" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/operon-venv" uv sync --locked --python 3.14)
+operon_venv
 # Load what "operon run" imports only when it runs, before any step holds a key (bench_runner.OPERON_IMPORTS).
 (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/operon-venv/bin/python" -B \
   -c "import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, operon.executor.tools") \

@@ -101,6 +101,23 @@ async def test_an_offline_scenario_never_inherits_the_done_check_or_the_planner(
     assert seen == [(False, False), (True, False)]
 
 
+async def test_an_offline_scenario_does_not_take_the_shells_stronger_model(monkeypatch) -> None:
+    """KAN-574: OPERON_STUCK_MODEL in the shell must not change which model a scripted scenario asks."""
+    seen: list[str] = []
+    original = harness._build_loop
+
+    def build(*args):
+        seen.append(get_settings().stuck_model)
+        return original(*args)
+
+    monkeypatch.setenv("OPERON_STUCK_MODEL", "gemini-3.8-flash")
+    monkeypatch.setattr(harness, "_build_loop", build)
+
+    await run_scenario(cu_click_then_done())
+
+    assert seen == [""]
+
+
 async def test_an_offline_scenario_with_no_scripted_checker_never_builds_a_real_intent_checker(monkeypatch) -> None:
     """The intent check switch and real credentials must not reach a scenario with no scripted answer (KAN-407)."""
     from evals.scenarios import trust_gate_approved

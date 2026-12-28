@@ -164,6 +164,8 @@ class Settings(BaseModel):
     running_plan: bool = _env_field("OPERON_RUNNING_PLAN", False)
     # Record a loop the progress tracker finds on the run and tell the model once per loop episode (KAN-85).
     loop_flag: bool = _env_field("OPERON_LOOP_FLAG", False)
+    # A stronger Gemini model for only the step after a run goes wrong (KAN-574); "" is off.
+    stuck_model: str = _env_field("OPERON_STUCK_MODEL", "")
     # Windows desktop: do not act when another process took focus since the capture (KAN-92).
     focus_guard: bool = _env_field("OPERON_FOCUS_GUARD", False)
     # Windows desktop: make the process per-monitor-v2 DPI aware before pyautogui loads (KAN-90).
@@ -590,6 +592,7 @@ class _Parser:
             max_step_seconds=self.limit("OPERON_MAX_STEP_SECONDS", "300"),
             running_plan=self.flag("OPERON_RUNNING_PLAN", "off"),
             loop_flag=self.flag("OPERON_LOOP_FLAG", "off"),
+            stuck_model=self.stripped("OPERON_STUCK_MODEL"),
             focus_guard=self.flag("OPERON_FOCUS_GUARD", "off"),
             dpi_aware=self.flag("OPERON_DPI_AWARE", "off"),
             capture_backend=capture_backend,

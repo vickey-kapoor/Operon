@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from operon.models.common import RunFailureCause, RunStatus, RunTaskRequest, StopReason
-from operon.models.state import AgentState
+from operon.models.state import AgentState, PauseAction
 from tests.fixtures.frontdoor import CLICK_SAVE, build_loop
 
 # A value that is not the default, for each field marked ``ending``.
@@ -19,6 +19,7 @@ ENDED_VALUES: dict[str, object] = {
     "ended_at": datetime(2026, 1, 1, tzinfo=UTC),
     "words_only_streak": 2,
     "pause_reason": "Approve to go on",
+    "pause_action": PauseAction(do="press “Send”", yes="press it", named=True),
     "interrupted_from": RunStatus.RUNNING,
     "model_question": "Which account?",
     "stopped_by_person": True,
@@ -49,6 +50,7 @@ EXPECTED_ENDING_FIELDS = {
     "ended_at",
     "words_only_streak",
     "pause_reason",
+    "pause_action",
     "interrupted_from",
     "model_question",
     "stopped_by_person",

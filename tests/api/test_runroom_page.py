@@ -90,8 +90,13 @@ def test_the_defaults_say_what_an_unnamed_task_gets_and_need_the_key(
     assert client.get("/app/api/defaults").status_code == 401
     monkeypatch.delenv("OPERON_PERMISSION_MODE", raising=False)
     monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    for name in ("OPERON_BROWSER_MODEL", "OPERON_DESKTOP_MODEL", "OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
+        monkeypatch.delenv(name, raising=False)
     headers = {"X-API-Key": _KEY}
-    assert client.get("/app/api/defaults", headers=headers).json() == {"permission_mode": "risky", "desktop": "live"}
+    assert client.get("/app/api/defaults", headers=headers).json() == {
+        "permission_mode": "risky", "desktop": "live",
+        "models": {"browser": "gemini-3.5-flash-lite", "desktop": "gemini-3.5-flash-lite"},
+    }
     monkeypatch.setenv("OPERON_PERMISSION_MODE", "auto")
     assert client.get("/app/api/defaults", headers=headers).json()["permission_mode"] == "auto"
 

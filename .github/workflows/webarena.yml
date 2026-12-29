@@ -90,10 +90,18 @@ jobs:
           if ! [[ "$STEPS" =~ ^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then echo "::error::steps must be a number from 1 to 200"; exit 1; fi
           if ! [[ "$MAX_RUN_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then echo "::error::max_cost_usd must be a number"; exit 1; fi
 
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
+      - name: Refuse to run again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
+
   run:
     name: Run the web tasks
     needs: check-inputs
-    if: ${{ inputs.dry_run != 'true' }}
+    # A re-run would spend a whole new cap, so it is refused (KAN-534); in a batch the attempt is benchmark.yml's.
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     # Each task may take 8 minutes, after up to 4 minutes of site start and before up to 5 minutes of checker: the
     # worst case for 25 tasks is about 7 hours, over the 6 hour limit of a hosted job. The report is saved after every

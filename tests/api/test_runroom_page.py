@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from operon.api.routes import runroom
 from operon.api.server import create_app
+from operon.models import task_model
 
 _KEY = "runroom-test-key-0123456789abcdef"
 
@@ -96,6 +97,7 @@ def test_the_defaults_say_what_an_unnamed_task_gets_and_need_the_key(
     assert client.get("/app/api/defaults", headers=headers).json() == {
         "permission_mode": "risky", "desktop": "live",
         "models": {"browser": "gemini-3.5-flash-lite", "desktop": "gemini-3.5-flash-lite"},
+        "model_choice": {"browser": task_model.options("browser"), "desktop": task_model.options("desktop")},
     }
     monkeypatch.setenv("OPERON_PERMISSION_MODE", "auto")
     assert client.get("/app/api/defaults", headers=headers).json()["permission_mode"] == "auto"

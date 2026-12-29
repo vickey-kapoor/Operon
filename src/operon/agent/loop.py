@@ -209,6 +209,7 @@ from operon.models.policy import ActionType, AgentAction, PolicyDecision
 from operon.models.progress import ProgressTrace
 from operon.models.recovery import RecoveryDecision, RecoveryStrategy
 from operon.models.state import AgentState, PauseAction, PendingApproval
+from operon.models.task_model import check_saved_model
 from operon.models.usage import run_spend_usd
 from operon.models.verification import (
     VerificationResult,
@@ -1234,6 +1235,7 @@ class AgentLoop:
             mode=request.mode,
             max_steps=request.max_steps,
             from_phone=request.from_phone,
+            model=request.model,
         )
         try:
             return await self._start_saved_run(record, request, start_check, given, earlier)
@@ -2136,9 +2138,10 @@ class AgentLoop:
     def check_resume_environment(self, record) -> None:
         """Fail before anything is changed when the run's original provider is not this one.
 
-        A run this process created needs no check (it runs where it started); a run loaded
-        from disk does, whatever its stop reason. Compared with the provider this process
-        actually built when there is one: settings can change after it is built."""
+        A run this process created needs no check (it runs where it started, with its model); a run
+        loaded from disk does, whatever its stop reason. Compared with the provider this process
+        actually built when there is one: settings can change after it is built. A run whose saved
+        model cannot be used any more is refused too (KAN-625)."""
         if record.run_id in self._created_runs:
             return
         from operon.core.runtime import current_runtime
@@ -2149,6 +2152,7 @@ class AgentLoop:
         check_resume_environment(
             record, Path(root) if root is not None else None, getattr(provider, "name", None)
         )
+        check_saved_model(getattr(record, "environment", None) or "browser", getattr(record, "model", None))
         self._created_runs.add(record.run_id)
 
     async def _prepare_interrupted(self, run_id: str, record) -> RunStatus | None:
@@ -4236,7 +4240,7 @@ class AgentLoop:
             progress_state=state.progress_state,
             progress_trace_artifact_path=ctx.progress_trace_artifact_path,
             failure=failure,
-            decision_source=self._decision_source(decision, policy_debug, perception_debug),
+            decision_source=self._decision_source(decision, policy_debug, perception_debug, run_model=state.model),
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
@@ -5313,7 +5317,9 @@ class AgentLoop:
                 executed_action=executed_action,
                 verification_result=verification,
                 recovery_decision=recovery,
-                decision_source=self._decision_source(decision, policy_debug, perception_debug),
+                decision_source=self._decision_source(
+                    decision, policy_debug, perception_debug, run_model=state.model
+                ),
                 action_channels=handover,
                 running_plan=state.running_plan if plan_saved() else None,
                 **timing_kwargs,
@@ -5746,6 +5752,8 @@ class AgentLoop:
         decision: PolicyDecision,
         policy_debug: ModelDebugArtifacts | None,
         perception_debug: ModelDebugArtifacts | None = None,
+        *,
+        run_model: str | None = None,
     ) -> str:
         """Who chose the step's action: ``[LLM] provider:model``.
 
@@ -5756,7 +5764,7 @@ class AgentLoop:
             usage = debug.usage if debug is not None else None
             if usage is not None:
                 return f"[LLM] {usage.provider}:{usage.model}"
-        label = self._model_label()
+        label = run_model or self._model_label()  # the run's own: the label of a shared backend may be another run's
         return f"[LLM] {label}" if label else "[LLM] unknown"
 
     async def _execute_action(

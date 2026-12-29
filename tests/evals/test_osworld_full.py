@@ -430,6 +430,15 @@ def test_merge_counts_a_task_once_and_all_the_money(tmp_path, capsys) -> None:
     assert dashboard.find_reports([out]) == []
 
 
+def test_kan_513_merge_says_which_costs_are_missing(tmp_path, capsys) -> None:
+    a = _write(tmp_path, "a", [(0, "passed"), (1, "passed")])
+    report = json.loads(a.read_text(encoding="utf-8"))
+    report["results"][0].update(cost_usd=0.0, unpriced_model="new-model")
+    a.write_text(json.dumps(report), encoding="utf-8")
+    assert osworld_full.main(["merge", str(a)]) == 0
+    assert "cost of all runs: $0.50 known, 1 task's cost not recorded" in capsys.readouterr().out
+
+
 def test_merge_of_every_task_is_a_full_score(tmp_path, capsys) -> None:
     a = _write(tmp_path, "a", [(i, "passed") for i in range(0, 360, 2)])
     b = _write(tmp_path, "b", [(i, "failed") for i in range(1, 360, 2)])

@@ -24,6 +24,7 @@ from evals.bench_runner import (
     STOPPED_NOTE,
     _run_folders,
     cost_text,
+    is_unpriced,
     run_prices,
     stopped_row,
     utc_text,
@@ -40,6 +41,8 @@ def add_to_summary(summary: dict[str, Any], results: list[dict[str, Any]], row: 
         summary[gap] = (summary.get(gap) or 0) + row[gap]
     if "lost_calls" in row:
         summary["lost_calls"] = (summary.get("lost_calls") or 0) + row["lost_calls"]
+    if is_unpriced(row):
+        summary["tasks_without_cost"] = (summary.get("tasks_without_cost") or 0) + 1
     if all(r.get("cut_off") for r in results):
         for rate in ("success_rate", "mean_seconds", "mean_score", "mean_steps"):
             if rate in summary:

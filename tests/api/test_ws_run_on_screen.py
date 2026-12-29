@@ -87,6 +87,13 @@ async def test_an_earlier_runs_page_on_the_shared_browser_is_not_shown(screen) -
     assert b"live-page" not in await _viewer_queue()
 
 
+async def test_a_closing_runs_page_is_not_shown(screen) -> None:
+    shared = NativeBrowserExecutor()
+    shared._live_view_page = object()  # an earlier run's: its session is gone, its stream not yet stopped
+    screen(manager=_manager(streaming=True), shared=shared, own=shared)
+    assert b"live-page" not in await _viewer_queue()
+
+
 async def test_the_live_page_is_shown_while_its_run_is_being_set_up(screen) -> None:
     shared = NativeBrowserExecutor()  # the first frame comes before the session is stored
     screen(manager=_manager(streaming=True), shared=shared, own=shared)
@@ -138,7 +145,7 @@ async def test_a_refused_click_on_the_runs_own_page_is_reported(screen) -> None:
 
 async def test_a_desktop_run_takes_no_live_connection_click(screen) -> None:
     manager, desktop = _manager(streaming=True), _Exec()
-    events = screen(manager=manager, shared=_Exec(), own=ToolExecutor(desktop, ()), desktop=desktop)
+    events = screen(manager=manager, shared=_Exec(), own=(wrapped := ToolExecutor(desktop, ())), desktop=wrapped)
     await _click()
     manager.inject_input.assert_not_awaited()
     desktop.user_input.assert_not_awaited()

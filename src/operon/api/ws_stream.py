@@ -124,8 +124,8 @@ def _live_page_is_on_screen() -> bool:
     executor, shared = _run_executor(), stream.browser_executor
     if executor is not None and shared is not None and executor is not shared:
         return False
-    no_other = getattr(executor, "no_other_session", None)
-    return no_other is None or no_other(run_id)
+    may_show = getattr(executor, "live_view_may_show", None)
+    return may_show is None or may_show(run_id)
 
 
 def publish_event(event: dict[str, Any]) -> None:
@@ -205,7 +205,7 @@ async def _input_to_run_page(msg: dict) -> None:
     run_id = stream.active_run_id
     executor = _run_executor()
     send = getattr(executor, "user_input", None)
-    if run_id is None or send is None or executor is stream.desktop_executor:
+    if run_id is None or send is None or executor is _unwrapped(stream.desktop_executor):
         raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
     input_type = msg.get("input_type", "click")
     if input_type in ("click", "dblclick") and msg.get("button", "left") != "left":
@@ -343,7 +343,7 @@ async def _frame_pusher(q: asyncio.Queue) -> None:
         # A parallel run owns its own loop and executor; prefer it over the shared one.
         browser = stream.browser_executor
         own = _unwrapped(getattr(stream.active_loop, "executor", None))
-        if own is not None and own is not desktop and hasattr(own, "live_frame_png"):
+        if own is not None and own is not _unwrapped(desktop) and hasattr(own, "live_frame_png"):
             browser = own
         if run_id and browser and hasattr(browser, "live_frame_png"):
             try:

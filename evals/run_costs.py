@@ -36,7 +36,9 @@ MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
 PAID_JOBS = ("Run the OSWorld tasks", "Run one part of the OSWorld full list", "Run the OSWorld 2.0 tasks",
              "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the puzzles", "Run the click-accuracy test",
-             "Run the sanity tasks", "Run the live Run room tasks")
+             "Run the sanity tasks", "Run the live Run room tasks", "Run a split part of the OSWorld full list")
+# A matrix job (KAN-579): GitHub adds its values to the name, "... full list (1, 1/4, 2, 0.50)".
+SPLIT_JOB = "Run a split part of the OSWorld full list"
 # The sanity test's one paid job (one of PAID_JOBS) runs a model in each of these steps and owes a report for each that ran (KAN-543).
 SANITY_JOB = "Run the sanity tasks"
 SANITY_MODEL_STEPS = ("Run Gemini", "Run Claude", "Run GPT")
@@ -189,7 +191,7 @@ def older_vm(jobs: list[dict]) -> tuple[str, int | None, float | None, str | Non
 def _reports_owed(job: dict) -> int:
     if _leaf(job) == SANITY_JOB:
         return sum(s.get("name") in SANITY_MODEL_STEPS and s.get("conclusion") != "skipped" for s in job["steps"])
-    return int(_leaf(job) in PAID_JOBS)
+    return int(_leaf(job) in PAID_JOBS or _leaf(job).startswith(f"{SPLIT_JOB} ("))
 
 
 def run_cost_record(run: dict, jobs: list[dict]) -> dict | None:

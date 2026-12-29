@@ -329,6 +329,16 @@ def test_a_full_list_run_owes_a_report_only_when_its_paid_job_ran() -> None:
     assert _record(dry)["vm_seconds"] == 0 and _gaps(dry) == ["no_paid_task_ran"]
 
 
+def test_each_split_part_of_the_full_list_owes_its_own_report() -> None:
+    """KAN-579: GitHub names each matrix job after its values, and hosted parts start no VM."""
+    name = _workflow("osworld-full-bench.yml")["jobs"]["split"]["name"]
+    parts = [_job(f"{name} ({k}, {k}/2, 1, 0.50)", "10:00:00", "10:30:00", labels=["ubuntu-latest"]) for k in (1, 2)]
+    record = _record(parts)
+    assert record["paid_cells"] == 2 and record["vm"] is None and record["runner_seconds"] == 3600
+    assert _gaps(parts, [_stored("a", "osworldfull")]) == ["cells_without_report"]
+    assert _gaps(parts, [_stored("a", "osworldfull"), _stored("b", "osworldfull")]) == []
+
+
 def test_a_run_without_a_report_is_saved_and_the_cost_of_reports_is_summed(tmp_path) -> None:
     run_file, jobs_file = tmp_path / "run.json", tmp_path / "jobs.json"
     run_file.write_text(json.dumps(_run()), encoding="utf-8")

@@ -232,7 +232,7 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
 
 - **Inputs.** `part` (`k/n`, `n` at most 24), `resume_run_ids`, `limit` (default 5; 0 = all of the part),
   `max_cost_usd` (default 2), `max_minutes` (default 840, 45 to 870), `max_steps` (50), `model` (`gemini` for Gemini),
-  `gemini_model`, `done_check`. No `only` and no hybrid.
+  `gemini_model`, `done_check`, `machines` (default 1). No `only` and no hybrid.
 - **Resume.** Give `resume_run_ids` the ids of the earlier runs of this workflow: tasks with a score in them are not run
   again. The free `earlier` job takes their `osworld-report-full` artifacts (kept 90 days), and stops the run before the
   VM starts if an id is not a run of this workflow on the default branch, or a report is missing or expired. The free
@@ -249,7 +249,15 @@ the parts and a score are is in `docs/benchmarks-reference.md`, "OSWorld full li
   the real ceiling.
 - **On the VM.** `scripts/osworld-vm/setup-full.sh` runs `setup.sh`, then puts `~/OSWorld-full` at the OSWorld commit of
   `evals/osworld_full.json`. `~/OSWorld`, the 25-task run's checkout, is not touched. No videos.
-- **Dashboard.** `dashboard-data.yml` imports each run as "OSWorld full", flagged as partial. On the Results tab the
+- **Several machines (KAN-579).** `machines` 2, 4 or 8 splits the whole list between that many free GitHub runners
+  (`ubuntu-latest`, set up by `scripts/osworld-vm/setup-runner.sh`, then `setup-full.sh`). No VM is started, so there is no
+  VM cost; leave `part` at 1/4. `limit` and `max_cost_usd` are for the whole run: the free `check` job shares them out,
+  and each part may pass its share by the task in progress, so N machines can pass the cap by up to N tasks. One Approve
+  covers the parts. Each part starts no task that might not end within 290 minutes (a hosted job ends at 360). A failed
+  part does not stop the others. The free `join` job merges this run's parts into the `osworld-full-joined` artifact (not
+  the resumed reports: use `merge` for those) and says `PARTIAL` while tasks are missing. `resume_run_ids` takes split
+  runs too, and stops if a part that started its tasks has no report. `dry_run` stops after the free plan.
+- **Dashboard.** `dashboard-data.yml` imports each run (each part of a split run) as "OSWorld full", flagged as partial. On the Results tab the
   parts add up to the OSWorld-Verified score.
 
 ## OSWorld 2.0 on the same VM (KAN-497)

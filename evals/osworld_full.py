@@ -2,6 +2,7 @@
 
     python -m evals.osworld_full make-list --osworld-repo ~/OSWorld          # free: rewrites osworld_full.json
     python -m evals.osworld_full run --osworld-repo ~/OSWorld --part 1/4 [--resume <report.json> ...]
+    python -m evals.osworld_full split --machines 4 --max-cost-usd 8 [--limit 20]  # free: the parts of one run
     python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]
 
 ``run`` works like ``evals.osworld`` (the same task VM, ``operon run`` and OSWorld evaluator) and costs real credits:
@@ -21,7 +22,9 @@ import random
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +39,8 @@ MERGED_BENCHMARK = "osworld-verified-full-merged"
 LIST_SOURCE = "xlang-ai/OSWorld evaluation_examples/test_nogdrive.json"
 GROUPS = ("ordinary", "proxy", "infeasible", "thunderbird")
 SHUFFLE_SEED = 524
+# The most machines ``split`` shares one run between (KAN-579).
+MAX_MACHINES = 8
 # --part k/n has each group and domain within one task of its share when n divides this.
 BALANCED_PARTS = 24
 # Besides its timeout a task needs this long (VM reset and boot, settle, evaluate, video), as job_minutes assumes.
@@ -198,6 +203,39 @@ def without_scored(tasks: list[dict[str, str]], reports: list[tuple[str, dict[st
     return [t for t in tasks if t["id"] not in done]
 
 
+def free_identity(args: argparse.Namespace, listed: list[dict[str, str]]) -> dict[str, Any]:
+    """The ``IDENTITY`` fields that can be known before a run. model_id needs the installed Operon (the run adds it),
+    so a free command knows it only from a chosen --gemini-model."""
+    identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": args.done_check == "on",
+                "max_steps": args.max_steps, "task_timeout": args.task_timeout,
+                "task_list_sha256": list_hash(listed)}
+    if args.gemini_model and not args.model:
+        identity["model_id"] = args.gemini_model
+    return identity
+
+
+def split(args: argparse.Namespace) -> list[dict[str, Any]]:
+    """The parts of one run shared between machines (KAN-579): part k/n runs, of its own tasks, the ones the whole run
+    would run, so joined they are that run. The one cost cap is shared by task count, each share rounded down to a cent."""
+    data = load_list()
+    listed: list[dict[str, str]] = data["tasks"]
+    reports = read_resumed(args.resume, {**free_identity(args, listed), "osworld_commit": data["osworld_commit"]})
+    remaining = without_scored(listed, reports)[:args.limit or None]
+    if not remaining:
+        raise Refused("every task already has a score")
+    machine = {t["id"]: i % args.machines for i, t in enumerate(listed)}
+    counts = Counter(machine[t["id"]] for t in remaining)
+    cap_cents = int(Decimal(str(args.max_cost_usd)) * 100)
+    parts = []
+    for index, tasks in sorted(counts.items()):
+        cents = cap_cents * tasks // len(remaining)
+        if not cents:
+            raise Refused(f"--max-cost-usd {args.max_cost_usd:g} is too low to give each part at least a cent")
+        parts.append({"k": index + 1, "part": f"{index + 1}/{args.machines}", "limit": tasks,
+                      "max_cost_usd": f"{cents // 100}.{cents % 100:02d}"})
+    return parts
+
+
 def by_group(rows: list[dict[str, Any]]) -> dict[str, str]:
     counts = {g: [0, 0] for g in GROUPS}
     for row in rows:
@@ -216,13 +254,8 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser, *,
     part = f"{args.part[0]}/{args.part[1]}" if args.part else None
     tasks = listed[args.part[0] - 1::args.part[1]] if args.part else listed
     done_check = args.done_check == "on"
-    # model_id is added below: the run asks the installed Operon for it, --list only knows a chosen --gemini-model.
-    identity = {"benchmark": SPEC.benchmark, "model": args.model, "done_check": done_check,
-                "max_steps": args.max_steps, "task_timeout": args.task_timeout,
-                "task_list_sha256": list_hash(listed)}
+    identity = free_identity(args, listed)
     if args.list or args.job_minutes:  # free: no checkout, so the commit is the list's
-        if args.gemini_model and not args.model:
-            identity["model_id"] = args.gemini_model
         reports = read_resumed(args.resume, {**identity, "osworld_commit": data["osworld_commit"]})
         bench_runner.pick_tasks(args, without_scored(tasks, reports))
         return 0
@@ -388,6 +421,16 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
                         help="start no task that might not end within this many minutes of the start; 0 = no limit")
     runner.add_argument("--videos", action="store_true", help="write one MP4 per task under <out>/videos")
     runner.add_argument("--out", default=".var/bench")
+    splitter = commands.add_parser("split", help="plan one run's parts for several machines (free)")
+    splitter.add_argument("--machines", type=int, required=True, help=f"1 to {MAX_MACHINES}")
+    splitter.add_argument("--max-cost-usd", type=float, required=True, help="one cap for the whole run")
+    splitter.add_argument("--limit", type=int, default=0, help="tasks of the whole run; 0 = all still without a score")
+    splitter.add_argument("--resume", action="append", default=[], metavar="REPORT")
+    splitter.add_argument("--max-steps", type=int, default=50)
+    splitter.add_argument("--task-timeout", type=float, default=1500.0)
+    splitter.add_argument("--done-check", choices=("off", "on"), default="off")
+    splitter.add_argument("--model", default="")
+    splitter.add_argument("--gemini-model", default="", type=bench_runner.current_gemini_model)
     merger = commands.add_parser("merge", help="join part reports into one score (free)")
     merger.add_argument("reports", nargs="+")
     merger.add_argument("--out", default="")
@@ -400,6 +443,16 @@ def main(argv: list[str] | None = None, *, env_factory: Callable[[Path], Any] = 
             return 0
         if args.command == "merge":
             return merge_command(args)
+        if args.command == "split":
+            bench_runner.check_model_flags(splitter, args)
+            if not 1 <= args.machines <= MAX_MACHINES:
+                splitter.error(f"--machines must be from 1 to {MAX_MACHINES}. Nothing ran.")
+            if not (math.isfinite(args.max_cost_usd) and args.max_cost_usd > 0):
+                splitter.error("--max-cost-usd must be above 0: a full-list run always has a cost cap. Nothing ran.")
+            if args.limit < 0:
+                splitter.error("--limit must be 0 or more. Nothing ran.")
+            print(json.dumps({"include": split(args)}))
+            return 0
         return run_command(args, runner, env_factory=env_factory, run=run)
     except Refused as exc:
         parser.error(f"{exc}. Nothing ran.")

@@ -40,6 +40,7 @@ from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
 from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
+from operon.api.answer_text import shown_answer
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
 from operon.api.plan_view import plan_field
@@ -1076,7 +1077,8 @@ def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool =
 
 
 def _final_message(steps: list[dict[str, Any]], record) -> str | None:
-    """The model's own last word: its STOP text or rationale, else the last pause reason."""
+    """The model's own last word: its STOP text or rationale, else the last pause reason. None for a
+    stop with no words from the model (KAN-622), except one that handed over to the person."""
     # A subtask report to the planner model (KAN-396) and a done that was sent back (KAN-442) are not
     # the run's final answer.
     steps = [s for s in steps if s.get("label") not in (REPORTED_LABEL, step_feed.SENT_BACK_LABEL)]
@@ -1087,7 +1089,9 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
             joined = with_plan_answer(said, step.get("plan_answer"))  # KAN-388: the plan's ANSWER line, once
             if joined:
                 return joined
-            return said or step["detail"]
+            if said and said.strip():
+                return said
+            return step["detail"] if step.get("label") == step_feed.WAITING_LABEL else None
     pause = mask_for_api(getattr(record, "pause_reason", None) or record.hitl_message)
     if steps:
         last = steps[-1]
@@ -1276,7 +1280,7 @@ def format_report(report: dict[str, Any]) -> str:
         report["summary"],
     ]
     if report.get("final_message"):
-        lines.append(f"Last word: {report['final_message']}")
+        lines.append(f"Last word: {shown_answer(report['final_message'])}")
     facts = [f"mode {report['permission_mode']}"]
     if report.get("failed_steps"):
         facts.append(f"{report['failed_steps']} step(s) failed")
@@ -1304,6 +1308,6 @@ def format_report(report: dict[str, Any]) -> str:
         lines.append("Plan:")
         lines.extend(f"  {marks.get(s['status'], '[ ]')} {s['text']}" for s in plan["steps"])
         if plan.get("answer"):
-            lines.append(f"  Answer: {plan['answer']}")
+            lines.append(f"  Answer: {shown_answer(plan['answer'])}")
     lines.append(f"Artifacts: {report['run_dir']}")
     return "\n".join(lines)

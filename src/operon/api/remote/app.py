@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from operon.agent.loop import QuestionChangedError, StartUrlBlockedError, check_question
 from operon.api import frontdoor
+from operon.api.answer_text import shown_answer
 from operon.api.auth import _host_name, configured_allowed_hosts
 from operon.api.dependencies import (
     checked_run_id,
@@ -188,6 +189,11 @@ def _pc_only(record: AgentState) -> str | None:
     return None
 
 
+def _shown(text: str | None) -> str | None:
+    """An answer without the model's markdown marks (KAN-622); None stays None."""
+    return None if text is None else shown_answer(text)
+
+
 async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
     record = await _phone_run(status["run_id"])
     waiting = status["waiting"]
@@ -207,7 +213,7 @@ async def _status_view(status: dict[str, Any]) -> dict[str, Any]:
                 "label": step.get("label"),
                 "ok": step["ok"],
                 "thought": step.get("thought"),
-                "answer": step.get("answer"),
+                "answer": _shown(step.get("answer")),
                 "screenshot": bool(step.get("screenshot_url")),
             }
             for step in status["recent_steps"]
@@ -221,9 +227,13 @@ def _report_view(report: dict[str, Any]) -> dict[str, Any]:
         "approvals", "takeovers", "duration_s", "cost_usd", "stop_reason", "failure_cause",
     )
     view = {key: report[key] for key in keys}
-    # An executor's own detail may name a folder on the PC, so it is never the last word here.
-    if view["final_message"] in {step["detail"] for step in report["timeline"]}:
-        view["final_message"] = None
+    # An executor's own detail may name a folder on the PC, so it is never the last word here, unless
+    # the model wrote those words itself. Compared before the marks are taken off.
+    said = view["final_message"]
+    timeline = report["timeline"]
+    if said in {step["detail"] for step in timeline} - {step.get(key) for step in timeline for key in ("text", "why")}:
+        said = None
+    view["final_message"] = _shown(said)
     return view
 
 

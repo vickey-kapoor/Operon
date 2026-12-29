@@ -14,41 +14,16 @@ import pytest
 
 ROOM = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom"
 
-# (what the model wrote, what the page shows)
-CHANGED = [
-    ('The title of the page at example.com is **"Example Domain"**.',
-     'The title of the page at example.com is "Example Domain".'),
-    ("**Price**: 5", "Price: 5"),
-    ("*Dune*", "Dune"),
-    ("***both***", "both"),
-    ("__two words__", "two words"),
-    ("_two words_", "two words"),
-    ("**`code`**", "code"),
-    ("**bold with *italic* inside**", "bold with italic inside"),
-    ("**_word one_**", "word one"),
-    ("## Heading", "Heading"),
-    ("## Heading\r\n**a**\r\n", "Heading\r\na\r\n"),
-    ("* **Name:** x", "* Name: x"),
-    ("**[secret]**", "[secret]"),
-    ("**__init__.py**", "__init__.py"),
-    ("\u4ef7\u683c\u662f**100\u5143**\u3002", "\u4ef7\u683c\u662f100\u5143\u3002"),
-    ("`**kwargs`", "**kwargs"),
-    ("**https://example.com/a_b**", "https://example.com/a_b"),
-    ("(**a**) and \u2014**b**\u2014", "(a) and \u2014b\u2014"),
-    ("**one**\n```\n# comment\n**x**\n```\n**two**", "one\n```\n# comment\n**x**\n```\ntwo"),
-]
-KEPT = [
-    "2 * 3 * 4", "2*3*4", "*.txt", "*.txt and *.md", "*.txt or b*", "**/*.py", "snake_case_name", "__init__.py",
-    "__init__ and __main__", "a single * star", "5* hotel and 4* hotel", '"*" and "*"', "(*) and (*)",
-    "*args and **kwargs", "****1234", "https://x.com/*foo*", "https://en.wikipedia.org/wiki/_foo_bar_",
-    "https://x.com/a*b*c", "-*- coding -*-", "abc-**def**", "hunter**2pass**", "**abc**def", "#1", "C# is fine",
-    "# of items: 5", "```\n# comment\n**x**\n```", "````\n```\n**x**", "* item\n* other", "", "   \n\n", "<b>x</b>",
-    "**a\nb**", "** **", "**...**",
-]
-UNITS = ["*a ", "`", "**", "_a ", "[*", "a** ", "` ``", "(**x", "#"]
+# The examples are shared with the Python port, tests/api/test_answer_text.py (KAN-622).
+EXAMPLES = json.loads((Path(__file__).parent / "answer_text_examples.json").read_text(encoding="utf-8"))
+CHANGED = EXAMPLES["changed"]  # (what the model wrote, what the page shows)
+KEPT = EXAMPLES["kept"]
+UNITS = EXAMPLES["units"]
 LONG = "word " * 23 + "**end**"  # over 120 characters as written, 119 and fewer as shown
 MARKED = "**Total**: <b>5</b>"
 PLAIN = "Total: <b>5</b>"
+GAVE_UP = "Model gave up: it needs a **login**"
+GAVE_UP_SHOWN = "Model gave up: it needs a login"
 
 DRIVER = r"""
 const fs = require("fs");
@@ -126,6 +101,20 @@ out.long_headline = end(input.long);
 out.below = end("**one**\ntwo");
 out.cut = end("**a** " + "b".repeat(3993) + "\u2026");
 
+out.endings = [{ step: 1, label: "Gave up", gave_up: true, answer: input.gave_up },
+  { step: 1, label: "Ended the task", gave_up: false, answer: "" }].map((data) => {
+  const built = ctx.buildRow("1", data);
+  ctx.stepLog = { rows: { 1: { data } }, order: [], plan: el("div") };
+  ctx.describeReplayStep(["1"]);
+  return { row: texts(built.node, "step-answer"), details: texts(built.node, "detail-answer"),
+    replay: $("replay-answer").textContent, hidden: $("replay-answer").hidden };
+});
+ctx.stepLog = null;
+const silent = { run_id: "r2", state: "finished", done: true, step_count: 1, environment: "desktop",
+  state_note: { title: "T", text: "Done." }, recent_steps: [{ step: 1, label: "Ended the task", answer: "" }] };
+ctx.renderEnded(silent);
+out.silent = [ctx.endedHeadline(silent, silent.recent_steps), $("ended-answer").hidden];
+
 const words = (why, said) => {
   const box = el("div");
   ctx.unfinishedWords(box, "couldnt_finish", { why, final_answer: said });
@@ -133,6 +122,7 @@ const words = (why, said) => {
 };
 out.words = words("boom", input.marked);
 out.same = words("Failed: **x** broke", "**x** broke");
+out.gave_up = words(input.gave_up, input.gave_up);  // the run's saved error is the give-up reason
 console.log(JSON.stringify(out));
 """
 
@@ -144,7 +134,7 @@ def out(tmp_path_factory: pytest.TempPathFactory) -> dict:
         pytest.skip("node is not installed")
     driver = tmp_path_factory.mktemp("answer") / "driver.js"
     driver.write_text(DRIVER, encoding="utf-8")
-    given = {"texts": [raw for raw, _ in CHANGED] + KEPT, "units": UNITS, "marked": MARKED, "long": LONG}
+    given = {"texts": [raw for raw, _ in CHANGED] + KEPT, "units": UNITS, "marked": MARKED, "long": LONG, "gave_up": GAVE_UP}
     done = subprocess.run(
         [node, str(driver), str(ROOM / "runroom.js")], input=json.dumps(given), capture_output=True, text=True,
         encoding="utf-8", check=False,
@@ -191,3 +181,17 @@ def test_a_cut_answer_with_marks_still_says_it_is_only_the_start(out: dict) -> N
 def test_the_error_stays_word_for_word_and_is_compared_with_the_raw_words(out: dict) -> None:
     assert out["same"]["said"] == []  # the error already holds the last words
     assert out["same"]["error"] == ["Failed: **x** broke"]
+
+
+def test_a_give_up_is_never_called_a_final_answer(out: dict) -> None:
+    assert out["endings"][0] == {
+        "row": [GAVE_UP_SHOWN], "details": [GAVE_UP_SHOWN], "replay": GAVE_UP_SHOWN, "hidden": False,
+    }
+    # The report holds the reason in full once, as the error, so it is not repeated as the last words.
+    assert out["gave_up"]["error"] == [GAVE_UP] and out["gave_up"]["said"] == []
+    assert "Final answer" not in out["gave_up"]["all"]
+
+
+def test_a_silent_ending_has_no_answer_line(out: dict) -> None:
+    assert out["endings"][1] == {"row": [], "details": [], "replay": "", "hidden": True}
+    assert out["silent"] == ["Operon finished this task", True]

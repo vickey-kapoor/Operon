@@ -29,6 +29,7 @@
   // KAN-609: an answer as plain text, without the model's markdown marks. Only for showing it: what is
   // compared, counted or checked for being cut stays raw. It works line by line, in one pass each, and
   // leaves a mark alone whenever it may be part of the words (a pattern, a name, a URL, a sum).
+  // answer_text.py is the same in Python, for the phone and the terminal; shared examples test both.
   function shownAnswer(text) {
     var fence = 0;
     return String(text || "").split("\n").map(function (line) {
@@ -41,6 +42,11 @@
       // "# of items" counts something: not a heading.
       return unmarked(line.replace(/^ {0,3}#{1,6}[ \t]+(?=\S)(?![Oo]f\b)/, ""));
     }).join("\n");
+  }
+
+  // A step's answer line. A give-up's reason already opens with "Model gave up: ", so it gets no other name.
+  function answerLine(s) {
+    return (s.gave_up ? "" : "Final answer: ") + shownAnswer(s.answer);
   }
 
   // One line without its paired *, _ and ` marks.
@@ -1395,7 +1401,7 @@
     row.said.textContent = failed ? "Failed" : "Done";
     row.label.textContent = plainLabel(s.label);
     row.answer.className = s.answer ? "step-answer" : "no-answer"; // only an answer is a .step-answer
-    row.answer.textContent = s.answer ? "Final answer: " + shownAnswer(s.answer) : "";
+    row.answer.textContent = s.answer ? answerLine(s) : "";
     row.answer.hidden = !s.answer;
     var body = row.body;
     body.textContent = "";
@@ -1408,7 +1414,7 @@
       d.appendChild(el("p", "thought-text", s.thought));
       body.appendChild(d);
     }
-    if (s.answer) body.appendChild(el("p", "detail-answer", "Final answer: " + shownAnswer(s.answer)));
+    if (s.answer) body.appendChild(el("p", "detail-answer", answerLine(s)));
     (s.tools || []).forEach(function (t) { body.appendChild(toolCard(t)); });
     row.shot = el("div", "step-shot");
     body.appendChild(row.shot);
@@ -1720,7 +1726,7 @@
     var s = stepLog.rows[replay.key].data;
     $("replay-count").textContent = "Step " + (at + 1) + " of " + keys.length;
     $("replay-label").textContent = plainLabel(s.label);
-    $("replay-answer").textContent = s.answer ? "Final answer: " + shownAnswer(s.answer) : "";
+    $("replay-answer").textContent = s.answer ? answerLine(s) : "";
     $("replay-answer").hidden = !s.answer;
     $("replay-before").hidden = !(s.screenshot_url && s.screen_before);
     var focused = document.activeElement;

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -20,16 +21,20 @@ def wait() -> dict[str, Any]:
 
 
 class Stub:
-    """A local Gemini endpoint: request n gets part n of the script, and the last part again after that."""
+    """A local Gemini endpoint: request n gets part n of the script, and the last part again after that. ``fill`` may
+    change a part using the request's text."""
 
-    def __init__(self, script: list[dict[str, Any]]) -> None:
+    def __init__(self, script: list[dict[str, Any]],
+                 fill: Callable[[dict[str, Any], str], dict[str, Any]] | None = None) -> None:
         self.script, self.requests = script, 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 part = outer.script[min(outer.requests, len(outer.script) - 1)]
+                if fill:
+                    part = fill(part, body.decode("utf-8", "replace"))
                 outer.requests += 1
                 data = json.dumps({
                     "candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}],

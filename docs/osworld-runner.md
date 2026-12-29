@@ -3,7 +3,12 @@
 `Actions > Run OSWorld test tasks (own VM) > Run workflow` runs Operon on a fixed 25-task subset of
 OSWorld-Verified (`evals/osworld_subset.json`) and scores it with OSWorld's own checkers. OSWorld 2.0 and Windows Agent
 Arena run on the same VM from their own workflows, `osworld-v2-bench.yml` and `waa-bench.yml`, and so does one part of
-OSWorld's full list, `osworld-full-bench.yml` (sections below).
+OSWorld's full list, `osworld-full-bench.yml` (sections below). The sanity test (`sanity.yml`, KAN-605) runs on it too:
+15 tasks of our own (documents, web, spreadsheets, files and judgment; one easy, medium and hard each; browser and
+desktop) with three models, started by hand after Vickey's OK. The five easy tasks are the stop sign before a paid
+benchmark; a failed medium or hard one is information about the model. Never a public score. With all three models it is
+estimated, never measured, at $1 to $2 of model credits (cap $2 at most) plus about $0.50 to $1 of machine time, and it
+needs two Approve clicks.
 It is manual only: it spends Gemini credits (on gemini-3.6-flash about $0.06 a task until 2026-12-31 and twice that from 2027, estimated as half of the last full 25-task run's saved $3.11, which used the old 3.5 Flash price; the Claude Fable 5.2 and GPT-6.3 Astra tiers cost about 4x
 Claude Sonnet 5.5 per token, prices in `models.yaml`, the one model catalog, KAN-377; after editing it run `python -m operon.models.catalog --write`), so you
 pick how many tasks and the cost cap each time. Those two tiers cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($8/$40 against $0.75/$3.75 per million in/out) and 5.3x from 2027 ($1.50/$7.50); claude-opus-5-5 and gemini-4-carbon, $4/$20, both cost about 5.3x until 2026-12-31 and 2.7x from 2027, so set the cap from the price (estimated from per-token prices, not measured). OpenAI bills cache writes at 1.25x the input price (gpt-6.3-astra $10, gpt-6.2-sol and gpt-6.1-sol $2.50 per million, per OpenAI's model pages), and the cost cap counts them at that price. The done check (when `donecheck` is on) still uses `OPERON_DONE_CHECK_MODEL` (`Settings.done_check_model` in `src/operon/core/settings.py`), gemini-3.5-flash-lite by default, whatever `gemini_model` the run uses.
@@ -23,7 +28,8 @@ stop-vm    (osworld-vm-stop.yml) gcloud compute instances stop operon-osworld (a
 
 `osworld-v2-bench.yml` and `waa-bench.yml` have the same `check`, `start-vm` and `stop-vm`, with their own task or image
 jobs in place of `bench`, and `osworld-full-bench.yml` has its own `bench` and one job before `check`, `earlier`, which
-gets the reports of earlier runs and runs no code of this repository. All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`.
+gets the reports of earlier runs and runs no code of this repository. All four share `osworld-vm-start.yml` and `osworld-vm-stop.yml`,
+and so does `sanity.yml` (jobs `check-inputs`, `start-vm`, `run`, `stop-vm`).
 
 The `bench` job runs on a one-job (just-in-time) runner (KAN-195). `start-vm` mints it through the GitHub API
 under a label unique to the run (`operon-osworld-<run id>-<attempt>-<random>`) and puts the VM script that starts

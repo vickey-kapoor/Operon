@@ -504,7 +504,7 @@ function routeFor(hash, stored) {
 // ---------- what a run cost ----------
 
 // Runs of these never start the benchmark VM; these are scored by the benchmark's own checker, which calls no model.
-const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames", "sanity"]);
+const NO_VM_MODES = new Set(["grounding", "mind2web", "webarena", "webgames"]);
 const OWN_CHECKER_MODES = new Set(["osworld", "osworld2", "osworldfull", "webarena", "grounding"]);
 const LEFT_OUT = { model: "the model cost", VM: "the VM", grader: "the grader" };
 const VM_ESTIMATE = "estimated from VM time at list price, without disk, network or credits";
@@ -580,7 +580,8 @@ function vmPart(run) {
   let share = 1;
   let shared = "";
   if (sharers.length > 1) {
-    const time = (r) => (r.summary.mean_seconds != null && r.summary.tasks ? r.summary.mean_seconds * r.summary.tasks : null);
+    const time = (r) => (r.summary.tasks === 0 ? 0 // nothing ran in it, so it used none of the machine's time
+      : r.summary.mean_seconds != null && r.summary.tasks ? r.summary.mean_seconds * r.summary.tasks : null);
     const total = sharers.reduce((sum, r) => sum + (time(r) ?? NaN), 0);
     if (!(total > 0) || time(run) === null) return unknown("shared VM time that cannot be split: a run's task time is not recorded", name);
     share = time(run) / total;

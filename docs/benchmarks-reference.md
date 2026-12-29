@@ -4,11 +4,20 @@ Benchmarks cost real credits: run only when asked. Paid runs are public benchmar
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
 all five on Gemini (gemini-3.5-flash-lite) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), Claude Haiku 5.5 and GPT-6 Luna too, and Gemini 3.6 Flash, 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
 checks ($0: offline evals, replay, browser/desktop/windows e2e, unit tests) are unchanged.
-The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526): five tiny tasks of our
-own (`evals/sanity.py`), run with Gemini, claude-haiku-5-5 and gpt-6-luna on a free GitHub runner and checked by plain
-code. It is a stop sign before a paid benchmark, not a score: the dashboard records only what it cost (mode `sanity`,
-flagged, never a result), it is on no leaderboard and never compared with
-OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
+The one exception to "public benchmarks only" is the **sanity test** (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605):
+15 tasks of our own (`evals/sanity.py`) on documents, web, spreadsheets, files and judgment, with one easy, one medium
+and one hard task each, in the browser and on the desktop. It runs with Gemini, claude-haiku-5-5 and gpt-6-luna on the
+shared Google Cloud VM, optionally with claude-sonnet-5-5 as a planner over each (a second arm, never compared with the
+first), and is checked by plain code. The five browser-only tasks (button, scroll, form, contact, shop)
+are typed into the Operon app's own page (`/app`) in a headless browser on the runner (`evals/sanity_app.py`); the other
+ten run `operon run` on the OSWorld desktop. The app is judged too (`app_checks`: the task starts, steps show, the live
+picture shows, the ending matches the saved run): a failed check reads "APP FAIL" and "the app's fault", never the
+model's, also when the task itself passed. Each app task leaves `videos/<task>-app.webm` in its model's folder and its
+log in `sanity-logs`. It is started by hand after Vickey's OK. The five easy tasks are
+the stop sign before a paid benchmark; a failed medium or hard one is information about the model, not a sign that
+something is broken. It is never a public score: the dashboard records only what it cost (mode `sanity`, flagged, never
+a result), it is on no leaderboard and never compared with OSWorld numbers. It counts as that day's one paid run and
+needs Vickey's OK and Approve each time.
 
 ```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
@@ -34,17 +43,37 @@ OSWorld numbers. It counts as that day's one paid run and needs Vickey's OK and 
 # Vision only (no --hybrid, --videos or --recordings yet). Report artifact: waa-report.
 # Name cells like "Gemini · Windows Agent Arena · 25 tasks · once, about $X"; plan estimate $3 to $5 per 25 tasks on Gemini (not measured).
 
-# Sanity test (KAN-526; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1, 0.25 to 2, shared
-# by the three models; a task is not stopped midway, so a run can end a little over it, by at most one task). Name it "Gemini, Claude and GPT · sanity · 5 tasks · once, about $X". Tasks: typing, button, cell,
-# scroll, rename. The table says for each failure: looks like the setup, looks like the model, or not clear.
+# Sanity test (KAN-526, KAN-605; workflow sanity.yml, by hand: model = all|gemini|claude|gpt, max_cost_usd default 1,
+# 0.25 to 2, at least 0.75 with all three; a task is not stopped midway, so a run can end a little over it, by at most
+# one task). Name it "Gemini, Claude and GPT · sanity · 15 tasks · once, about $X". `--list` shows the 15 tasks: one
+# easy, medium and hard each for documents, web, spreadsheets, files and judgment (easy 15 steps and 420 s, medium 30
+# and 600 s, hard 50 and 900 s). The table says for each failure: looks like the setup, looks like the model, or not clear.
+# With all three models each gets an equal share of the cap, after the 0.25 that must be left before a task starts, so
+# one costly model cannot leave the next with nothing. A model alone gets the whole cap.
+# Estimated, never measured: $1 to $2 of model credits with all three (cap $2 at most) plus about $0.50 to $1 of machine
+# time. With planner=claude-sonnet-5-5 (input planner, default none; `run --planner`) the cap still is 2 at most
+# (all three estimated at $4 to $7, not measured, so a run of all three would stop early), the Gemini and GPT steps also get the Anthropic key, each task
+# gets 1.5 times its time limit. With or without a planner, no task starts that could still run 940 min into the job or
+# less than 60 min before Google stops the VM (--stop-at): those show as "not run". Folders, the report's `planner`, the dashboard cell and the artifact name show the arm, and
+# `table --planner <id>` reads one arm only.
+# Each desktop task leaves videos/<task>-<pass|fail|cut-off>.mp4 (OSWorld's screen recording, from the end of the setup
+# to the check) and ...-steps.mp4 (captioned step screenshots); its row has `video` and, for a fail, a `reason`. `table`
+# also writes summary.md (every result, and what to look at first). Keys are taken out of the text files
+# (`evals.sanity scrub`) before the upload: artifact sanity-report[-planner-<id>] (reports, logs, run folders, videos,
+# summary), kept 30 days. The repository is public, so signed-in users can download it; the data is made up.
+# It runs on the shared Google Cloud VM (check-inputs, start-vm, run, stop-vm), so it needs two Approve clicks:
+# press the second right away, the VM bills while it waits. A dry run (dry_run=true) checks the settings, the model keys
+# and the Google sign-in and starts no VM.
 # Each task cut off (time limit, or its run still going) adds 0.25 to the counted spend at once, also for that model's
 # later tasks; a killed or incomplete run or uncounted calls add 0.25 once for that model. The table's total stays the
 # recorded cost and says the real cost may be higher.
 # A model whose every task broke down fails its step (KAN-515, evals.failure_cause.no_score); the other models still run.
 # A paid run cannot be re-run (it would spend a new cap): start a new one. A dry run can be re-run.
 .venv\Scripts\python -m evals.sanity --list    # free
-# Its free check (ten scripted cases on the real desktop; workflow sanity-free.yml, needs KVM and Docker):
-#   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]
+# Its free check (scripted right and wrong answers on the real desktop and the real app; workflow sanity-free.yml):
+#   python -m evals.sanity_free --osworld-repo <OSWorld> --operon-python <Operon's python> [--only <task>]   (KVM, Docker)
+#   python -m evals.sanity_free --through app --operon-python <Operon's python>   (the five browser tasks: only Chromium)
+# A case with no video fails it; its videos are uploaded (sanity-free-videos-<level>, 7 days).
 
 # WebArena-Verified, shop admin site only (KAN-496; 25 fixed tasks in evals/webarena_tasks.json, official checker, $0 to grade):
 .venv\Scripts\python -m evals.webarena run --list    # free
@@ -417,7 +446,7 @@ adds its row, so its finish and error times are that step's, not the kill's.
   (and those in flight) are missing from it (`summary.incomplete`). If the machine dies and nothing is uploaded, the
   `run_costs` row has the VM's cost and a null model cost with the gap `no_report`.
 - **Per workflow run**, report or not (the sanity test too, KAN-543: its job owes one report for each model step that
-  ran, and its VM cost is $0, GitHub's machine): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
+  ran; its VM is the Google Cloud one, KAN-605): table `run_costs` (`python -m evals.dashboard import-run-cost run.json jobs.json`,
   a step of `dashboard-data.yml`): jobs and their times, the benchmark VM's seconds and estimated cost at its list price
   (`evals/run_costs.py`, not checked against a bill), GitHub runner seconds, the imported reports' model cost and
   `model_cost_gaps` (why that sum may be too low; empty when nothing is known to be missing). `run_costs.model_cost_usd` does not include the

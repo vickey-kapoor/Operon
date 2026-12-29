@@ -4,7 +4,7 @@ import io
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from PIL import Image
@@ -63,7 +63,9 @@ def _install_fake_playwright(monkeypatch: pytest.MonkeyPatch):
         on=Mock(),
     )
     context = SimpleNamespace(page=page, new_page=AsyncMock(return_value=page), close=AsyncMock())
-    browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+    browser = SimpleNamespace(
+        new_context=AsyncMock(return_value=context), close=AsyncMock(), is_connected=Mock(return_value=True)
+    )
     chromium = SimpleNamespace(launch=AsyncMock(return_value=browser), executable_path=r"C:\playwright\chrome.exe")
     playwright = SimpleNamespace(browser=browser, chromium=chromium, stop=AsyncMock())
     manager = SimpleNamespace(start=AsyncMock(return_value=playwright))
@@ -517,6 +519,30 @@ async def test_observable_mode_launches_browser_once_then_reuses(
 
     assert first_launch_count == 1, "first observable run must launch once"
     assert second_launch_count == 1, "second observable run must NOT launch again — reuses persistent browser"
+
+
+@pytest.mark.asyncio
+async def test_a_dead_shared_browser_is_replaced_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared browser that crashed or was closed is cleaned up and started again (KAN-604)."""
+    playwright, executor = _headed_browser(monkeypatch, tmp_path)
+    executor._disconnect_live_view = AsyncMock()
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
+    executor.configure_run("run-obs-1", mode="observable")
+    await executor._ensure_session("run-obs-1")
+    dead_browser, dead_driver = executor._obs_browser, executor._obs_playwright
+    dead_browser.is_connected = MagicMock(return_value=False)
+
+    executor.configure_run("run-obs-2", mode="observable")
+    await executor._ensure_session("run-obs-2")
+
+    assert playwright.chromium.launch.call_count == 2
+    dead_browser.close.assert_awaited_once()
+    dead_driver.stop.assert_awaited_once()
+    # The live view is still connected to the dead browser's port until told otherwise.
+    executor._disconnect_live_view.assert_awaited_once()
 
 
 @pytest.mark.asyncio

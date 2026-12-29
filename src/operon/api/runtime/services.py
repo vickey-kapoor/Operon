@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from operon.agent import structure
-from operon.agent.app_catalog import LINUX, desktop_platform
+from operon.agent.app_catalog import LINUX, desktop_platform, on_gnome_machine
 from operon.agent.backends.base import AgentBackend
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
@@ -54,8 +54,7 @@ class RuntimeServices:
 
 
 def _desktop_prompt_suffix() -> str:
-    # The OSWorld machine is Ubuntu GNOME whatever the host's desktop platform says.
-    if get_settings().environment == "osworld":
+    if on_gnome_machine():
         return "_gnome"
     return "_linux" if desktop_platform() == LINUX else ""
 

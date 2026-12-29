@@ -6,11 +6,15 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from operon.agent.app_catalog import LINUX, desktop_platform, launch_targets
+from operon.agent.app_catalog import (
+    LINUX,
+    desktop_platform,
+    launch_targets,
+    on_gnome_machine,
+)
 from operon.agent.backends.model_adapter.actions import CoordinateMapper, NeutralAction
 from operon.agent.backends.model_adapter.images import SentImage
 from operon.core.running_plan_switch import running_plan_on
-from operon.core.settings import get_settings
 
 _BROWSER_RULES = (
     "You are driving a web browser. Each screenshot shows only the current web page: there is no "
@@ -33,7 +37,7 @@ class PromptContext:
     @staticmethod
     def environment_rules(environment: str) -> str:
         if environment == "desktop":
-            if get_settings().environment == "osworld":
+            if on_gnome_machine():
                 platform, menu = "Linux (Ubuntu GNOME)", "Activities overview or dock"
             elif desktop_platform() == LINUX:
                 platform, menu = "Linux (XFCE)", "Applications menu or panel"

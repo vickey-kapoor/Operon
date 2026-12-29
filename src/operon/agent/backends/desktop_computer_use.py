@@ -5,7 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from operon.agent.app_catalog import APP_LAUNCH_TARGETS, launch_targets
+from operon.agent.app_catalog import (
+    APP_LAUNCH_TARGETS,
+    launch_targets,
+    on_gnome_machine,
+)
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.clients.gemini_computer_use import GeminiComputerUseClient
 
@@ -19,11 +23,16 @@ def launch_app_function(targets: dict[str, str] | None = None) -> dict[str, Any]
     """The launch_app declaration, its enum drawn from ``targets`` (default: the
     configured platform's catalog, see ``app_catalog.launch_targets``)."""
     apps = sorted(launch_targets() if targets is None else targets)
+    # Named targets (the Windows constant below) keep the Windows wording.
+    if targets is None and on_gnome_machine():
+        places = "Activities, the dock or desktop icons"
+    else:
+        places = "the Start menu, taskbar or desktop icons"
     return {
         "name": "launch_app",
         "description": (
-            "Open a desktop application by name. Use this instead of clicking the Start menu, "
-            "taskbar or desktop icons. Opening an app that is already running opens another window."
+            f"Open a desktop application by name. Use this instead of clicking {places}. "
+            "Opening an app that is already running opens another window."
         ),
         "parameters": {
             "type": "object",

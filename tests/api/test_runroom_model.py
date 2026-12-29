@@ -274,12 +274,12 @@ def test_options_offers_the_models_with_their_prices(out: dict) -> None:
     ]
 
 
-def test_an_untouched_start_sends_the_default_the_page_shows(out: dict) -> None:
+def test_an_untouched_start_sends_the_default_the_page_shows_and_a_schedule_does_not(out: dict) -> None:
     # Named, so a server restarted with another default cannot run it on a model the person was not shown.
     start, later = out["untouched"]
     assert start == ['{"intent":"do it","environment":"browser","max_steps":25,"model":"lite"}']
     assert later == ['{"intent":"do it","environment":"browser","max_steps":25,"at":"2999-01-04T08:00",'
-                     '"repeat":"once","model":"lite"}']
+                     '"repeat":"once"}']
 
 
 def test_a_pick_is_for_one_task_and_is_said_on_the_closed_button(out: dict) -> None:

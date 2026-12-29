@@ -646,7 +646,7 @@
       repeat: $("schedule-weekly").checked ? "weekly" : "once"
     };
     if (settings.mode) body.permission_mode = settings.mode;
-    var model = sentModel(body.environment);
+    var model = sentModel(body.environment, true);
     if (model) body.model = model;
     var picked = pickedModel;
     api("/app/api/schedules", { method: "POST", body: body }).then(function (item) {
@@ -942,12 +942,14 @@
     return pickedModel && offers(choice, pickedModel) ? pickedModel : usualModel(choice);
   }
 
-  // What a start or a schedule sends: the model shown, the default too, so a server restarted with another default
-  // cannot run the task on one the person was not shown. Nothing where no choice is shown.
-  function sentModel(env) {
+  // What a task sends; nothing where no choice is shown. One that starts now names the model shown, the default
+  // too, so a server restarted with another default cannot run it on one the person was not shown. One for
+  // ``later`` leaves the default out: it follows the default of its day, and never fails because that changed.
+  function sentModel(env, later) {
     // Not loaded, or the read failed: what was picked or saved is sent, so the server checks it, never another model.
     if (!server.modelChoice) return pickedModel || settings.model || "";
-    return taskModel(env);
+    var id = taskModel(env);
+    return later && id && id === choiceFor(env).default ? "" : id;
   }
 
   // Every model offered in either environment, once each.

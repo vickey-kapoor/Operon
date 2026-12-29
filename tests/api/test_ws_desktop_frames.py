@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,7 +30,7 @@ async def _frames_for(monkeypatch: pytest.MonkeyPatch, run_id: str) -> list[byte
     desktop = _Desktop()
     monkeypatch.setattr(current_runtime().stream, "desktop_executor", desktop)
     monkeypatch.setattr(current_runtime().stream, "active_run_id", run_id)
-    monkeypatch.setattr(current_runtime().stream, "browser_manager", object())  # a browser screencast is also live
+    monkeypatch.setattr(current_runtime().stream, "browser_manager", SimpleNamespace(showing_live_page=True))  # a screencast runs too
     q: asyncio.Queue = asyncio.Queue(maxsize=10)
     task = asyncio.create_task(ws_stream._frame_pusher(q))
     await asyncio.sleep(0.35)

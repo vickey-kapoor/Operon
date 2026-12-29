@@ -2429,3 +2429,22 @@ def test_smart_capture_keeps_small_frames_while_the_vm_screen_settles(tmp_path, 
 
     frames, again = asyncio.run(run())
     assert len(frames) == 4 and again == []
+
+
+async def test_live_frame_is_only_for_the_run_on_the_vm(tmp_path):
+    """Another run on screen (a browser run) must not get the VM's picture (KAN-606)."""
+    paths: list[str] = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, content=b"vm screen")
+
+    executor = _executor(handler, tmp_path)
+    assert await executor.live_frame_png("run-1") is None  # no run yet
+    executor.set_current_run_id("run-1")
+    assert await executor.live_frame_png("browser-run") is None
+    assert await executor.live_frame_png(None) is None
+    assert paths == []
+    assert await executor.live_frame_png("run-1") == b"vm screen"
+    assert paths == ["/screenshot"]
+    await executor.aclose()

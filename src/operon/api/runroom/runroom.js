@@ -1269,6 +1269,8 @@
     $("control-btn").hidden = true;
     $("control-banner").hidden = true;
     control.was = false;
+    controlError("");
+    setText($("large-how"), "");
     $("home").hidden = true;
     $("run").hidden = false;
     freeStepLog();
@@ -2892,10 +2894,12 @@
     if (!report) {
       log.drawn = null;
       setText(box, log.failed ? "The report could not be loaded." : "Loading the report...");
-    } else if (log.drawn !== report) { // a poll must not close what was opened inside it
-      log.drawn = report;
-      renderFinish(report);
-      // Just asked for: it is brought into sight, without moving the page.
+    } else {
+      if (log.drawn !== report) { // a poll must not close what was opened inside it
+        log.drawn = report;
+        renderFinish(report);
+      }
+      // Just asked for: it is brought into sight, once, without moving the page.
       if (log.wantsSight && box.getBoundingClientRect) $("talk").scrollTop = topIn($("talk"), box);
       log.wantsSight = false;
     }
@@ -3236,7 +3240,10 @@
   }
 
   // The caption says what the picture on screen is.
-  function setCaption(text) { $("live-caption").textContent = text || ""; }
+  function setCaption(text) {
+    $("live-caption").textContent = text || "";
+    renderLargeHow();
+  }
 
   // ``before``: the picture is the step's before-image. A live frame left on screen never is.
   function stepCaption(run, before) {
@@ -3459,7 +3466,26 @@
   function inControl() { return !!(lastRun && lastRun.in_takeover && !lastRun.done && !lastRun.over); }
   function drivesLive() { return inControl() && !!lastRun.live_view; }
 
-  function controlError(text) { setText($("control-error"), text || ""); }
+  // The card holds it, and so does the larger picture: that dialog covers the card, and only the one in
+  // sight is read out (the page behind a modal dialog is inert, a closed dialog is not shown).
+  function controlError(text) {
+    setText($("control-error"), text || "");
+    setText($("large-error"), text || "");
+  }
+
+  // What the person driving from the larger picture would otherwise read on the card and under the title.
+  function renderLargeHow() {
+    var how = "";
+    if (inControl()) {
+      how = "You're in control. " + $("control-hint").textContent;
+      if (lastRun.live_view) {
+        how += " " + $("control-escape").textContent;
+        var caption = $("live-caption").textContent;
+        if (!$("live-img").hidden && caption && caption !== "On screen now") how += " This picture is not live.";
+      }
+    }
+    setText($("large-how"), how);
+  }
 
   function updateControl(run) {
     var btn = $("control-btn");
@@ -3490,6 +3516,7 @@
     if (!drive) { keys.blur(); keys.value = ""; }
     if (!on) controlError("");
     control.was = on;
+    renderLargeHow();
   }
 
   // Hand back may carry a note (the composer's text): the route takes {"note": text}, as the CLI sends it.

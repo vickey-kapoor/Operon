@@ -560,3 +560,67 @@ def test_the_keyboard_moves_on_when_what_had_it_is_gone(tmp_path: Path) -> None:
 """)
     assert out["larger"] == "message-input"
     assert out["plan"] == [True, "message-input"]
+
+
+def test_show_report_brings_it_into_sight_each_press_and_a_poll_does_not(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const ended = over({ done: false });                    // still polled, so a poll can be seen to leave it alone
+  const p = await open(ended);
+  p.$("report").rect = { top: 500 };
+  const press = async () => { p.$("talk").scrollTop = 0; await p.click("report-btn"); return p.$("talk").scrollTop; };
+  out.first = await press();
+  out.hidden = await press();
+  out.again = await press();
+  p.$("talk").scrollTop = 7;
+  await p.poll(ended);
+  out.polled = p.$("talk").scrollTop;
+""")
+    assert out["first"] > 0 and out["hidden"] == 0 and out["again"] == out["first"]
+    assert out["polled"] == 7
+
+
+def test_the_larger_picture_says_what_the_person_driving_it_must_know(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const driving = run({ in_takeover: true, live_view: true });
+  const p = page(ROOM, { socket: true });
+  p.server.others = [{ run_id: "gone", intent: "Old", state: "finished", state_label: "Finished", over: true }];
+  await p.open(driving);
+  const lines = () => [p.$("large-error").textContent, p.$("control-error").textContent];
+  await p.click("expand");
+  out.how = p.$("large-how").textContent;
+  p.$("live-keys").focus();
+  p.server.fail = [409, { detail: "The run moved on." }];
+  await p.key("a");
+  out.failed = lines();
+  p.server.fail = null;
+  await p.key("b");
+  out.cleared = lines();
+  p.sockets[0].onmessage({ data: {} });                   // a frame, then the socket is lost
+  await p.settle();
+  out.live = p.$("large-how").textContent;
+  p.sockets[0].onclose();
+  await p.poll(driving);
+  out.stale = p.$("large-how").textContent;
+  p.server.fail = [409, { detail: "The run moved on." }];
+  await p.key("c");
+  await p.poll(run());                                    // handed back
+  out.handed = lines().concat(p.$("large-how").textContent);
+  await p.poll(driving);
+  p.$("live-keys").focus();
+  await p.key("d");
+  p.$("large").close();
+  await p.click("history-btn");
+  await p.click(p.all(p.$("recent")).find((n) => n.tag === "a" && n.href === "/app/runs/gone"));
+  out.switched = lines().concat(p.$("large-how").textContent);
+  const q = await open(run({ in_takeover: true }));
+  await q.click("expand");
+  out.blind = q.$("large-how").textContent;
+  out.roles = [q.$("large-error").getAttribute("role"), q.$("large-how").getAttribute("role")];
+""")
+    how = "You're in control. Click and type in the picture. Operon waits until you hand back. Press Ctrl+Escape to leave the picture."
+    assert out["how"] == how and out["live"] == how
+    assert out["failed"] == ["The run moved on."] * 2 and out["cleared"] == ["", ""]
+    assert out["stale"] == how + " This picture is not live."
+    assert out["handed"] == ["", "", ""] and out["switched"] == ["", "", ""]
+    assert out["blind"].startswith("You're in control. Input cannot be sent from here:")
+    assert out["roles"] == ["status", None]

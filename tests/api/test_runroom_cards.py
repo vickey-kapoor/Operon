@@ -53,7 +53,7 @@ const said = [];
 const ctx = {
   $, el, JSON, Object, String, encodeURIComponent, window: { alert() {} }, settings: { mode: "" }, getKey: () => "k",
   stepLog: { tail: el("div"), approvalSig: "" }, control: { busy: false, was: false }, boxSending: false,
-  renderAgain() {}, renderFollowHint() {}, lastRun: null,
+  renderAgain() {}, renderFollowHint() {}, renderLargeHow() {}, lastRun: null,
   controlError() {}, plainLabel: (s) => s, say(id, text) { said.push(text); }, showStop() {}, currentRunId: "r1",
   document: { get activeElement() { return focused; } },
   renderOptions() {}, refreshNow() {}, noGoodAnswer: () => false,

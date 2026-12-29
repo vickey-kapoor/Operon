@@ -348,6 +348,9 @@ a.cut-off-meta { color: var(--blue-text); }
 .large::backdrop { background: rgba(13, 13, 13, 0.6); }
 .large-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .large-state { margin: 0; font-weight: 600; }
+.large > p.large-how, .large > p.control-error { margin: 0; font-size: 14px; }
+.large-how { color: #5D5D5D; }
+.large-how:empty { display: none; }
 
 @media (min-width: 761px) {
   .app:not(.on-home) { background: #fff; }

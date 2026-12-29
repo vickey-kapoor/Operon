@@ -66,7 +66,7 @@ const ctx = {
     shownFrame: false, stepNo: 0, stepAt: 0 },
   control: { picture: null },
   inControl: () => !!(ctx.lastRun && ctx.lastRun.in_takeover), drivesLive: () => ctx.inControl(),
-  loadThumb() {}, wantShot() {}, document: { activeElement: null },
+  loadThumb() {}, wantShot() {}, document: { activeElement: null }, renderLargeHow() {},
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);

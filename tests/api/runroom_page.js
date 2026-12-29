@@ -208,6 +208,9 @@ function page(room, options) {
     setInterval: () => 0, clearInterval() {},
   };
   window.document = doc;
+  // A test that wants the live view's socket takes it from ``sockets`` and speaks for the server.
+  const sockets = [];
+  if (opts.socket) context.WebSocket = class { constructor() { sockets.push(this); } close() {} };
   vm.createContext(context);
 
   const settle = async () => {
@@ -219,6 +222,7 @@ function page(room, options) {
 
   const api = {
     $, doc, server, watchers, fire, settle, all,
+    sockets,
     async release() { held.splice(0).forEach((go) => go()); await settle(); },
     async open(run) {
       server.run = run;

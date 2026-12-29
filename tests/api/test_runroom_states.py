@@ -65,7 +65,7 @@ const ctx = {
   setTimeout: () => 1, clearTimeout() {},
   fetch: (path) => { fetched.push(path); return Promise.resolve({ ok: true, blob: () => Promise.resolve({}) }); },
   api: () => new Promise(() => {}),
-  getKey: () => "k",
+  getKey: () => "k", renderLargeHow() {},
   live: { on: true, ws: null, retry: null, objectUrl: null, shotPath: null, shotToken: 0, taken: null },
   control: { was: false, busy: false, picture: null },
   currentRunId: "r1", lastRun: null, recentRuns: [], answered: null, settings: { maxSteps: 25, mode: "" },

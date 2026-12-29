@@ -133,6 +133,10 @@ def _bind(port: int | None) -> tuple[socket.socket | None, str]:
     """Bind the asked port, or the app's default port, falling back to a free one when the default is
     taken. Returns the socket (None on failure) and a note or an error to print."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if sys.platform != "win32":
+        # A relaunch must get the same port while the last run's connections are in TIME_WAIT (KAN-617).
+        # Not on Windows, where this would let two processes share the port.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind((_HOST, port or DEFAULT_APP_PORT))
         return sock, ""

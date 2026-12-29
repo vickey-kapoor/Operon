@@ -15,7 +15,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
   note sent with each step (`OPERON_TASK_NOTE`), the expected-change check (`OPERON_EXPECT_CHECK`), the Windows 365
   environment (`OPERON_ENVIRONMENT=windows365`) and the revisit progress rule (`OPERON_PROGRESS_REVISIT`). Their
   settings are now ignored (`windows365` is refused as an unknown environment); runs saved before still load,
-  and their costs still count.
+  and their costs still count. If you saved `W365_GRAPH_TOKEN` or `W365_GUEST_TOKEN`, delete them from your `.env` or
+  credential store yourself: Operon no longer masks or manages them.
 
 ### Changed
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the

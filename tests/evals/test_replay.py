@@ -423,6 +423,25 @@ def test_the_machine_that_picks_the_wording_is_recorded_and_restored(tmp_path, m
         assert "OPERON_ENVIRONMENT" not in rp.recordable_settings({"OPERON_ENVIRONMENT": other})
 
 
+@pytest.mark.parametrize(("machine", "setting", "platform"), [
+    ("linux-container", "windows", "linux"),
+    ("windows-sandbox", "linux", "windows"),
+])
+def test_a_providers_own_platform_is_recorded(machine, setting, platform):
+    """KAN-621: the run was worded for the provider's platform, not the host's setting."""
+    kept = rp.recordable_settings({"OPERON_ENVIRONMENT": machine, "OPERON_DESKTOP_PLATFORM": setting})
+    assert kept == {"OPERON_DESKTOP_PLATFORM": platform}
+    assert rp.recordable_settings(kept) == kept
+
+
+def test_this_machines_provider_does_not_pick_a_replays_platform(monkeypatch):
+    from operon.agent.app_catalog import desktop_platform
+
+    monkeypatch.setenv("OPERON_ENVIRONMENT", "linux-container")
+    with rp.loop_environment({"OPERON_DESKTOP_PLATFORM": "windows"}):
+        assert desktop_platform() == "windows"
+
+
 def test_backslash_paths_are_found_in_a_copied_folder(tmp_path):
     step = tmp_path / "run" / "step_1"
     step.mkdir(parents=True)

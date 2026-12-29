@@ -70,7 +70,9 @@ _ADAPTER_FORMATS = {"claude_native": "claude", "openai_native": "openai_response
 # decides which file actions need approval). Every other setting the run had (trust gate,
 # permission mode, tools, zoom, platform, ...) is restored for the replay. OPERON_ENVIRONMENT
 # names the machine's host or provider and is skipped, except for the benchmark machines in
-# _WORDING_ENVIRONMENTS: they also pick the prompt, launch_app text and app list (KAN-615).
+# _WORDING_ENVIRONMENTS, which have their own prompt, launch_app text or app list (KAN-615).
+# Any other provider but live has its own platform, which is recorded as
+# OPERON_DESKTOP_PLATFORM in place of the host's setting (KAN-621).
 _SETTINGS_SKIPPED = re.compile(
     r"(KEY|KEYS|TOKEN|ROOT|DIR|URL|BUNDLE|IMAGE|HOSTS|ORIGINS|VERTEX|TRACE|"
     r"TEST_SAFE_MODE|STRICT_ERRORS|ALLOW_UNAUTHENTICATED|ENVIRONMENT|TIMEOUT|RETAIN_DAYS|TTL_S)$|VERTEX"
@@ -278,6 +280,14 @@ def recordable_settings(settings: dict) -> dict[str, str]:
             out[name] = ",".join(str(v) for v in value)
         else:
             out[name] = str(value)
+    machine = str(settings.get("OPERON_ENVIRONMENT") or "")
+    if machine not in ("", "live", *_WORDING_ENVIRONMENTS):
+        from operon.environments import get_provider
+
+        try:
+            out["OPERON_DESKTOP_PLATFORM"] = get_provider(machine).platform()
+        except ValueError:  # an unknown name: the recorded setting is all there is
+            pass
     return out
 
 
@@ -1090,6 +1100,8 @@ def loop_environment(settings: dict | None = None, *, real_time: bool = False):
         # A setting the run did not have must not leak in from this machine.
         for name in recordable_settings(get_settings().effective()):
             os.environ.pop(name, None)
+        # Nor may this machine's provider, which would pick the platform over the recording (KAN-621).
+        os.environ.pop("OPERON_ENVIRONMENT", None)
         stack.enter_context(patch.dict(os.environ, env))
         # This patches the asyncio module's sleep (loop.asyncio is that module), so every
         # asyncio.sleep in the process is a no-op while the replay runs.

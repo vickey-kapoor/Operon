@@ -591,7 +591,7 @@ class NativeBrowserExecutor(Executor):
         if manager is None or (
             not self._page_closed(page) and self._live_view_page is page and manager.showing_live_page
         ):
-            return  # a dropped connection or stopped stream leaves a frozen picture, so both count
+            return  # a dropped connection or stopped stream is no live picture, so both count
         self.refollow_live_view(run_id)  # so that trying again works
         raise ValueError(NO_LIVE_PAGE_MESSAGE)
 

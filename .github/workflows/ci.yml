@@ -520,6 +520,100 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  run-room-tasks:
+    # KAN-603: the nine tasks done in the Run room the way a person does them, on each system. The page, server,
+    # agent loop and headless browser are real; the model's answers are scripted, so it costs nothing. The tasks
+    # also run in the Browser end to end job. Not a required check yet. Each system saves pass or fail, pictures
+    # and a video of each task, on failures too, for the report job below.
+    name: Run room tasks (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Linux
+            os: ubuntu-latest
+          - system: Windows
+            os: windows-latest
+          - system: Mac
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      UV_PYTHON: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv (packages cached between runs, keyed on uv.lock)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium and its system libraries
+        if: runner.os == 'Linux'
+        run: uv run playwright install --with-deps chromium
+
+      - name: Install Chromium
+        if: runner.os != 'Linux'
+        run: uv run playwright install chromium
+
+      - name: Run the nine Run room tasks
+        env:
+          GEMINI_API_KEY: fake-test-key
+          OPERON_E2E_REQUIRE_BROWSER: "true"
+          OPERON_RUN_ROOM_REPORT: ${{ runner.temp }}/run-room
+        run: uv run pytest tests/browser_e2e/test_run_room_tasks.py -m browser_e2e -o addopts="" -v --tb=short
+
+      - name: Upload this system's results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: run-room-results-${{ matrix.system }}
+          path: ${{ runner.temp }}/run-room/
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+  run-room-report:
+    # One page to download, the three systems side by side. A system or task with no data says "no result".
+    name: Run room tasks report
+    needs: run-room-tasks
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Into the runner's temp folder, outside the checkout: the files are only read as data.
+      - name: Get the three systems' results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: run-room-results-*
+          path: ${{ runner.temp }}/results
+
+      - name: Make the report page
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          python3 -I tests/run_room_report.py "$RUNNER_TEMP/results" "$RUNNER_TEMP/report/run-room-tasks.html"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: run-room-report
+          path: ${{ runner.temp }}/report/run-room-tasks.html
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
   live-server:
     # KAN-286: the API tests that need only a local server ($0: no model call, no browser, no screen).
     # CI starts the API itself on 127.0.0.1:8080 with a fake key, then runs the live_server tests in
@@ -647,7 +741,7 @@ jobs:
     # - A Mac job that GitHub dropped for want of a free Mac, with nothing else wrong, is not a failure:
     #   mac-rerun.yml re-runs it. After the last attempt it gets its own issue. Any doubt reports as a failure.
     name: Nightly report
-    needs: [test, test-windows, test-macos, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, live-server, evals]
+    needs: [test, test-windows, test-macos, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, run-room-tasks, run-room-report, live-server, evals]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main'
       && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')

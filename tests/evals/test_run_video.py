@@ -11,6 +11,10 @@ import pytest
 from PIL import Image
 
 from evals import run_video
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+from operon.store.run_logger import append_step_log
+from tests.fixtures.step_rows import step_row
 
 
 def _run(root, name: str = "r1", steps: int = 3, *, jsonl: bool = True, intent: str = "Find the population of Paris"):
@@ -220,3 +224,10 @@ def test_an_unreadable_stored_secret_leaves_the_action_captions_out(tmp_path, mo
     assert run_video.actions_of(run) == {}
     err = capsys.readouterr().err
     assert "stored secret could not be read" in err and secret not in err and "broken" not in err
+
+
+def test_captions_keep_a_row_whose_text_holds_an_odd_line_mark(tmp_path) -> None:
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.TYPE, text=mark)
+    append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    assert list(run_video.actions_of(tmp_path)) == [1]

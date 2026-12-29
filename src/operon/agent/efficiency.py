@@ -171,7 +171,8 @@ def run_efficiency(run_dir: str | Path) -> dict[str, Any]:
     root = Path(run_dir)
     entries: list[dict[str, Any]] = []
     try:
-        lines = (root / "run.jsonl").read_text(encoding="utf-8").splitlines()
+        # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+        lines = (root / "run.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         lines = []
     for line in lines:

@@ -390,7 +390,8 @@ class FileBackedMemoryStore(MemoryStore):
         if self._cached_records is not None and mtime == self._cached_mtime:
             return self._cached_records
         records: list[MemoryRecord] = []
-        for lineno, line in enumerate(self.memory_path.read_text(encoding="utf-8").splitlines(), 1):
+        # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+        for lineno, line in enumerate(self.memory_path.read_text(encoding="utf-8").split("\n"), 1):
             if not line.strip():
                 continue
             try:

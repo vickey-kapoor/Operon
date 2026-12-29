@@ -14,8 +14,11 @@ from operon.agent.efficiency import (
     efficiency_for_response,
     run_efficiency,
 )
+from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.store.run_logger import append_step_log
 from tests.fixtures.batches import batch, failed_batch, stopped_batch
+from tests.fixtures.step_rows import step_row
 
 
 def _step(action: dict, *, status: str = "success", ok: bool = True, category: str | None = None,
@@ -434,3 +437,10 @@ def test_actions_per_model_call_counts_only_what_ran_in_nested_batches() -> None
     for executed, ran in ((stopped_batch(outer, 1, stopped_batch(inner, 0)), 2), (failed_batch(outer, 1, failed_batch(inner, 2)), 3)):
         row = {"executed_action": executed.model_dump(mode="json"), "decision_source": "[LLM] gemini"}
         assert compute_efficiency([row])["actions_per_model_call"] == ran
+
+
+def test_run_efficiency_counts_a_row_whose_text_holds_an_odd_line_mark(tmp_path) -> None:
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.TYPE, text=mark)
+    append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    assert run_efficiency(tmp_path)["total_steps"] == 1

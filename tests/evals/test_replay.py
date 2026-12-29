@@ -13,6 +13,10 @@ import pytest
 from evals import replay as rp
 from evals import scripted_recordings as sr
 from evals.scripted_recordings import call, done
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
+from operon.store.run_logger import append_step_log
+from tests.fixtures.step_rows import step_row
 
 TURNS = [
     call("launch_app", app="notepad"),
@@ -1171,3 +1175,11 @@ def test_a_replay_has_no_task_limits(tmp_path):
                                        width=1280, height=800, root=tmp_path, max_steps=10))
     state = json.loads((run.run_dir / "state.json").read_text(encoding="utf-8"))
     assert [state[k] for k in ("max_cost_usd", "max_minutes", "max_step_seconds")] == [None, None, None]
+
+
+def test_recording_reads_a_row_whose_text_holds_an_odd_line_mark(tmp_path):
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.TYPE, text=mark)
+    append_step_log(tmp_path / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    [step] = rp._step_logs(tmp_path)
+    assert step["executed_action"]["detail"] == mark

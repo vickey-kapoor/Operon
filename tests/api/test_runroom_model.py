@@ -164,7 +164,20 @@ const later = () => sent(() => { $("schedule-at").value = "2999-01-04T08:00"; ct
   out.none = [$("model-opt").hidden, $("set-model-group").hidden, $("model-group").hidden, $("model-line").textContent,
     await start()];
   await load(undefined);
-  out.unknown = [$("model-opt").hidden, $("set-model-group").hidden, await start()];
+  out.unknown = [$("model-opt").hidden, $("set-model-group").hidden, await start(), await later()];
+  ctx.settings.model = "";
+  out.unknown_unset = [await start(), await later()];
+  // A pick from "Run again" while the choices are not in is sent too.
+  ctx.lastRun = { run_id: "r1", intent: "Find it", environment: "browser", done: true,
+    model: { id: "odd", name: "Odd", offered: true } };
+  $("task-input").value = "";
+  ctx.runAgain();
+  await tick(); await tick();
+  out.unknown_again = await start();
+  await load(BOTH);
+  const same = { browser: choice("lite", [lite, flash]), desktop: choice("lite", [lite]) };
+  await load(same);
+  out.same_default = select("set-model").options[0];
   await load({ browser: BOTH.browser, desktop: null });
   out.mixed = [$("set-model-group").hidden, $("model-group").hidden, $("model-line").textContent,
     $("set-model-hint").textContent];
@@ -294,8 +307,18 @@ def test_without_a_choice_nothing_is_offered_or_sent(out: dict) -> None:
     picker, group, fixed, line, bodies = out["none"]
     assert (picker, group, fixed) == (True, True, False) and _models(bodies) == [None]
     assert line == "In a browser: lite\nOn a desktop: big"
-    assert out["unknown"][:2] == [True, True] and _models(out["unknown"][2]) == [None]
+    assert out["unknown"][:2] == [True, True]
     assert out["mixed"] == [False, False, "On a desktop: big", "Used for every new browser task on this device."]
+
+
+def test_before_the_choices_are_read_the_saved_or_picked_model_is_still_sent(out: dict) -> None:
+    assert _models(out["unknown"][2]) == ["flash"] and _models(out["unknown"][3]) == ["flash"]
+    assert [_models(bodies) for bodies in out["unknown_unset"]] == [[None], [None]]
+    assert _models(out["unknown_again"]) == ["odd"]
+
+
+def test_the_default_choice_in_settings_shows_its_price_when_there_is_one_default(out: dict) -> None:
+    assert out["same_default"] == ["", "Default (Lite), $0.10 in and $0.40 out per million tokens"]
 
 
 def test_a_follow_up_names_a_model_only_when_the_earlier_one_is_gone(out: dict) -> None:

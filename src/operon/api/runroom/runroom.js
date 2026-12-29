@@ -944,6 +944,8 @@
 
   // What a start or a schedule sends: nothing for the default, so an untouched request is as it always was.
   function sentModel(env) {
+    // Not loaded, or the read failed: what was picked or saved is sent, so the server checks it, never another model.
+    if (!server.modelChoice) return pickedModel || settings.model || "";
     var id = taskModel(env);
     return id && id !== choiceFor(env).default ? id : "";
   }
@@ -1009,12 +1011,14 @@
     if (!browser && !desktop) return;
     setText($("set-model-hint"), "Used for every new " + (!desktop ? "browser " : !browser ? "desktop " : "")
       + "task on this device.");
-    var usual = browser && desktop && browser.default !== desktop.default
-      ? modelName(browser.default) + " in a browser, " + modelName(desktop.default) + " on a desktop"
-      : modelName((browser || desktop).default);
     var models = allModels();
+    var one = (browser || desktop).default;
+    var usual = browser && desktop && browser.default !== desktop.default
+      ? "Default (" + modelName(browser.default) + " in a browser, " + modelName(desktop.default) + " on a desktop)"
+      : modelText(Object.assign({}, models.filter(function (o) { return o.id === one; })[0],
+        { name: "Default (" + modelName(one) + ")" }));
     var gone = !!settings.model && !models.some(function (o) { return o.id === settings.model; });
-    fillSelect($("set-model"), [{ value: "", text: "Default (" + usual + ")" }].concat(models.map(modelItem)),
+    fillSelect($("set-model"), [{ value: "", text: usual }].concat(models.map(modelItem)),
       gone ? "" : settings.model);
     $("set-model-gone").hidden = !gone;
     setText($("set-model-gone"), gone ? settings.model + " is no longer offered, so the default is used." : "");

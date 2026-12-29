@@ -1763,7 +1763,8 @@ def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(tmp_path: Path) -> Non
 
     def run(cmd, **kwargs):
         done = operon(cmd, **kwargs)
-        run_dir = next(Path(kwargs["env"]["OPERON_RUNS_ROOT"]).iterdir())
+        # named, not the first entry of the runs root: the runner's now_running.json note is in it too
+        run_dir = Path(kwargs["env"]["OPERON_RUNS_ROOT"]) / f"{len(seen):08x}-0000-0000-0000-000000000000"
         (run_dir / "step_3").mkdir()  # cut off in its model call: no usage file
         (run_dir / "state.json").write_text(json.dumps({"status": "running"}), encoding="utf-8")
         raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout, stderr="")

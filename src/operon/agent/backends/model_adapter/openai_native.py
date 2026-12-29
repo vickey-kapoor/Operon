@@ -25,7 +25,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
-from operon.agent.app_catalog import launch_targets, on_osworld_machine
+from operon.agent.app_catalog import (
+    launch_targets,
+    on_osworld_machine,
+    on_xfce_machine,
+)
 from operon.agent.ask_user import (
     ASK_USER,
     ASKED,
@@ -120,9 +124,12 @@ def _custom_tools(environment: str) -> list[dict[str, Any]]:
 
 def _environment_tools(environment: str) -> list[dict[str, Any]]:
     if environment == "desktop":
-        instead = (
-            "clicking Activities, the dock or desktop icons" if on_osworld_machine() else "using the Start menu or panel"
-        )
+        if on_osworld_machine():
+            instead = "clicking Activities, the dock or desktop icons"
+        elif on_xfce_machine():
+            instead = "using the Applications menu or panel"
+        else:
+            instead = "using the Start menu or panel"
         return [{
             "type": "function",
             "name": "launch_app",

@@ -190,9 +190,13 @@ python -m evals.osworld_full make-list --osworld-repo <OSWorld checkout>     # f
 python -m evals.osworld_full run --osworld-repo <checkout> --part 1/4 --max-cost-usd 8 [--max-minutes 330] [--resume <report.json> ...] [--videos]
 python -m evals.osworld_full run --part 1/4 --list [--resume <report.json> ...] [--gemini-model <model>]   # free: the tasks still without a score
 python -m evals.osworld_full merge part1.json part2.json ... [--out full.json]   # free
+python -m evals.osworld_full split --machines 4 --max-cost-usd 8 [--limit 20] [--resume <report.json> ...]   # free
 ```
 
-- From GitHub: `osworld-full-bench.yml`, one part per run, by hand (`docs/osworld-runner.md`).
+- From GitHub: `osworld-full-bench.yml`, by hand: one part per run, or `machines` parts at once on free runners
+  (`docs/osworld-runner.md`).
+- `split` prints the parts of one run as JSON: each part's `--part k/N`, `--limit` and share of the one cap (by task
+  count, rounded down to cents). Joined, they run the same tasks as one run with that `--limit`.
 - `--part k/n` is `tasks[k-1::n]`; groups and domains are balanced when `n` divides 24.
 - `--resume` skips tasks with a score in a report of the same benchmark, model, done check, step limit, task timeout,
   list and OSWorld commit. A score (`is_score`, also used by `merge` and the dashboard flag) is a passed, failed or

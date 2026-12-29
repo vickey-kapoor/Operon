@@ -161,6 +161,13 @@ def on_osworld_machine() -> bool:
     return get_settings().environment == "osworld"
 
 
+def on_xfce_machine() -> bool:
+    """The desktop driven is Linux XFCE: a benchmark VM (OSWorld, waa) is not, whatever the host's platform says."""
+    from operon.core.settings import get_settings
+
+    return get_settings().environment not in ("osworld", "waa") and desktop_platform() == LINUX
+
+
 def launch_targets() -> dict[str, str]:
     """The launch catalog for the configured desktop platform (and the OSWorld machine)."""
     from operon.core.settings import get_settings

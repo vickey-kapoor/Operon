@@ -75,6 +75,9 @@ npm ci --ignore-scripts --prefix dashboard; npm test --prefix dashboard
 # models (documents, web, spreadsheets, files, judgment; easy, medium, hard; browser and desktop), on the Google Cloud VM
 # (sanity.yml, by hand after her OK, two Approve clicks). It is that day's one paid run, needs Vickey's OK and Approve
 # each time, and is never a public score or on the leaderboard.
+# The second exception (KAN-603): the live Run room tasks, a UI test of the app with three real models on made-up local
+# pages (run-room-live.yml, by hand after her OK and Approve, at most $0.50). Its free check, all 27 turns against a
+# local stand-in with no real key: python -m evals.run_room_live dry-run --out <new folder>   (needs only Chromium)
 
 # Lint (exactly what CI runs)
 .venv\Scripts\ruff check src tests evals --select E,F,W,I --ignore E501

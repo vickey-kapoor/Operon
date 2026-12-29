@@ -36,7 +36,7 @@ MAX_JOBS = 500
 # The jobs that run paid tasks, one report each, and the jobs that call Mind2Web's grader.
 PAID_JOBS = ("Run the OSWorld tasks", "Run one part of the OSWorld full list", "Run the OSWorld 2.0 tasks",
              "Run the Windows Agent Arena tasks", "Run the web tasks", "Run the puzzles", "Run the click-accuracy test",
-             "Run the sanity tasks")
+             "Run the sanity tasks", "Run the live Run room tasks")
 # The sanity test's one paid job (one of PAID_JOBS) runs a model in each of these steps and owes a report for each that ran (KAN-543).
 SANITY_JOB = "Run the sanity tasks"
 SANITY_MODEL_STEPS = ("Run Gemini", "Run Claude", "Run GPT")

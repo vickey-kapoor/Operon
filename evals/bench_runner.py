@@ -131,6 +131,12 @@ def planning_settings(running_plan: bool, planner: str) -> dict[str, str]:
     return settings
 
 
+def stand_in_urls(url: str) -> dict[str, str]:
+    """The three model endpoints pointed at a local stand-in at ``url`` (the Run room dry run, KAN-603)."""
+    return {"GEMINI_API_BASE_URL": f"{url}/v1beta/models", "ANTHROPIC_API_BASE_URL": f"{url}/v1/messages",
+            "OPENAI_API_BASE_URL": f"{url}/v1/responses"}
+
+
 def benchmark_env(kind: str, *, extra: dict[str, str], runs_root: str | None, model: str, gemini_model: str,
                   done_check: bool, gemini_base_url: str = "") -> dict[str, str]:
     """The environment of one ``operon run``; ``kind`` is "desktop" or "browser". Every model setting is set, never

@@ -19,6 +19,15 @@ something is broken. It is never a public score: the dashboard records only what
 a result), it is on no leaderboard and never compared with OSWorld numbers. It counts as that day's one paid run and
 needs Vickey's OK and Approve each time.
 
+The second exception is the **live Run room tasks** (KAN-603; `evals/run_room_live.py`, `run-room-live.yml`): the nine
+tasks of `tests/run_room_report.py`, done in the Run room by a headless browser with Gemini, claude-haiku-5-5 and
+gpt-6-luna on made-up local pages. It is a UI test, not a model contest. Each turn has two verdicts: did the page show
+the truth (only a fail here fails the run), and did the model solve the task. The run costs at most $0.50 (a task at
+most $0.04; a turn that never finished counts $0.05), and it stops early when all three models fail both of the first
+two tasks. Claude and GPT cannot be given files today, so the file task is "not tested" for them. Artifact
+`runroom-report` holds one page and one JSON with pictures and videos; the dashboard records only the cost (mode
+`runroom`, flagged). `python -m evals.run_room_live dry-run --out <new folder>` plays all 27 turns for $0.
+
 ```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
 # Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap). The cap is checked between
@@ -428,7 +437,7 @@ adds its row, so its finish and error times are that step's, not the kill's.
     without usable tokens is scaled with the run and marked `cost_estimated`, or left as stored when the run also paid
     another model; `summary.cost_corrected` counts the three kinds. An added amount leaves
     task rows and `by_model` alone (the four GPT reports have no `by_model`). Judge costs are left as stored.
-- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames and sanity test result has `usage` (`bench_runner.run_usage`:
+- **Per task.** Every OSWorld, OSWorld 2.0, WAA, Mind2Web, WebArena, WebGames, sanity test and live Run room result has `usage` (`bench_runner.run_usage`:
   calls, tokens, USD, `by_model`, `by_kind`; `calls` counts billed model requests, not usage files (a step's zoom turns and
   retries share one file, which holds their `request_count`; a file without it counts 1 and once in `calls_without_count`, so `calls` is then a floor); thinking is apart from `output_tokens`; `cost_usd` is null when no call has a price), and each report has `prices`
   (list prices per million tokens of the models called, on the run's start date, from `evals/model_prices.json`,

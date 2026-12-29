@@ -359,7 +359,12 @@ async def drive(
         for step in status.get("recent_steps", []):
             if step["step"] > printed:
                 mark = "" if step["ok"] else "  (failed)"
-                out(f"  {step['step']:>3}. {step['action']}{mark}")
+                line = step["action"]
+                if step.get("action_type") == "stop" and step.get("text"):
+                    from operon.api.answer_text import shown_answer
+
+                    line = f'stop "{shown_answer(step["text"])[:80]}"'  # KAN-622: marks off, then the cut
+                out(f"  {step['step']:>3}. {line}{mark}")
                 printed = step["step"]
         if status["done"]:
             break

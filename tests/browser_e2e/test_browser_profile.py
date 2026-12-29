@@ -9,6 +9,8 @@ what the profile folder kept on disk. Run: ``pytest tests/browser_e2e/test_brows
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 
 import pytest
 
@@ -101,3 +103,20 @@ def test_the_live_view_follows_each_new_chromium_on_the_same_port(tmp_path, site
         return seen
 
     assert asyncio.run(scenario()) == [(True, True)] * 3
+
+
+# KAN-603: one turn of the live Run room tasks with each model's profile, against the local stand-in. Here and not in a
+# file of its own, because its `operon serve` runs observable and so takes the fixed port 9222.
+@pytest.mark.parametrize("model", ["gemini", "claude", "gpt"])
+def test_a_live_run_room_turn_runs_with_each_model_profile(tmp_path: Path, monkeypatch, model: str) -> None:
+    from evals import run_room_live
+
+    for name in run_room_live.KEY_OF.values():
+        monkeypatch.setenv(name, run_room_live.STAND_IN)
+    row = run_room_live.run_turn(tmp_path, "medium-1", model, 0.5, stub=True)
+    assert (row["page"], row["model_verdict"]) == ("pass", "solved"), row
+    assert row["cost_usd"] > 0 and not row["uncounted"]
+    [state] = (run_room_live.turn_folder(tmp_path, "medium-1", model) / "runs").glob("*/state.json")
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["max_steps"] == 15
+    assert saved["max_cost_usd"] == run_room_live.TASK_CAP_USD

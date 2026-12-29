@@ -204,7 +204,7 @@ def test_kan_401_grounding_pins_the_gemini_endpoint(monkeypatch) -> None:
     from evals.bench_runner import GEMINI_API_BASE_URL
 
     monkeypatch.setenv("GEMINI_API_BASE_URL", "http://127.0.0.1:9/from-the-shell")
-    factory = grounding.BackendFactory("some-model", None)
+    factory = grounding.BackendFactory("gemini-3.5-flash-lite", None)
     factory(_sample(1))
     assert factory._client.api_base_url == GEMINI_API_BASE_URL
 
@@ -384,3 +384,41 @@ async def test_kan_544_the_call_file_is_in_no_sample_folder(tmp_path, monkeypatc
     (kept,) = (tmp_path / ".var" / "grounding").iterdir()
     assert [p.name for p in (kept / "calls").iterdir()] == ["screen.png"]
     assert (kept / "model_calls.jsonl").is_file()
+
+
+@pytest.mark.parametrize(("argv", "setting"), [(["--model", "no-such-model"], None), ([], "no-such-model")])
+async def test_kan_513_a_model_with_no_price_is_refused_before_anything_runs(tmp_path, monkeypatch, argv,
+                                                                             setting) -> None:
+    from operon.clients import gemini_computer_use
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPERON_BROWSER_MODEL", raising=False)
+    if setting:
+        monkeypatch.setenv("OPERON_BROWSER_MODEL", setting)
+
+    def never(*args, **kwargs):
+        raise AssertionError("no model client may be built")
+
+    monkeypatch.setattr(gemini_computer_use, "GeminiComputerUseHttpClient", never)
+    samples = [Sample("a", "pro", "30,30", "a.png", (10, 10, 50, 50), "text", "app")]
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out"), *argv])
+
+    with pytest.raises(SystemExit, match=r"'no-such-model'.*Nothing ran\.$"):
+        await grounding.run(args, dataset=FakeDataset(samples))
+
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_kan_513_listing_needs_no_price(tmp_path, capsys) -> None:
+    samples = [Sample("a", "pro", "30,30", "a.png", (10, 10, 50, 50), "text", "app")]
+    args = grounding.build_parser().parse_args(["--set", "pro", "--model", "no-such-model", "--list"])
+
+    assert await grounding.run(args, dataset=FakeDataset(samples)) == 0
+    assert "30,30" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("model", ["gemini-3.5-flash-lite", "gemini-3.5-flash", " Gemini-3.6-Flash "])
+def test_kan_513_priced_models_and_their_old_names_are_accepted(model) -> None:
+    from evals.bench_runner import current_gemini_model
+
+    grounding.BackendFactory(current_gemini_model(model), None)

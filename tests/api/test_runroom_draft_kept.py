@@ -22,6 +22,7 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function ApiError", "  function detailText")  // the failure path asks noGoodAnswer
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function sendTask(ev)", "  function stopRunWork")
   + between("  function sendMessage(ev)", "  function loadReportOnce(");
 const els = {};
@@ -31,7 +32,7 @@ const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, tex
 els["mode-select"].value = "";
 const pending = [];
 const ctx = {
-  currentRunId: "r1", lastRun: null, settings: { maxSteps: 10 },
+  currentRunId: "r1", lastRun: null, settings: { maxSteps: 10 }, server: {},
   $: (id) => els[id],
   document: { querySelector: () => ({ value: "browser" }) },
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },

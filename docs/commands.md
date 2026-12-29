@@ -19,7 +19,7 @@ The full list, as typed on Windows:
 .venv\Scripts\python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
 # Front door (KAN-89): starts the API; one task here, or sent to a running API
 .venv\Scripts\operon serve
-.venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan]
+.venv\Scripts\operon run "task" [--desktop] [--url URL] [--mode ask|risky|auto] [--review-plan] [--model ID]
 .venv\Scripts\operon run --request "task"
 .venv\Scripts\operon open [--run RUN_ID]   # KAN-389: open the Run room page (start and watch a run) in the browser; the key goes in the URL fragment, never printed
 .venv\Scripts\operon app [--port N] [--start-with-windows on|off]   # KAN-405: the Run room in its own pywebview window (pip install operon-agent[app]); starts and stops the API on loopback

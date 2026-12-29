@@ -59,12 +59,16 @@ class FakeGemini:
             return httpx.Response(self.refuse_status, json={"error": {"message": "refused"}})
         x = 100 if self.same_spot else 100 + 50 * len(self.models)
         call = {"name": "click_at", "args": {"x": x, "y": x}}
+        if reply == "confirm":
+            call["args"]["safety_decision"] = {"decision": "require_confirmation", "explanation": "Saves."}
         part = {"functionCall": call, "thoughtSignature": f"signed-by-{model}"}
         return httpx.Response(
             200,
             json={
                 "candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}],
-                "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 100},
+                **({} if reply == "no_usage" else {
+                    "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 100},
+                }),
             },
         )
 
@@ -124,6 +128,40 @@ def _usage(loop, run_id: str, step: int) -> dict:
 
 def _cost(model: str) -> float:
     return estimate_usage_cost(provider="gemini", model=model, input_tokens=1000, output_tokens=100)[2]
+
+
+def _source(loop, run_id: str, step: int) -> str:
+    rows = [json.loads(line) for line in Path(loop._run_log_path(run_id)).read_text(encoding="utf-8").splitlines()]
+    return [row["decision_source"] for row in rows if row.get("step_index") == step][-1]
+
+
+@pytest.mark.parametrize(("third", "answered"), [
+    (["no_usage"], STRONG),
+    (["unreadable", "no_usage"], NORMAL),  # the only usage of the step is the failed stronger call's
+])
+async def test_a_stuck_step_without_usage_names_the_model_that_answered(monkeypatch, tmp_path, third, answered) -> None:
+    loop, fake, _, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    fake.replies = ["ok", "ok", *third]
+    run_id = loop.run_store.create_run("Save the form", model=NORMAL).run_id
+    await _drive(loop, run_id, 4)
+
+    assert fake.models[2] == STRONG and fake.models[1 + len(third)] == answered
+    assert _source(loop, run_id, 3) == f"[LLM] {answered}"
+    assert _source(loop, run_id, 4) == f"[LLM] gemini:{NORMAL}"
+
+
+async def test_approved_calls_of_the_stronger_turn_are_labelled_with_it(monkeypatch, tmp_path) -> None:
+    loop, fake, executor, _ = _build(monkeypatch, tmp_path, fail={1, 2})
+    fake.replies = ["ok", "ok", "confirm"]
+    run_id = loop.run_store.create_run("Save the form", model=NORMAL).run_id
+    await _drive(loop, run_id, 2)
+    await loop.step_run(StepRequest(run_id=run_id))  # pauses for the person's yes
+    await loop.resume_run(run_id)
+    await _drive(loop, run_id, 1)
+
+    assert fake.models == [NORMAL, NORMAL, STRONG] and len(executor.executed) == 3
+    state = await loop.run_store.get_run(run_id)
+    assert _source(loop, run_id, state.step_count) == f"[LLM] {STRONG}"
 
 
 async def test_two_failed_checks_send_only_the_next_step_to_the_stronger_model(monkeypatch, tmp_path) -> None:

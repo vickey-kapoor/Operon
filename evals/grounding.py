@@ -55,9 +55,11 @@ from evals.bench_runner import (
     call_usage,
     checkout_version,
     current_gemini_model,
+    known_cost_text,
     lost_stop,
     lost_words,
     merge_usage,
+    require_price,
     run_prices,
     task_timing,
     write_atomically,
@@ -327,6 +329,7 @@ class BackendFactory:
     """One backend per sample (fresh conversation), sharing one HTTP client."""
 
     def __init__(self, model: str, effort: str | None) -> None:
+        require_price(model)  # KAN-513
         self.model, self.effort = model, effort
         self._client: Any = None
 
@@ -518,8 +521,10 @@ def format_report(summary: dict) -> str:
         lines.append(row(set_name, "all", s))
     lines.append(row("all", "", summary))
     lines.append("")
+    unpriced = summary.get("unpriced_calls", 0)  # one call per sample, so these are samples
     lines.append(
-        f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_sample_usd']:.4f} per sample) · "
+        f"cost {known_cost_text(summary['cost_usd'], unpriced, noun='sample')} "
+        f"(${summary['cost_per_sample_usd']:.4f}{' known' if unpriced else ''} per sample) · "
         f"{summary['mean_seconds']} s per sample · median miss {summary['median_miss_distance_px']} px from the target's centre"
     )
     return "\n".join(lines)
@@ -679,7 +684,7 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         print(format_report(summary))
         if stopped:
             print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples "
-                  f"(spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}).")
+                  f"(spent {known_cost_text(stopped['spent_usd'], summary['unpriced_calls'], 2, 'sample')}{lost_words(stopped)}).")
         print(f"\nsaved {path}")
     if all(r.outcome == "error" for r in results):  # also when no sample ran
         print(f"::error::{no_score_line(results, 'sample')}", file=sys.stderr)  # stderr: stdout may be the JSON

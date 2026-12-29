@@ -915,7 +915,7 @@ def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
     if sys.platform == "darwin":
         pytest.skip("the diag receiver runs only in the Linux build container; it did not start in time on macOS")
     import socket
-    port = free_port("0.0.0.0")  # the receiver binds every address
+    port = free_port()
     proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
                             stdout=(tmp / f"receiver-{port}.log").open("w"), stderr=subprocess.STDOUT)
     # HTTPServer listens before the receiver prints its line, so a connection alone can win that race (CI run 51146896571):

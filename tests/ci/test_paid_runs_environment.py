@@ -523,7 +523,6 @@ def test_webgames_runs_the_default_branch_only_and_checks_the_settings_first() -
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
-@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
 @pytest.mark.parametrize(("steps", "ok"), [
     ("1", True), ("30", True), ("200", True), ("0", False), ("201", False), ("999", False), ("030", False),
     ("", False), ("-1", False), ("30\nx", False), ("x\n30", False),
@@ -537,6 +536,7 @@ def test_the_webgames_settings_check_bounds_the_step_cap(steps: str, ok: bool) -
     assert ("steps must be a number from 1 to 200" in result.stdout) is not ok
 
 
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs a Linux bash")
 @pytest.mark.parametrize(
     ("limit", "only", "ok"),
     [("", "", True), ("0", "right-click", True), ("52", "calendar2", True), ("53", "", False), ("", "A", False),

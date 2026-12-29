@@ -865,6 +865,15 @@ def _cleaned_timing(result: dict) -> dict:
     return {"timing": timing} if timing else {}
 
 
+def _judge_cost_unknown(result: dict) -> bool:
+    """Whether a result row's ``judge_cost_usd`` may leave out a call (KAN-608). A live_bench report from before the
+    rows said so does not tell whose its unpriced calls were, the agent's or the judge's."""
+    if result.get("judge_cost_unknown") or result.get("judge_unpriced_calls"):
+        return True
+    return ("judge_cost_usd" in result and "judge_unpriced_calls" not in result
+            and bool(_amount(result.get("unpriced_calls"))))
+
+
 def _drop_unknown_bucket_costs(report: dict) -> None:
     """A per-model or per-kind bucket with a call that had no price has no known cost: store None, not what the other
     calls add up to (KAN-608). The run's own total keeps the known spend and is flagged."""
@@ -878,7 +887,7 @@ def _drop_unknown_bucket_costs(report: dict) -> None:
                     b.get("unpriced_calls") or (group == "by_model" and name in unpriced)) else b
                 for name, b in rows.items()}
     # The grader's total too: the page shows a null one as not recorded, but $0.00 as a cost.
-    if any(r.get("judge_unpriced_calls") for r in report["results"]):
+    if any(_judge_cost_unknown(r) for r in report["results"]):
         buckets["judge_cost_usd"] = None
     if buckets:
         report["summary"] = {**summary, **buckets}
@@ -1105,7 +1114,7 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
         if is_unpriced(result):  # KAN-608: NULL reads "Not logged", in the column and in ``result``
             row["cost_usd"] = None
             result = {**result, "cost_usd": None}
-        if result.get("judge_unpriced_calls"):
+        if _judge_cost_unknown(result):
             row["judge_cost_usd"] = None
             result = {**result, "judge_cost_usd": None}
         usage = None
@@ -1885,7 +1894,8 @@ def _entry_correction(entry: dict, summary: dict) -> _Correction | None:
     new = entry["set_usd"]
     bucket = (summary.get("by_model") or {}).get(REPRICE_MODEL) or {}
     model_cost = bucket["cost_usd"] + new - old if bucket.get("cost_usd") is not None else None
-    others = any(b.get("cost_usd") for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
+    # A nulled cost (an unpriced model, KAN-608) is another paid model too.
+    others = any(b.get("cost_usd", 0) != 0 for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
     estimate = {"estimate": True} if entry.get("estimate") else {}
     changed = _with_cost(summary, new, model_cost, {"set_usd": new, "why": entry["why"], **estimate})
     if estimate:
@@ -1905,7 +1915,7 @@ def _repriced(row: dict) -> _Correction | None:
         return None
     new = _token_cost(bucket, _real_price(stamp))
     assert new is not None  # it has the tokens the old price was computed from
-    others = any(b.get("cost_usd") for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
+    others = any(b.get("cost_usd", 0) != 0 for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
     changed = _with_cost(summary, summary["cost_usd"] - stored + new, new, {
         "why": "Priced at the old Gemini 3.5 Flash price; Google charges the Gemini 3.6 Flash price (KAN-543)."})
     return _Correction(changed, reprice_tasks=True, factor=None if others else new / stored)

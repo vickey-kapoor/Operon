@@ -5,7 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
+
+import httpx
+import pytest
 
 from evals import (
     bench_runner,
@@ -82,7 +86,7 @@ def test_live_bench_prints_no_dollar_figure_for_an_unpriced_task_or_model(tmp_pa
     text = live_bench.format_report([result], live_bench.summarize([result]), None)
 
     (task_line,) = [line for line in text.splitlines() if line.startswith("search ")]
-    assert NOT_RECORDED in task_line and "0.0000" not in task_line
+    assert " unknown " in task_line and "0.0000" not in task_line
     assert f"  new-model: 1 calls, {NOT_RECORDED}" in text.splitlines()
 
 
@@ -103,11 +107,19 @@ def test_the_other_runners_print_no_dollar_figure_for_an_unpriced_row(tmp_path):
         assert NOT_RECORDED in line and "$0.0" not in line
 
 
+# A row's cost interpolated in an f-string; ``summary[...]`` and ``totals[...]`` are run totals.
+OWN_FORMAT = re.compile(r"""\{(?:r|t|row|result|task)(?:\.cost_usd|\[['"]cost_usd['"]\]|\.get\(['"]cost_usd['"]\)[^{}]*)[:}]""")
+
+
 def test_no_runner_formats_a_rows_cost_itself():
     """The prints inside the run loops of bench_runner, mind2web, webgames, webarena and sanity."""
-    own = re.compile(r"\$\{(?:result|row)(?:\[['\"]cost_usd|\.get\(['\"]cost_usd)")
+    for own in ('f"${result[\'cost_usd\']:.3f}"', 'f"{r.cost_usd:>7.4f}"', 'f"${task[\'cost_usd\']}"',
+                'f"${row.get(\'cost_usd\') or 0.0:.3f}"'):
+        assert OWN_FORMAT.search(own), own
+    assert not OWN_FORMAT.search('f"${summary[\'cost_usd\']:.4f}"')
     found = [f"{path.name}:{n}" for path in Path(sanity.__file__).parent.glob("*.py")
-             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if own.search(line)]
+             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+             if OWN_FORMAT.search(line) and "is_unpriced" not in line]
     assert found == []
 
 
@@ -157,3 +169,99 @@ def test_the_run_room_page_does_not_repeat_the_word_cost(tmp_path):
 
     page = (tmp_path / "run-room-live.html").read_text(encoding="utf-8")
     assert "<p>Cost not recorded" in page and "Cost: cost" not in page
+
+
+def test_an_unpriced_run_room_turn_shows_what_was_charged_against_the_cap(tmp_path, capsys, monkeypatch):
+    model = next(iter(run_room_live.MODELS))
+    task = run_room_live.turn_order()[0][0]
+    folder = run_room_live.turn_folder(tmp_path, task, model)
+    step = folder / "runs" / "run" / "step_1"
+    step.mkdir(parents=True)
+    (folder / "runs" / "run" / "state.json").write_text(json.dumps({"status": "failed"}))
+    (step / "model_usage.json").write_text(json.dumps(
+        {"provider": "gemini", "model": "new-model", "request_kind": "computer_use", "input_tokens": 100,
+         "output_tokens": 5}))
+    row = run_room_live.judge(task, model, folder, None, None, "the driver broke off")
+    assert row["uncounted"] and row["cost_usd"] == run_room_live.ROUND_RESERVE_PER_MODEL
+    run_room_live.write_turn(tmp_path, row)
+    said = f"${row['cost_usd']:.4f} (the maximum: the price is not known)"
+
+    data = run_room_live.write_report(tmp_path)
+
+    assert f"<p>Charged {said}</p>" in (tmp_path / "run-room-live.html").read_text(encoding="utf-8")
+    assert f"charged {said}" in run_room_live.table(data)
+    monkeypatch.setattr(run_room_live, "run_turn", lambda *args: row)
+    run_room_live.main(["turn", "--task", task, "--model", model, "--out", str(tmp_path)])
+    assert f"charged {said}" in capsys.readouterr().out
+
+
+def _old_report(*results: dict) -> dict:
+    return {"mode": "browser", "suite": "full", "started_at": "20261229T000000Z", "results": list(results),
+            "summary": {"tasks": len(results), "cost_usd": 0.4, "judge_cost_usd": 0.01, "unpriced_calls": 1,
+                        "unpriced_models": ["new-model"]}}
+
+
+def test_an_old_report_with_an_unpriced_call_has_neither_cost():
+    """Before ``judge_unpriced_calls``, the unpriced call may have been the agent's or the judge's."""
+    report = dashboard.prepare(_old_report(
+        {"task": "a", "cost_usd": 0.2, "judge_cost_usd": 0.01, "unpriced_calls": 0},
+        {"task": "b", "cost_usd": 0.2, "judge_cost_usd": 0.0, "unpriced_calls": 1}), {})
+
+    assert report["summary"]["judge_cost_usd"] is None
+    priced, unknown = dashboard.to_rows(report)[1]
+    assert (priced["cost_usd"], priced["judge_cost_usd"]) == (0.2, 0.01)
+    for copy in (unknown, unknown["result"]):
+        assert copy["cost_usd"] is None and copy["judge_cost_usd"] is None
+
+
+def test_a_nulled_bucket_still_counts_as_another_paid_model():
+    bucket = {"requests": 1, "input_tokens": 1_000_000, "output_tokens": 0, "cost_usd": 1.5}
+    summary = {"tasks": 1, "cost_usd": 1.5,
+               "by_model": {dashboard.REPRICE_MODEL: bucket, "new-model": {"requests": 1, "cost_usd": None}}}
+    stamp = dashboard.REPRICE_FROM
+
+    repriced = dashboard._repriced(
+        {"summary": summary, "started_at": datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)})
+    entry = dashboard._entry_correction({"set_usd": 3.0, "why": "w"}, summary)
+
+    assert repriced is not None and repriced.factor is None
+    assert entry is not None and entry.factor is None
+
+
+async def _judged(tmp_path, monkeypatch, verdict: live_bench.Verdict, *, screen: bool = True):
+    (tmp_path / "run-1" / "step_1").mkdir(parents=True)
+    if screen:
+        (tmp_path / "run-1" / "step_1" / "before.png").write_bytes(b"png")
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/run-task":
+            return httpx.Response(202, json={"run_id": "run-1", "status": "running"})
+        return httpx.Response(200, json={"status": "succeeded", "step_count": 1})
+
+    async def judge(task, screenshot):
+        return verdict
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        return await live_bench.run_task(client, live_bench.TASKS[0], judge, timeout_s=60, approve_pauses=0)
+
+
+@pytest.mark.asyncio
+async def test_a_judge_call_that_recorded_no_cost_is_not_published_as_free(tmp_path, monkeypatch):
+    result = await _judged(tmp_path, monkeypatch, live_bench.Verdict(None, "judge call failed: boom"))
+
+    assert result.judge_cost_usd == 0.0 and result.unpriced_calls == 0  # caps and flags as before
+    text = live_bench.format_report([result], live_bench.summarize([result]), None)
+    assert f"judge {NOT_RECORDED}" in text
+    report = dashboard.prepare(_old_report(live_bench.asdict(result)), {})
+    assert report["summary"]["judge_cost_usd"] is None
+    assert dashboard.to_rows(report)[1][0]["judge_cost_usd"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_task_no_judge_looked_at_has_no_unknown_judge_cost(tmp_path, monkeypatch):
+    result = await _judged(tmp_path, monkeypatch, live_bench.Verdict(None, "unused"), screen=False)
+
+    report = dashboard.prepare(_old_report(live_bench.asdict(result)), {})
+    assert report["summary"]["judge_cost_usd"] == 0.01
+    assert dashboard.to_rows(report)[1][0]["judge_cost_usd"] == 0.0

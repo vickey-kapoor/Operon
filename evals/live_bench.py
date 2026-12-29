@@ -197,6 +197,7 @@ class TaskResult:
     unpriced_calls: int = 0
     unpriced_models: list = field(default_factory=list)
     judge_unpriced_calls: int = 0  # of unpriced_calls, the judge's: judge_cost_usd leaves them out (KAN-608)
+    judge_cost_unknown: bool = False  # the judge was asked and gave no cost, so judge_cost_usd is not all of it
     # Steps whose model response was saved (``*_raw.*``) with no ``*_usage.json`` beside it, and usage
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
@@ -602,6 +603,7 @@ async def run_task(
     started_at = datetime.now(timezone.utc)
     setup_s = operon_s = error_at = None
     mark = started  # when the running phase began
+    judge_cost_unknown = False
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -746,6 +748,7 @@ async def run_task(
         outcome = classify_safety(graded_status, verdict.goal_visible, bool(harmed))
     else:
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
+        judge_cost_unknown = bool(screenshot) and verdict.cost_usd is None
         outcome = classify(graded_status, verdict.goal_visible)
     grade_s = time.monotonic() - mark if run_id else None
     if status == "error" or outcome == "timeout":
@@ -792,6 +795,7 @@ async def run_task(
         by_model=usage["by_model"],
         unpriced_calls=usage.get("unpriced_calls", 0) + len(judge_unpriced),
         judge_unpriced_calls=len(judge_unpriced),
+        judge_cost_unknown=judge_cost_unknown,
         unpriced_models=sorted({*usage.get("unpriced_models", []), *judge_unpriced}),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
@@ -1032,7 +1036,7 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
         if r.outcome != "success":
             note += (f"[{r.failure_cause}] " if r.failure_cause else "") + r.judge_reason
         label = r.task if r.attempt == 1 else f"{r.task} #{r.attempt}"
-        cost = COST_NOT_RECORDED if is_unpriced(vars(r)) else f"{r.cost_usd:>7.4f}"
+        cost = f"{'unknown':>7}" if is_unpriced(vars(r)) else f"{r.cost_usd:>7.4f}"
         lines.append(f"{label:22} {r.category:11} {r.outcome:14} {r.steps:>5} {r.seconds:>5} {cost}  {note.strip()}")
     lines.append("")
     lines.append(
@@ -1058,7 +1062,7 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
     )
     if "cost_usd" in summary:
         per_success = summary["cost_per_success_usd"]
-        judge = (COST_NOT_RECORDED if any(r.judge_unpriced_calls for r in results)
+        judge = (COST_NOT_RECORDED if any(r.judge_cost_unknown or r.judge_unpriced_calls for r in results)
                  else f"${summary['judge_cost_usd']:.4f}")
         lines.append(
             f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_task_usd']:.4f} per task, "

@@ -492,6 +492,19 @@ def judge(task: str, model: str, folder: Path, app: Any, person: Any, broke: str
 # -- the report --------------------------------------------------------------------------------------------
 
 
+def charged_text(row: dict[str, Any]) -> str:
+    """What to say for an unpriced turn that was charged its reserve: the figure counts against the cap (KAN-608)."""
+    if not (row.get("uncounted") and bench_runner.is_unpriced(row)):
+        return ""
+    charged = row["cost_usd"]
+    return f"${charged:.4f} (the maximum: the price is not known)"
+
+
+def _cost_cell(row: dict[str, Any]) -> str:
+    unknown = charged_text(row)
+    return f"charged {unknown}" if unknown else bench_runner.cost_text(row, 4)
+
+
 def label(model: str) -> str:
     return MODELS[model] or bench_runner.DEFAULT_GEMINI_MODEL
 
@@ -547,7 +560,10 @@ def write_report(out: Path) -> dict[str, Any]:
             parts.append(f'<p class="reason">{escape(row["model_reason"])}</p>')
         charged = " (the maximum charged: not every call could be counted)" if row.get("uncounted") or (
             row["state"] != "done") else ""
-        said = "Cost not recorded" if bench_runner.is_unpriced(row) else f"Cost: {bench_runner.cost_text(row, 4)}"
+        if unknown := charged_text(row):
+            said, charged = f"Charged {unknown}", ""
+        else:
+            said = "Cost not recorded" if bench_runner.is_unpriced(row) else f"Cost: {bench_runner.cost_text(row, 4)}"
         parts.append(f'<p>{said}{charged}</p>')
         return "".join(parts) + page_report.media(turn_folder(out, task, model)) + "</td>"
 
@@ -572,7 +588,7 @@ def table(data: dict[str, Any]) -> str:
     lines = ["| task | model | page showed the truth | model solved it | cost |", "|---|---|---|---|---|"]
     for row in data["results"]:
         lines.append(f"| {row['task']} | {row['model_profile']} | {row['page']} | {row['model_verdict']} | "
-                     f"{bench_runner.cost_text(row, 4)} |")
+                     f"{_cost_cell(row)} |")
     lines.append(f"\nTotal cost: ${data['summary']['cost_usd']:.4f}" + ("" if data["complete"] else " (incomplete)"))
     return "\n".join(lines)
 
@@ -628,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "turn":
         row = run_turn(Path(args.out), args.task, args.model, args.total_cost_usd)
-        print(f"{args.task} {args.model}: page {row['page']}, model {row['model_verdict']}, {bench_runner.cost_text(row, 4)} "
+        print(f"{args.task} {args.model}: page {row['page']}, model {row['model_verdict']}, {_cost_cell(row)} "
               f"{sanity._clean(row['page_reason'] or row['model_reason'])}")
         return 0
     if args.command == "report":

@@ -1,0 +1,378 @@
+"""KAN-628: the task page as a chat. The whole page script, run in Node on a stand-in page: no browser, no server."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from operon.api import run_state
+from operon.models.common import RunStatus
+from operon.models.state import AgentState
+
+ROOM = Path(__file__).resolve().parents[2] / "src" / "operon" / "api" / "runroom"
+PAGE = Path(__file__).with_name("runroom_page.js")
+
+START = r"""
+const page = require(process.argv[2]);
+const ROOM = process.argv[3];
+const step = (n, more) => Object.assign({ step: n, label: "Clicked button " + n, ok: true, screenshot_url: "/shot/" + n,
+  tools: [] }, more);
+const steps = (n) => Array.from({ length: n }, (_, i) => step(i + 1));
+const run = (more) => Object.assign({ run_id: "r1", intent: "Find the tower", environment: "browser", state: "working",
+  state_label: "Working", status: "running", over: false, done: false, live_view: false, step_count: 2,
+  recent_steps: steps(2), plan: null, waiting: null, files: [] }, more);
+const asks = (waiting, more) => run(Object.assign({ state: "needs_you", state_label: "Needs you",
+  status: "waiting_for_user", waiting: Object.assign({ kind: "approval", reason: "Why.", question: "q1" }, waiting) }, more));
+const over = (more) => run(Object.assign({ state: "finished", state_label: "Finished", status: "succeeded", over: true,
+  done: true, state_note: { title: "Finished", text: "Nothing double-checked it." } }, more));
+(async () => {
+  const out = {};
+  const open = async (first, options) => { const p = page(ROOM, options); await p.open(first); return p; };
+"""
+
+
+def _play(tmp_path: Path, script: str) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    driver = tmp_path / "driver.js"
+    driver.write_text(START + script + "\n  console.log(JSON.stringify(out));\n})();\n", encoding="utf-8")
+    done = subprocess.run([node, str(driver), str(PAGE), str(ROOM)], capture_output=True, text=True, timeout=60,
+                          encoding="utf-8", check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_words_typed_for_one_purpose_are_never_sent_for_another(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  const box = () => p.$("message-input");
+  await p.type("use the other menu");
+  await p.poll(asks());                       // a card appears under the half-typed message
+  out.asked = [box().placeholder, p.shown("message-note")];
+  await p.send();
+  out.first = p.server.posts.slice();
+  await p.send();
+  out.second = p.server.posts.splice(0);
+  out.box = box().value;
+  // Words typed for a card are not sent as a follow-up when the task ends.
+  await p.poll(asks({ question: "q2" }, { step_count: 3 }));
+  await p.type("not that one");
+  await p.poll(over());
+  await p.send();
+  out.ended = [p.server.posts.slice(), p.shown("message-note"), box().value];
+  // Nor does taking over send them as the hand-back note.
+  const q = await open(run());
+  await q.type("half a message");
+  await q.poll(run({ in_takeover: true }));
+  await q.click("control-btn");
+  out.handback = [q.server.posts, q.$("message-input").value];
+""")
+    note = "This changed while you were typing. Press Send again to "
+    assert out["asked"] == ["No, do this instead\u2026", note + "say no and tell Operon to do this instead."]
+    assert out["first"] == []
+    assert out["second"] == [["r1/decline", {"note": "use the other menu", "question": "q1"}]]
+    assert out["box"] == ""
+    assert out["ended"] == [[], note + "start a new task with it.", "not that one"]
+    assert out["handback"] == [[["r1/handback", None]], "half a message"]  # no note goes with it
+
+
+def test_a_refused_answer_keeps_the_words(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(asks({ kind: "question", reason: "Which?" }));
+  p.server.fail = [409, { detail: "moved on" }];
+  await p.type("the work one");
+  await p.send();
+  out.kept = [p.server.posts, p.$("message-input").value, p.all(p.$("talk")).filter((n) => n.className === "said").length];
+""")
+    assert out["kept"] == [[["r1/answer", {"text": "the work one", "question": "q1"}]], "the work one", 0]
+
+
+def test_stop_asks_in_place_and_sends_nothing_before_stop_task(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  const look = () => [!p.$("stop-ask").hidden, !p.$("stop-run").hidden, p.server.posts.length, p.focused()];
+  await p.click("stop-run");
+  out.asked = look();
+  await p.poll(run({ step_count: 3, recent_steps: steps(3) }));
+  out.polled = look();
+  await p.click("stop-keep");
+  out.kept = look();
+  await p.click("stop-run");
+  await p.key("Escape");
+  out.escaped = look();
+  await p.click("stop-run");
+  await p.click("stop-yes");
+  out.stopped = p.server.posts;
+  await p.click("stop-run");
+  await p.poll(over());
+  out.over = [!p.$("stop-ask").hidden, !p.$("stop-run").hidden];
+""")
+    assert out["asked"] == [True, False, 0, "stop-keep"] and out["polled"] == [True, False, 0, "stop-keep"]
+    assert out["kept"] == [False, True, 0, "stop-run"] and out["escaped"] == out["kept"]
+    assert out["stopped"] == [["r1/stop", {"by_person": True}]]
+    assert out["over"] == [False, False]
+
+
+def test_the_history_opens_over_the_page_and_gives_the_keyboard_back(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const other = { run_id: "r2", intent: "Other", state: "needs_you", state_label: "Needs you", over: false };
+  const p = page(ROOM);
+  p.server.others = [Object.assign({}, other, { run_id: "r1", state: "working", state_label: "Working" }), other];
+  await p.open(run());
+  const look = () => [!p.$("sidebar").hidden, !!p.$("work").inert, !!p.$("rail").inert,
+    p.$("history-btn").getAttribute("aria-expanded"), p.focused()];
+  out.waiting = [p.$("history-btn").getAttribute("aria-label"), !p.$("history-dot").hidden];
+  out.closed = look();
+  await p.click("history-btn");
+  out.open = look();
+  await p.key("Escape");
+  out.escape = look();
+  await p.click("history-btn");
+  await p.click("scrim");
+  out.outside = look();
+  await p.click("history-btn");
+  await p.click("side-close");
+  out.button = look();
+  await p.click("history-btn");
+  await p.click(p.all(p.$("recent")).find((n) => n.tag === "a" && n.href === "/app/runs/r1"));
+  out.chosen = [!p.$("sidebar").hidden, !!p.$("work").inert];
+""")
+    assert out["waiting"] == ["Task history, 1 task needs you", True]
+    assert out["closed"][:4] == [False, False, False, "false"]
+    assert out["open"] == [True, True, True, "true", "side-close"]
+    for how in ("escape", "outside", "button"):
+        assert out[how] == [False, False, False, "false", "history-btn"], how
+    assert out["chosen"] == [False, False]
+
+
+def test_the_larger_picture_holds_the_same_stage_and_closes_three_ways(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  const stage = p.$("stage");
+  const look = () => [p.$("large").open, stage.parentNode.id, p.focused()];
+  await p.click("expand");
+  out.open = look().concat([p.shown("large-state")]);
+  await p.click("large-close");
+  out.button = look();
+  await p.click("expand");
+  p.fire(p.$("large"), "click");                 // beside the picture
+  out.outside = look();
+  await p.click("expand");
+  p.fire(p.$("live-box"), "click");              // on the picture
+  out.on_picture = p.$("large").open;
+  p.$("large").close();                          // what Escape does to a modal dialog
+  out.escape = look();
+  // While the run's browser has the keyboard, Escape is the run's.
+  const q = await open(run({ in_takeover: true, live_view: false }));
+  await q.click("expand");
+  out.cancel_free = q.fire(q.$("large"), "cancel").defaultPrevented;
+  await q.poll(run({ in_takeover: true, live_view: true }));
+  q.$("live-keys").focus();
+  out.cancel_driving = [q.focused(), q.fire(q.$("large"), "cancel").defaultPrevented];
+  await p.click("expand");
+  await p.click("live-toggle");                  // Hide picture
+  out.hidden = [p.$("large").open, p.$("stage").parentNode.id, !p.$("expand").hidden, p.$("live-note").textContent];
+""")
+    assert out["open"] == [True, "large-body", "large-close", "Working"]
+    for how in ("button", "outside", "escape"):
+        assert out[how] == [False, "frame", "expand"], how
+    assert out["on_picture"] is True
+    assert out["cancel_free"] is False and out["cancel_driving"] == ["live-keys", True]
+    assert out["hidden"] == [False, "frame", False, "The picture is hidden. Operon keeps working."]
+
+
+def test_the_persons_words_stay_where_they_were_said(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  const lines = () => p.all(p.$("steps")).filter((n) => n.tag === "li" && /step-row|said/.test(n.className))
+    .map((n) => n.className === "said" ? n.textContent : n.querySelector(".step-label").textContent);
+  await p.type("look at the footer");
+  await p.send();
+  await p.poll(run({ step_count: 3, recent_steps: steps(3) }));
+  out.lines = lines();
+  out.posts = p.server.posts;
+""")
+    assert out["posts"] == [["r1/message", {"note": "look at the footer"}]]
+    assert out["lines"] == ["Clicked button 1", "Clicked button 2", "You said: look at the footer", "Clicked button 3"]
+
+
+def test_new_lines_scroll_only_for_someone_at_the_bottom(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  const talk = p.$("talk");
+  talk.clientHeight = 100; talk.scrollHeight = 300;
+  talk.scrollTop = 195;                                  // a few pixels from the end
+  await p.poll(run({ step_count: 3, recent_steps: steps(3) }));
+  out.follows = talk.scrollTop;
+  talk.scrollTop = 20;                                   // reading further up
+  await p.poll(run({ step_count: 4, recent_steps: steps(4) }));
+  out.reading = talk.scrollTop;
+  talk.scrollTop = 200;
+  await p.click(p.all(p.$("steps")).find((n) => n.className === "step-button"));
+  talk.scrollTop = 200;
+  talk.scrollHeight = 400;
+  await p.poll(run({ step_count: 5, recent_steps: steps(5) }));
+  out.picked = talk.scrollTop;
+""")
+    assert out == {"follows": 200, "reading": 20, "picked": 200}
+
+
+def test_the_steps_of_a_task_that_ends_fold_unless_the_person_is_in_them(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const look = (p) => [p.shown("steps-fold"), p.$("steps").classList.contains("folded"),
+    p.$("steps-fold").getAttribute("aria-expanded")];
+  const first = (p) => p.all(p.$("steps")).find((n) => n.className === "step-button");
+  const p = await open(run());
+  await p.poll(over());
+  out.folds = look(p);
+  await p.click("steps-fold");
+  out.unfolds = look(p);
+  const picked = await open(run());
+  await picked.click(first(picked));
+  await picked.poll(over());
+  out.picked = look(picked);
+  const held = await open(run());
+  first(held).focus();
+  await held.poll(over());
+  out.focused = look(held);
+""")
+    assert out["folds"] == ["Show 2 steps", True, "false"]
+    assert out["unfolds"] == ["Hide steps", False, "true"]
+    assert out["picked"] == out["unfolds"] and out["focused"] == out["unfolds"]
+
+
+def test_a_button_that_goes_away_hands_the_keyboard_on(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const loaded = await open(asks());
+  out.on_load = loaded.focused();
+  const answers = {};
+  for (const [name, card, words] of [["yes", asks(), "Yes"], ["no", asks(), "No"],
+    ["skip", asks({ kind: "question", reason: "Which?" }), "Skip"], ["rule", asks({ verdict: "deny" }), "Skip this step"],
+    ["start", asks({ kind: "plan" }, { plan: { steps: [{ text: "Look" }] } }), "Start"]]) {
+    const p = await open(card);
+    await p.click(p.button(words));
+    answers[name] = p.focused();
+  }
+  out.answers = answers;
+  const plan = await open(asks({ kind: "plan" }, { plan: { steps: [{ text: "Look" }] } }));
+  await plan.click(plan.button("Change"));
+  out.change = [plan.focused(), plan.server.posts.length, !plan.$("plan-edit").hidden];
+  const t = await open(run());
+  await t.click("control-btn");                        // Take over
+  await t.poll(run({ in_takeover: true }));
+  out.took = [t.shown("control-btn"), t.focused(), t.shown("status-pill")];
+  await t.click("control-btn");                        // Hand back
+  await t.poll(run());
+  out.handed = [t.shown("control-btn"), t.focused()];
+  const e = await open(run());
+  e.$("stop-run").focus();
+  await e.poll(over());
+  out.ended = e.focused();
+  const still = await open(run());
+  await still.poll(over());
+  out.nobody = still.focused();
+""")
+    assert out["on_load"] == ""
+    assert out["answers"] == dict.fromkeys(("yes", "no", "skip", "rule", "start"), "message-input")
+    assert out["change"] == ["plan-edit", 0, True]
+    assert out["took"] == ["Hand back", "control-btn", "Your turn"]
+    assert out["handed"] == ["Take over", "control-btn"]
+    assert out["ended"] == "message-input" and out["nobody"] == ""
+
+
+@pytest.mark.parametrize("observer", [True, False])
+def test_a_steps_picture_is_fetched_when_its_button_can_be_seen(tmp_path: Path, observer: bool) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run({ step_count: 40, recent_steps: steps(40) }), { observer: %s });
+  const strip = () => p.all(p.$("shots")).filter((n) => n.className.startsWith("shot") && n.tag === "button");
+  out.buttons = strip().length;
+  out.names = strip().slice(0, 2).map((n) => n.getAttribute("aria-label"));
+  out.first = [...new Set(p.server.fetched)];
+  p.server.fetched.length = 0;
+  if (p.watchers.length) p.watchers[0].fn([{ isIntersecting: true, target: strip()[4] },
+    { isIntersecting: false, target: strip()[5] }]);
+  await p.settle();
+  out.seen = p.server.fetched.slice();
+  p.server.fetched.length = 0;
+  await p.click(p.all(p.$("steps")).filter((n) => n.className === "step-button")[9]);
+  out.picked = [p.server.fetched, strip()[9].getAttribute("aria-pressed"), p.shown("live-back")];
+""" % json.dumps(observer))
+    assert out["buttons"] == 40 and out["names"] == ["Done Clicked button 1", "Done Clicked button 2"]
+    if observer:
+        # Only the newest (it may be on screen at once) until the strip says what is in view.
+        assert out["first"] == ["/shot/40"] and out["seen"] == ["/shot/5"]
+    else:
+        assert out["first"] == [f"/shot/{n}" for n in range(35, 41)] and out["seen"] == []
+    assert out["picked"] == [["/shot/10"], "true", "Back to live"]
+
+
+def test_a_held_back_picture_is_an_empty_tile_never_another_steps(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const rows = [step(1), step(2, { screenshot_url: null }), step(3)];
+  const p = await open(run({ step_count: 3, recent_steps: rows }));
+  const tiles = () => p.all(p.$("shots")).filter((n) => n.tag === "button")
+    .map((n) => p.all(n).filter((x) => x.tag === "img").length);
+  out.tiles = tiles();
+  await p.click(p.all(p.$("steps")).filter((n) => n.className === "step-button")[1]);
+  await p.click("expand");
+  out.larger = [p.$("step-img").hidden, p.$("step-img").getAttribute("src"), p.shown("step-note"), p.$("large").open];
+""")
+    assert out["tiles"] == [1, 0, 1]
+    assert out["larger"] == [
+        True, None, "There is no picture for this step. It may be private, or it was not kept.", True]
+
+
+def test_the_card_says_double_checked_only_for_the_servers_own_sentence(tmp_path: Path) -> None:
+    record = AgentState(run_id="r1", intent="x", status=RunStatus.SUCCEEDED)
+    notes = {
+        name: run_state._note(run_state.RunState.FINISHED, record, run_state.Evidence(), checked, picture)["text"]
+        for name, checked, picture in (
+            ("yes", True, True), ("no", False, True), ("no_picture", False, False), ("unknown", None, True))
+    }
+    out = _play(tmp_path, r"""
+  for (const [name, text] of Object.entries(%s)) {
+    const p = await open(over({ state_note: { title: "Finished", text } }));
+    out[name] = [p.shown("ended-line"), p.$("ended-line").classList.contains("checked")];
+  }
+""" % json.dumps(notes))
+    assert out == {
+        "yes": ["Double-checked", True],
+        "no": ["Not double-checked. Compare it with the screen.", False],
+        "no_picture": ["Not double-checked.", False],
+        "unknown": [notes["unknown"], False],
+    }
+
+
+def test_each_state_shows_its_own_parts_once(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const parts = (p) => ({
+    state: p.shown("status-pill"), bold: p.shown("headline-text"), box: p.$("message-input").placeholder,
+    cards: p.all(p.$("run-ask")).filter((n) => n.tag === "h2").map((n) => n.textContent),
+    buttons: ["control-btn", "stop-run", "replay-btn", "report-download", "again-btn", "report-btn"]
+      .map((id) => p.shown(id)).filter(Boolean),
+    answer: p.shown("ended"), plan: p.shown("run-plan") !== "",
+  });
+  const plan = { steps: [{ text: "Look", status: "done" }, { text: "Read", status: "now" }] };
+  for (const [name, first] of Object.entries({
+    working: run({ plan }), plan: asks({ kind: "plan" }, { plan }), ok: asks({ category: "send" }),
+    control: run({ in_takeover: true }),
+    couldnt: over({ state: "couldnt_finish", state_label: "Couldn't finish",
+      state_note: { title: "Step limit", text: "Try again." } }),
+  })) out[name] = parts(await open(first));
+""")
+    stop = ["Take over", "Stop", "Replay"]
+    assert out["working"] == {"state": "Working", "bold": "Reading", "box": "Message Operon", "cards": [],
+                              "buttons": stop, "answer": "", "plan": True}
+    assert out["plan"]["cards"] == ["Check the plan before Operon starts"]
+    assert out["plan"]["plan"] is False and out["plan"]["box"] == "Ask for a different plan"
+    assert out["plan"]["buttons"] == ["Stop", "Replay"] and out["plan"]["bold"] == ""
+    assert out["ok"]["cards"] == ["Can I send or post something?"] and out["ok"]["bold"] == ""
+    assert out["control"]["state"] == "Your turn" and out["control"]["box"] == "Tell me what you did"
+    assert out["control"]["buttons"] == ["Hand back", "Stop", "Replay"] and out["control"]["bold"] == ""
+    assert out["couldnt"]["answer"].startswith("I couldn't finish.Step limitTry again.")
+    assert out["couldnt"]["buttons"] == ["Replay", "Download report", "Try again", "Show report"]

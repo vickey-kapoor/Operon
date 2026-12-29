@@ -35,7 +35,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  var MODE_WORDS", "  function desktopLabel()")
   + between("  function pillFor(", "  // ---- step log")
   + between("  // ---- the shown picture", "  // ---- replay (KAN-567)")
-  + between("  function setComposer(", "  function stopRun()")
+  + between("  // ---- the message box", "  function stopRun()")
   + between("  // ---- finished run", "  // ---- live view ----")
   + between("  var SAMPLES", "  function $(id)")
   + between("    SAMPLES.forEach", '    $("set-max").value');
@@ -84,7 +84,7 @@ const ctx = {
   currentRunId: "r1", lastRun: null, stepLog: null, view: { picked: null, you: null }, recentRuns: [],
   navigate: (to) => went.push(to), showPicture() {}, syncRow: () => false, renderSidebar() {}, renderRunFiles() {},
   renderPlan() {}, renderTail() {}, updateLiveView() {}, updateControl() {}, showHeldNote() {},
-  inControl: () => false, composerRunning: false, draftHeld: false, followUpSending: false, control: { was: false },
+  inControl: () => false, followUpSending: false, control: { was: false },
 };
 ctx.newStepLog = () => { ctx.stepLog = { rows: {}, order: [], asked: {} }; };
 ctx.mergeSteps = (steps) => steps.forEach((s) => {
@@ -113,7 +113,7 @@ const report = (extra, card) => Object.assign({ run_id: "r1", state: "finished",
     could_not: [], final_answer: "From the report" }, card) }, extra);
 const open = () => {
   ctx.clearFinish(); ctx.stepLog = null; ctx.lastRun = null; calls.length = 0; asked.length = 0;
-  $("headline-text").textContent = ""; doc.activeElement = null;
+  $("run-live").textContent = ""; doc.activeElement = null;
 };
 const shown = (id) => ($(id).hidden ? "" : $(id).textContent);
 const reply = async (body) => { asked.shift().resolve(body); await tick(); };
@@ -121,7 +121,11 @@ const render = (r) => ctx.renderRun(r);
 
 (async () => {
   const out = {};
-  const look = () => [$("headline-text").textContent, shown("ended-line"), shown("ended-answer")];
+  // What is read out, then what the answer card shows.
+  const look = () => [$("run-live").textContent, shown("ended-title"), shown("ended-why"), shown("ended-line"),
+    shown("ended-answer")];
+  // The report's own count of steps and cost, and the fold button's.
+  const count = () => [shown("steps-fold"), (/Steps and cost\n([^\n]*)\n([^\n]*)/.exec(shown("report")) || [0]).slice(1)];
   const long = "word ".repeat(30) + "<b>end</b>";
   const show = (r) => { open(); render(r); return look(); };
   out.headlines = {
@@ -142,7 +146,8 @@ const render = (r) => ctx.renderRun(r);
   render(run("finished", { recent_steps: [step(3, "Waited")] }));
   render(run("finished", { recent_steps: [step(3, "Waited")] }));
   await reply(report());
-  out.none_later = [look(), writes["headline-text"], $("step-counter").textContent,
+  ctx.toggleReport();
+  out.none_later = [look(), writes["run-live"], count(),
     $("run").getAttribute === undefined ? null : $("run").getAttribute("data-final")];
   open(); render(run("finished", { recent_steps: [step(3, "Waited")] }));
   await reply(report({}, { final_answer: "" }));
@@ -150,16 +155,18 @@ const render = (r) => ctx.renderRun(r);
 
   // A cut answer says so.
   const cut = "a".repeat(3999) + "\u2026";
-  out.cut = show(run("finished", { recent_steps: [stop(3, cut)] }))[1];
-  out.not_cut = show(run("finished", { recent_steps: [stop(3, "and so on\u2026")] }))[1];
+  show(run("finished", { recent_steps: [stop(3, cut)] }));
+  out.cut = shown("ended-site");
+  show(run("finished", { recent_steps: [stop(3, "and so on\u2026")] }));
+  out.not_cut = shown("ended-site");
 
   // The site: only when nothing after the visit could have left it.
   const site = async (rows, extra, rep) => {
     open();
     render(run("finished", Object.assign({ recent_steps: rows.concat([stop(9, "ok")]) }, extra)));
-    const before = shown("ended-line");
+    const before = [shown("ended-line"), shown("ended-site")];
     await reply(report(rep));
-    return [before, shown("ended-line")];
+    return [before, [shown("ended-line"), shown("ended-site")]];
   };
   const visit = step(1, "Visited a.com", { action_type: "navigate" });
   out.site = {
@@ -190,7 +197,7 @@ const render = (r) => ctx.renderRun(r);
   out.phases = [calls.length];
   await reply(report({ cost_usd: 9, summary_card: null }));
   render(run("couldnt_finish", { done: false }));
-  out.phases.push(calls.length, $("step-counter").textContent);
+  out.phases.push(calls.length, count());
   $("report-btn").on.click = null;
   ctx.toggleReport();
   out.loading = [shown("report"), $("report-btn").textContent, $("report-btn").getAttribute("aria-expanded")];
@@ -204,9 +211,9 @@ const render = (r) => ctx.renderRun(r);
   writes = {};
   render(run("couldnt_finish", { done: false }));
   out.kept = [shown("report").indexOf("What it did") >= 0, shown("report").indexOf("last words") >= 0,
-    writes.report || 0, $("step-counter").textContent, $("run").getAttribute("data-final")];
+    writes.report || 0, count(), $("run").getAttribute("data-final")];
   render(run("working"));
-  out.revived = [$("ended").hidden, $("finish").hidden, $("again-btn").hidden, $("step-counter").textContent,
+  out.revived = [$("ended").hidden, $("finish").hidden, $("again-btn").hidden, $("steps-fold").hidden,
     $("run").classList.contains("ended"), $("live-img").alt, $("report").textContent];
   out.typing = [$("live-keys").hidden];
   render(run("finished"));
@@ -214,14 +221,15 @@ const render = (r) => ctx.renderRun(r);
   ctx.clearFinish();
   out.typing.push($("live-keys").hidden);
   render(run("finished"));
-  out.ended_again = [calls.length, $("step-counter").textContent, shown("report")];
+  out.ended_again = [calls.length, shown("steps-fold"), shown("report")];
   await reply(report({ cost_usd: 1.25 }));
-  out.last = [$("step-counter").textContent, shown("report").indexOf("From the report"), $("live-img").alt];
+  out.last = [count(), shown("report").indexOf("From the report"), $("live-img").alt];
 
   // An answer for another run is dropped, and so is its cost.
   open(); render(run("finished"));
   await reply(report({ run_id: "other" }));
-  out.other = $("step-counter").textContent;
+  ctx.toggleReport();
+  out.other = count();
   open(); render(run("finished"));
   out.closed = [$("finish").hidden, $("report").hidden, $("report-btn").textContent];
 
@@ -250,12 +258,16 @@ const render = (r) => ctx.renderRun(r);
     doc.activeElement = held;
     change(held);
     render(run("finished"));
-    return doc.activeElement === $("again-btn") ? "moved" : doc.activeElement === held ? "stayed" : "other";
+    return doc.activeElement === $("message-input") ? "moved" : doc.activeElement === held ? "stayed" : "other";
   };
   out.focus = [focus((h) => { h.hidden = true; }), focus((h) => { h.disabled = true; }),
     focus((h) => { h.isConnected = false; }), focus(() => {})];
   open(); $("run").children = [$("live-keys")]; render(run("working")); doc.activeElement = $("live-keys"); render(run("finished"));
-  out.typing_focus = doc.activeElement === $("again-btn");
+  out.typing_focus = doc.activeElement === $("message-input");
+  // With no box to go to (cut off before an end), the keyboard goes to the next try.
+  open(); const gone = el("button"); $("run").children = [gone]; render(run("working")); doc.activeElement = gone;
+  gone.hidden = true; render(run("never_started", { done: false, over: true }));
+  out.no_box = doc.activeElement === $("again-btn");
   open(); $("run").children = [$("stop-run")]; doc.activeElement = null; render(run("finished"));
   out.focus.push(doc.activeElement === null ? "untouched" : "taken");
 
@@ -366,57 +378,61 @@ def out(tmp_path_factory: pytest.TempPathFactory) -> dict:
     return json.loads(done.stdout)
 
 
-def test_the_headline_is_the_short_answer_or_what_became_of_the_task(out: dict) -> None:
+def test_the_headline_is_read_out_and_the_answer_card_says_what_became_of_the_task(out: dict) -> None:
     seen = out["headlines"]
     long = "word " * 30 + "<b>end</b>"
-    assert seen["short"] == ["330 metres", "Text finished", ""]
-    assert seen["long"] == ["Operon's answer is below", "Text finished", long]
-    assert seen["lines"] == ["Operon's answer is below", "Text finished", "one\ntwo"]
-    assert seen["none"] == ["Operon finished this task", "Text finished", ""]
+    finished = ["", "", "Text finished"]
+    assert seen["short"] == ["330 metres", *finished, "330 metres"]
+    assert seen["long"] == ["Operon's answer is below", *finished, long]
+    assert seen["lines"] == ["Operon's answer is below", *finished, "one\ntwo"]
+    assert seen["none"] == ["Operon finished this task", *finished, ""]
     assert seen["retried"][0] == "kept"
-    assert seen["failed"] == ["Title couldnt_finish", "Text couldnt_finish", ""]
-    assert seen["stopped"] == ["Title stopped", "Text stopped", ""]
-    assert seen["never"] == ["Title never_started", "Text never_started", ""]
-    assert seen["resumable"] == ["Title never_started", "Text never_started", ""]
-    assert seen["markup"][0] == "<img src=x onerror=alert(1)>"
+    assert seen["failed"] == [
+        "Title couldnt_finish", "I couldn't finish.", "Title couldnt_finish", "Text couldnt_finish", ""]
+    for state in ("stopped", "never", "resumable"):
+        name = "never_started" if state != "stopped" else state
+        assert seen[state] == [f"Title {name}", f"Title {name}", "", f"Text {name}", ""], state
+    assert seen["markup"][0] == "<img src=x onerror=alert(1)>" and seen["markup"][4] == "<img src=x onerror=alert(1)>"
     assert "innerHTML" not in (ROOM / "runroom.js").read_text(encoding="utf-8")
 
 
-def test_the_report_brings_the_missing_answer_without_rewriting_the_headline(out: dict) -> None:
-    look, writes, counter, final = out["none_later"]
-    assert look == ["Operon finished this task", "Text finished", "From the report"]
-    assert writes == 1 and counter == " \u00b7 3 steps \u00b7 $0.01" and final == "1"
+def test_the_report_brings_the_missing_answer_without_announcing_again(out: dict) -> None:
+    look, writes, count, final = out["none_later"]
+    assert look == ["Operon finished this task", "", "", "Text finished", "From the report"]
+    assert writes == 1 and count == ["Show 3 steps", ["3 steps", "$0.01"]] and final == "1"
     assert out["no_answer"] == "Operon gave no final answer."
     assert "only the start of the answer. Download the report" in out["cut"]
     assert "only the start" not in out["not_cut"]
 
 
 def test_the_site_is_named_only_when_the_steps_prove_it(out: dict) -> None:
-    named = "Operon read this on a.com. Text finished"
-    assert out["site"]["named"] == ["Text finished", named]  # not before the report says nobody took over
-    assert out["site"]["later_visit"][1] == "Operon read this on b.org. Text finished"
+    named = ["Text finished", "Operon read this on a.com."]
+    bare = ["Text finished", ""]
+    assert out["site"]["named"] == [bare, named]  # not before the report says nobody took over
+    assert out["site"]["later_visit"][1] == ["Text finished", "Operon read this on b.org."]
     for why in ("answered", "ended", "silent", "batch_end"):
         assert out["site"][why] == named, why
     for why in ("sent_back", "reported", "waiting", "click", "enter", "more", "fake", "cut", "page", "tried", "hidden_more", "takeover", "desktop"):
-        assert out["site"][why] == "Text finished", why
+        assert out["site"][why] == bare, why
 
 
 def test_the_report_is_asked_for_once_a_phase_and_again_after_a_failure(out: dict) -> None:
-    assert out["phases"] == [1, 2, " \u00b7 3 steps"]  # the cost of the running task's report is not shown
+    assert out["phases"] == [1, 2, ["Show 3 steps", []]]  # the cost of the running task's report is not shown
     assert out["loading"] == ["Loading the report...", "Hide report", "true"]
     assert out["one_at_a_time"] == 2
     assert out["failed"] == "The report could not be loaded."
     assert out["asked_again"] == [3, "Loading the report..."]
-    assert out["kept"] == [True, True, 0, " \u00b7 3 steps \u00b7 $0.50", "1"]
+    assert out["kept"] == [True, True, 0, ["Show 3 steps", ["3 steps", "$0.50"]], "1"]
 
 
 def test_a_task_that_works_again_loses_every_ended_part(out: dict) -> None:
-    assert out["revived"] == [True, True, True, " \u00b7 step 3", False, "Live view of the run", ""]
-    assert out["ended_again"] == [4, " \u00b7 3 steps", "Loading the report..."]
+    assert out["revived"] == [True, True, True, True, False, "Live view of the run", ""]
+    assert out["ended_again"] == [4, "Show 3 steps", "Loading the report..."]
     assert out["typing"] == [False, True, False]  # the live typing box goes with the task and comes back
-    assert out["last"][0] == " \u00b7 3 steps \u00b7 $1.25" and out["last"][1] == -1  # the answer is not repeated
+    assert out["last"][0] == ["Show 3 steps", ["3 steps", "$1.25"]]
+    assert out["last"][1] == -1  # the answer is not repeated
     assert out["last"][2] == "The last screen of this task"
-    assert out["other"] == " \u00b7 3 steps"
+    assert out["other"] == ["Show 3 steps", []]  # another run's report brings no cost here
     assert out["closed"] == [False, True, "Show report"]
 
 
@@ -428,6 +444,7 @@ def test_written_files_stay_in_sight_and_an_empty_task_shows_no_empty_parts(out:
 def test_the_keyboard_moves_only_when_what_held_it_is_gone(out: dict) -> None:
     assert out["focus"] == ["moved", "moved", "moved", "stayed", "untouched"]
     assert out["typing_focus"] is True
+    assert out["no_box"] is True
 
 
 def test_run_again_fills_home_and_starts_nothing(out: dict) -> None:

@@ -2161,7 +2161,7 @@
 
   function openLarge() {
     if (!live.on || $("large").open) return;
-    largeOpener = document.activeElement;
+    largeOpener = document.activeElement || $("expand");
     $("large-body").appendChild($("stage"));
     $("large").showModal();
     $("large-close").focus();

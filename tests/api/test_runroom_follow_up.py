@@ -24,8 +24,7 @@ function between(a, b) {
 const code = between("  function setText(", "  // ---- the API key")
   + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function ApiError", "  function detailText")
-  + between("  function setComposer(run)", "  function stopRun()")
-  + between("  function sendMessage(ev)", "  function loadReportOnce(");
+  + between("  // ---- the message box", "  function loadReportOnce(");
 const els = {};
 ["message-input", "message-send", "message-note", "message-label", "composer", "mode-select", "follow-hint", "follow-model-row"]
   .forEach((id) => { els[id] = { value: "", disabled: false, hidden: false, textContent: "", placeholder: "" }; });
@@ -34,14 +33,14 @@ const ctx = {
   currentRunId: "r1", lastRun: { done: true, environment: "desktop" }, settings: { maxSteps: 10 }, server: { mode: "auto" },
   $: (id) => els[id],
   api(path, opts) { calls.push([path, opts.body]); return Promise.resolve({ run_id: "r2" }); },
-  refreshRuns() {}, navigate(to) { went.push(to); }, inControl() { return false; }, toggleControl() {},
+  refreshRuns() {}, navigate(to) { went.push(to); }, inControl() { return false; }, toggleControl() {}, say() {},
   encodeURIComponent,
 };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
 (async () => {
   vm.runInContext("setComposer", ctx)({ done: true });
-  const shown = { button: els["message-send"].textContent, hint: els["message-input"].placeholder,
+  const shown = { hint: els["message-input"].placeholder,
     typing: !els["message-input"].disabled, label: els["message-label"].textContent, panel: !els.composer.hidden,
     note: els["follow-hint"].hidden ? "" : els["follow-hint"].textContent };
   els["message-input"].value = "now also do this";
@@ -51,6 +50,7 @@ vm.runInContext(code, ctx);
   // A message still being typed when the run ends: the first Send only says so.
   calls.length = 0;
   ctx.lastRun = { done: false };
+  els["message-input"].value = "";  // another run: the box starts empty
   vm.runInContext("setComposer", ctx)(ctx.lastRun);
   els["message-input"].value = "click the other button";
   ctx.lastRun = { done: true, environment: "desktop" };
@@ -91,13 +91,14 @@ def test_an_ended_run_takes_a_follow_up_task(tmp_path: Path) -> None:
     done = subprocess.run(["node", str(driver), str(JS)], capture_output=True, text=True, timeout=30, check=True)
     out = json.loads(done.stdout)
 
-    assert out["shown"] == {"button": "Start follow-up", "hint": "Now also do this...", "typing": True,
-                           "label": "Ask for something more", "panel": True,
+    assert out["shown"] == {"hint": "What should I do next?", "typing": True,
+                           "label": "What should I do next?", "panel": True,
                            "note": "Starts a new task right away. It knows what this one did. Ask me is set to never. "
                                    "Blocked actions still stop, and the intent check, if on, can still ask."}
     assert out["calls"] == [["/app/api/runs", {
         "intent": "now also do this", "environment": "desktop", "max_steps": 10, "follow_up_of": "r1"}]]
     assert out["went"] == ["/app/runs/r2"]
-    assert out["held"]["calls"] == 0 and out["held"]["shown"] and "run ended" in out["held"]["note"]
+    assert out["held"]["calls"] == 0 and out["held"]["shown"]
+    assert out["held"]["note"] == "This changed while you were typing. Press Send again to start a new task with it."
     assert out["held"]["draft"] == "click the other button" and out["held"]["callsAfterSecond"] == 1
     assert out["other"] == [[True, False], [True, False]]  # the other run's box works once the request ends

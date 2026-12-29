@@ -25,7 +25,7 @@ const code = between("  function ApiError", "  // ---- settings kept")
   + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function sendTask", "  // ---- run page")
   + between("  function answer(", "  function buildApproval")
-  + between("  function stopRun()", "  // ---- finished run")
+  + between("  // ---- the message box", "  // ---- finished run")
   + between("  function toggleControl", "  function sendInput");
 
 let reply, calls, seen, fields;

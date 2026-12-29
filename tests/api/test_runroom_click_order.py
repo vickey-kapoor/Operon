@@ -57,6 +57,7 @@ const ctx = {
   api(url, opts) { sent.push({ url, body: opts.body }); return Promise.resolve(); },
   encodeURIComponent,
   refreshNow() {},
+  document: { activeElement: null },
   setTimeout(fn, ms) { const id = nextTimer++; timers.push({ id, fn, ms, cleared: false }); return id; },
   clearTimeout(id) { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
 };

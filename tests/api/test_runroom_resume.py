@@ -177,5 +177,5 @@ def test_interrupted_runs_are_listed_and_resumed_only_on_a_click(tmp_path: Path)
     assert out["pill"] == {"text": "Needs you", "kind": "waiting"}
     assert out["card"] == ["Resume"] and out["card_disabled"] is True and out["card_kept"] is True
     assert out["card_posts"] == ["/app/api/runs/r1/resume-interrupted"]
-    assert out["repaused"] == ["Yes", "No", "Say no"]
+    assert out["repaused"] == ["Yes", "No"]
     assert "may have resumed" in out["card_lost"][0] and out["card_lost"][1] is False

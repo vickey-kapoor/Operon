@@ -24,7 +24,7 @@ function between(a, b) {
 const code = between("  function ApiError", "  function detailText")  // the failure path asks noGoodAnswer
   + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function sendTask(ev)", "  function stopRunWork")
-  + between("  function sendMessage(ev)", "  function loadReportOnce(");
+  + between("  // ---- the message box", "  function loadReportOnce(");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
 ["task-input", "message-input", "send", "message-send", "message-note", "home-error", "mode-select", "review-plan"]
@@ -38,7 +38,7 @@ const ctx = {
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
   refreshRuns() {}, navigate() {},
   given: { files: [], folder: null }, renderGiven() {}, renderOptions() {},
-  inControl() { return false; }, toggleControl() {},
+  inControl() { return false; }, toggleControl() {}, say() {},
   encodeURIComponent,
 };
 vm.createContext(ctx);
@@ -104,13 +104,14 @@ const code = between("  function toggleControl(noteText)", "  function sendInput
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
 ["message-input", "control-btn", "control-error"].forEach((id) => { els[id] = mk({}); });
-const pending = [];
+const pending = [], said = [];
 const ctx = {
   currentRunId: "r1",
   lastRun: { run_id: "r1", in_takeover: true, done: false },
   control: { queue: Promise.resolve(), busy: false, wheelTimer: null },
   $: (id) => els[id],
   inControl() { return true; },
+  heldDraft() { return false; }, say(runId, text) { said.push(text); }, document: { activeElement: null },
   controlError() {},
   flushPointer() {},
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
@@ -150,6 +151,7 @@ const tick = () => new Promise((r) => setImmediate(r));
   pending.shift().res({ run_id: "r1", in_takeover: false });
   await tick(); await tick(); await tick();
   out.otherRun = els["message-input"].value;
+  out.said = said;
   console.log(JSON.stringify(out));
 })();
 """
@@ -166,3 +168,4 @@ def test_a_draft_typed_while_handing_back_is_kept(tmp_path: Path) -> None:
     assert got["kept"] == "later draft"
     assert got["cleared"] == ""
     assert got["otherRun"] == "note"
+    assert got["said"] == ["note", "note", "note"]  # the note shows in the conversation once the server took it

@@ -16,7 +16,7 @@ DRIVER = r"""
 const fs = require("fs");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[2], "utf8");
-const a = src.indexOf("  var CATEGORY_WORDS"), b = src.indexOf("  function refreshNow()", a);
+function between(x, y) { const i = src.indexOf(x); return src.slice(i, src.indexOf(y, i)); }
 function el(tag, cls, text) {
   let own = text || "";
   return {
@@ -31,37 +31,46 @@ function el(tag, cls, text) {
   };
 }
 function all(n) { return n.children.flatMap((c) => [c, ...all(c)]); }
-const sent = [];
+const sent = [], ids = {};
+const $ = (id) => ids[id] || (ids[id] = el("div"));
 const ctx = {
-  el, stepLog: { tail: el("div"), approvalSig: "" }, window: { alert() {} }, refreshNow() {},
-  noGoodAnswer: () => false, encodeURIComponent,
+  el, $, stepLog: { tail: el("div"), approvalSig: "" }, window: { alert() {} }, refreshNow() {},
+  noGoodAnswer: () => false, encodeURIComponent, document: { activeElement: null }, say() {}, renderFollowHint() {},
+  setText: (n, t) => { n.textContent = t; }, currentRunId: "r", lastRun: null,
   api: (path, opts) => { sent.push([path.split("/").pop(), opts.body]); return Promise.resolve({}); },
 };
 vm.createContext(ctx);
-vm.runInContext(src.slice(a, b), ctx);
+vm.runInContext(between("  var CATEGORY_WORDS", "  function refreshNow()")
+  + between("  // ---- the message box", "  // The open run may not be the one followed"), ctx);
 const run = { run_id: "r", status: "waiting_for_user", step_count: 1,
   waiting: { kind: "question", reason: "<b>Which?</b>", question: "q1" } };
 const nodes = () => all(ctx.stepLog.tail);
 const find = (pred) => nodes().find(pred);
-ctx.renderTail(run, []);
-const form = find((n) => n.tag === "form"), box = find((n) => n.tag === "input");
-// A short question is the page headline itself; a long one has the general headline and is shown whole in the card.
-if (ctx.askWords(run) !== "<b>Which?</b>") throw new Error("question not the headline");
+const box = $("message-input");
+const send = () => ctx.sendMessage({ preventDefault() {} });
+const show = (r) => { ctx.lastRun = r; ctx.renderTail(r, []); ctx.setComposer(r); };
+show(run);
+const card = ctx.stepLog.tail.firstChild;
+if (box.placeholder !== "Or type an answer") throw new Error("the box does not say it answers");
+// A short question is the card's title itself; a long one has the general title and is shown whole in the card.
+if (ctx.askWords(run) !== "<b>Which?</b>") throw new Error("question not the title");
+if (!find((n) => n.tag === "h2" && n.textContent === "<b>Which?</b>")) throw new Error("no question shown");
 const long = Object.assign({}, run, { waiting: Object.assign({}, run.waiting, { reason: "<b>Which?</b>\nTell me." }) });
 if (ctx.askWords(long) !== "Operon has a question") throw new Error("no title");
-if (!find((n) => /password or code.*press Take control and type it on screen/.test(n.textContent))) throw new Error("no password warning");
+if (!find((n) => /password or code.*press Take over and type it on screen/.test(n.textContent))) throw new Error("no password warning");
 box.value = "half typed";
-ctx.renderTail(run, []);
-if (find((n) => n.tag === "input") !== box) throw new Error("a poll redrew the card");
+show(run);
+if (ctx.stepLog.tail.firstChild !== card || box.value !== "half typed") throw new Error("a poll redrew the card");
 box.value = "  ";
-form.on.submit({ preventDefault() {} });
+send();
 if (sent.length) throw new Error("sent a blank answer");
 box.value = " work ";
-form.on.submit({ preventDefault() {} });
-find((n) => n.textContent === "Continue without answering").on.click();
+send();
+find((n) => n.textContent === "Skip").on.click();
 ctx.stepLog.approvalSig = "";
 vm.runInContext("answered = null", ctx);
-ctx.renderTail(long, []);
+box.value = "";
+show(long);
 if (!find((n) => n.textContent === "<b>Which?</b>\nTell me.")) throw new Error("question not shown as text");
 const want = JSON.stringify([["answer", { text: "work", question: "q1" }], ["approve", { question: "q1" }]]);
 if (JSON.stringify(sent) !== want) throw new Error(JSON.stringify(sent));

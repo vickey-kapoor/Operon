@@ -287,6 +287,11 @@ class AzureVmProvider(GuestProvider):
             except GuestUnavailableError:
                 self._sleep(1.0)
 
+    def alive(self) -> bool:
+        if self._tunnel is not None and self._tunnel.poll() is not None:
+            return False  # the only way to the guest is gone
+        return super().alive()
+
     def start(self) -> None:
         if self._endpoint is not None:
             return

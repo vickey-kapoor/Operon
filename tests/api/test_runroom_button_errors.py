@@ -22,6 +22,7 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function ApiError", "  // ---- settings kept")
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function sendTask", "  // ---- run page")
   + between("  function answer(", "  function buildApproval")
   + between("  function stopRun()", "  // ---- finished run")
@@ -30,7 +31,7 @@ const code = between("  function ApiError", "  // ---- settings kept")
 let reply, calls, seen, fields;
 const field = () => ({ value: "", textContent: "", hidden: true, disabled: false, checked: false });
 const ctx = {
-  settings: { maxSteps: 5 },
+  settings: { maxSteps: 5 }, server: {},
   given: { files: [], folder: null }, renderGiven: () => {}, renderOptions: () => {},
   currentRunId: "run-a",
   lastRun: { done: false },

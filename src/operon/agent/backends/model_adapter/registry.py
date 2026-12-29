@@ -187,12 +187,13 @@ class CatalogEntry(_Strict):
     label: str | None = Field(default=None, min_length=1)
     osworld: bool = False
     osworld_default: bool = False
+    run_room: bool = False
 
     @model_validator(mode="after")
     def _check_osworld(self) -> "CatalogEntry":
         if self.alias_of:
-            if self.pricing or self.price_change or self.label or self.osworld or self.osworld_default:
-                raise ValueError("an alias has no pricing, price_change, label or osworld flags of its own")
+            if self.pricing or self.price_change or self.label or self.osworld or self.osworld_default or self.run_room:
+                raise ValueError("an alias has no pricing, price_change, label, osworld or run_room flags of its own")
         elif self.pricing is None:
             raise ValueError("a catalog entry needs pricing (or alias_of)")
         prices = [self.pricing, self.price_change.pricing if self.price_change else None]
@@ -204,6 +205,8 @@ class CatalogEntry(_Strict):
             raise ValueError("only a gemini catalog entry can be osworld (OSWorld runs other models through profiles)")
         if self.osworld_default and not self.osworld:
             raise ValueError("osworld_default must be a gemini model with osworld: true")
+        if self.run_room and not (self.label and self.provider == "gemini"):
+            raise ValueError("only a gemini catalog entry with a label can be run_room")
         return self
 
 

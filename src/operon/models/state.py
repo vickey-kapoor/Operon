@@ -139,6 +139,9 @@ class AgentState(StrictModel):
     # KAN-557: started from a paired phone. Kept for the whole run, whoever resumes it: no file or shell
     # tools (agent/phone_limits.py), and only these runs are seen on the phone's port.
     from_phone: bool = False
+    # KAN-625: the Gemini model this run's steps are asked of, fixed for the whole run. None: not recorded
+    # (a run saved before, or another model service).
+    model: str | None = None
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action

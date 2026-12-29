@@ -18,8 +18,10 @@
 # It takes ffmpeg from the script's backup address (KAN-525), so every run of it proves that address works.
 # The fourth job, setup-debian, does the same for the first OSWorld's setup scripts: scripts/osworld-vm/setup-full.sh (the
 # full list, KAN-524), which runs setup.sh first.
+# The fifth job, setup-runner (KAN-579), sets up a free ubuntu-latest runner with the two scripts a split part of the full
+# list runs, setup-runner.sh and setup-full.sh: no image, no key.
 # A pull request runs only the jobs its changed files can affect (KAN-528): the first job, `changes`, maps each path below
-# to jobs. When it cannot tell (no list, no known path, or it failed) all four run. Add a new path to `paths` and to its
+# to jobs. When it cannot tell (no list, no known path, or it failed) all five run. Add a new path to `paths` and to its
 # map together. A manual run skips `changes`.
 name: Replay OSWorld tasks on a free desktop
 
@@ -42,6 +44,7 @@ on:
       - 'scripts/osworld-vm/setup-v2.sh'
       - 'scripts/osworld-vm/setup.sh'
       - 'scripts/osworld-vm/setup-full.sh'
+      - 'scripts/osworld-vm/setup-runner.sh'
       - 'evals/osworld_full.json'
       - 'infra/gcp/startup.sh'
 
@@ -65,6 +68,7 @@ jobs:
       probe_v2: ${{ steps.choose.outputs.probe_v2 }}
       setup_v2_debian: ${{ steps.choose.outputs.setup_v2_debian }}
       setup_debian: ${{ steps.choose.outputs.setup_debian }}
+      setup_runner: ${{ steps.choose.outputs.setup_runner }}
     steps:
       - name: Choose from the changed files
         id: choose
@@ -75,29 +79,30 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
-          probe=false probe_v2=false v2_debian=false debian=false known=false
+          probe=false probe_v2=false v2_debian=false debian=false runner=false known=false
           # The files API stops at 3000 files, so a list that long may be cut short and is not trusted.
           if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
               && [ "$CHANGED_FILES" -lt 3000 ]; then
             while IFS= read -r file; do
               case "$file" in
                 .github/workflows/osworld-free.yml | evals/osworld_free.py | evals/bench_runner.py)
-                  probe=true probe_v2=true v2_debian=true debian=true known=true ;;
+                  probe=true probe_v2=true v2_debian=true debian=true runner=true known=true ;;
                 evals/osworld_v2.py | evals/osworld_v2_tasks.py | scripts/osworld-vm/setup-v2.sh)
                   probe_v2=true v2_debian=true known=true ;;
                 evals/osworld_v2_demo_task.py | evals/osworld_v2_demo_recording.json) probe_v2=true known=true ;;
                 scripts/osworld-vm/setup.sh | scripts/osworld-vm/setup-full.sh | evals/osworld_full.json)
-                  debian=true known=true ;;
+                  debian=true runner=true known=true ;;
+                scripts/osworld-vm/setup-runner.sh) runner=true known=true ;;
                 infra/gcp/startup.sh) v2_debian=true debian=true known=true ;;
               esac
             done <<<"$files"
           fi
           if [ "$known" = false ]; then
             echo "::notice::cannot tell what this change affects, so every check runs"
-            probe=true probe_v2=true v2_debian=true debian=true
+            probe=true probe_v2=true v2_debian=true debian=true runner=true
           fi
-          printf 'probe=%s\nprobe_v2=%s\nsetup_v2_debian=%s\nsetup_debian=%s\n' \
-            "$probe" "$probe_v2" "$v2_debian" "$debian" | tee -a "$GITHUB_OUTPUT"
+          printf 'probe=%s\nprobe_v2=%s\nsetup_v2_debian=%s\nsetup_debian=%s\nsetup_runner=%s\n' \
+            "$probe" "$probe_v2" "$v2_debian" "$debian" "$runner" | tee -a "$GITHUB_OUTPUT"
 
   probe:
     name: Probe whether OSWorld boots here, and replay recordings
@@ -455,3 +460,22 @@ jobs:
       - name: Install OSWorld's Python code and Operon and load both (the paid VM's script)
         shell: bash
         run: OSW_PYTHON_ONLY=1 scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"
+
+  setup-runner:
+    name: Check that a free runner can be set up for the OSWorld full list
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.changes.outputs.setup_runner != 'false' || inputs.probe_only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up the runner
+        run: scripts/osworld-vm/setup-runner.sh
+      - name: Set up OSWorld and Operon
+        run: scripts/osworld-vm/setup-full.sh "$GITHUB_WORKSPACE"

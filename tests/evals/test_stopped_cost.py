@@ -178,6 +178,7 @@ def test_a_browser_runner_saves_its_report_before_the_first_task_and_names_it_in
 
 @pytest.mark.parametrize("workflow, job, bench_dir", [
     ("osworld-bench.yml", "bench", ".var/bench"), ("osworld-full-bench.yml", "bench", ".var/bench"),
+    ("osworld-full-bench.yml", "split", ".var/bench"),
     ("waa-bench.yml", "waa", ".var/bench"), ("webarena.yml", "run", "webarena-out"),
     ("mind2web.yml", "run", "mind2web-out"), ("webgames.yml", "run", "webgames-out"),
     ("sanity.yml", "run", ".var/bench/sanity"),

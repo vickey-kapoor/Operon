@@ -436,16 +436,18 @@ def test_the_split_benchmark_workflows_take_the_catalogs_models(name: str) -> No
     assert " | ".join(profiles) in check, fix
     allowed = "(" + " | ".join(['""', *bench_runner.GEMINI_MODELS, *bench_runner.GEMINI_ALIASES]) + ")"  # KAN-510
     assert f'case "$OSWORLD_GEMINI_MODEL" in {allowed}' in check, fix
-    job = wf["jobs"][{"osworld-v2-bench.yml": "osworld_v2", "waa-bench.yml": "waa", "osworld-full-bench.yml": "bench"}[name]]
-    run = next(s for s in job["steps"] if s.get("name") == "Run the tasks")
-    env = {**job.get("env", {}), **run.get("env", {})}
-    model = "inputs.model != 'gemini' && inputs.model || ''"  # these workflows say "gemini" for Gemini
-    assert env["MODEL"] == f"${{{{ {model} }}}}"
-    assert env["ANTHROPIC_API_KEY"] == f"${{{{ startsWith({model}, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}}}"
-    assert env["OPENAI_API_KEY"] == (
-        f"${{{{ (startsWith({model}, 'openai') || startsWith({model}, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}}}")
-    assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
-    assert 'args+=(--model "$MODEL")' in run["run"] and 'args+=(--gemini-model "$OSWORLD_GEMINI_MODEL")' in run["run"]
+    jobs = {"osworld-v2-bench.yml": ["osworld_v2"], "waa-bench.yml": ["waa"],
+            "osworld-full-bench.yml": ["bench", "split"]}[name]
+    for job in (wf["jobs"][job_id] for job_id in jobs):
+        run = next(s for s in job["steps"] if s.get("name") == "Run the tasks")
+        env = {**job.get("env", {}), **run.get("env", {})}
+        model = "inputs.model != 'gemini' && inputs.model || ''"  # these workflows say "gemini" for Gemini
+        assert env["MODEL"] == f"${{{{ {model} }}}}"
+        assert env["ANTHROPIC_API_KEY"] == f"${{{{ startsWith({model}, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}}}"
+        assert env["OPENAI_API_KEY"] == (
+            f"${{{{ (startsWith({model}, 'openai') || startsWith({model}, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}}}")
+        assert env["OSWORLD_GEMINI_MODEL"] == "${{ inputs.gemini_model }}"
+        assert 'args+=(--model "$MODEL")' in run["run"] and 'args+=(--gemini-model "$OSWORLD_GEMINI_MODEL")' in run["run"]
     envs = [j.get("env", {}) for j in wf["jobs"].values()]
     envs += [s.get("env", {}) for j in wf["jobs"].values() for s in j.get("steps", [])]
     assert all("GEMINI_MODEL" not in e for e in envs)
@@ -1039,7 +1041,7 @@ def test_kan_510_an_old_default_name_next_to_a_registry_model_is_refused(model, 
 _GEMINI_WORKFLOWS = [("osworld-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("osworld-v2-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
                      ("waa-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 1),
-                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 2), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
+                     ("osworld-full-bench.yml", "OSWORLD_GEMINI_MODEL", 1, 4), ("mind2web.yml", "GEMINI_MODEL_ID", 1, 1),
                      ("webarena.yml", "GEMINI_MODEL_ID", 1, 1), ("webgames.yml", "GEMINI_MODEL_ID", 1, 1)]
 
 

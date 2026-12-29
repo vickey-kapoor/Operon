@@ -167,7 +167,7 @@ def test_patience_retries_comment_says_the_field_is_kept_for_old_reports() -> No
 
 def test_fresh_look_stop_test_name_does_not_mention_a_no_progress_update() -> None:
     source = _read("tests/agent/test_loop_fresh_look.py")
-    lessons = _read("src/operon/agent/CLAUDE.md")
+    lessons = _read("docs/lessons/agent.md")
     old = "test_a_stop_during_the_look_writes_no_trace_hint_or_no_progress_update"
     new = "test_a_stop_during_the_look_writes_no_trace_or_hint"
     assert old not in source

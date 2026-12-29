@@ -509,7 +509,9 @@ def _total_cost(data: dict[str, Any], digits: int) -> str:
     """The run's cost as printed. The reserve charged to an unpriced turn is not a known cost, so it is left out of the
     figure given as known; what the turn's priced calls recorded stays in (KAN-513)."""
     charged = sum(ROUND_RESERVE_PER_MODEL for row in data["results"] if charged_text(row))
-    return bench_runner.total_cost_text(data["results"], data["summary"]["cost_usd"] - charged, digits, "turn")
+    # The total is rounded and the reserves are not, so the difference can fall just below zero.
+    known = max(0.0, round(data["summary"]["cost_usd"] - charged, 6))
+    return bench_runner.total_cost_text(data["results"], known, digits, "turn")
 
 
 def label(model: str) -> str:

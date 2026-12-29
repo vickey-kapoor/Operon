@@ -186,6 +186,16 @@ def test_kan_513_the_run_room_total_says_the_gap():
     assert run_room_live.table(data(partly)).endswith("Total cost: $0.1000 known, 1 turn's cost not recorded")
 
 
+@pytest.mark.parametrize("turns", [3, 5, 6, 7])
+def test_kan_513_reserve_only_run_room_turns_never_total_below_zero(turns):
+    reserve = run_room_live.ROUND_RESERVE_PER_MODEL
+    row = {**_row(None, uncounted=True), "cost_usd": reserve, "task": "t", "model_profile": "m", "page": "pass",
+           "model_verdict": "solved"}
+    data = {"results": [row] * turns, "summary": {"cost_usd": round(reserve * turns, 6)}, "complete": True}
+
+    assert run_room_live.table(data).endswith(f"Total cost: $0.0000 known, {turns} turns' cost not recorded")
+
+
 def test_kan_513_the_run_room_page_total_says_the_gap(tmp_path):
     model = next(iter(run_room_live.MODELS))
     task = run_room_live.turn_order()[0][0]

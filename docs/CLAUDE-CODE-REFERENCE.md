@@ -115,7 +115,8 @@ Approve), `~/.operon` and a local `.env`.
   it, with no second approval in Jira. An epic with no spec (none exists or it cannot have one) she approves by writing
   her approval on the epic itself, which covers its stories the same way; she never has to approve story by story. A story added after her approval needs a new yes. Small bugs have no spec: they
   sit under the epic KAN-585 "Bug fixes" and start without asking her (`tech-debt`), at most 5
-  a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). Other work with no spec stays under
+  a week, picked by whether they affect her use of Operon; the rest wait (Vickey, 2026-12-27). When nothing else can start,
+  the project chat may go past 5, keeping up to two small fixes running (Vickey, 2026-12-28). Other work with no spec stays under
   KAN-380 "Operon open work".
 - **One home per thing (Vickey, 2026-12-27).** Rules live only in this repo, Jira holds the work and its state,
   Confluence holds specs and a short home page. A task file outside the repo says how to run its task and links here.

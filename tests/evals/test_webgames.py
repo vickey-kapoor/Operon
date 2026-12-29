@@ -347,7 +347,14 @@ def test_the_server_records_completions(site_dir: Path) -> None:
                            ("/api/record-completion", "not json"), ("/api/record-completion", "[1]")):
             status, _, data = _ask(server, path, method="POST", body=body)
             assert (status, json.loads(data)) == (200, {"success": True})
-        assert _ask(server, "/api/record-completion", method="POST", body="x" * 20_000)[0] == 413
+        # Headers only: a body the server rejects unread makes its close a reset (WinError 10053, KAN-617).
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        conn.putrequest("POST", "/api/record-completion", skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{server.port}")
+        conn.putheader("Content-Length", "20000")
+        conn.endheaders()
+        assert conn.getresponse().status == 413
+        conn.close()
         assert _ask(server, "/api/other", method="POST", body="{}")[0] == 404
         assert server.completed == {"one"}
 

@@ -80,7 +80,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     scanning it), except an edit to the four non-paid workflows (`ci.yml`, `security.yml`, `red-test.yml`,
     `dashboard-data.yml`, `WORKFLOWS_FREE` in `scripts/pr_gate.py`), which is risky (Vickey,
     2026-12-02: they run no paid job, and every paid job waits for her Approve in the `paid-runs` environment; adding,
-    removing or renaming one still waits); every file in a `.claude/` folder at any depth (plain agent definitions and skill files too: `.github/CODEOWNERS` owns the whole folder, KAN-343), and any `.mcp.json`; the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); the code owners file (`.github/CODEOWNERS`, and `CODEOWNERS` or `docs/CODEOWNERS` if one is added, KAN-343); `evals/**` except
+    removing or renaming one still waits); every file in a `.claude/` folder at any depth (plain agent definitions and skill files too: `.github/CODEOWNERS` owns the whole folder, KAN-343), and any `.mcp.json`; the merge check (`scripts/pr_gate.py`, `scripts/gate_common.py`, `scripts/post_review_check.py`, `tests/ci/test_pr_gate.py`, `docs/verifier-app.md`); the code owners file (`.github/CODEOWNERS`, and `CODEOWNERS` or `docs/CODEOWNERS` if one is added, KAN-343); the test files a paid job imports with a model key in its environment (`tests/__init__.py`, `tests/browser_e2e/__init__.py`, `tests/browser_e2e/site.py`, `tests/browser_e2e/task_pages.py`, `tests/run_room_report.py`, KAN-603); `evals/**` except
     JSON recordings under `evals/recordings/`, an edit to a free module (`EVALS_FREE` in `scripts/pr_gate.py`: the
     offline `evals/harness.py`, `scenarios.py`, `scripted_recordings.py`, `__main__.py`, and the old own-suite runners
     no paid workflow runs, `live_hybrid_bench.py`, `live_smoke.py`, `live_view_check.py`; `live_desktop_bench.py`
@@ -107,7 +107,7 @@ full rule; AGENTS.md and docs/CLAUDE-CODE-REFERENCE.md point here.
     evals and script edits above.
   - When unsure, or when a file cannot be read, it is `needs-vickey`. A `low-risk` label never overrides this.
 - **No paid run without Vickey's explicit OK for that run and its cost:** no `/bench` comment, no manual start of
-  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml` or `sanity.yml`, no local run with a real model key, and no PR whose own CI
+  `benchmark.yml`, `grounding.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml`, `mind2web.yml`, `webarena.yml`, `webgames.yml`, `sanity.yml` or `run-room-live.yml`, no local run with a real model key, and no PR whose own CI
   would use a model key. Approval is per PR and per run: an earlier "merge", a "yes" to another question, a green check,
   a clean Codex review or a reviewer PASS do not count. Every paid job runs in the `paid-runs` environment and waits for
   Vickey's Approve in GitHub (KAN-282); an agent never approves a waiting `paid-runs` run (no pending_deployments call, no

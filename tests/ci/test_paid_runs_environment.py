@@ -408,6 +408,7 @@ def test_a_caller_passes_model_keys_by_name_to_a_callee_that_declares_them_and_g
         ("sanity.yml", "run"),
         ("webgames.yml", "run"),
         ("webgames.yml", "dry-run"),
+        ("run-room-live.yml", "run"),
     ],
 )
 def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:

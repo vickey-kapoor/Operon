@@ -30,6 +30,11 @@
 /evals @vickey-kapoor
 /infra @vickey-kapoor
 /tests/ci/test_pr_gate.py @vickey-kapoor
+/tests/__init__.py @vickey-kapoor
+/tests/browser_e2e/__init__.py @vickey-kapoor
+/tests/browser_e2e/site.py @vickey-kapoor
+/tests/browser_e2e/task_pages.py @vickey-kapoor
+/tests/run_room_report.py @vickey-kapoor
 /docs/verifier-app.md @vickey-kapoor
 /src/operon/models/usage.py @vickey-kapoor
 /src/operon/models/catalog.py @vickey-kapoor
@@ -43,6 +48,11 @@
 /src/operon/api/run_usage.py @vickey-kapoor
 # A package next to a listed module would shadow it (KAN-230), so the gate treats it as that module.
 /tests/ci/test_pr_gate @vickey-kapoor
+/tests/__init__ @vickey-kapoor
+/tests/browser_e2e/__init__ @vickey-kapoor
+/tests/browser_e2e/site @vickey-kapoor
+/tests/browser_e2e/task_pages @vickey-kapoor
+/tests/run_room_report @vickey-kapoor
 /src/operon/models/usage @vickey-kapoor
 /src/operon/models/catalog @vickey-kapoor
 /src/operon/core/settings @vickey-kapoor

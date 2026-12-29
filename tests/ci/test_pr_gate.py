@@ -1360,6 +1360,7 @@ def test_evals_claude_md_is_risky_as_docs_and_a_rules_file() -> None:
         ".github/workflows/sanity.yml",
         ".github/workflows/sanity-free.yml",
         ".github/workflows/webgames.yml",
+        ".github/workflows/run-room-live.yml",
         ".github/workflows/pr-gate.yml",
         ".github/workflows/gate-dryrun-called.yml",
         ".github/workflows/brand-new.yml",
@@ -3335,7 +3336,7 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 # only notice a listed workflow starting to look like a paid one.
 _PAID_WORKFLOWS = (
     "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml", "webgames.yml",
-    "gate-dryrun.yml", "gate-dryrun-called.yml",
+    "run-room-live.yml", "gate-dryrun.yml", "gate-dryrun-called.yml",
     "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
     "osworld-full-bench.yml",
 )
@@ -3887,7 +3888,7 @@ def test_an_updated_branch_dispatches_the_free_checks() -> None:
     assert 'gh workflow run red-test.yml --repo "$REPO" --ref "$branch" -f "pr=$n"' in run
     for banned in ("benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "webgames.yml",
                    "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
-                   "osworld-full-bench.yml", "sanity.yml"):
+                   "osworld-full-bench.yml", "sanity.yml", "run-room-live.yml"):
         assert banned not in run, banned
     assert run.index("^[0-9]+:[0-9a-f]{40}:[0-9a-f]{40}:[A-Za-z0-9._/-]+$") < run.index("gh workflow run")
     for needle in ("-*", "/*", "*..*"):
@@ -5158,6 +5159,49 @@ def test_kan_343_the_code_owners_file_waits_for_vickey(path: str) -> None:
     for status in ("modified", "added", "removed"):
         assert gate.classify([CF(path, status)], is_fork=False)[0] == "needs-vickey", (path, status)
     assert gate.paid_category(path) == "merge check"  # NEEDS_VICKEY_SUMMARY names it, pr-gate.yml stays as is
+
+
+def _tests_files_paid_entry_points_import() -> set[str]:
+    """The files under tests/ that the eval modules a paid run reaches import, lazy imports and package files too."""
+    mods = _evals_modules()
+    todo = [(mods[name].relative_to(ROOT).as_posix()) for name in _paid_eval_closure()]
+    found: set[str] = set()
+    seen: set[str] = set()
+    while todo:
+        rel = todo.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        package = rel.split("/")[:-1]
+        for node in ast.walk(ast.parse((ROOT / rel).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: len(package) - node.level + 1] if node.level else []
+                module = ".".join([*base, *([node.module] if node.module else [])])
+                names = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for name in names:
+                parts = name.split(".")
+                if parts[0] != "tests":
+                    continue
+                for end in range(1, len(parts) + 1):  # each package on the way runs its __init__.py
+                    path = "/".join(parts[:end])
+                    for hit in (f"{path}.py", f"{path}/__init__.py"):
+                        if (ROOT / hit).is_file():
+                            found.add(hit)
+                            todo.append(hit)
+    return found
+
+
+def test_a_tests_file_that_a_paid_run_imports_waits_for_vickey() -> None:
+    found = _tests_files_paid_entry_points_import()
+    assert {"tests/__init__.py", "tests/browser_e2e/__init__.py", "tests/browser_e2e/site.py",
+            "tests/browser_e2e/task_pages.py", "tests/run_room_report.py"} <= found
+    for path in sorted(found):
+        assert gate.classify([gate.ChangedFile(path, "modified")], False)[0] == "needs-vickey", path
+        assert _is_owned(path), path
 
 
 # KAN-343: a small CODEOWNERS reader that follows GitHub's documented gitignore-style rules, so the file can be checked

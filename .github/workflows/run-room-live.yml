@@ -1,0 +1,319 @@
+name: Run the Run room with live models (paid)
+run-name: Run room live (manual)
+
+# Nine tasks done in the Run room by a headless browser with three live models (evals/run_room_live.py, KAN-603):
+# Gemini, claude-haiku-5-5 and gpt-6-luna, on made-up local pages. It is a UI test, never a benchmark score. Every run
+# spends model credits, so nothing starts it for you: there is no schedule, it is started by hand after Vickey's OK, and
+# the job that holds the keys waits for her Approve in paid-runs (KAN-282). The whole run costs at most max_cost_usd
+# (0.5 or less); a task
+# stops at 0.03 between steps, so rounds stop before the cap; one very long last answer could pass it slightly, and
+# several timed-out Claude or Gemini calls in one turn are bounded only by the 5-minute limit and charged a flat 0.07.
+#
+# Jobs: check-inputs (free, no key, outside paid-runs), then run (paid) or, in a dry run, dry-run (all 27 turns against
+# a local stand-in: no environment, no key, $0). run checks out the default branch only and has one step for each of the
+# 27 turns (nine tasks, three models, in evals.run_room_live.turn_order()), each with only its own model's key.
+# A paid run cannot be re-run, since a re-run would spend a whole new cap: start a new one. A dry run can be re-run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_cost_usd:
+        description: "The cap for the whole run, all models together, in USD (0.21 to 0.5)"
+        default: "0.5"
+      dry_run:
+        description: "Play all 27 turns against a local stand-in and stop: no key, no model call, $0"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: run-room-live
+  cancel-in-progress: false
+
+jobs:
+  check-inputs:
+    name: Check the run settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      MAX_COST_USD: ${{ inputs.max_cost_usd }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Check the run settings
+        run: |
+          # [[ =~ ]] matches the whole value; grep would pass a value with one good line among others.
+          if ! [[ "$MAX_COST_USD" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap > 0 && cap <= 0.5) }'; then
+            echo "::error::max_cost_usd must be a number above 0 and at most 0.5"; exit 1
+          fi
+          # Three times ROUND_RESERVE_PER_MODEL in evals/run_room_live.py: below it no task starts.
+          if ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.21) }'; then
+            echo "::error::max_cost_usd must be at least 0.21: no task starts with less, so nothing would run"; exit 1
+          fi
+
+      # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
+      - name: Refuse to run again
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && [ "$DRY_RUN" != true ]; then
+            echo "::error::Nothing ran: a re-run would spend a whole new max_cost_usd. Start a new run instead."; exit 1
+          fi
+
+  dry-run:
+    name: Play every turn against a stand-in
+    needs: check-inputs
+    if: ${{ inputs.dry_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Play all 27 turns for $0
+        run: uv run python -m evals.run_room_live dry-run --out runroom-dry-run
+
+  run:
+    name: Run the live Run room tasks
+    needs: check-inputs
+    # A re-run would spend a whole new cap, so it is refused. No status function, so success() of check-inputs holds.
+    if: ${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    # 27 turns, each at most OPERON_MAX_TASK_MINUTES (5) of the run and a few waits, plus setup.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
+    environment: paid-runs
+    env:
+      PYTHONUNBUFFERED: "1"
+      UV_PYTHON: "3.14"
+      MAX_COST_USD: ${{ inputs.max_cost_usd }}
+    steps:
+      # Always the default branch: a PR's code never runs with a key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Install dependencies (exact versions from uv.lock)
+        run: uv sync --locked --extra dev
+
+      - name: Install Chromium
+        id: setup
+        run: uv run playwright install --with-deps chromium
+
+      # One step for each turn, in the order of evals.run_room_live.turn_order() (a test keeps them equal). Each holds
+      # only its own model's key. The runner stops by itself when the cap or the early stop says so, and a turn that
+      # cannot run never stops the next one.
+      - name: "easy-1 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-1 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-1 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-1 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-1 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-1 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-2 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-2 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-2 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-2 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-2 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-2 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-3 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-3 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-3 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-3 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "easy-3 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task easy-3 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-1 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-1 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-1 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-1 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-1 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-1 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-2 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-2 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-2 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-2 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-2 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-2 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-3 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-3 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-3 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-3 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "medium-3 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task medium-3 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-1 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-1 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-1 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-1 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-1 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-1 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-2 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-2 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-2 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-2 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-2 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-2 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-3 with gpt"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-3 --model gpt --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-3 with gemini"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-3 --model gemini --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      - name: "hard-3 with claude"
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run_room_live turn --task hard-3 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
+
+      # always(), so a cancelled job or one at its time limit still says what it spent. Fails the run when the page
+      # showed something untrue, or when no turn got a verdict on a model.
+      - name: Report
+        if: ${{ always() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          uv run python -m evals.run_room_live report runroom-out | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The repository is public and a signed-in user can download the artifact: take any key out of the text files
+      # first. The system Python, so it also runs after a failed setup.
+      - name: Take any key out of the files to upload
+        id: scrub
+        if: always()
+        run: python3 -m evals.run_room_live scrub runroom-out
+
+      # The page, its JSON (the "Save run results to dashboard" workflow imports it for the cost, KAN-543) and each
+      # turn's pictures, video, server log and run folder. The data is made up.
+      - name: Upload the report
+        if: ${{ always() && steps.scrub.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runroom-report
+          path: |
+            runroom-out/run-room-live.html
+            runroom-out/runroom-*.json
+            runroom-out/turns/*/result.json
+            runroom-out/turns/*/serve.log
+            runroom-out/turns/*/*.jpg
+            runroom-out/turns/*/video.webm
+            runroom-out/turns/*/runs/**
+          if-no-files-found: ignore
+          retention-days: 30

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
-from operon.agent.app_catalog import launch_targets, on_gnome_machine
+from operon.agent.app_catalog import launch_targets, on_osworld_machine
 from operon.agent.ask_user import (
     ASK_USER,
     ASKED,
@@ -121,7 +121,7 @@ def _custom_tools(environment: str) -> list[dict[str, Any]]:
 def _environment_tools(environment: str) -> list[dict[str, Any]]:
     if environment == "desktop":
         instead = (
-            "clicking Activities, the dock or desktop icons" if on_gnome_machine() else "using the Start menu or panel"
+            "clicking Activities, the dock or desktop icons" if on_osworld_machine() else "using the Start menu or panel"
         )
         return [{
             "type": "function",

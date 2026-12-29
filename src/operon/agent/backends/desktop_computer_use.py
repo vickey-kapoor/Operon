@@ -8,7 +8,7 @@ from typing import Any
 from operon.agent.app_catalog import (
     APP_LAUNCH_TARGETS,
     launch_targets,
-    on_gnome_machine,
+    on_osworld_machine,
 )
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.clients.gemini_computer_use import GeminiComputerUseClient
@@ -24,7 +24,7 @@ def launch_app_function(targets: dict[str, str] | None = None) -> dict[str, Any]
     configured platform's catalog, see ``app_catalog.launch_targets``)."""
     apps = sorted(launch_targets() if targets is None else targets)
     # Named targets (the Windows constant below) keep the Windows wording.
-    if targets is None and on_gnome_machine():
+    if targets is None and on_osworld_machine():
         places = "Activities, the dock or desktop icons"
     else:
         places = "the Start menu, taskbar or desktop icons"

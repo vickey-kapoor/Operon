@@ -10,7 +10,7 @@ from operon.agent.app_catalog import (
     LINUX,
     desktop_platform,
     launch_targets,
-    on_gnome_machine,
+    on_osworld_machine,
 )
 from operon.agent.backends.model_adapter.actions import CoordinateMapper, NeutralAction
 from operon.agent.backends.model_adapter.images import SentImage
@@ -37,7 +37,7 @@ class PromptContext:
     @staticmethod
     def environment_rules(environment: str) -> str:
         if environment == "desktop":
-            if on_gnome_machine():
+            if on_osworld_machine():
                 platform, menu = "Linux (Ubuntu GNOME)", "Activities overview or dock"
             elif desktop_platform() == LINUX:
                 platform, menu = "Linux (XFCE)", "Applications menu or panel"

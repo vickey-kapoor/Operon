@@ -150,7 +150,7 @@ def desktop_platform() -> str:
     return get_settings().desktop_platform
 
 
-def on_gnome_machine() -> bool:
+def on_osworld_machine() -> bool:
     """The OSWorld machine is Ubuntu GNOME whatever the host's desktop platform says."""
     from operon.core.settings import get_settings
 

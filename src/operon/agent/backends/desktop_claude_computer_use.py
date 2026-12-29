@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from operon.agent.app_catalog import LINUX, desktop_platform, on_gnome_machine
+from operon.agent.app_catalog import LINUX, desktop_platform, on_osworld_machine
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
@@ -19,7 +19,7 @@ class DesktopClaudeComputerUseBackend(BrowserClaudeComputerUseBackend):
 
     @property
     def system_prompt(self) -> str:  # type: ignore[override]
-        if on_gnome_machine():
+        if on_osworld_machine():
             platform = "Linux (Ubuntu GNOME)"
         else:
             platform = "Linux" if desktop_platform() == LINUX else "Windows"

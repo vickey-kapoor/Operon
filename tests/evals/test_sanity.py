@@ -21,6 +21,7 @@ from evals import sanity as s
 from evals import sanity_tasks as tasks
 from evals.bench_runner import MODEL_LABELS
 from evals.failure_cause import NO_RUN_BEFORE_LIMIT
+from tests.free_port import free_port
 
 CONTENTS = tasks.ORIGINAL
 
@@ -115,11 +116,7 @@ def test_the_cell_check_reads_repeated_cells_and_rows() -> None:
 def test_the_page_server_serves_both_pages_and_records_only_the_click(tmp_path: Path) -> None:
     script = tmp_path / "server.py"
     script.write_text(tasks.SERVER_SCRIPT, encoding="utf-8")
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     base = f"http://127.0.0.1:{port}"
     server = subprocess.Popen([sys.executable, "-I", str(script), str(port), "walrus"])  # alone, as on the VM

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import http.client
-import random
 import socket
 import sys
 import types
@@ -12,6 +11,7 @@ import httpx
 import pytest
 
 from operon import cli
+from tests.free_port import free_port
 
 _KEY = "app-test-key-0123456789abcdef"
 
@@ -287,7 +287,7 @@ def test_the_window_keeps_its_storage_in_an_owner_only_folder_between_launches(m
     monkeypatch.setenv("API_KEYS", _KEY)
     fake = FakeWebview()
     monkeypatch.setitem(sys.modules, "webview", fake)
-    monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", _free_port())
+    monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", free_port())
     assert cli.main(["app"]) == 0
     args = fake.started[0]
     assert args["private_mode"] is False
@@ -298,25 +298,12 @@ def test_the_window_keeps_its_storage_in_an_owner_only_folder_between_launches(m
         assert (os.stat(storage).st_mode & 0o777) == 0o700
 
 
-def _free_port() -> int:
-    # Below every OS's ephemeral range, so another test's outgoing connection cannot take it between launches.
-    for _ in range(50):
-        port = random.randrange(20000, 30000)
-        with socket.socket() as probe:
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        return port
-    raise RuntimeError("no free port in 20000-29999")
-
-
 def test_without_a_port_the_app_uses_the_same_port_each_launch(monkeypatch) -> None:
     """The window's storage belongs to the page's origin, so the port must not change between launches."""
     from operon import app_window
 
     monkeypatch.setenv("API_KEYS", _KEY)
-    port = _free_port()
+    port = free_port()
     monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", port)
     ports = []
     for _ in range(2):
@@ -332,7 +319,7 @@ def test_a_relaunch_gets_the_same_port_while_the_last_connection_is_in_time_wait
     from operon import app_window
 
     monkeypatch.setenv("API_KEYS", _KEY)
-    port = _free_port()
+    port = free_port()
     monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", port)
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
 

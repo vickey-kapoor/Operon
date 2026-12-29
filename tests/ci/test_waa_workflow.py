@@ -20,6 +20,7 @@ import yaml
 
 from evals import waa
 from evals.bench_runner import job_minutes
+from tests.free_port import free_port
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "waa-bench.yml"
@@ -914,10 +915,7 @@ def _start_receiver(tmp: Path, folder: Path, lifetime: str = "30"):
     if sys.platform == "darwin":
         pytest.skip("the diag receiver runs only in the Linux build container; it did not start in time on macOS")
     import socket
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
+    port = free_port("0.0.0.0")  # the receiver binds every address
     proc = subprocess.Popen([sys.executable, "-c", _snippet("DIAG_RECEIVER"), str(port), str(folder), lifetime],
                             stdout=(tmp / f"receiver-{port}.log").open("w"), stderr=subprocess.STDOUT)
     # HTTPServer listens before the receiver prints its line, so a connection alone can win that race (CI run 51146896571):
@@ -962,8 +960,8 @@ def test_the_diag_receiver_writes_three_known_paths_and_nothing_else(tmp_path: P
         assert (folder / "diag-log.txt").read_bytes() == b"setup log"
         assert _post(port, "/net", b"ports", "5") == 200 and _post(port, "/task", b"task", "4") == 200
         assert (folder / "diag-net.txt").read_bytes() == b"ports" and (folder / "diag-task.txt").read_bytes() == b"task"
-        assert _post(port, "/etc/passwd", b"x", "1") == 404
-        assert _post(port, "/log/../x", b"x", "1") == 404
+        assert _post(port, "/etc/passwd", b"", "1") == 404  # no body: it is never read (KAN-617)
+        assert _post(port, "/log/../x", b"", "1") == 404
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/log")
         assert conn.getresponse().status == 404

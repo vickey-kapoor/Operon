@@ -58,8 +58,8 @@ class Label:
 class Graded:
     label: Label
     verdicts: tuple[bool | None, ...]
-    # What the judge calls for this label cost, over all repeats.
-    cost_usd: float = 0.0
+    # What the judge calls for this label cost, over all repeats; None when a call has no known price.
+    cost_usd: float | None = 0.0
 
     @property
     def verdict(self) -> bool | None:
@@ -183,13 +183,19 @@ def check_row(graded: list[Graded], summary: dict, judge_model: str, repeat: int
         "agreement": summary["self_agreement"],
         "false_passes": summary["false_positive"],
         "false_fails": summary["false_negative"],
-        "cost_usd": round(sum(g.cost_usd for g in graded), 6),
+        "cost_usd": total_cost(graded),
         "disagreements": [
             {"task": g.label.task, "screenshot": Path(g.label.screenshot).name, "label": g.label.label, "judge": g.verdict}
             for g in graded
             if g.verdict is not g.label.label
         ],
     }
+
+
+def total_cost(graded: list[Graded]) -> float | None:
+    """The judge's spend over all labels; None (saved as NULL) when any of them has no known cost."""
+    costs = [g.cost_usd for g in graded if g.cost_usd is not None]
+    return round(sum(costs), 6) if len(costs) == len(graded) else None
 
 
 def save_check(conn, row: dict) -> None:
@@ -214,7 +220,9 @@ async def judge_labels(labels: list[Label], judge, repeat: int = 1, concurrency:
             return Graded(label, (None,))
         async with gate:
             answers = [await judge(task, label.screenshot) for _ in range(repeat)]
-        return Graded(label, tuple(a.goal_visible for a in answers), round(sum(a.cost_usd or 0.0 for a in answers), 6))
+        cost = (None if any(a.cost_usd is None or a.unpriced_model for a in answers)
+                else round(sum(a.cost_usd for a in answers), 6))
+        return Graded(label, tuple(a.goal_visible for a in answers), cost)
 
     return list(await asyncio.gather(*(one(label) for label in labels)))
 
@@ -256,7 +264,8 @@ def main(argv: list[str]) -> int:
     else:
         print(f"judge {args.judge_model}")
         print(format_score(graded, summary, unlabelled))
-        print(f"judge calls cost ${sum(g.cost_usd for g in graded):.4f}")
+        total = total_cost(graded)
+        print("judge calls: cost not recorded" if total is None else f"judge calls cost ${total:.4f}")
     if args.save:
         from evals.dashboard import connect
 

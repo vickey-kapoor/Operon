@@ -3588,10 +3588,17 @@ def test_every_required_check_is_a_job_name_in_ci_security_or_red_test() -> None
     assert set(gate.REQUIRED_CHECKS) <= allnames, sorted(set(gate.REQUIRED_CHECKS) - allnames)
 
 
+# KAN-603: the Run room task jobs run on every PR but are not required checks yet. A failed one still stops the
+# gate's merge (it needs every check on the head to be good). Exact names, so no other job slips in here.
+_NOT_YET_REQUIRED = {"Run room tasks (${{ matrix.system }})"}
+_REPORT_AFTER_THEM = {("ci.yml", "Run room tasks report"): "${{ !cancelled() }}"}
+
+
 def test_every_pr_job_in_ci_and_security_is_a_required_check() -> None:
     """Every automated check that runs on a PR must be required."""
     _, on_pr = _pr_job_names()
-    assert on_pr == set(gate.REQUIRED_CHECKS)
+    assert _NOT_YET_REQUIRED <= on_pr and not _NOT_YET_REQUIRED & set(gate.REQUIRED_CHECKS)
+    assert on_pr - _NOT_YET_REQUIRED == set(gate.REQUIRED_CHECKS)
     assert "Nightly report" not in on_pr and "Nightly report" not in gate.REQUIRED_CHECKS
 
 
@@ -3603,7 +3610,7 @@ def test_no_required_job_has_a_path_filter_or_skipping_condition() -> None:
             assert "paths" not in doc[True][trigger] and "paths-ignore" not in doc[True][trigger], wf
         for job in doc["jobs"].values():
             if job["name"] != "Nightly report":
-                assert "if" not in job, (wf, job["name"])
+                assert job.get("if") == _REPORT_AFTER_THEM.get((wf, job["name"])), (wf, job["name"])
 
 
 def test_the_end_to_end_jobs_run_on_the_pr_and_are_required() -> None:

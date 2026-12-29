@@ -542,6 +542,7 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Replay recordings | `evals/replay.py`, `evals/recordings/*.json`, `tests/evals/test_replay.py` | Free; thin-harness runs only; checks the action sequence |
 | Real Chromium | `tests/browser/test_real_browser*.py`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" on every PR |
 | Browser end to end | `tests/browser_e2e/`, marker `browser_e2e` | Free; needs Playwright's Chromium; CI job "Browser end to end (Chromium)" on every PR |
+| Run room tasks | `tests/browser_e2e/test_run_room_tasks.py`: nine tasks done in the Run room like a person, scripted model; report by `tests/run_room_report.py` (KAN-603) | Free; CI jobs "Run room tasks (Linux, Windows, Mac)" and "Run room tasks report" on every PR, not required yet |
 | Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" on every PR |
 | Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" on every PR (KAN-285) |
 | Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it on every PR (KAN-286); deselected by `addopts` |
@@ -564,10 +565,11 @@ owns its fixture server, and all five repetitions of a reliability scenario run 
 workers each start a separate XFCE container from the same image and keep tests grouped by file.
 Windows desktop and live-server tests remain serial.
 
-GitHub sometimes drops the macOS job because no Mac is free. `.github/workflows/mac-rerun.yml`
-(`scripts/mac_rerun.py`) re-runs that one job, up to 3 times, only in the newest run of its concurrency group and only
+GitHub sometimes drops a macOS job ("Test (macOS, Python 3.14)" or "Run room tasks (Mac)") because no Mac is free.
+`.github/workflows/mac-rerun.yml` (`scripts/mac_rerun.py`) re-runs one dropped job at a time (the other on a later look),
+up to 3 times per run, only in the newest run of its concurrency group and only
 while the run's commit is current. It runs when any CI run finishes, every 30 minutes and by hand, looks at runs of the
-last 24 hours, keeps looking while it waits for its re-runs, and starts the PR gate after a pull request's re-run. "Nightly report" does not call a lone drop a failure; after the fourth attempt it opens
+last 24 hours, keeps looking while it waits for its re-runs, and starts the PR gate after a pull request's re-run. "Nightly report" does not call dropped Mac jobs, with nothing else wrong, a failure; after the fourth attempt it opens
 a "No Mac was available" issue.
 
 Terraform still reports a required check on every PR. It skips the expensive steps only when the

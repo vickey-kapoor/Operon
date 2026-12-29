@@ -212,17 +212,14 @@ def test_a_periodic_value_in_a_long_text_is_masked_in_linear_time() -> None:
     # too (measured 2.22x for a doubled text, against 2.02x now). Growing both by 4 gave 13 to 14x against 3.9x.
     sizes = {"small": (needles(1250, 1000), "a" * 25_000), "large": (needles(5000, 4000), "a" * 100_000)}
     best = {name: float("inf") for name in sizes}
-    tries: list[tuple[str, float]] = []
     for _ in range(3):  # CPU time, lowest of up to three tries: a busy machine does not count
         for name, (stored, text) in sizes.items():
             start = time.process_time()
             assert stored.mask(text) == "[secret]"
             best[name] = min(best[name], time.process_time() - start)
-            tries.append((name, round(time.process_time() - start, 3)))
         if best["large"] < 8 * best["small"] and best["large"] < 3.0:
             break
     shown = f"CPU seconds: small {best['small']:.3f}, large {best['large']:.3f}"
-    import warnings; warnings.warn(f"TEMP-CPU periodic {tries} {shown}", stacklevel=1)  # noqa: E702
     assert best["large"] < 8 * best["small"], shown  # linear is 4x, the old loop 16x
     assert best["large"] < 3.0, shown
 
@@ -478,5 +475,4 @@ def test_masking_with_a_long_value_stays_fast() -> None:
     start = time.process_time()
     needles.mask(text)
 
-    import warnings; warnings.warn(f"TEMP-CPU long value {time.process_time() - start:.3f}", stacklevel=1)  # noqa: E702
     assert time.process_time() - start < 10

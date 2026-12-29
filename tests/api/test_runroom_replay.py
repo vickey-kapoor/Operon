@@ -41,7 +41,9 @@ const ctx = {
   clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
 };
 vm.createContext(ctx);
-vm.runInContext(src.slice(i, j), ctx);
+const a = src.indexOf("  function setText("), b = src.indexOf("  // ---- the API key", a);
+if (a < 0 || b < 0) throw new Error("no text helpers");
+vm.runInContext(src.slice(a, b) + src.slice(i, j), ctx);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const answer = async (n, status) => {
   fetches[n].resolve({ status, ok: status === 200, blob: () => Promise.resolve({}) });

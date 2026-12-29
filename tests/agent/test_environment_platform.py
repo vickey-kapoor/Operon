@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from fastapi.testclient import TestClient
 
 from operon.agent.app_catalog import (
     APP_LAUNCH_TARGETS,
@@ -17,6 +18,8 @@ from operon.agent.backends.desktop_claude_computer_use import (
 )
 from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.api.runtime.services import _claude_prompt_name, desktop_prompt_name
+from operon.environments import guest
+from operon.environments.waa import WAAProvider
 
 
 def _configure(monkeypatch, environment: str, platform: str | None) -> None:
@@ -87,3 +90,17 @@ def test_an_unknown_environment_name_falls_back_to_the_setting(monkeypatch) -> N
     _assert_windows()
     _configure(monkeypatch, "no-such-machine", "linux")
     _assert_linux()
+
+
+def test_a_guest_reads_its_own_setting_whatever_environment_it_holds(monkeypatch) -> None:
+    _configure(monkeypatch, "windows-sandbox", "linux")
+    monkeypatch.setattr("operon.executor.linux_desktop.LinuxDesktopExecutor", lambda: "x11")
+    assert guest.build_guest_executor().inner == "x11"
+    client = TestClient(guest.create_guest_app(object(), "tok"))
+    assert client.get("/health", headers={"Authorization": "Bearer tok"}).json()["platform"] == "linux"
+
+
+def test_the_waa_refusal_does_not_claim_the_model_is_told_linux(monkeypatch) -> None:
+    _configure(monkeypatch, "waa", "linux")
+    problems = " ".join(WAAProvider(url="http://vm:5000").check().problems)
+    assert "OPERON_DESKTOP_PLATFORM=windows" in problems and "Linux desktop" not in problems

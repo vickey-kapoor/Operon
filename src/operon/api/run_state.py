@@ -19,8 +19,10 @@ from operon.core.paths import safe_run_dir
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.models.common import RunFailureCause, RunStatus
+from operon.models.policy import ActionType
 from operon.store import owner as run_owner
 from operon.store.checkpoints import is_interrupted
+from operon.store.run_store import FileBackedRunStore
 
 # A run with no owner file, saved more recently than this, may still be running.
 ABANDONED_AFTER_S = 120.0
@@ -84,6 +86,11 @@ _FAILURES: dict[str, tuple[str, str]] = {
         "limit (setting OPERON_MAX_TASK_MINUTES or OPERON_MAX_STEP_SECONDS) or split the task into smaller ones."),
     RunFailureCause.INTERRUPTED.value: _CLOSED_EARLY,
 }
+# KAN-627: the word-only stop of a run that did act, so the title above would not be true.
+_TALKED_AFTER_ACTING = (
+    "Operon stopped acting before the task was done",
+    "Its last replies were only words. Look at what it did below, then try again or word the task differently.")
+_NOT_ACTIONS = frozenset({ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER})
 # What the report below also holds, said only when the run saved its own words (``failure_detail``).
 _SEE_BELOW: dict[str, str] = {
     RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the report below.",
@@ -168,6 +175,21 @@ def state_of(record: Any, evidence: Evidence) -> RunState:
     return RunState.NEVER_STARTED if record.step_count == 0 else RunState.COULDNT_FINISH
 
 
+def _is_real_action(action: Any) -> bool:
+    kind = getattr(action, "action_type", None)
+    if kind is ActionType.BATCH:
+        return any(_is_real_action(child) for child in getattr(action, "actions", None) or [])
+    return kind is not None and kind not in _NOT_ACTIONS
+
+
+def _took_no_action(record: Any) -> bool:
+    """Whether the saved record shows the run never acted. False when its history was trimmed: cannot tell."""
+    history = getattr(record, "action_history", None) or []
+    # state.json keeps only the last entries. step_count alone can pass the history of an untrimmed run too.
+    complete = len(history) < FileBackedRunStore._MAX_HISTORY or getattr(record, "step_count", 0) <= len(history)
+    return complete and not any(_is_real_action(getattr(done, "action", None)) for done in history)
+
+
 def _note(
     state: RunState, record: Any, evidence: Evidence, done_checked: bool | None, has_picture: bool,
 ) -> dict[str, str] | None:
@@ -208,6 +230,8 @@ def _note(
         else:
             cause = cause_from_state(record.status, record.stop_reason, getattr(record, "failure_cause", None))
             title, text = _FAILURES.get(cause or "", _OTHER)
+            if cause == RunFailureCause.MODEL_ONLY_TALKED.value and not _took_no_action(record):
+                title, text = _TALKED_AFTER_ACTING
             detail = getattr(record, "failure_detail", None)
             if cause in _FAILURES:
                 below = _SEE_BELOW.get(cause) if detail else None

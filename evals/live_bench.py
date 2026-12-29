@@ -105,10 +105,12 @@ from evals import (
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
+    COST_NOT_RECORDED,
     clean_lost,
     clean_retries,
     current_gemini_model,
     final_answer,
+    is_unpriced,
     lost_stop,
     lost_summary,
     lost_words,
@@ -194,6 +196,7 @@ class TaskResult:
     # count as $0, so the report says how many there were and for which models.
     unpriced_calls: int = 0
     unpriced_models: list = field(default_factory=list)
+    judge_unpriced_calls: int = 0  # of unpriced_calls, the judge's: judge_cost_usd leaves them out (KAN-608)
     # Steps whose model response was saved (``*_raw.*``) with no ``*_usage.json`` beside it, and usage
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
@@ -375,6 +378,8 @@ def run_usage(run_id: str) -> dict:
             unpriced_models.add(str(usage.get("model") or "unknown"))
         bucket = by_model.setdefault(str(usage.get("model") or "unknown"), {"requests": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
         bucket["requests"] += requests
+        if usage.get("estimated_cost_usd") is None and used_tokens:
+            bucket["unpriced_calls"] = bucket.get("unpriced_calls", 0) + requests
         for key, value in row.items():
             total[key] += value
             bucket[key] += value
@@ -786,6 +791,7 @@ async def run_task(
         judge_cost_usd=round(verdict.cost_usd or 0.0, 6),
         by_model=usage["by_model"],
         unpriced_calls=usage.get("unpriced_calls", 0) + len(judge_unpriced),
+        judge_unpriced_calls=len(judge_unpriced),
         unpriced_models=sorted({*usage.get("unpriced_models", []), *judge_unpriced}),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
@@ -936,7 +942,7 @@ def cost_summary(results: list[TaskResult], successes: int) -> dict:
         for model, bucket in r.by_model.items():
             into = by_model.setdefault(model, {"requests": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
             for key, value in bucket.items():
-                into[key] += value
+                into[key] = into.get(key, 0) + value
     for bucket in by_model.values():
         bucket["cost_usd"] = round(bucket["cost_usd"], 6)
     return {
@@ -1026,7 +1032,8 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
         if r.outcome != "success":
             note += (f"[{r.failure_cause}] " if r.failure_cause else "") + r.judge_reason
         label = r.task if r.attempt == 1 else f"{r.task} #{r.attempt}"
-        lines.append(f"{label:22} {r.category:11} {r.outcome:14} {r.steps:>5} {r.seconds:>5} {r.cost_usd:>7.4f}  {note.strip()}")
+        cost = COST_NOT_RECORDED if is_unpriced(vars(r)) else f"{r.cost_usd:>7.4f}"
+        lines.append(f"{label:22} {r.category:11} {r.outcome:14} {r.steps:>5} {r.seconds:>5} {cost}  {note.strip()}")
     lines.append("")
     lines.append(
         f"{summary['success']}/{summary['tasks']} success ({summary['success_rate']:.0%}) · "
@@ -1059,7 +1066,8 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
             f"out {summary['output_tokens']}"
         )
         for model, bucket in sorted(summary["by_model"].items()):
-            lines.append(f"  {model}: {bucket['requests']} calls, ${bucket['cost_usd']:.4f}")
+            cost = COST_NOT_RECORDED if bucket.get("unpriced_calls") else f"${bucket['cost_usd']:.4f}"
+            lines.append(f"  {model}: {bucket['requests']} calls, {cost}")
     if summary.get("repeat"):
         rep = summary["repeat"]
         low, high = rep["pass_at_1_ci95"]

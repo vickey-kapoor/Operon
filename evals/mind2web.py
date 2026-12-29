@@ -50,6 +50,7 @@ from evals.bench_runner import (
     checkout_commit,
     checkout_version,
     cost_cap,
+    cost_text,
     current_gemini_model,
     find_run_since,
     lost_stop,
@@ -546,7 +547,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
-            print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
+            print(f"{result['status'].upper()} {result['level']} {task['task_id'][:8]} {cost_text(result)} {result['seconds']}s")
         finished = True
     finally:
         save(complete=finished, ended=True)

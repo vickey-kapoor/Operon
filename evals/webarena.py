@@ -47,6 +47,7 @@ from evals.bench_runner import (
     checkout_commit,
     checkout_version,
     cost_cap,
+    cost_text,
     current_gemini_model,
     find_run_since,
     lost_stop,
@@ -667,7 +668,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
             verdict = {True: "PASS", False: "FAIL", None: "UNGRADED"}[result["passed"]]
             print(f"{verdict} {result['status']} {task['task_type']} {task['task_id']} "
-                  f"${result['cost_usd']:.3f} {result['seconds']}s {scrub(result['grade_note'] or '')}", flush=True)
+                  f"{cost_text(result)} {result['seconds']}s {scrub(result['grade_note'] or '')}", flush=True)
             infra_failures = infra_failures + 1 if infrastructure_failure(result) else 0
             if infra_failures >= INFRA_FAILURES_TO_STOP:
                 print("::error::two tasks in a row failed for a reason that is not the model's (site, start, crash, "

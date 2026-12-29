@@ -213,6 +213,25 @@ def run_cost(run_id: str | None, runs_root: str | Path | None = None) -> float:
     return total
 
 
+COST_NOT_RECORDED = "cost not recorded"
+
+
+def is_unpriced(row: dict[str, Any]) -> bool:
+    """Whether a result row's ``cost_usd`` leaves out calls with no known price (KAN-608). The number stays what is
+    known, for caps and totals; where a row's cost is shown or stored, it is unknown. The judge's unpriced calls
+    (``judge_unpriced_calls``, counted in ``unpriced_calls``) are not part of ``cost_usd``."""
+    usage = row.get("usage")
+    return bool(row.get("unpriced_model")
+                or (_amount(row.get("unpriced_calls")) or 0) > (_amount(row.get("judge_unpriced_calls")) or 0)
+                or (isinstance(usage, dict) and _amount(usage.get("unpriced_calls"))))
+
+
+def cost_text(row: dict[str, Any], digits: int = 3) -> str:
+    """A result row's cost as it is printed: never $0 for a cost that is not known."""
+    known = row.get("cost_usd") or 0.0
+    return COST_NOT_RECORDED if is_unpriced(row) else f"${known:.{digits}f}"
+
+
 # KAN-521: every cost number of a run, saved per task for later use. One bucket per run, per model and per kind of call.
 # ``output_tokens`` excludes thinking: ``thoughts_tokens`` is kept apart (the dashboard's output columns add them).
 # ``input_tokens`` is as the provider reports it (Gemini and OpenAI count cache reads in it, Anthropic does not).
@@ -1285,7 +1304,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
             save()  # after every task: a later failure or Ctrl+C must not lose finished scores
             label = ("ERROR" if result.get("status") == "error" else "TIMEOUT" if result.get("status") == "timed_out"
                      else "PASS" if result["passed"] else "fail")
-            print(f"{label} {task['domain']} {task['id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
+            print(f"{label} {task['domain']} {task['id'][:8]} {cost_text(result)} {result['seconds']}s")
         finished = True
     finally:
         save(complete=finished, ended=True)

@@ -547,7 +547,7 @@ def write_report(out: Path) -> dict[str, Any]:
             parts.append(f'<p class="reason">{escape(row["model_reason"])}</p>')
         charged = " (the maximum charged: not every call could be counted)" if row.get("uncounted") or (
             row["state"] != "done") else ""
-        parts.append(f'<p>Cost: ${row["cost_usd"]:.4f}{charged}</p>')
+        parts.append(f'<p>Cost: {bench_runner.cost_text(row, 4)}{charged}</p>')
         return "".join(parts) + page_report.media(turn_folder(out, task, model)) + "</td>"
 
     total = data["summary"]["cost_usd"]
@@ -571,7 +571,7 @@ def table(data: dict[str, Any]) -> str:
     lines = ["| task | model | page showed the truth | model solved it | cost |", "|---|---|---|---|---|"]
     for row in data["results"]:
         lines.append(f"| {row['task']} | {row['model_profile']} | {row['page']} | {row['model_verdict']} | "
-                     f"${row['cost_usd']:.4f} |")
+                     f"{bench_runner.cost_text(row, 4)} |")
     lines.append(f"\nTotal cost: ${data['summary']['cost_usd']:.4f}" + ("" if data["complete"] else " (incomplete)"))
     return "\n".join(lines)
 
@@ -627,7 +627,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "turn":
         row = run_turn(Path(args.out), args.task, args.model, args.total_cost_usd)
-        print(f"{args.task} {args.model}: page {row['page']}, model {row['model_verdict']}, ${row['cost_usd']:.4f} "
+        print(f"{args.task} {args.model}: page {row['page']}, model {row['model_verdict']}, {bench_runner.cost_text(row, 4)} "
               f"{sanity._clean(row['page_reason'] or row['model_reason'])}")
         return 0
     if args.command == "report":

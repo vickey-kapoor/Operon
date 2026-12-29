@@ -45,6 +45,7 @@ from evals.bench_runner import (
     add_run_flags,
     benchmark_env,
     check_model_flags,
+    cost_text,
     desktop_env,
     pick_tasks,
     planning_settings,
@@ -894,7 +895,7 @@ def summary_rows(folder: Path, reports: list[dict[str, Any]], names: list[str], 
                     video = (place.relative_to(folder) / video).as_posix()
                 lines.append(
                     f"| {name} | {planner or 'none'} | {task_id} | {task['kind']} | {task['level']} | {through} | "
-                    f"{result} | {why} | {row.get('steps', '')} | ${row.get('cost_usd') or 0.0:.3f} | "
+                    f"{result} | {why} | {row.get('steps', '')} | {cost_text(row)} | "
                     f"{row.get('seconds') or 0} | {_clean(str(video or 'none'))} |")
                 if result != "pass":
                     verdict = ("cut off" if result == "cut off" else _VERDICTS["app"] if faults
@@ -950,7 +951,7 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "",
                 ok = False
                 verdict = f"APP FAIL (task {'passed' if row.get('passed') else verdict.lower()})"
                 notes.append(f"- {name} {task['id']}: {_VERDICTS['app']}: {_clean('; '.join(faults))}")
-            cells[name, task["id"]] = f"{verdict} ${row.get('cost_usd') or 0.0:.3f} {row.get('seconds') or 0}s"
+            cells[name, task["id"]] = f"{verdict} {cost_text(row)} {row.get('seconds') or 0}s"
             if faults:
                 continue
             if row.get("cut_off"):  # never finished: neither passed nor failed, so no cause to name

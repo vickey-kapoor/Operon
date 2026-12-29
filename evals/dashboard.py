@@ -74,6 +74,7 @@ from evals.bench_runner import (
     clean_prices,
     clean_timing,
     clean_usage,
+    is_unpriced,
     lost_stop,
     lost_words,
     merge_usage,
@@ -364,7 +365,9 @@ def grounding_as_run(report: dict) -> dict:
         # Older self-hosted grounding reports billed GPU time here; keep it so spend stays whole.
         **({"gpu_cost_usd": s["gpu_cost_usd"]} if s.get("gpu_cost_usd") is not None else {}),
         **{k: s.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")},
-        "by_model": {report.get("model") or "unknown": {"requests": samples, "cost_usd": s.get("cost_usd", 0.0)}},
+        "by_model": {report.get("model") or "unknown": {
+            "requests": samples, "cost_usd": s.get("cost_usd", 0.0),
+            **({"unpriced_calls": s["unpriced_calls"]} if s.get("unpriced_calls") else {})}},
         "unpriced_calls": s.get("unpriced_calls", 0),
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
@@ -862,6 +865,22 @@ def _cleaned_timing(result: dict) -> dict:
     return {"timing": timing} if timing else {}
 
 
+def _drop_unknown_bucket_costs(report: dict) -> None:
+    """A per-model or per-kind bucket with a call that had no price has no known cost: store None, not what the other
+    calls add up to (KAN-608). The run's own total keeps the known spend and is flagged."""
+    summary = report.get("summary") or {}
+    unpriced = summary.get("unpriced_models") or []  # live_bench reports from before the buckets said so
+    buckets = {}
+    for group in ("by_model", "by_kind"):
+        if isinstance(rows := summary.get(group), dict):
+            buckets[group] = {
+                name: {**b, "cost_usd": None} if isinstance(b, dict) and (
+                    b.get("unpriced_calls") or (group == "by_model" and name in unpriced)) else b
+                for name, b in rows.items()}
+    if buckets:
+        report["summary"] = {**summary, **buckets}
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
@@ -973,6 +992,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     unreadable = summary.get("unreadable_usage_files") or 0
     if (missing or unreadable) and not config.get("flagged"):
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
+    _drop_unknown_bucket_costs(report)
     report["config"] = config
     report["results"] = [
         {k: v for k, v in {**{f: x for f, x in result.items() if f not in (*LOST_ROW_FIELDS, "timing")},
@@ -1079,6 +1099,12 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
         seen.add((result["task"], attempt))
         row = {column: result.get(column) for column in TASK_COLUMNS}
         row["attempt"] = attempt
+        if is_unpriced(result):  # KAN-608: NULL reads "Not logged", in the column and in ``result``
+            row["cost_usd"] = None
+            result = {**result, "cost_usd": None}
+        if result.get("judge_unpriced_calls"):
+            row["judge_cost_usd"] = None
+            result = {**result, "judge_cost_usd": None}
         usage = None
         if report["mode"] in USAGE_MODES and "usage" in result:
             usage = clean_usage(result.pop("usage"))

@@ -138,6 +138,22 @@ const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Se
 const cents = (usd) => Math.round(usd * 100) / 100;
 const dayName = (day) => `${MONTH_NAMES[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
 
+// The export fills in over days, and can leave holes. A month's records are complete when they hold every day from
+// the 1st through its last day, or through 3 days (the normal lag) before the newest fetch, whichever is earlier.
+const DAY_MS = 86_400_000;
+const LAG_DAYS = 3;
+
+function complete(month, rows) {
+  const [year, number] = month.split("-").map(Number);
+  const fetched = rows.map((r) => r.fetched_at).sort().at(-1).slice(0, 10);
+  const end = Math.min(Date.UTC(year, number, 0), Date.parse(fetched) - LAG_DAYS * DAY_MS);
+  let day = Date.UTC(year, number - 1, 1);
+  if (end < day) return false; // too early to show anything complete
+  const days = new Set(rows.flatMap((r) => r.days));
+  for (; day <= end; day += DAY_MS) if (!days.has(new Date(day).toISOString().slice(0, 10))) return false;
+  return true;
+}
+
 function billedItem(provider, rows, left) {
   const { name, records } = PROVIDERS[provider];
   const counted = rows.filter((r) => !(provider === "google" && GEMINI.has(r.service)));
@@ -155,9 +171,9 @@ function billedItem(provider, rows, left) {
   };
 }
 
-// The typed bill with each provider's typed Cloud items replaced, in the months its billed records start on day 1, by
-// one item. A month with nothing typed for that provider shows the billed item whenever its records start.
-// `rows` are {month, provider, service, usd, first_day, last_day, fetched_at}; `others` {month, provider, projects}.
+// The typed bill with each provider's typed Cloud items replaced, in the months its billed records are complete, by
+// one item. A month with nothing typed for that provider shows the billed item whatever its records hold.
+// `rows` are {month, provider, service, usd, first_day, last_day, days, fetched_at}; `others` {month, provider, projects}.
 export function withCloud(bill, rows, others = []) {
   if (!rows.length) return bill;
   const months = new Map(bill.months.map((m) => [m.month, m]));
@@ -172,10 +188,11 @@ export function withCloud(bill, rows, others = []) {
       if (!records.some((r) => !(provider === "google" && GEMINI.has(r.service)))) continue;
       const typed = (i) => i.group === "Cloud" && i.item.startsWith(PROVIDERS[provider].name);
       const at = items.findIndex(typed);
-      // Records that start part-way through the month are only a part of it: a typed amount stays.
-      const start = records.map((r) => r.first_day).sort()[0];
-      if (at >= 0 && start > `${key}-01`) {
-        const said = `${PROVIDERS[provider].records} start ${dayName(start)}, so the typed amount stays.`;
+      // Records with days missing are only a part of the month: a typed amount stays.
+      if (at >= 0 && !complete(key, records)) {
+        const start = records.map((r) => r.first_day).sort()[0];
+        const why = start > `${key}-01` ? `start ${dayName(start)}` : "are not complete yet";
+        const said = `${PROVIDERS[provider].records} ${why}, so the typed amount stays.`;
         items = items.map((i) => (typed(i) ? { ...i, note: [i.note, said].filter(Boolean).join(" ") } : i));
         continue;
       }

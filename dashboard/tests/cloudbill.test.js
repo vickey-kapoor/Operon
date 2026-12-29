@@ -55,8 +55,14 @@ const december = () => ({
   items: [item("Model APIs", "Google Cloud Gemini", 3), item("Cloud", "Google Cloud VM", 4), item("Cloud", "Google Cloud disk", 5),
     item("Cloud", "Azure", 6), item("Cloud", "Example cloud", 7)],
 });
-const row = (provider, service, usd, over) => ({ month: "2026-12", provider, service, usd, first_day: "2026-12-01",
-  last_day: "2026-12-26", fetched_at: "2026-12-27T10:11:00Z", ...over });
+// The UTC days from `first` through `last`, as the route's `days`.
+const span = (first, last) => Array.from({ length: (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1 },
+  (_, i) => new Date(Date.parse(first) + i * 86_400_000).toISOString().slice(0, 10));
+const row = (provider, service, usd, over) => {
+  const r = { month: "2026-12", provider, service, usd, first_day: "2026-12-01", last_day: "2026-12-26",
+    fetched_at: "2026-12-27T10:11:00Z", ...over };
+  return { days: span(r.first_day, r.last_day), ...r };
+};
 
 test("the billed cost replaces the typed items of that provider, one line per service, without the Gemini API", async () => {
   typed = { "bill_2026-12": december() };
@@ -202,4 +208,49 @@ test("records that start before the month's first day are not a part of it", asy
   const [month] = (await call(bill)).body.months;
   assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Google Cloud Gemini", 3], ["Google Cloud", 1],
     ["Azure", 6], ["Example cloud", 7]]);
+});
+
+const NOT_COMPLETE = "made up Google's billing records are not complete yet, so the typed amount stays.";
+
+// The typed December bill's Google items after these records: the billed one, or the two typed ones.
+async function google(rows) {
+  typed = { "bill_2026-12": december() };
+  cloud = rows;
+  const [month] = (await call(bill)).body.months;
+  return month.items.filter((i) => i.group === "Cloud" && i.item.startsWith("Google Cloud"));
+}
+const kept = (items) => assert.deepEqual(items.map((i) => [i.usd, i.note]), [[4, NOT_COMPLETE], [5, NOT_COMPLETE]]);
+const replaced = (items) => assert.deepEqual(items.map((i) => i.basis), ["billed"]);
+
+test("records that stop early keep the typed amount", async () => {
+  kept(await google([row("google", "Compute Engine", 1, { last_day: "2026-12-03" })]));
+});
+
+test("a hole in the middle keeps the typed amount, and other services' days fill it", async () => {
+  const holed = row("google", "Compute Engine", 1, { days: [...span("2026-12-01", "2026-12-03"), ...span("2026-12-20", "2026-12-26")] });
+  kept(await google([holed]));
+  replaced(await google([holed, row("google", "Gemini API", 9, { days: span("2026-12-04", "2026-12-19") })]));
+});
+
+test("the normal lag of a few days still replaces the typed amount, and one day more does not", async () => {
+  replaced(await google([row("google", "Compute Engine", 1, { last_day: "2026-12-24" })]));
+  kept(await google([row("google", "Compute Engine", 1, { last_day: "2026-12-23" })]));
+});
+
+test("a finished month needs its last day", async () => {
+  const later = { fetched_at: "2027-01-20T10:11:00Z" };
+  kept(await google([row("google", "Compute Engine", 1, { ...later, last_day: "2026-12-30" })]));
+  replaced(await google([row("google", "Compute Engine", 1, { ...later, last_day: "2026-12-31" })]));
+});
+
+test("in the month's first days, before any day is due, the typed amount stays", async () => {
+  kept(await google([row("google", "Compute Engine", 1, { last_day: "2026-12-02", fetched_at: "2026-12-03T10:11:00Z" })]));
+});
+
+test("the route asks the database for each group's distinct UTC usage days", async () => {
+  const asked = [];
+  const answer = pg.Pool.prototype.query;
+  pg.Pool.prototype.query = async (sql) => { asked.push(sql); return answer(sql); };
+  await call(bill);
+  assert.match(asked.join(" "), /array_agg\(DISTINCT to_char\(usage_start AT TIME ZONE 'UTC', 'YYYY-MM-DD'\)\) AS days/);
 });

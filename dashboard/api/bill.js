@@ -14,6 +14,7 @@ async function readCloud() {
     db().query(
       `SELECT usage_month AS month, provider, service, sum(usd)::float8 AS usd,
               ${day("min(usage_start)")} AS first_day, ${day("max(usage_start)")} AS last_day,
+              array_agg(DISTINCT ${day("usage_start")}) AS days,
               to_char(max(fetched_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS fetched_at
          FROM cloud_costs GROUP BY usage_month, provider, service ORDER BY usage_month, provider, service`,
     ),

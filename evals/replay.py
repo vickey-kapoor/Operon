@@ -68,11 +68,14 @@ _ADAPTER_FORMATS = {"claude_native": "claude", "openai_native": "openai_response
 # Settings a recording does not carry: secrets, storage paths, hosts and URLs of the
 # machine that ran it, and test-only switches (OPERON_ALLOWED_FILE_ROOTS is kept: it
 # decides which file actions need approval). Every other setting the run had (trust gate,
-# permission mode, tools, zoom, platform, ...) is restored for the replay.
+# permission mode, tools, zoom, platform, ...) is restored for the replay. OPERON_ENVIRONMENT
+# names the machine's host or provider and is skipped, except for the benchmark machines in
+# _WORDING_ENVIRONMENTS: they also pick the prompt, launch_app text and app list (KAN-615).
 _SETTINGS_SKIPPED = re.compile(
     r"(KEY|KEYS|TOKEN|ROOT|DIR|URL|BUNDLE|IMAGE|HOSTS|ORIGINS|VERTEX|TRACE|"
     r"TEST_SAFE_MODE|STRICT_ERRORS|ALLOW_UNAUTHENTICATED|ENVIRONMENT|TIMEOUT|RETAIN_DAYS|TTL_S)$|VERTEX"
 )
+_WORDING_ENVIRONMENTS = ("osworld", "waa")
 # The action fields compared between the recording and the replay. ``modifiers`` are the keys
 # held during a click, scroll or drag (KAN-292): a shift-click that turns into a plain click is a
 # change in behavior (KAN-313). They are compared by canonical name in any order ("Shift" and
@@ -266,7 +269,8 @@ def recordable_settings(settings: dict) -> dict[str, str]:
             or value == "<set>"
             or name in ("harness_profile_resolved", "operon_version", "code_commit", "code_modified",
                         "prompt_fingerprint")
-            or _SETTINGS_SKIPPED.search(name)
+            or (_SETTINGS_SKIPPED.search(name)
+                and not (name == "OPERON_ENVIRONMENT" and value in _WORDING_ENVIRONMENTS))
         ):
             continue
         if isinstance(value, bool):

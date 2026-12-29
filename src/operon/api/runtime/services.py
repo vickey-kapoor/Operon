@@ -53,10 +53,16 @@ class RuntimeServices:
     policy_delegate: PolicyService | AgentBackend
 
 
+def _desktop_prompt_suffix() -> str:
+    # The OSWorld machine is Ubuntu GNOME whatever the host's desktop platform says.
+    if get_settings().environment == "osworld":
+        return "_gnome"
+    return "_linux" if desktop_platform() == LINUX else ""
+
+
 def _claude_prompt_name(environment: str) -> str:
-    if environment == "desktop" and desktop_platform() == LINUX:
-        return "desktop_claude_computer_use_prompt_linux.txt"
-    return f"{environment}_claude_computer_use_prompt.txt"
+    suffix = _desktop_prompt_suffix() if environment == "desktop" else ""
+    return f"{environment}_claude_computer_use_prompt{suffix}.txt"
 
 
 def build_model_backend(
@@ -143,9 +149,7 @@ def build_browser_services(executor) -> RuntimeServices:
 
 def desktop_prompt_name() -> str:
     """The desktop computer-use prompt for the configured platform (Windows by default)."""
-    if desktop_platform() == LINUX:
-        return "desktop_computer_use_prompt_linux.txt"
-    return "desktop_computer_use_prompt.txt"
+    return f"desktop_computer_use_prompt{_desktop_prompt_suffix()}.txt"
 
 
 def build_desktop_services() -> RuntimeServices:

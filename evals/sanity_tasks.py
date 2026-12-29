@@ -732,10 +732,9 @@ def _only_saved_as_text(data: bytes, done: Callable[[bytes], bool]) -> bool:
         return False
 
     def number(value: Any) -> Any:
-        try:
-            return float(value) if isinstance(value, str) else value
-        except ValueError:
-            return value
+        if isinstance(value, str) and re.fullmatch(r"\$?\s*(\d+|\d{1,3}(,\d{3})+)(\.\d+)?", value):
+            return float(re.sub(r"[$,\s]", "", value))
+        return value
 
     return done(build_ods([[number(value) for value in row] for row in grid]))
 

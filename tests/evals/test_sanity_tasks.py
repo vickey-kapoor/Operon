@@ -304,6 +304,13 @@ def test_right_amounts_saved_as_text_fail_and_the_reason_says_so(task_id: str, n
     assert t.why_not(task_id, state({**files, name: t.build_ods(wrong)})) not in ("", said)
 
 
+def test_amounts_written_as_money_text_are_still_read_as_text_amounts() -> None:
+    grid = t.sales_grid(True)
+    written = [[f"${v:,.2f}" if isinstance(v, (int, float)) else v for v in row] for row in grid]
+    assert t.why_not("totals", state({"sales.ods": t.build_ods(written)})) == \
+        "sales.ods: the amounts are saved as text, not numbers"
+
+
 @pytest.mark.parametrize("task_id", ["totals", "bank", "invoices"])
 def test_a_task_with_amounts_says_they_must_be_numbers(task_id: str) -> None:
     assert "as numbers, not text" in t.task_of(task_id)["instruction"]

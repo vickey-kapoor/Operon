@@ -64,6 +64,7 @@ from evals.bench_runner import (
     clean_lost,
     clean_timing,
     clean_usage,
+    cost_text,
     desktop_env,
     merge_usage,
     read_model_id,
@@ -982,7 +983,7 @@ class PublicReport:
 
 def task_line(row: dict[str, Any]) -> str:
     error = f" ({', '.join(filter(None, (row['error'], row['error_type'])))})" if row["status"] == "error" else ""
-    return (f"task {row['id']}: {row['status']}{error}, score {row['score']:.2f}, ${row['cost_usd']:.3f}, "
+    return (f"task {row['id']}: {row['status']}{error}, score {row['score']:.2f}, {cost_text(row)}, "
             f"{row['steps']} steps, {row['seconds']} s")
 
 

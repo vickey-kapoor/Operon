@@ -74,6 +74,7 @@ from evals.bench_runner import (
     clean_prices,
     clean_timing,
     clean_usage,
+    is_unpriced,
     lost_stop,
     lost_words,
     merge_usage,
@@ -364,7 +365,9 @@ def grounding_as_run(report: dict) -> dict:
         # Older self-hosted grounding reports billed GPU time here; keep it so spend stays whole.
         **({"gpu_cost_usd": s["gpu_cost_usd"]} if s.get("gpu_cost_usd") is not None else {}),
         **{k: s.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")},
-        "by_model": {report.get("model") or "unknown": {"requests": samples, "cost_usd": s.get("cost_usd", 0.0)}},
+        "by_model": {report.get("model") or "unknown": {
+            "requests": samples, "cost_usd": s.get("cost_usd", 0.0),
+            **({"unpriced_calls": s["unpriced_calls"]} if s.get("unpriced_calls") else {})}},
         "unpriced_calls": s.get("unpriced_calls", 0),
         "unpriced_models": s.get("unpriced_models", []),
         "grounding": {k: v for k, v in s.items() if k in ("hit", "miss", "no_click", "error", "accuracy", "by_set")},
@@ -862,6 +865,34 @@ def _cleaned_timing(result: dict) -> dict:
     return {"timing": timing} if timing else {}
 
 
+def _judge_cost_unknown(result: dict) -> bool:
+    """Whether a result row's ``judge_cost_usd`` may leave out a call (KAN-608). A live_bench report from before the
+    rows said so does not tell whose its unpriced calls were, the agent's or the judge's."""
+    if result.get("judge_cost_unknown") or result.get("judge_unpriced_calls"):
+        return True
+    return ("judge_cost_usd" in result and "judge_unpriced_calls" not in result
+            and bool(_amount(result.get("unpriced_calls"))))
+
+
+def _drop_unknown_bucket_costs(report: dict) -> None:
+    """A per-model or per-kind bucket with a call that had no price has no known cost: store None, not what the other
+    calls add up to (KAN-608). The run's own total keeps the known spend and is flagged."""
+    summary = report.get("summary") or {}
+    unpriced = summary.get("unpriced_models") or []  # live_bench reports from before the buckets said so
+    buckets = {}
+    for group in ("by_model", "by_kind"):
+        if isinstance(rows := summary.get(group), dict):
+            buckets[group] = {
+                name: {**b, "cost_usd": None} if isinstance(b, dict) and (
+                    b.get("unpriced_calls") or (group == "by_model" and name in unpriced)) else b
+                for name, b in rows.items()}
+    # The grader's total too: the page shows a null one as not recorded, but $0.00 as a cost.
+    if any(_judge_cost_unknown(r) for r in report["results"]):
+        buckets["judge_cost_usd"] = None
+    if buckets:
+        report["summary"] = {**summary, **buckets}
+
+
 def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = None) -> dict:
     """The report as the dashboard stores it: overrides applied, runner-only fields dropped."""
     if isinstance(report, dict) and report.get("benchmark") == "windows-agent-arena-subset":
@@ -973,6 +1004,7 @@ def prepare(report: dict, overrides: dict[str, str | None], stamp: str | None = 
     unreadable = summary.get("unreadable_usage_files") or 0
     if (missing or unreadable) and not config.get("flagged"):
         config["flagged"] = f"{missing} steps had no usage file and {unreadable} usage files were unreadable: their cost counts as $0"
+    _drop_unknown_bucket_costs(report)
     report["config"] = config
     report["results"] = [
         {k: v for k, v in {**{f: x for f, x in result.items() if f not in (*LOST_ROW_FIELDS, "timing")},
@@ -1079,6 +1111,12 @@ def to_rows(report: dict) -> tuple[dict, list[dict]]:
         seen.add((result["task"], attempt))
         row = {column: result.get(column) for column in TASK_COLUMNS}
         row["attempt"] = attempt
+        if is_unpriced(result):  # KAN-608: NULL reads "Not logged", in the column and in ``result``
+            row["cost_usd"] = None
+            result = {**result, "cost_usd": None}
+        if _judge_cost_unknown(result):
+            row["judge_cost_usd"] = None
+            result = {**result, "judge_cost_usd": None}
         usage = None
         if report["mode"] in USAGE_MODES and "usage" in result:
             usage = clean_usage(result.pop("usage"))
@@ -1856,7 +1894,8 @@ def _entry_correction(entry: dict, summary: dict) -> _Correction | None:
     new = entry["set_usd"]
     bucket = (summary.get("by_model") or {}).get(REPRICE_MODEL) or {}
     model_cost = bucket["cost_usd"] + new - old if bucket.get("cost_usd") is not None else None
-    others = any(b.get("cost_usd") for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
+    # A nulled cost (an unpriced model, KAN-608) is another paid model too.
+    others = any(b.get("cost_usd", 0) != 0 for name, b in (summary.get("by_model") or {}).items() if name != REPRICE_MODEL)
     estimate = {"estimate": True} if entry.get("estimate") else {}
     changed = _with_cost(summary, new, model_cost, {"set_usd": new, "why": entry["why"], **estimate})
     if estimate:
@@ -1876,7 +1915,7 @@ def _repriced(row: dict) -> _Correction | None:
         return None
     new = _token_cost(bucket, _real_price(stamp))
     assert new is not None  # it has the tokens the old price was computed from
-    others = any(b.get("cost_usd") for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
+    others = any(b.get("cost_usd", 0) != 0 for name, b in summary["by_model"].items() if name != REPRICE_MODEL)
     changed = _with_cost(summary, summary["cost_usd"] - stored + new, new, {
         "why": "Priced at the old Gemini 3.5 Flash price; Google charges the Gemini 3.6 Flash price (KAN-543)."})
     return _Correction(changed, reprice_tasks=True, factor=None if others else new / stored)

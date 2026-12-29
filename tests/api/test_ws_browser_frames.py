@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from operon.api import ws_stream
-from operon.browser.manager import BrowserManager
+from operon.browser.manager import NO_LIVE_PAGE_MESSAGE, BrowserManager
 from operon.core.runtime import current_runtime
 
 
@@ -79,3 +80,22 @@ async def test_running_screencast_is_the_only_picture(monkeypatch) -> None:
     shared = _Exec(b"shared")
     frames = await _frames(monkeypatch, shared=shared, loop=None, manager=_manager(streaming=True))
     assert frames == [] and shared.calls == 0
+
+
+async def test_stopped_screencast_takes_no_input(monkeypatch) -> None:
+    """The viewer sees the run page's own screenshots then, not the manager's page (KAN-606)."""
+    manager = _manager(streaming=False)
+    manager.inject_input = AsyncMock()
+    stream = current_runtime().stream
+    events: list[dict] = []
+    refollowed: list[str] = []
+    monkeypatch.setattr(stream, "browser_manager", manager)
+    monkeypatch.setattr(stream, "browser_executor", SimpleNamespace(refollow_live_view=refollowed.append))
+    monkeypatch.setattr(stream, "active_loop", None)
+    monkeypatch.setattr(stream, "active_run_id", "run-1")
+    monkeypatch.setattr(ws_stream, "_active_run_in_takeover", AsyncMock(return_value=True))
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)
+    await ws_stream._handle_control({"type": "inject_input", "input_type": "click"})
+    manager.inject_input.assert_not_awaited()
+    assert events[-1]["error"] == NO_LIVE_PAGE_MESSAGE
+    assert refollowed == ["run-1"]

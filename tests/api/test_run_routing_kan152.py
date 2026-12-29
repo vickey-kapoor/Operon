@@ -121,7 +121,7 @@ async def test_ws_control_goes_to_the_loop_that_owns_the_active_run(monkeypatch:
 async def test_ws_input_is_refused_while_a_run_drives_the_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     record = SimpleNamespace(in_takeover=False, status=RunStatus.RUNNING)
     loop = SimpleNamespace(run_store=SimpleNamespace(get_run=AsyncMock(return_value=record)))
-    manager = SimpleNamespace(inject_input=AsyncMock())
+    manager = SimpleNamespace(inject_input=AsyncMock(), showing_live_page=True)
     events: list[dict] = []
     monkeypatch.setattr(current_runtime().stream, "browser_manager", manager)
     monkeypatch.setattr(ws_stream, "publish_event", events.append)

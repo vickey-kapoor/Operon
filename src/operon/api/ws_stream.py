@@ -183,7 +183,7 @@ async def _handle_control(msg: dict) -> None:
         own = getattr(stream.active_loop, "executor", None)
         shared = stream.browser_executor
         try:
-            if manager is None or (own is not None and shared is not None and own is not shared):
+            if manager is None or not manager.showing_live_page or (own is not None and shared is not None and own is not shared):
                 raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
             await manager.inject_input(
                 x_ratio=float(msg.get("x_ratio", 0.0)),

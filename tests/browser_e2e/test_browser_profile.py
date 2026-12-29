@@ -117,4 +117,6 @@ def test_a_live_run_room_turn_runs_with_each_model_profile(tmp_path: Path, monke
     assert (row["page"], row["model_verdict"]) == ("pass", "solved"), row
     assert row["cost_usd"] > 0 and not row["uncounted"]
     [state] = (run_room_live.turn_folder(tmp_path, "medium-1", model) / "runs").glob("*/state.json")
-    assert json.loads(state.read_text(encoding="utf-8"))["max_steps"] == 15
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["max_steps"] == 15
+    assert saved["max_cost_usd"] == run_room_live.TASK_CAP_USD

@@ -40,8 +40,10 @@ TASKS = page_report.TASKS
 TOTAL_CAP_USD = 0.50  # the default and the most a run may be given
 TASK_CAP_USD = 0.03  # Operon's own limit for one turn (OPERON_MAX_TASK_USD), checked between steps
 # What a round must have left for each model before it starts, and what a turn with calls that cannot be counted is
-# charged on top of what is known. It covers the task cap and one more step: about $0.025 for Claude and $0.0375 for
-# GPT at their output limits. Gemini sets no output limit, so one very long answer could pass it.
+# charged on top of what is known. It covers the task cap and one more step. By output limit times the models.yaml
+# price, one call is about $0.008 for Claude (16,000 tokens) and $0.0125 for GPT (25,000), and GPT asks again for a
+# cut-off answer, three calls in all ($0.0375). Gemini sets no output limit, so one very long answer could pass it, and
+# several timed-out Claude or Gemini calls in one turn are bounded only by the 5-minute limit and charged this flat sum.
 ROUND_RESERVE_PER_MODEL = 0.07
 # A call with one of these outcomes (core/model_calls.py) may have been billed with no usage to show for it.
 UNANSWERED = ("timeout", "connection", "cancelled", "unusable")

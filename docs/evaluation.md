@@ -186,7 +186,8 @@ A paid run cannot be re-run, since that would spend a new cap (start a new run);
 The other is "Run the Run room with live models (paid)" (`run-room-live.yml`, KAN-603), started by hand after Vickey's OK
 with one Approve click: nine tasks done in the app's page with Gemini, Claude and GPT on made-up local pages. It is a UI
 test, never a public score; the dashboard records only its cost. It is capped at $0.50: rounds stop before the cap, and
-one very long answer could pass it slightly. See [benchmarks-reference.md](benchmarks-reference.md).
+one very long answer could pass it slightly, and several timed-out Claude or Gemini calls in one turn
+are bounded only by the 5-minute limit and charged a flat $0.07. See [benchmarks-reference.md](benchmarks-reference.md).
 
 Paid runs start by hand in the Actions tab only; a comment on a pull request starts nothing. Grounding, OSWorld, Mind2Web,
 WebArena and WebGames cells run as a batch (below). A grounding cell with `pr=<n>` or `ref=` measures that PR or ref.

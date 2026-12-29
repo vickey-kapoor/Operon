@@ -24,7 +24,7 @@ tasks of `tests/run_room_report.py`, done in the Run room by a headless browser 
 gpt-6-luna on made-up local pages. It is a UI test, not a model contest. Each turn has two verdicts: did the page show
 the truth (only a fail here fails the run), and did the model solve the task. The run costs at most $0.50 (a task at
 most $0.03, checked between steps; a turn with a call that cannot be counted is charged what is known plus $0.07; rounds
-stop before the cap, and one very long answer, from Gemini above all, which has no output limit, could pass it slightly), and it stops early when all three models fail both of the first
+stop before the cap, and one very long answer, from Gemini above all, which has no output limit, could pass it slightly, and several timed-out Claude or Gemini calls in one turn are bounded only by the 5-minute limit and charged a flat $0.07), and it stops early when all three models fail both of the first
 two tasks. Claude and GPT cannot be given files today, so the file task is "not tested" for them. Artifact
 `runroom-report` holds one page and one JSON with pictures and videos; the dashboard records only the cost (mode
 `runroom`, flagged). `python -m evals.run_room_live dry-run --out <new folder>` plays all 27 turns for $0.

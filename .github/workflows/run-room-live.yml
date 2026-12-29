@@ -6,7 +6,8 @@ run-name: Run room live (manual)
 # spends model credits, so nothing starts it for you: there is no schedule, it is started by hand after Vickey's OK, and
 # the job that holds the keys waits for her Approve in paid-runs (KAN-282). The whole run costs at most max_cost_usd
 # (0.5 or less); a task
-# stops at 0.03 between steps, so rounds stop before the cap; one very long last answer could pass it slightly.
+# stops at 0.03 between steps, so rounds stop before the cap; one very long last answer could pass it slightly, and
+# several timed-out Claude or Gemini calls in one turn are bounded only by the 5-minute limit and charged a flat 0.07.
 #
 # Jobs: check-inputs (free, no key, outside paid-runs), then run (paid) or, in a dry run, dry-run (all 27 turns against
 # a local stand-in: no environment, no key, $0). run checks out the default branch only and has one step for each of the

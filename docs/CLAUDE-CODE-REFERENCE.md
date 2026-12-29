@@ -154,7 +154,8 @@ Approve), `~/.operon` and a local `.env`.
   of our own done in the app's page by a headless browser with Gemini, claude-haiku-5-5 and gpt-6-luna, on made-up local
   pages. It is a UI test, never a public score. It is started by hand after her OK and waits for her Approve; the whole
   run is capped at $0.50: a round starts only if it should end under the cap, though one very long answer (Gemini
-  has no output limit) could pass it slightly.
+  has no output limit) could pass it slightly, and several timed-out Claude or Gemini calls in one turn
+  are bounded only by the 5-minute limit and charged a flat $0.07.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Move to a dearer model only when the same tasks on both models show the extra passes are worth the extra cost; never

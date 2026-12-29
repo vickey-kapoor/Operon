@@ -208,12 +208,13 @@
 
   // ---- settings kept on this computer ----
   function loadSettings() {
-    var s = { mode: "", maxSteps: 25 };
+    var s = { mode: "", maxSteps: 25, model: "" };
     try {
       var saved = JSON.parse(localStorage.getItem(SETTINGS_NAME) || "{}");
       if (typeof saved.mode === "string" && ["", "ask", "risky", "auto"].indexOf(saved.mode) >= 0) s.mode = saved.mode;
       var n = parseInt(saved.maxSteps, 10);
       if (n >= 1 && n <= 200) s.maxSteps = n;
+      if (typeof saved.model === "string") s.model = saved.model;
     } catch (e) { /* defaults */ }
     return s;
   }
@@ -259,6 +260,7 @@
     $("app").classList.add("on-home");
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
+    $("run-model").hidden = true;
     $("stop-run").hidden = true;
     setPill("");
   }
@@ -543,6 +545,7 @@
   function scheduleText(item) {
     var parts = [item.next_at ? "Next: " + whenText(item.next_at) : "Done"];
     if (item.repeat === "weekly") parts.push("every week");
+    if (item.model) parts.push("Model: " + modelName(item.model));
     if (item.last_status === "missed") parts.push("Missed " + whenText(item.last_at) + (item.last_error ? " (" + item.last_error + ")" : ""));
     if (item.last_status === "failed") parts.push("Failed: " + (item.last_error || "did not start"));
     return parts.join(" \u00b7 ");
@@ -550,7 +553,8 @@
 
   // Redrawn only when something changed, so a refresh never moves focus.
   function renderSchedules() {
-    var sig = JSON.stringify([planned.list, planned.error]);
+    // The lines too: a model's name can be learned after the list was drawn.
+    var sig = JSON.stringify([planned.list, planned.list.map(scheduleText), planned.error]);
     if (sig === planned.shown) return;
     planned.shown = sig;
     $("scheduled").hidden = !planned.list.length && !planned.error;
@@ -642,8 +646,12 @@
       repeat: $("schedule-weekly").checked ? "weekly" : "once"
     };
     if (settings.mode) body.permission_mode = settings.mode;
+    var model = sentModel(body.environment);
+    if (model) body.model = model;
+    var picked = pickedModel;
     api("/app/api/schedules", { method: "POST", body: body }).then(function (item) {
       send.disabled = false;
+      if (pickedModel === picked) pickedModel = "";
       renderOptions();
       if ($("task-input").value.trim() === intent) $("task-input").value = "";
       clearAgain();
@@ -867,7 +875,7 @@
   }
 
   // ---- what the server does when a task says nothing (KAN-581) ----
-  var server = { mode: "", environment: null, models: null, token: 0 }; // "" and null: not known, never guessed
+  var server = { mode: "", environment: null, models: null, modelChoice: null, token: 0 }; // "" and null: not known, never guessed
 
   function loadDefaults() {
     if (!getKey()) return;
@@ -877,6 +885,7 @@
       server.mode = (body && body.permission_mode) || "";
       server.environment = (body && body.desktop) || null;
       server.models = (body && body.models) || null;
+      server.modelChoice = (body && body.model_choice) || null;
       renderMode();
     }
     api("/app/api/defaults").then(known).catch(function () { known(null); });
@@ -890,6 +899,7 @@
     $("mode-hint").hidden = shown !== "auto";
     $("set-mode-hint").hidden = shown !== "auto";
     setText($("model-line"), modelWords());
+    renderModelSettings();
     renderOptions();
     renderAgain();
     renderFollowHint(!!(lastRun && lastRun.done));
@@ -899,9 +909,137 @@
     var m = server.models || {};
     var browser = typeof m.browser === "string" ? m.browser : "";
     var desktop = typeof m.desktop === "string" ? m.desktop : "";
+    // Where the model can be picked, the "Usual model" box says it: only the other one is said here.
+    var picksBrowser = !!choiceFor("browser"), picksDesktop = !!choiceFor("desktop");
+    if (picksBrowser && !picksDesktop) return "On a desktop: " + (desktop || "not known");
+    if (picksDesktop && !picksBrowser) return "In a browser: " + (browser || "not known");
     if (!browser && !desktop) return "Not known yet";
     if (browser === desktop) return browser;
     return "In a browser: " + (browser || "not known") + "\nOn a desktop: " + (desktop || "not known");
+  }
+
+  // ---- which model a task uses (KAN-625) ----
+  // "" is nothing picked: the usual model. A pick is for one task, and a follow-up's only for that one.
+  var pickedModel = "";
+  var followModel = "";
+
+  // The models a task there can be given, or null: not known, or set where Operon is installed.
+  function choiceFor(env) {
+    var choice = server.modelChoice && server.modelChoice[env];
+    return choice && choice.options && choice.options.length ? choice : null;
+  }
+
+  function offers(choice, id) { return choice.options.some(function (o) { return o.id === id; }); }
+
+  // A saved model that is not offered there is left out, never sent.
+  function usualModel(choice) {
+    return settings.model && offers(choice, settings.model) ? settings.model : choice.default;
+  }
+
+  function taskModel(env) {
+    var choice = choiceFor(env);
+    if (!choice) return "";
+    return pickedModel && offers(choice, pickedModel) ? pickedModel : usualModel(choice);
+  }
+
+  // What a start or a schedule sends: nothing for the default, so an untouched request is as it always was.
+  function sentModel(env) {
+    // Not loaded, or the read failed: what was picked or saved is sent, so the server checks it, never another model.
+    if (!server.modelChoice) return pickedModel || settings.model || "";
+    var id = taskModel(env);
+    return id && id !== choiceFor(env).default ? id : "";
+  }
+
+  // Every model offered in either environment, once each.
+  function allModels() {
+    var seen = [], found = [];
+    ["browser", "desktop"].forEach(function (env) {
+      ((choiceFor(env) || {}).options || []).forEach(function (o) {
+        if (seen.indexOf(o.id) < 0) { seen.push(o.id); found.push(o); }
+      });
+    });
+    return found;
+  }
+
+  function modelName(id) {
+    var found = allModels().filter(function (o) { return o.id === id; })[0];
+    return found ? String(found.name) : String(id);
+  }
+
+  function priceText(usd) { return "$" + (Math.abs(usd * 100 - Math.round(usd * 100)) < 1e-9 ? usd.toFixed(2) : String(usd)); }
+
+  function modelText(o) {
+    var known = typeof o.input_usd === "number" && typeof o.output_usd === "number";
+    return o.name + ", " + (known
+      ? priceText(o.input_usd) + " in and " + priceText(o.output_usd) + " out per million tokens" : "price not known");
+  }
+
+  // Rebuilt only when the choices change: a refresh must not close an open list or move the keyboard.
+  function fillSelect(select, items, value) {
+    var sig = JSON.stringify(items);
+    if (select.itemsShown !== sig) {
+      select.itemsShown = sig;
+      select.textContent = "";
+      items.forEach(function (item) {
+        var option = el("option", "", item.text);
+        option.value = item.value;
+        select.appendChild(option);
+      });
+      select.value = value;
+    } else if (select.value !== value) {
+      select.value = value;
+    }
+  }
+
+  function modelItem(o) { return { value: o.id, text: modelText(o) }; }
+
+  function renderModelOption(env) {
+    var choice = choiceFor(env);
+    $("model-opt").hidden = !choice;
+    if (!choice) return;
+    fillSelect($("model-select"), choice.options.map(function (o) {
+      var item = modelItem(o);
+      if (o.id === choice.default) item.text += ", default";
+      return item;
+    }), taskModel(env));
+  }
+
+  function renderModelSettings() {
+    var browser = choiceFor("browser"), desktop = choiceFor("desktop");
+    $("set-model-group").hidden = !browser && !desktop;
+    $("model-group").hidden = !!(browser && desktop);
+    if (!browser && !desktop) return;
+    setText($("set-model-hint"), "Used for every new " + (!desktop ? "browser " : !browser ? "desktop " : "")
+      + "task on this device.");
+    var models = allModels();
+    var one = (browser || desktop).default;
+    var usual = browser && desktop && browser.default !== desktop.default
+      ? "Default (" + modelName(browser.default) + " in a browser, " + modelName(desktop.default) + " on a desktop)"
+      : modelText(Object.assign({}, models.filter(function (o) { return o.id === one; })[0],
+        { name: "Default (" + modelName(one) + ")" }));
+    var gone = !!settings.model && !models.some(function (o) { return o.id === settings.model; });
+    fillSelect($("set-model"), [{ value: "", text: usual }].concat(models.map(modelItem)),
+      gone ? "" : settings.model);
+    $("set-model-gone").hidden = !gone;
+    setText($("set-model-gone"), gone ? settings.model + " is no longer offered, so the default is used." : "");
+  }
+
+  // Only for an ended task whose own model can no longer be used: else a follow-up keeps that model.
+  function followChoice() {
+    var run = lastRun;
+    return run && run.model && run.model.offered === false ? choiceFor(run.environment) : null;
+  }
+
+  function followModelId(choice) {
+    return followModel && offers(choice, followModel) ? followModel : usualModel(choice);
+  }
+
+  function renderFollowModel(shown) {
+    var choice = shown ? followChoice() : null;
+    $("follow-model-row").hidden = !choice;
+    if (!choice) return;
+    setText($("follow-model-note"), lastRun.model.name + " is no longer offered. Pick a model for this follow-up.");
+    fillSelect($("follow-model"), choice.options.map(modelItem), followModelId(choice));
   }
 
   // ---- options of a new task ----
@@ -922,6 +1060,9 @@
     if (!shown) add("Ask me: not known yet");
     else if (shown === "auto") add("Ask me: never", "warn");
     else if (shown !== server.mode) add("Ask me: " + MODE_WORDS[shown]);
+    var env = document.querySelector('input[name="env"]:checked').value;
+    var model = taskModel(env);
+    if (model && model !== usualModel(choiceFor(env))) add("Model: " + modelName(model));
     if ($("review-plan").checked) add("Plan first");
     if (given.folder) add("Folder: " + given.folder.path);
     else if (given.files.length) add(given.files.length === 1 ? "1 file" : given.files.length + " files");
@@ -942,6 +1083,7 @@
       : "This task will run on " + whenText(at) + ($("schedule-weekly").checked ? " and every week after that" : "")
         + ". Operon must be running then.");
     $("desktop-label").textContent = desktopLabel();
+    renderModelOption(document.querySelector('input[name="env"]:checked').value);
     // Rebuilt only when the words change: this runs with every refresh, and a press in progress must not be lost.
     var parts = $("options").hidden ? changedOptions() : null;
     var sig = JSON.stringify(parts);
@@ -982,6 +1124,8 @@
     document.title = "Operon Run room";
     $("home").hidden = false;
     $("run").hidden = true;
+    pickedModel = "";
+    renderOptions();
     $("task-input").focus();
     loadDefaults();
     loadTaskFiles();
@@ -1013,6 +1157,9 @@
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     if (settings.mode) body.permission_mode = settings.mode;
     if ($("review-plan").checked) body.review_plan = true;
+    var model = sentModel(env);
+    if (model) body.model = model;
+    var picked = pickedModel;
     var sent = given.files.slice();
     var folder = given.folder;
     function done() {
@@ -1024,6 +1171,7 @@
       if (folder) body.work_folder = folder.path;
       api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
         $("review-plan").checked = false;
+        if (pickedModel === picked) pickedModel = ""; // one task only; a newer pick stays
         // Keep a draft typed while this request was in flight (KAN-391), and files added meanwhile (KAN-397).
         if ($("task-input").value.trim() === intent) $("task-input").value = "";
         clearAgain();
@@ -1099,6 +1247,7 @@
     answered = null;
     composerRunning = false;
     draftHeld = false;
+    followModel = "";
     $("message-note").hidden = true;
     $("message-input").value = "";
     $("steps").textContent = "";
@@ -1106,6 +1255,7 @@
     renderRunFiles({});
     $("run-title").hidden = true;
     $("step-counter").hidden = true;
+    $("run-model").hidden = true;
     $("stop-run").hidden = true;
     $("spinner").hidden = true;
     $("working-row").hidden = true;
@@ -1236,6 +1386,9 @@
       : run.step_count > 0 ? "step " + run.step_count : "";
     counter.hidden = !words;
     counter.textContent = words ? " \u00b7 " + words + endedCost(run) : "";
+    var name = (run.model && run.model.name) || "";
+    $("run-model").hidden = !name;
+    $("run-model").textContent = name ? " \u00b7 " + name : "";
   }
 
   function renderRun(run) {
@@ -2272,6 +2425,8 @@
     var note = $("message-note");
     var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
     if (settings.mode) body.permission_mode = settings.mode;
+    var choice = followChoice();
+    if (choice) body.model = followModelId(choice); // picked by name, also when it is the default
     followUpSending = true;
     $("message-send").disabled = true;
     note.hidden = true;
@@ -2459,7 +2614,7 @@
 
   function clearFinish() {
     filesShown = "";
-    ["ended", "ended-answer", "ended-line", "ended-files", "finish", "report", "again-btn", "follow-hint"].forEach(function (id) {
+    ["ended", "ended-answer", "ended-line", "ended-files", "finish", "report", "again-btn", "follow-hint", "follow-model-row"].forEach(function (id) {
       $(id).hidden = true;
     });
     ["ended-answer", "ended-line", "ended-files", "report"].forEach(function (id) { $(id).textContent = ""; });
@@ -2577,6 +2732,7 @@
       unfinishedWords(words, report.state, card);
       if (words.firstChild) box.appendChild(words);
     }
+    if (report.model) listCard(box, "Model", [report.model.name], "");
     if (report.step_table) box.appendChild(stepTimes(report.step_table));
   }
 
@@ -2584,6 +2740,7 @@
   function renderFollowHint(shown) {
     var hint = $("follow-hint");
     hint.hidden = !shown;
+    renderFollowModel(shown);
     if (!shown) return;
     setText(hint, "Starts a new task right away. It knows what this one did."
       + ((settings.mode || server.mode) === "auto"
@@ -2613,10 +2770,12 @@
     var env = run.environment === "desktop" ? "desktop" : "browser";
     var before = document.querySelector('input[name="env"]:checked').value;
     if (again && again.env === before) before = again.before; // run again twice: keep the person's own choice
-    again = { run: run, env: env, before: before, given: null, folder: run.work_folder ? "waiting" : "" };
+    var model = run.model && run.model.offered ? run.model.id : "";
+    again = { run: run, env: env, before: before, given: null, folder: run.work_folder ? "waiting" : "", model: model };
     navigate("/app");
     $("task-input").value = text;
     envRadio(env).checked = true;
+    pickedModel = model; // after navigate: opening Home drops the pick
     $("review-plan").checked = !!run.review_plan;
     $("schedule-on").checked = false;
     $("home-error").hidden = true;
@@ -2630,6 +2789,7 @@
     if (!again) return;
     if (document.querySelector('input[name="env"]:checked').value === again.env) envRadio(again.before).checked = true;
     if (again.run.review_plan) $("review-plan").checked = false;
+    if (again.model && pickedModel === again.model) pickedModel = "";
     if (again.given && given.folder === again.given) given.folder = null;
     clearAgain();
     renderGiven();
@@ -2660,6 +2820,17 @@
     if (run.files && run.files.length) lines.push("Add these files again: " + run.files.join(", ") + ".");
     if (again.folder === "waiting") lines.push("The folder is still being filled in: " + run.work_folder + ".");
     if (again.folder === "missed") lines.push("The folder could not be filled in: " + run.work_folder + ".");
+    if (run.model) {
+      var env = document.querySelector('input[name="env"]:checked').value;
+      var model = taskModel(env);
+      if (!run.model.offered) {
+        // Where the model is set at install, Options has nothing to pick.
+        lines.push("This task used " + run.model.name + ", which is no longer offered."
+          + (server.modelChoice && !server.modelChoice[env] ? "" : " Pick a model in Options."));
+      } else if (model && model !== run.model.id) {
+        lines.push("The model was " + run.model.name + "; it is now " + modelName(model) + ".");
+      }
+    }
     var now = settings.mode || server.mode;
     var was = MODE_WORDS[run.permission_mode];
     if (was && now !== run.permission_mode) {
@@ -3247,8 +3418,19 @@
     $("options-btn").addEventListener("click", function () { setOptions($("options").hidden); });
     $("review-plan").addEventListener("change", renderOptions);
     Array.prototype.forEach.call(document.querySelectorAll('input[name="env"]'), function (radio) {
-      radio.addEventListener("change", renderOptions);
+      radio.addEventListener("change", function () { renderOptions(); renderAgain(); });
     });
+    $("model-select").addEventListener("change", function () {
+      pickedModel = $("model-select").value;
+      renderOptions();
+      renderAgain();
+    });
+    $("set-model").addEventListener("change", function () {
+      settings.model = $("set-model").value;
+      saveSettings(settings);
+      renderMode();
+    });
+    $("follow-model").addEventListener("change", function () { followModel = $("follow-model").value; });
 
     $("stop-run").addEventListener("click", stopRun);
     $("composer").addEventListener("submit", sendMessage);

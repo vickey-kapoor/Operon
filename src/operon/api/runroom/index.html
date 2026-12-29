@@ -60,6 +60,10 @@
               </select>
               <p id="mode-hint" class="hint" hidden>Blocked actions still stop, and the intent check, if on, can still ask.</p>
             </div>
+            <div id="model-opt" class="opt" hidden>
+              <label for="model-select" class="field-label">Model</label>
+              <select id="model-select" class="mode-select wide"></select>
+            </div>
             <div class="opt">
               <label class="check"><input type="checkbox" id="review-plan"> Show me the plan first</label>
               <label class="check"><input type="checkbox" id="schedule-on"> Run it later</label>
@@ -97,7 +101,7 @@
           <div class="run-heading">
             <p id="run-title" class="run-title" hidden></p>
             <h1 id="run-headline" class="run-headline"><span id="spinner" class="spinner" aria-hidden="true" hidden></span><span id="headline-text" class="headline-text" aria-live="polite"></span></h1>
-            <p class="run-state"><span id="status-pill" class="pill" hidden></span><span id="step-counter" class="step-counter" hidden></span></p>
+            <p class="run-state"><span id="status-pill" class="pill" hidden></span><span id="step-counter" class="step-counter" hidden></span><span id="run-model" class="step-counter" hidden></span></p>
           </div>
           <div class="run-actions">
             <button id="control-btn" class="btn-control" type="button" hidden>Take control</button>
@@ -160,6 +164,11 @@
               <label id="message-label" for="message-input" class="composer-label">Tell Operon something</label>
               <p id="follow-hint" class="composer-note" hidden></p>
               <p id="message-note" class="composer-note" role="status" aria-live="polite" hidden></p>
+              <div id="follow-model-row" class="follow-model" hidden>
+                <p id="follow-model-note" class="composer-note"></p>
+                <label for="follow-model" class="field-label">Model</label>
+                <select id="follow-model" class="mode-select wide" aria-describedby="follow-model-note"></select>
+              </div>
               <div class="composer-row">
                 <input id="message-input" class="composer-input" type="text" maxlength="1000" autocomplete="off" placeholder="For example: use metres">
                 <button id="message-send" class="btn-dark" type="submit">Send</button>
@@ -197,7 +206,13 @@
           </div>
           <p id="set-max-hint" class="hint">From 1 to 200.</p>
         </div>
-        <div class="set-group">
+        <div id="set-model-group" class="set-group" hidden>
+          <label for="set-model" class="set-label">Usual model</label>
+          <select id="set-model" class="mode-select wide" aria-describedby="set-model-hint set-model-gone"></select>
+          <p id="set-model-hint" class="hint">Used for every new task on this device.</p>
+          <p id="set-model-gone" class="hint" hidden></p>
+        </div>
+        <div id="model-group" class="set-group">
           <h2 class="set-label">Model</h2>
           <p id="model-line" class="set-value">Not known yet</p>
           <p class="hint">Set where Operon is installed, not here.</p>

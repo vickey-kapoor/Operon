@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from operon.agent.app_catalog import APP_LAUNCH_TARGETS, launch_targets
+from operon.agent.app_catalog import (
+    APP_LAUNCH_TARGETS,
+    launch_targets,
+    on_osworld_machine,
+)
 from operon.clients.anthropic import AnthropicClientError, AnthropicHttpClient
 from operon.core.settings import get_settings
 
@@ -59,11 +63,16 @@ NAVIGATE_TOOL: dict[str, Any] = {
 # Only catalog apps can be launched; the executor refuses anything else.
 def launch_app_tool(targets: dict[str, str] | None = None) -> dict[str, Any]:
     """The launch_app tool for ``targets`` (default: the configured platform's catalog)."""
+    # Named targets (the Windows constant below) keep the Windows wording.
+    if targets is None and on_osworld_machine():
+        places = "Activities, the dock or desktop icons"
+    else:
+        places = "the Start menu, taskbar, panel or desktop icons"
     return {
         "name": "launch_app",
         "description": (
-            "Open a desktop application by name. Use this instead of clicking the Start menu, "
-            "taskbar, panel or desktop icons. Opening an app that is already running opens another window."
+            f"Open a desktop application by name. Use this instead of clicking {places}. "
+            "Opening an app that is already running opens another window."
         ),
         "input_schema": {
             "type": "object",

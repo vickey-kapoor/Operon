@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from operon.agent.app_catalog import LINUX, desktop_platform
+from operon.agent.app_catalog import LINUX, desktop_platform, on_osworld_machine
 from operon.agent.backends.browser_claude_computer_use import (
     BrowserClaudeComputerUseBackend,
 )
@@ -19,7 +19,10 @@ class DesktopClaudeComputerUseBackend(BrowserClaudeComputerUseBackend):
 
     @property
     def system_prompt(self) -> str:  # type: ignore[override]
-        platform = "Linux" if desktop_platform() == LINUX else "Windows"
+        if on_osworld_machine():
+            platform = "Linux (Ubuntu GNOME)"
+        else:
+            platform = "Linux" if desktop_platform() == LINUX else "Windows"
         return (
             f"You are a desktop automation agent on {platform}. "
             "You see the whole screen through screenshots and act with the tools."

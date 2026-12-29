@@ -14,6 +14,7 @@ from operon.agent.structure.backend import ActResult, RawControl
 from operon.agent.structure.fake import FakeStructureBackend
 from operon.agent.structure.runner import StructureRunner
 from operon.agent.task_note import MAX_NOTE_CHARS, build_task_note, describe_action
+from operon.core import vault
 from operon.core.secret_text import REDACTED
 from operon.environments.osworld import _typed_failed, _typed_phrase
 from operon.models.common import FailureCategory, RunStatus
@@ -221,6 +222,22 @@ def test_a_skipped_or_unreadable_failure_is_noted_as_tried() -> None:
     assert describe_action(ExecutedAction(action=_click(1, 2), **stale)) == "tried to click (1,2); nothing was done"
     assert describe_action(ExecutedAction(action=pair, **stale)) == "tried to run 2 actions in a row; nothing was done"
     assert describe_action(ExecutedAction(action=pair, success=False, detail="boom")) == "tried to run 2 actions in a row"
+
+
+@pytest.mark.parametrize("gap", ["  ", "\t", "\n"])
+def test_a_stored_secret_with_odd_spacing_is_masked_before_the_spaces_are_joined(monkeypatch, tmp_path, gap: str) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path))
+    value = f"correct{gap}horse"
+    vault.set_secret("pw", value)
+    actions = [
+        _executed(AgentAction(action_type=ActionType.LAUNCH_APP, text=value)),
+        _executed(AgentAction(action_type=ActionType.NAVIGATE, url=value)),
+    ]
+
+    note = build_task_note(f"log in with {value}", 2, actions, [], plan_steps=[f"enter {value}"])
+
+    assert "horse" not in note
+    assert note.count(REDACTED) == 4
 
 
 def _prompt_text(request) -> str:

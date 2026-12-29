@@ -79,6 +79,7 @@ def test_approve_a_risky_step_steer_the_run_and_stop_it(tmp_path: Path, site, mo
             page.locator("#settings-close").click()
             turns_before = model.turns
             page.fill("#message-input", NOTE)
+            hold.append(1.5)  # so the grey line is seen before the next card
             page.press("#message-input", "Enter")
             expect(page.locator(".answered-line")).to_have_text("You said no. Continuing\u2026")
             expect(page.locator("#message-input")).to_have_value("")

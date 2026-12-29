@@ -30,13 +30,24 @@ def _long_run() -> dict:
             "recent_steps": steps, "plan": {"steps": [{"text": f"Plan step {n}", "status": ""} for n in range(20)]}}
 
 
+def _open_stub(page, url: str, run: dict) -> None:
+    page.route("**/app/api/runs/stub-1", lambda route: route.fulfill(json=run))
+    page.route("**/app/shot-stub/*", lambda route: route.fulfill(body=PIXEL, content_type="image/png"))
+    page.goto(f"{url}/app/runs/stub-1#key={KEY}")
+
+
 def _open_long_run(page, url: str) -> None:
     from playwright.sync_api import expect
 
-    page.route("**/app/api/runs/stub-1", lambda route: route.fulfill(json=_long_run()))
-    page.route("**/app/shot-stub/*", lambda route: route.fulfill(body=PIXEL, content_type="image/png"))
-    page.goto(f"{url}/app/runs/stub-1#key={KEY}")
+    _open_stub(page, url, _long_run())
     expect(page.locator("#steps .step-row")).to_have_count(50, timeout=15_000)
+
+
+def _footer_is_under_the_message_box(page) -> None:
+    assert page.evaluate("""() => { const box = (s) => document.querySelector(s).getBoundingClientRect();
+        const foot = box('.footer'), chat = box('.chat'), composer = box('#composer'), screen = box('.screen');
+        return foot.left >= chat.left - 1 && foot.right <= chat.right + 1 && foot.top >= composer.bottom - 1
+          && foot.bottom <= window.innerHeight && Math.abs(window.innerHeight - screen.bottom - 12) <= 1; }""")
 
 
 @pytest.mark.parametrize(("width", "height"), [(1366, 700), (1440, 900)])
@@ -57,6 +68,67 @@ def test_a_long_task_keeps_every_part_in_view_on_a_wide_window(
             assert page.evaluate(
                 "[document.documentElement, document.getElementById('main')].every("
                 "e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight)"), "the page scrolls"
+            _footer_is_under_the_message_box(page)
+            row = page.locator("#steps .step-button").last
+            assert row.bounding_box()["height"] == 36
+            assert row.evaluate("e => getComputedStyle(e.parentNode).fontSize") == "16px"
+        finally:
+            browser.close()
+
+
+def test_a_plan_that_waits_shows_no_screen_and_its_box_stays_above_the_buttons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    run = dict(_long_run(), status="waiting_for_user", state="needs_you", state_label="Needs you", step_count=0,
+               recent_steps=[], waiting={"kind": "plan", "question": "q1", "reason": "Check the plan first."})
+    with serve_run_room(tmp_path, monkeypatch, []) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1366, "height": 700}).new_page()
+            _open_stub(page, url, run)
+            expect(page.locator("#live-note")).to_have_text("The screen shows here once Operon starts.")
+            assert page.locator("#stage").evaluate(
+                "e => [getComputedStyle(e).borderTopStyle, getComputedStyle(e).boxShadow]") == ["dashed", "none"]
+            page.get_by_role("button", name="Change").click()
+            box, start = page.locator("#plan-edit"), page.get_by_role("button", name="Start", exact=True)
+            expect(start).to_be_in_viewport(ratio=1)
+            expect(box).to_be_in_viewport(ratio=1)
+            assert box.bounding_box()["y"] + box.bounding_box()["height"] <= start.bounding_box()["y"]
+            assert box.evaluate("e => e.scrollHeight > e.clientHeight")  # 20 lines scroll inside the box
+        finally:
+            browser.close()
+
+
+def test_an_ended_task_opens_at_its_top_with_the_follow_up_hint_in_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    run = _long_run()
+    run["recent_steps"][1].update(ok=False, label="Tried to click (10, 10)")
+    run.update(status="failed", state="couldnt_finish", state_label="Couldn't finish", over=True, done=True,
+               state_note={"title": "Operon reached its step limit", "text": "Try again with a smaller task."})
+    with serve_run_room(tmp_path, monkeypatch, []) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_context(viewport={"width": 1366, "height": 700}).new_page()
+            _open_stub(page, url, run)
+            for part in ("#run-title", "#steps-fold", "#ended", "#message-input", "#follow-hint", ".footer"):
+                expect(page.locator(part)).to_be_in_viewport(ratio=1)
+            _footer_is_under_the_message_box(page)
+            page.locator("#steps-fold").click()
+            colour = "e => getComputedStyle(e).color"
+            rows = page.locator("#steps .step-row")
+            assert rows.nth(1).locator(".step-label").evaluate(colour) == rows.nth(0).locator(".step-label").evaluate(colour)
+            assert rows.nth(1).locator(".step-mark").evaluate(colour) == "rgb(179, 38, 30)"
+            rows.nth(1).locator(".step-button").click()
+            back, frame = page.locator("#live-back"), page.locator("#stage").bounding_box()
+            expect(back).to_have_css("background-color", "rgb(13, 13, 13)")
+            at = back.bounding_box()
+            assert abs(frame["x"] + frame["width"] - at["x"] - at["width"] - 10) <= 2
+            assert abs(frame["y"] + frame["height"] - at["y"] - at["height"] - 10) <= 2
         finally:
             browser.close()
 

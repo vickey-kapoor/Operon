@@ -49,7 +49,7 @@ const ctx = {
   stepLog: null, shotWatcher: null, document: doc, plainLabel: (label) => label || "",
   $: (id) => nodes[id] || (nodes[id] = node()),
   el: (tag) => { const n = node(); n.tag = tag; return n; },
-  view: { picked: null, you: null }, live: { on: true }, lastRun: { environment: "desktop", done: false }, control: {},
+  view: { picked: null, you: null }, live: { on: true }, lastRun: { environment: "desktop", done: true }, control: {},
   getKey: () => "k", closeLarge() {}, reveal() {}, toNewest() {}, togglePictures() {},
   inControl: () => false, drivesLive: () => false,
   URL: { createObjectURL: () => "blob:" + (++made), revokeObjectURL: (u) => revoked.push(u) },

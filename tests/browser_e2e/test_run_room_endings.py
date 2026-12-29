@@ -59,6 +59,7 @@ def test_how_a_task_ended_reads_the_same_everywhere(
                     expect(rows.last.locator(cls)).to_have_count(0)
 
             page.locator("#replay-btn").click()
+            page.locator("#replay-play").click()  # it starts by itself: pause
             page.locator("#replay-next").click()
             expect(page.locator("#replay-label")).to_have_text(label)
             expect(page.locator("#ended")).to_be_visible()  # how it ended stays beside the replay

@@ -1489,6 +1489,8 @@
     var endsNow = !!(lastRun && !lastRun.done && !lastRun.over && (run.done || run.over))
       && !!($("run").contains && $("run").contains(held));
     var down = atEnd($("talk"), true), across = atEnd($("shots"), false);
+    // A task that was already over when it was last drawn, or when opened, is read from where it is.
+    var settled = over(run) && over(lastRun || run);
     lastRun = run;
     document.title = run.intent + " - Operon";
     showStop(run);
@@ -1507,7 +1509,7 @@
     if (endsNow) keepFocus(held);
     // A new line never pulls anyone away from a picked step or from what they scrolled up to read.
     if (!view.picked) {
-      if (down) talkToEnd();
+      if (down && !settled) talkToEnd();
       if (across) $("shots").scrollLeft = $("shots").scrollWidth;
     }
   }
@@ -1537,6 +1539,9 @@
     closeLarge();
     $("replay-btn").hidden = true;
     $("run-ask").textContent = "";
+    $("run-ask").hidden = false;
+    $("talk").scrollTop = 0;
+    $("stage").classList.remove("blank");
     $("shots").textContent = "";
     $("run-plan").hidden = true;
     $("steps-fold").hidden = true;
@@ -2058,7 +2063,7 @@
     replay.key = null;
     $("run").classList.remove("replaying");
     $("replay-bar").hidden = true;
-    $("replay-btn").hidden = !replayKeys().length;
+    showReplayButton();
     view.picked = null;
     showPicture();
     if (focus) $("replay-btn").focus();
@@ -2103,10 +2108,16 @@
     replayWait();
   }
 
+  // Replay is there once the task is over; while it runs there is Take over and Stop.
+  function showReplayButton() {
+    var ended = !!(lastRun && (lastRun.done || lastRun.over));
+    $("replay-btn").hidden = !ended || !!replay.key || !replayKeys().length;
+  }
+
   // After every merge of steps: the button, and a replay left open follows the newest data.
   function syncReplay() {
     var keys = replayKeys();
-    $("replay-btn").hidden = !keys.length || !!replay.key;
+    showReplayButton();
     if (!replay.key) return;
     wantShot(stepLog.rows[replay.key]);
     describeReplayStep(keys);
@@ -2384,26 +2395,21 @@
       change.addEventListener("click", function () {
         list.hidden = change.hidden = true;
         label.hidden = box.hidden = false;
+        // As tall as its lines; the card shrinks it when there is not the room, and it scrolls inside.
+        box.rows = Math.max(2, steps.length);
+        if (box.scrollHeight) box.style.height = box.scrollHeight + 2 + "px";
         box.focus();
       });
       actions.appendChild(change);
     }
-    // With words in the message box this asks with them; a bare request needs none.
-    var again = askButton("btn-quiet", "Ask for a new plan");
-    actions.appendChild(again);
     card.appendChild(actions);
-    var all = [start, again];
+    var all = [start];
     start.addEventListener("click", function () {
       var lines = box ? box.value.split("\n").map(function (l) { return l.trim(); }).filter(Boolean) : [];
       // With no plan and nothing written (or nothing shown), this is a plain OK.
       var body = { question: run.waiting.question };
       if (box && (steps.length || lines.length)) body.plan = lines;
       answer(run, "approve", body, "You started with the plan. Continuing\u2026", all);
-    });
-    again.addEventListener("click", function () {
-      var note = heldDraft() ? "" : String($("message-input").value).trim();
-      var body = note ? { note: note, question: run.waiting.question } : {};
-      answer(run, "decline", body, "You asked for a new plan.", all, note ? sentFromBox(run.run_id, note) : null);
     });
     return card;
   }
@@ -2484,6 +2490,8 @@
       tail.textContent = "";
       return;
     }
+    // In control, only that card is shown: what waits stays as it is, typed text and all, until Hand back.
+    if (run.in_takeover && !run.done) return;
     var w = run.waiting;
     var asks = !run.done && run.status === "waiting_for_user" && w && (w.kind === "approval" || w.kind === "needs_you" || w.kind === "plan" || w.kind === "question" || w.kind === "interrupted");
     // A plan or question card holds typed text, so only a new pause (a later step) may redraw it.
@@ -3349,6 +3357,9 @@
   }
 
   function updateLiveView(run) {
+    var planning = !(run.done || run.over) && run.status === "waiting_for_user" && !!run.waiting && run.waiting.kind === "plan"
+      && !run.step_count;
+    $("stage").classList.toggle("blank", planning);
     if (!live.on) {
       closeLive();
       clearImage();
@@ -3356,15 +3367,21 @@
       showLiveNote("The picture is hidden." + (busy ? " Operon keeps working." : ""));
       return;
     }
-    var over = !!(run.done || run.over) || run.state === "never_started"; // or cut off before its first step
-    if (over || !run.live_view) {
+    if (planning) {
+      closeLive();
+      clearImage();
+      showLiveNote("The screen shows here once Operon starts.");
+      return;
+    }
+    var ended = !!(run.done || run.over) || run.state === "never_started"; // or cut off before its first step
+    if (ended || !run.live_view) {
       closeLive();
       if (lastShotUrl(run)) {
         loadShot(run);
       } else if (run.recent_steps && run.recent_steps.length) {
         clearImage();
         showLiveNote("No picture for this step.");
-      } else if (!over) {
+      } else if (!ended) {
         clearImage();
         showLiveNote("Live view is not available for this run");
       } else {
@@ -3442,6 +3459,7 @@
     btn.classList.toggle("black", on);
     btn.disabled = control.busy;
     $("control-banner").hidden = !on;
+    $("run-ask").hidden = on;
     $("live-box").classList.toggle("in-control", on);
     $("frame").classList.toggle("in-control", on);
     var img = $("live-img");

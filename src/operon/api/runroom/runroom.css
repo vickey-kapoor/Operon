@@ -98,7 +98,6 @@ a.cut-off-meta { color: var(--blue-text); }
 
 .footer { flex: none; padding: 8px 14px; text-align: center; font-size: 12px; color: #5B6270; border-top: 1px solid var(--border); }
 
-.panel-title { margin: 0 0 10px; font: 500 20px/1.2 var(--head); }
 .field-label { display: block; margin: 12px 0 4px; font-size: 13px; font-weight: 600; color: var(--text2); }
 .field-value { margin: 0; color: var(--text2); font-size: 14px; }
 .text-input { width: 100%; min-height: 46px; padding: 0 10px; border: 1px solid var(--edge); border-radius: 12px; background: #fff; }
@@ -207,7 +206,7 @@ a.cut-off-meta { color: var(--blue-text); }
 .step-button:hover { background: #F4F4F4; }
 .step-button[aria-pressed="true"] { background: #F4F4F4; color: #0D0D0D; font-weight: 600; }
 .step-mark { flex: none; width: 18px; text-align: center; font-weight: 700; color: #1A7F45; }
-.step-row.bad .step-mark, .step-row.bad .step-label { color: #B3261E; }
+.step-row.bad .step-mark { color: #B3261E; }
 .step-label { min-width: 0; }
 .step-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 8px; font-weight: 600; }
 .step-num { flex: none; width: 20px; height: 20px; border-radius: 50%; background: #EEF1F5; color: #4B5260; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
@@ -272,7 +271,6 @@ a.cut-off-meta { color: var(--blue-text); }
 .approve-card button { min-height: 44px; max-width: 100%; padding: 8px 20px; border: 1px solid #D4D4D4; border-radius: 999px; background: #fff; font-weight: 500; overflow-wrap: anywhere; cursor: pointer; }
 .approve-card button:disabled { cursor: not-allowed; }
 .approve-card .btn-approve { border-color: #0D0D0D; background: #0D0D0D; color: #fff; }
-.approve-card .btn-quiet { margin-left: auto; border-color: transparent; color: #5D5D5D; }
 .plan-steps { margin: 0; padding-left: 22px; }
 .plan-edit-label { font-size: 14px; font-weight: 600; }
 .plan-edit { flex: none; width: 100%; padding: 10px 12px; font-size: 15px; line-height: 1.6; resize: vertical; }
@@ -312,15 +310,17 @@ a.cut-off-meta { color: var(--blue-text); }
 .live-caption { flex: none; }
 .frame { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; container-type: size; }
 .stage { position: relative; flex: none; --ratio: 1.7778; width: min(100cqw - 6px, (100cqh - 6px) * var(--ratio)); aspect-ratio: var(--ratio); border-radius: 14px; background: #EDEDED; box-shadow: 0 1px 6px rgba(13, 13, 13, 0.12); }
-.frame.needs-you .stage { box-shadow: 0 0 0 3px #E9A23B; }
-.frame.in-control .stage { box-shadow: 0 0 0 3px #2A66E0; }
+/* Orange and blue go around a real picture only. */
+.frame.needs-you .stage:has(.live-box:not([hidden]) > .live-img:not([hidden])) { box-shadow: 0 0 0 3px #E9A23B; }
+.frame.in-control .stage:has(.live-box:not([hidden]) > .live-img:not([hidden])) { box-shadow: 0 0 0 3px #2A66E0; }
+.stage.blank { background: #fff; border: 1px dashed #C4C4C4; box-shadow: none; }
 .live-box { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; border-radius: 14px; overflow: hidden; }
 .live-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .live-img.drivable { cursor: crosshair; }
 .live-box.drivable:focus-within { outline: 3px solid #2A66E0; outline-offset: -3px; }
 .live-keys { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; resize: none; opacity: 0; pointer-events: none; }
 .live-note { margin: 0; padding: 16px; color: #5D5D5D; text-align: center; }
-.live-back { position: absolute; z-index: 3; bottom: 10px; left: 50%; transform: translateX(-50%); white-space: nowrap; box-shadow: 0 2px 8px rgba(13, 13, 13, 0.18); }
+.live-back { position: absolute; z-index: 3; right: 10px; bottom: 10px; white-space: nowrap; box-shadow: 0 2px 8px rgba(13, 13, 13, 0.18); }
 .pointer { position: absolute; z-index: 2; left: 0; top: 0; margin: -1px 0 0 -1px; pointer-events: none; transition: transform 700ms ease; }
 .pointer.placing { transition: none; }
 .pointer svg { display: block; }
@@ -354,7 +354,16 @@ a.cut-off-meta { color: var(--blue-text); }
   .app:not(.on-home) .work { margin: 0; border-radius: 0; }
   .app.history .sidebar { position: absolute; z-index: 31; top: 0; bottom: 0; left: 0; width: 264px; background: #F9F9F9; box-shadow: 0 0 24px rgba(13, 13, 13, 0.2); }
   .app.history .scrim { display: block; position: absolute; z-index: 30; inset: 0; background: rgba(13, 13, 13, 0.3); }
-  .app:not(.on-home) .footer { padding: 4px 14px; border-top: 0; }
+  /* On a task page the footer sits under the message box, and the screen has the full height. */
+  .app:not(.on-home):not(.in-settings) .work { position: relative; }
+  .app:not(.on-home):not(.in-settings) .footer { position: absolute; bottom: 0; left: 0; width: clamp(380px, 36vw, 560px); padding: 0 22px 6px; border-top: 0; }
+  .app:not(.on-home):not(.in-settings) .dock { padding-bottom: 28px; }
+  .screen { margin-bottom: 12px; }
+  .step-row, .working-row { font-size: 16px; }
+  .step-button { min-height: 36px; }
+  /* A plan may take more of the column; its lines scroll, never under the buttons. */
+  .approve-card.plan-review { max-height: 60vh; }
+  .plan-review > .plan-steps, .plan-review > .plan-edit { flex: 0 1 auto; min-height: 66px; overflow-y: auto; }
 }
 @media (max-width: 760px) {
   .run { flex-direction: column; height: auto; }
@@ -373,7 +382,7 @@ a.cut-off-meta { color: var(--blue-text); }
 @media (max-height: 760px) and (min-width: 761px) {
   .talk { padding-top: 12px; }
   .approve-card, .control-card { max-height: 40vh; }
-  .screen { gap: 6px; margin-top: 8px; }
+  .screen { gap: 6px; margin-top: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .now-dot { animation: none; }

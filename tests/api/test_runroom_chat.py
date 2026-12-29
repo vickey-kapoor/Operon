@@ -365,14 +365,82 @@ def test_each_state_shows_its_own_parts_once(tmp_path: Path) -> None:
       state_note: { title: "Step limit", text: "Try again." } }),
   })) out[name] = parts(await open(first));
 """)
-    stop = ["Take over", "Stop", "Replay"]
+    stop = ["Take over", "Stop"]  # Replay comes only once the task is over
     assert out["working"] == {"state": "Working", "bold": "Reading", "box": "Message Operon", "cards": [],
                               "buttons": stop, "answer": "", "plan": True}
     assert out["plan"]["cards"] == ["Check the plan before Operon starts"]
     assert out["plan"]["plan"] is False and out["plan"]["box"] == "Ask for a different plan"
-    assert out["plan"]["buttons"] == ["Stop", "Replay"] and out["plan"]["bold"] == ""
+    assert out["plan"]["buttons"] == ["Stop"] and out["plan"]["bold"] == ""
     assert out["ok"]["cards"] == ["Can I send or post something?"] and out["ok"]["bold"] == ""
     assert out["control"]["state"] == "Your turn" and out["control"]["box"] == "Tell me what you did"
-    assert out["control"]["buttons"] == ["Hand back", "Stop", "Replay"] and out["control"]["bold"] == ""
+    assert out["control"]["buttons"] == ["Hand back", "Stop"] and out["control"]["bold"] == ""
     assert out["couldnt"]["answer"].startswith("I couldn't finish.Step limitTry again.")
     assert out["couldnt"]["buttons"] == ["Replay", "Download report", "Try again", "Show report"]
+
+
+def test_in_control_the_waiting_card_is_put_aside_and_comes_back_as_it_was(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const plan = { plan: { steps: [{ text: "Look" }, { text: "Read" }] } };
+  const p = await open(asks({ kind: "plan" }, plan));
+  await p.click(p.button("Change"));
+  const box = p.$("plan-edit");
+  box.value = "Look twice";
+  out.rows = box.rows;
+  await p.poll(asks({ kind: "plan" }, Object.assign({ in_takeover: true }, plan)));
+  out.aside = [p.$("run-ask").hidden, p.shown("control-banner") !== ""];
+  await p.poll(run(Object.assign({ in_takeover: true }, plan)));        // the server says nothing waits
+  await p.poll(asks({ kind: "plan" }, plan));                           // handed back, still asked
+  out.back = [p.$("run-ask").hidden, p.$("plan-edit") === box, box.value, p.shown("control-banner")];
+  await p.poll(asks({ kind: "plan" }, Object.assign({ in_takeover: true }, plan)));
+  await p.poll(run(plan));                                              // handed back, no longer asked
+  out.gone = p.all(p.$("run-ask")).filter((n) => n.tag === "h2").length;
+""")
+    assert out == {"rows": 2, "aside": [True, True], "back": [False, True, "Look twice", ""], "gone": 0}
+
+
+def test_a_new_plan_is_asked_for_in_the_message_box_even_when_the_plan_is_withheld(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(asks({ kind: "plan" }, { step_count: 0, recent_steps: [], plan: { steps: [{ text: "" }] } }));
+  out.buttons = p.all(p.$("run-ask")).filter((n) => n.tag === "button").map((n) => n.textContent);
+  out.box = p.$("message-input").placeholder;
+  await p.type("visit the other museum");
+  await p.send();
+  out.posts = p.server.posts;
+""")
+    assert out == {"buttons": ["Start"], "box": "Ask for a different plan",
+                   "posts": [["r1/decline", {"note": "visit the other museum", "question": "q1"}]]}
+
+
+def test_a_plan_that_waits_before_anything_ran_says_the_screen_comes_later(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const look = (p) => [p.$("stage").classList.contains("blank"), p.shown("live-note")];
+  const p = await open(asks({ kind: "plan" }, { step_count: 0, recent_steps: [], live_view: true,
+    plan: { steps: [{ text: "Look" }] } }));
+  out.waiting = look(p);
+  await p.poll(run());
+  out.started = p.$("stage").classList.contains("blank");
+  const later = await open(asks({ kind: "plan" }, { plan: { steps: [{ text: "Look" }] } }));  // steps already ran
+  out.later = later.$("stage").classList.contains("blank");
+""")
+    assert out == {"waiting": [True, "The screen shows here once Operon starts."], "started": False, "later": False}
+
+
+def test_an_ended_task_opens_at_its_top_and_one_that_ends_while_watched_shows_its_answer(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const sized = () => {
+    const p = page(ROOM), talk = p.$("talk"), card = p.$("ended");
+    talk.clientHeight = 100; talk.scrollHeight = 500;
+    talk.rect = { top: 0 };
+    Object.defineProperty(card, "rect", { get: () => ({ top: 250 - talk.scrollTop }) });
+    return p;
+  };
+  const opened = sized();
+  await opened.open(over());
+  out.opened = opened.$("talk").scrollTop;
+  const watched = sized();
+  await watched.open(run());
+  watched.$("talk").scrollTop = 400;
+  await watched.poll(over());
+  out.watched = watched.$("talk").scrollTop;
+""")
+    assert out == {"opened": 0, "watched": 250}

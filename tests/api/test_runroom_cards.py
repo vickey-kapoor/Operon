@@ -241,7 +241,7 @@ def test_the_plan_card_says_only_what_the_headline_does_not(out: dict) -> None:
     assert out["plan"]["texts"] == ["No action has run yet."]
     assert out["plan_on"]["head"] == "Check the plan before Operon goes on" and out["plan_on"]["texts"] == []
     assert out["plan_other"]["texts"] == ["Operon wrote no plan for this task. Write one, or start without one."]
-    assert out["plan"]["buttons"] == ["Start", "Change", "Ask for a new plan"]
+    assert out["plan"]["buttons"] == ["Start", "Change"]
     assert out["control"] == [True, False, False, False]
 
 

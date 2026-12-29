@@ -127,7 +127,6 @@ const press = async (label) => { button(label).on.click(); await tick(); };
   const button_ = (label) => button(label).on.click();
   out.declined = await decline("approval", "q1", " savings, go ahead ");
   out.plan_declined = await decline("plan", "p1", "search first");
-  out.plan_button = await decline("plan", "p1", "search first", "Ask for a new plan");
   out.bare = await decline("approval", "q1", "  ", "No");
   console.log(JSON.stringify(out));
 })();
@@ -152,5 +151,4 @@ def test_the_run_room_answers_the_question_it_shows(tmp_path: Path) -> None:
     assert out["plan_redrawn"] == "p2"
     assert out["declined"] == [["decline", {"note": "savings, go ahead", "question": "q1"}]]
     assert out["plan_declined"] == [["decline", {"note": "search first", "question": "p1"}]]
-    assert out["plan_button"] == out["plan_declined"]
     assert out["bare"] == [["decline", {}]]

@@ -51,7 +51,7 @@ def test_edit_the_plan_then_start(tmp_path: Path, site, monkeypatch: pytest.Monk
             box.fill(f"Open the buttons page\n{ADDED}")
             page.wait_for_timeout(3_500)  # two polls: the typed text stays
             expect(box).to_have_value(f"Open the buttons page\n{ADDED}")
-            expect(card.get_by_role("button", name="Ask for a new plan")).to_be_visible()
+            expect(card.get_by_role("button", name="Ask for a new plan")).to_have_count(0)  # the message box does it
             expect(page.locator("#message-input")).to_have_attribute("placeholder", "Ask for a different plan")
             fits(page, "plan")
             card.get_by_role("button", name="Start", exact=True).click()

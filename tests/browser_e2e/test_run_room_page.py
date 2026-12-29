@@ -99,7 +99,6 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
             expect(page.locator("#status-pill")).to_have_text("Working", timeout=20_000)
             expect(page.locator("#live-caption")).to_have_text("On screen now", timeout=20_000)
             expect(page.get_by_text("Operon can make mistakes. Watch it and step in if needed.")).to_be_visible()
-            expect(page.locator("#steps")).to_be_visible()
             expect(page.locator("#composer")).to_be_attached()
 
             # the run ends: the pill shows the outcome and a picture of the screen is on the page
@@ -112,6 +111,10 @@ def test_start_a_run_from_the_page_and_find_it_again(server: str) -> None:
 
             # the step log (KAN-390, KAN-582): a button per step; picking one shows its picture and its Details
             page.locator("#steps-fold").click()
+            rows = page.locator("#steps .step-row")
+            expect(rows).to_have_count(3)
+            for i in range(3):
+                expect(rows.nth(i)).to_be_visible()
             clicked = page.locator("#steps .step-button", has_text="Clicked").first
             expect(clicked).to_be_visible(timeout=15_000)
             expect(page.locator("#steps .step-more:visible")).to_have_count(0)

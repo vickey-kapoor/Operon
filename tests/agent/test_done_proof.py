@@ -2059,7 +2059,8 @@ def _log_a_done_with_an_odd_line_mark(run_dir: Path) -> str:
     passed = VerificationResult(
         status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=True, reason="done"
     )
-    append_step_log(run_dir / "run.jsonl", row.model_copy(update={"verification_result": passed}))
+    said = row.policy_decision.model_copy(update={"rationale": mark})
+    append_step_log(run_dir / "run.jsonl", row.model_copy(update={"verification_result": passed, "policy_decision": said}))
     return mark
 
 
@@ -2070,6 +2071,6 @@ def test_load_rows_keeps_a_row_whose_text_holds_an_odd_line_mark(tmp_path: Path)
 
 
 def test_read_run_reads_a_row_whose_text_holds_an_odd_line_mark(tmp_path: Path) -> None:
-    _log_a_done_with_an_odd_line_mark(tmp_path)
+    mark = _log_a_done_with_an_odd_line_mark(tmp_path)
     proof = read_run(tmp_path)
-    assert proof is not None
+    assert proof is not None and proof.message == mark

@@ -392,6 +392,37 @@ def test_the_run_settings_are_restored(tmp_path, monkeypatch):
         assert get_settings().effective()["OPERON_TRUST_GATE"] in ("off", False)
 
 
+@pytest.mark.parametrize(("machine", "prompt"), [
+    ("osworld", "desktop_computer_use_prompt_gnome.txt"),
+    ("waa", "desktop_computer_use_prompt.txt"),
+])
+def test_the_machine_that_picks_the_wording_is_recorded_and_restored(tmp_path, monkeypatch, machine, prompt):
+    """KAN-615: the OSWorld and waa machines have their own prompt, launch_app text and app list."""
+    from operon.agent.app_catalog import launch_targets
+    from operon.core.runtime import current_runtime
+    from operon.core.settings import get_settings
+
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    recording = _record(tmp_path, TURNS, settings={"OPERON_ENVIRONMENT": machine}, expect="succeeded")
+    assert recording["settings"]["OPERON_ENVIRONMENT"] == machine
+    assert recording["model_view"]["prompt"]["file"] == prompt
+    with rp.loop_environment({}):
+        here = launch_targets()
+    with rp.loop_environment(recording["settings"]):
+        assert launch_targets() != here
+    result = asyncio.run(rp.replay(json.loads(json.dumps(recording))))
+    assert result.ok and result.model_view_changes == [], (result.message, result.model_view_changes)
+    assert current_runtime().desktop_provider is None  # no environment provider was started
+
+    # This machine's own value does not leak into a replay of a recording without one.
+    monkeypatch.setenv("OPERON_ENVIRONMENT", machine)
+    with rp.loop_environment({}):
+        assert get_settings().environment == "live"
+    # Other values name who provides the machine, not what the model is told.
+    for other in ("live", "azure-vm", "linux-container"):
+        assert "OPERON_ENVIRONMENT" not in rp.recordable_settings({"OPERON_ENVIRONMENT": other})
+
+
 def test_backslash_paths_are_found_in_a_copied_folder(tmp_path):
     step = tmp_path / "run" / "step_1"
     step.mkdir(parents=True)

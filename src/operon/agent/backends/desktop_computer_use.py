@@ -9,6 +9,7 @@ from operon.agent.app_catalog import (
     APP_LAUNCH_TARGETS,
     launch_targets,
     on_osworld_machine,
+    on_xfce_machine,
 )
 from operon.agent.backends.browser_computer_use import BrowserComputerUseBackend
 from operon.clients.gemini_computer_use import GeminiComputerUseClient
@@ -26,6 +27,8 @@ def launch_app_function(targets: dict[str, str] | None = None) -> dict[str, Any]
     # Named targets (the Windows constant below) keep the Windows wording.
     if targets is None and on_osworld_machine():
         places = "Activities, the dock or desktop icons"
+    elif targets is None and on_xfce_machine():
+        places = "the Applications menu, panel or desktop icons"
     else:
         places = "the Start menu, taskbar or desktop icons"
     return {

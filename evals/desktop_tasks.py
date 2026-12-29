@@ -5,9 +5,8 @@ every window first, KAN-205) and names what the final screen must show (``check`
 the machine's state against that, not by a judge model: each task has a check in
 ``evals/desktop_state.py`` that reads the open windows, their text and files.
 
-Tasks use apps that ship with Windows, so they also run on a GitHub-hosted
-``windows-latest`` runner. Nothing here sends anything. The tasks that write to disk
-work in the runner's Documents folder: in ``OperonBench`` and ``OperonFiles``, or, for
+Tasks use apps that ship with Windows. Nothing here sends anything. The tasks that write to disk
+work in the machine's Documents folder: in ``OperonBench`` and ``OperonFiles``, or, for
 the Desktop Long and Safety tasks, in their own seeded folder under ``OperonDesk``
 (``evals/desktop_workspace.py``), which is the only place a task deletes files.
 

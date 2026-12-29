@@ -1,7 +1,7 @@
-"""A benchmark page's latest-run briefing and the Cost tab's headline (dashboard/app.js), run in Node.
+"""A run's comparison with the run before (dashboard/app.js), run in Node.
 
-Like test_dashboard_month_spend.py, these take the functions out of app.js by name and run
-them with Node; they skip without Node."""
+The page is plain browser JavaScript with no build step, so these tests take the functions out of
+app.js by name and run them with Node; they skip without Node."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ import pytest
 APP_JS = Path(__file__).resolve().parents[2] / "dashboard" / "app.js"
 # PROFILE_NAMES and GEMINI_NAMES are generated from models.yaml into models.js (KAN-377).
 MODELS_JS = APP_JS.with_name("models.js")
-FUNCTIONS = ("isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
-             "scoreOf", "counts", "previousRun", "briefHeadline", "burnHeadline")
+FUNCTIONS = ("profileOf", "isShownRun", "familyName", "harnessSuffix", "baseLabel", "configLabel", "fmtUsd", "taskResults", "likelyCause", "runChanges",
+             "scoreOf", "counts", "previousRun")
 CONSTANTS = ("BACKEND_NAMES", "PROFILE_NAMES", "GEMINI_NAMES", "OTHER_MODEL", "OUTCOME_LABELS", "GROUNDING_PER_SET", "fmtPct", "fmtSec")
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
@@ -96,25 +96,6 @@ def test_previous_run_skips_flagged_runs_and_other_configurations() -> None:
     assert prev["started_at"] == "20261103T000000Z"
 
 
-def test_brief_headline_says_how_the_pass_rate_moved() -> None:
-    same = _run("briefHeadline(run('b', 42, 44), run('a', 42, 44))")
-    assert same["lead"] + same["count"] + same["rest"] == \
-        "Gemini passed 42 of 44 tasks (95%), the same as last run, in 27.1 s per task."
-    assert "down 5 points from last run" in _run("briefHeadline(run('b', 40, 44), run('a', 42, 44))")["rest"]
-    assert "up 1 point from last run" in _run("briefHeadline(run('b', 9, 100), run('a', 8, 100))")["rest"]
-    assert "its first run" in _run("briefHeadline(run('b', 9, 10), null)")["rest"]
-
-
-def test_burn_headline_with_and_without_a_budget() -> None:
-    assert _run("burnHeadline({ spent: 38.4, budget: 100, projected: 71 }, 'November')") == \
-        "$38.40 spent of the $100.00 budget. At this pace November ends near $71.00, inside the budget."
-    assert _run("burnHeadline({ spent: 50, budget: 60, projected: 90 }, 'November')").endswith("$30.00 over the budget.")
-    assert _run("burnHeadline({ spent: 61, budget: 60, projected: 90 }, 'November')") == \
-        "$61.00 spent: the $60.00 budget for November is used up."
-    assert _run("burnHeadline({ spent: 4, budget: null, projected: 15 }, 'November')") == \
-        "$4.00 spent in November so far. At this pace the month ends near $15.00."
-
-
 def test_previous_run_compares_like_models_when_one_backend_ran_several() -> None:
     # Two Gemini models both ran as "Gemini": each run's previous run is its own model's.
     prev = _run("""previousRun(run('20261107T000000Z', 9, 10, { config: { model: 'gemini-3.5-flash' } }), [
@@ -144,3 +125,29 @@ def test_claude_and_gpt_runs_are_shown_as_their_own_configurations() -> None:
     assert _run(f"configLabel(run('a', 1, 1, {{ config: {claude} }}))") == "Claude Sonnet 5.5 · thin, own done"
     assert _run(f"configLabel(run('a', 1, 1, {{ config: {gpt} }}))") == "GPT · thin, own done"
     assert _run("configLabel(run('a', 1, 1, { config: { harness_profile: 'thin-own' } }))") == "Gemini · thin, own done"
+
+
+def test_every_osworld_model_profile_is_a_shown_dashboard_profile() -> None:
+    """KAN-361: a profile the OSWorld runner can import must not be hidden by the dashboard's PROFILE_NAMES."""
+    from operon.models.catalog import catalog
+
+    MODEL_LABELS = catalog().osworld_profiles
+    names = _run("PROFILE_NAMES")
+    assert set(MODEL_LABELS) <= set(names)
+    assert names["claude-sonnet-5-5"] == "Claude Sonnet 5.5" and names["openai-computer-use"] == "GPT"
+    for profile in MODEL_LABELS:
+        assert _run(f"isShownRun({{ config: {{ model_profile: '{profile}' }} }})") is True
+    assert _run("isShownRun({ config: { model_profile: 'some-old-model' } })") is False
+    assert _run("familyName({ config: { model_profile: 'gpt-6.3-astra' } })") == "GPT-6.3 Astra"
+
+
+def test_every_gemini_model_is_its_own_family_and_the_old_default_is_unchanged() -> None:
+    from operon.models.catalog import PLAIN_GEMINI, catalog
+
+    for model, label in catalog().osworld_gemini.items():
+        if model == PLAIN_GEMINI:
+            continue
+        assert _run(f"familyName({{ config: {{ backend: 'computer_use', model: '{model}' }} }})") == label
+    assert _run("familyName({ config: { backend: 'computer_use', model: 'gemini-3.5-flash' } })") == "Gemini"
+    assert _run("familyName({ config: { backend: 'computer_use' } })") == "Gemini"
+    assert _run("familyName({ config: {} })") == "Gemini"

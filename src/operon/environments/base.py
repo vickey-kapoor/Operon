@@ -98,6 +98,11 @@ class EnvironmentProvider(ABC):
     def build_executor(self):
         """The desktop executor that drives this machine."""
 
+    def alive(self) -> bool:
+        """Whether a started machine still answers, asked before a new task (KAN-607). False means
+        it is stopped and replaced. May block. True for a provider that cannot lose its machine this way."""
+        return True
+
     def stop(self) -> None:
         """Release the machine (close the sandbox, stop the container). No-op by default."""
 
@@ -125,7 +130,7 @@ class GuestProvider(EnvironmentProvider):
 
     runs_on_host = False
     #: True when the guest can read screen structure (the Linux guest's AT-SPI, KAN-272), so the host's
-    #: ``OPERON_STRUCTURE`` opt-in is passed to it. Windows guests have no structure backend yet (KAN-275).
+    #: ``OPERON_STRUCTURE`` and ``OPERON_STRUCTURE_READ`` opt-ins are passed to it. Windows guests have no structure backend yet (KAN-275).
     guest_structure: bool = False
     #: The heading of the guest's log lines in a start error.
     guest_log_title: str = "Guest log"
@@ -145,6 +150,8 @@ class GuestProvider(EnvironmentProvider):
 
             if get_settings().structure:
                 env["OPERON_STRUCTURE"] = "on"
+            if get_settings().structure_read:
+                env["OPERON_STRUCTURE_READ"] = "on"
         return env
 
     def guest_logs(self) -> str:
@@ -186,3 +193,16 @@ class GuestProvider(EnvironmentProvider):
         from operon.environments.remote import RemoteDesktopExecutor
 
         return RemoteDesktopExecutor(self._endpoint, self._token, trusted_host=self.guest_trusted_host())
+
+    def alive(self) -> bool:
+        if self._endpoint is None or self._token is None:
+            return True  # never started: nothing to replace
+        from operon.environments import remote
+
+        return remote.probe_guest(self._endpoint, self._token)
+
+    def reconnect(self, executor) -> None:
+        """Point an executor built on an earlier machine at this started one (KAN-607)."""
+        if self._endpoint is None or self._token is None:
+            raise RuntimeError(f"{self.name}: start() must finish before reconnect()")
+        executor.reconnect(self._endpoint, self._token, trusted_host=self.guest_trusted_host())

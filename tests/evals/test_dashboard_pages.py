@@ -1,5 +1,5 @@
 """The pages of dashboard/app.js (KAN-518), drawn in Node with a tiny stand-in for the browser: what a
-reader sees for unfair, ungraded and grounding runs, and on Cost and Nightly check. All data is made up."""
+reader sees for unfair, ungraded and grounding runs. All data is made up."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ class Node {
   append(...c) { this.children.push(...c); }
   replaceChildren(...c) { this.children = c; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  // el() sets `open` as an attribute, as a browser reflects it; a fold reads it back to fill itself.
+  get open() { return "open" in this.attrs; }
   addEventListener() {}
   get childElementCount() { return this.children.length; }
   set textContent(v) { this.children = [{ text: String(v) }]; }
@@ -70,7 +72,6 @@ def test_every_css_variable_used_is_defined() -> None:
     files = {name: (APP_JS.parent / name).read_text(encoding="utf-8") for name in ("style.css", "app.js", "index.html")}
     defined = {name for body in files.values() for name in re.findall(r"(--[a-z0-9-]+)\s*:", body)}
     used = {name for body in files.values() for name in re.findall(r"var\(\s*(--[a-z0-9-]*)", body)}
-    used.discard("--series-")  # var(--series-${n}): the suite colour slots have their own test
     assert used - defined == set()
 
 
@@ -100,13 +101,11 @@ def test_an_ungraded_run_is_not_shown_as_zero_passed() -> None:
     setup = """
     const r = run("u", "20261224T000000Z", 0, 25, { flagged: "ungraded: no grader key; imported for its cost only" },
       { error: 25, cost_usd: 1 }, "mind2web");
-    state.tasks = []; state.allRuns = [r]; state.costSelected = null;
+    state.tasks = [];
     state.reports.u = { results: [{ task: "t1", outcome: "error" }] };"""
     panel = _show("runPanel(r, [r])", setup)
     assert "Not graded" in panel and "0 of 25" not in panel and "25 error" not in panel
     assert "t1|not graded" in panel
-    every = _run(f"{setup}\nconst body = new Node('div'); everyRun(body); process.stdout.write(JSON.stringify(text(body)));")
-    assert "not graded" in every and "0/25 passed" not in every
 
 
 @needs_node
@@ -142,18 +141,18 @@ def test_grounding_uses_the_official_rate_with_errors_left_out() -> None:
 def test_a_small_or_zoomed_grounding_run_is_listed_but_is_not_the_score(config: str, samples: int, mark: str, why: str) -> None:
     setup = f"""
     const normal = grounding("n", "20261201T000000Z", 40, 0, {{ per_set: 100, zoom_mode: "off" }});
-    const odd = grounding("o", "20261224T000000Z", {samples} - 1, 0, {config}, {samples});
+    const odd = grounding("o", "20261224T180000Z", {samples} - 1, 0, {config}, {samples});
     state.tasks = [];"""
     picked = _run(f"{setup}\nprocess.stdout.write(JSON.stringify([pickRun([normal, odd]).run.key, pickRun([odd]).why]));")
     assert picked == ["n", f"Dec 24 run {why}"]
-    line = _show("runRow(odd, 0.4)", setup)
-    assert mark in line and f"{(samples - 1) * 100 // samples}%" in line
-    assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(latestByConfig([normal, odd]).map((r) => r.key)));") == ["n"]
+    table = _show("groundingTable([normal, odd])", setup)
+    assert mark in table and f"{samples - 1} of {samples}" in table
+    assert _run(f"{setup}\nprocess.stdout.write(JSON.stringify(perModel([normal, odd].filter(counts)).map((m) => m.run.key)));") == ["n"]
 
 
 @needs_node
 @pytest.mark.parametrize("unfair", ["{ flagged: 'broken' }", "{}"])
-def test_flagged_and_errors_only_runs_fill_no_grid_cell_comparison_or_total(unfair: str) -> None:
+def test_flagged_and_errors_only_runs_fill_no_comparison_or_total(unfair: str) -> None:
     errors = 0 if "flagged" in unfair else 10
     setup = f"""
     const good = run("g", "20261201T000000Z", 8, 10, {{ season: 1 }}, {{}}, "browser");
@@ -163,9 +162,8 @@ def test_flagged_and_errors_only_runs_fill_no_grid_cell_comparison_or_total(unfa
     state.runs = [good, bad];"""
     found = _run(f"""{setup}
     process.stdout.write(JSON.stringify([
-      planGrid([good, bad])[0].thin.key, leaderboardData().models[0].tasks, latestByConfig([good, bad])[0].key,
-      previousRun(later, [good, bad, later]).key]));""")
-    assert found == ["g", 10, "g", "g"]
+      perModel([good, bad].filter(counts)).map((m) => [m.run.key, m.rest.length]), previousRun(later, [good, bad, later]).key]));""")
+    assert found == [[["g", 0]], "g"]
 
 
 @needs_node
@@ -180,56 +178,6 @@ def test_the_benchmarks_caveat_is_said_once_on_its_page_and_not_on_the_list() ->
 
 
 @needs_node
-def test_cost_opens_with_the_budget_only_when_over_or_on_pace_to_go_over() -> None:
-    warned = _run("""process.stdout.write(JSON.stringify([
-      budgetWarning({ spent: 70, budget: 60, projected: 90 }, "November"),
-      budgetWarning({ spent: 40, budget: 60, projected: 90 }, "November"),
-      budgetWarning({ spent: 4, budget: 60, projected: 15 }, "November"),
-      budgetWarning({ spent: 4, budget: null, projected: 15 }, "November")]));""")
-    assert warned[0].startswith("Test runs: $70.00 spent") and warned[1].endswith("over the budget.")
-    assert warned[2:] == [None, None]
-    setup = """
-    const now = new Date();
-    const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\\.\\d+/, "");
-    state.allRuns = [run("a", stamp, 1, 1, {}, { cost_usd: 500 })]; state.budget = 100; state.judge = [];
-    state.bill = { months: [] };"""
-    assert _show("costView()", setup).startswith("Test runs: $500.00 spent: the $100.00 budget")
-    assert not _show("costView()", setup + "state.budget = 100000;").startswith("Test runs:")
-
-
-@needs_node
-def test_an_earlier_runs_link_must_be_a_github_link() -> None:
-    cell = """({ family: "Gemini", categoryName: "Browser", thin: { success: 1, tasks: 2, change: { label: "No clear change",
-      previous: { started_at: "20261201T000000Z", success: 1, tasks: 2, github_run_url: URL } } } })"""
-    assert "its workflow run" not in _show(f'flipsView({cell.replace("URL", chr(34) + "javascript:alert(1)" + chr(34))}, "thin")')
-    assert "its workflow run" in _show(f'flipsView({cell.replace("URL", chr(34) + "https://github.com/a/b" + chr(34))}, "thin")')
-
-
-@needs_node
-@pytest.mark.parametrize(("value", "ticks"), [(0, ["0", "1"]), (2, ["0", "1", "2", "3"]), (17, ["0", "5", "10", "15", "20"])])
-def test_a_count_chart_has_whole_distinct_axis_ticks(value: int, ticks: list[str]) -> None:
-    body = f"""state.free = [{{ created_at: "2026-12-01T06:00:00Z", scorecard: {{ scenarios: {{ false_success: {value} }} }} }}];
-    const body = new Node("div"); nightCharts(body);
-    const labels = all(body, (n) => n.tag === "text" && n.attrs["text-anchor"] === "end").map(text);
-    process.stdout.write(JSON.stringify(labels));"""
-    assert _run(body) == ticks
-
-
-@needs_node
-def test_very_short_step_times_have_distinct_axis_ticks() -> None:
-    body = """state.free = [{ created_at: "2026-12-01T06:00:00Z", scorecard: { scenarios: { seconds_per_step: 0.0085 } } }];
-    const body = new Node("div"); nightCharts(body);
-    process.stdout.write(JSON.stringify(all(body, (n) => n.tag === "text" && n.attrs["text-anchor"] === "end").map(text)));"""
-    ticks = _run(body)
-    assert len(ticks) == len(set(ticks)) == 5
-
-
-@needs_node
 def test_a_run_with_no_workflow_link_shows_no_stray_dash() -> None:
     setup = 'state.tasks = []; const g = grounding("g", "20261201T000000Z", 45);'
     assert "|–|" not in _show("runPanel(g, [g])", setup)
-
-
-@needs_node
-def test_a_suite_with_no_colour_slot_is_still_coloured() -> None:
-    assert _run('process.stdout.write(JSON.stringify(suiteColor("browser|dynamic")));') == "var(--soft)"

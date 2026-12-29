@@ -340,3 +340,16 @@ def test_a_payload_with_no_rationale_has_an_empty_one_never_computer_use() -> No
 
     decision = build_policy_decision({"action": {"action_type": "wait", "wait_ms": 10}})
     assert decision.rationale == ""
+
+
+def test_a_zoomed_steps_usage_counts_both_requests():
+    """KAN-521: the turn and the zoom are two billed requests in one usage record."""
+    frame = _screen(4000, 2000)
+    client = ZoomClient(turn=_reply("click_at", 500, 500), zoomed=_reply("click_at", 10, 10))
+    backend = BrowserComputerUseBackend(client=client, prompt_path=prompts_dir() / "browser_computer_use_prompt.txt")
+    backend.zoom = DENSE
+
+    asyncio.run(backend.perceive(frame, _state()))
+
+    usage = backend.latest_debug_artifacts().usage
+    assert (usage.request_count, usage.input_tokens) == (2, 1400)

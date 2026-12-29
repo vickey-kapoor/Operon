@@ -41,6 +41,7 @@ from operon.clients.anthropic_computer_use import (
 )
 from operon.clients.gemini_computer_use import GeminiComputerUseHttpClient
 from operon.core.paths import prompts_dir
+from operon.core.settings import get_settings
 
 _PROMPTS_DIR = prompts_dir()
 logger = logging.getLogger(__name__)
@@ -104,7 +105,7 @@ def build_model_backend(
 
 
 def _structure_declarations() -> list[dict]:
-    """The structure tools' declarations (KAN-270), or none when ``OPERON_STRUCTURE`` is off."""
+    """The offered structure tools' declarations (KAN-270), or none when both switches are off."""
     return structure.function_declarations() if structure.structure_enabled() else []
 
 
@@ -112,9 +113,15 @@ def _structure_skill_text() -> str:
     return structure.structure_skill_text() if structure.structure_enabled() else ""
 
 
+def _warn_stuck_model_unused() -> None:
+    if get_settings().stuck_model:
+        logger.warning("OPERON_STUCK_MODEL does nothing with backend=model: only computer_use can change its model.")
+
+
 def build_browser_services(executor) -> RuntimeServices:
     config = browser_mode_config()
     if config.backend == "model":
+        _warn_stuck_model_unused()
         backend = build_model_backend("browser", executor=executor)
         return RuntimeServices(perception_service=backend, policy_delegate=backend)
     if config.backend == "computer_use":
@@ -144,6 +151,7 @@ def desktop_prompt_name() -> str:
 def build_desktop_services() -> RuntimeServices:
     config = desktop_mode_config()
     if config.backend == "model":
+        _warn_stuck_model_unused()
         backend = build_model_backend("desktop")
         return RuntimeServices(perception_service=backend, policy_delegate=backend)
     if config.backend == "computer_use":

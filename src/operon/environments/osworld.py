@@ -33,7 +33,8 @@ from operon.agent.perception.settle import (
     frame_signature,
     settle_after_action,
 )
-from operon.agent.structure import structure_enabled
+from operon.agent.perception.smart_capture import SmallFrameBuffer
+from operon.agent.structure import structure_enabled, structure_read_only
 from operon.agent.structure.backend import StructureBackend
 from operon.agent.tools import enabled_tools
 from operon.core.held_keys import (
@@ -54,7 +55,10 @@ from operon.core.key_names import (
     unknown_keys,
 )
 from operon.core.paths import desktop_artifacts_dir
-from operon.core.secret_text import mask_then_cut
+from operon.core.secret_text import (
+    mask_then_cut,
+    note_step_frame,
+)
 from operon.core.settings import get_settings
 from operon.core.vault import (
     SecretError,
@@ -507,7 +511,9 @@ class OSWorldProvider(EnvironmentProvider):
 
             runner = OSWorldToolRunner(tools, executor._shell)
         # Structure tools alone (tools off) still need the wrapper; its default runner refuses file/shell calls.
-        return ToolExecutor(executor, tools, structure_tools=structure, runner=runner)
+        return ToolExecutor(
+            executor, tools, structure_tools=structure, runner=runner, read_only=structure_read_only()
+        )
 
 
 class _StoppedBeforeLaunch(Exception):
@@ -541,6 +547,7 @@ class OSWorldExecutor:
         # The screenshot the model last saw (KAN-293): the servo compares the target square with it.
         self._seen_png: bytes | None = None
         self._structure_backend: StructureBackend | None = None
+        self._small_frames = SmallFrameBuffer()
         self._post_action_wait_s = (get_settings().osworld_post_action_wait_s
                                     if post_action_wait_s is None else max(0.0, post_action_wait_s))
 
@@ -553,7 +560,7 @@ class OSWorldExecutor:
     @property
     def structure_backend(self) -> StructureBackend | None:
         """The control reader/actor for read_controls / act_on_controls (KAN-273), or None when
-        ``OPERON_STRUCTURE`` is off. Made on first use."""
+        both structure switches are off. Made on first use."""
         if not self._guest.structure or not structure_enabled():
             return None
         if self._structure_backend is None:
@@ -646,8 +653,9 @@ class OSWorldExecutor:
             # The VM replies before the app has finished reacting (a dialog still closing, an app
             # still opening), so let it settle before the loop's next screenshot. Once per action,
             # once per batch; also after a batch that failed part-way, since its earlier input ran.
-            if get_settings().settle_detect:
-                await settle_after_action(self._grab_signature, self._post_action_wait_s)
+            settings = get_settings()
+            if settings.settle_detect or settings.smart_capture:
+                await self._small_frames.settle(settle_after_action, self._grab_signature, self._post_action_wait_s)
             else:  # change notes (OPERON_CHANGE_NOTE) are not made here, so only settle detect switches it
                 await asyncio.sleep(self._post_action_wait_s)
         if did_input:
@@ -657,11 +665,18 @@ class OSWorldExecutor:
                 result = result.model_copy(update={"artifact_path": after})
         return result, did_input
 
-    async def _grab_signature(self) -> bytes | None:
-        """A screen signature for settle detection and the launch wait; None on any error (never raises)."""
+    def pop_small_frames(self) -> list[bytes]:
+        """The small frames of a moving screen since the last call (OPERON_SMART_CAPTURE)."""
+        return self._small_frames.pop()
+
+    async def _grab_signature(self, keep: Callable[[bytes], None] | None = None) -> bytes | None:
+        """A screen signature for settle detection and the launch wait; None on any error (never raises).
+        ``keep`` also gets the grabbed image."""
         try:
             response = await self._http().get("/screenshot", timeout=_AFTER_SHOT_TIMEOUT)
             response.raise_for_status()
+            if keep is not None:
+                await asyncio.to_thread(keep, response.content)  # decoding and shrinking stay off the event loop
             return frame_signature(response.content)
         except Exception:  # a lost grab only ends the wait early
             logger.debug("OSWorld signature grab skipped", exc_info=True)
@@ -718,6 +733,7 @@ class OSWorldExecutor:
                     result, child_input = await self._execute_one(child, in_batch=in_batch or index > 0)
                 except _StoppedBeforeLaunch as stop:  # a stop seen after the launch's own screenshot
                     return _batch_stopped(action, child, index, stop.reason), any_input
+                note_step_frame(result.artifact_path)  # KAN-552
                 any_input = any_input or child_input
                 detail.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
                 if not result.success:

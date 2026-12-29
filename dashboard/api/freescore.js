@@ -1,5 +1,5 @@
 // GET /api/freescore: the nightly free score, one row per night, oldest first (KAN-248).
-// Only the two summary blocks of each scorecard are sent (scenarios and replays), which is all the charts use.
+// Only the two summary blocks of each scorecard are sent (scenarios and replays); the page does not read them.
 import { db, handle } from "../server/db.js";
 
 export default function handler(req, res) {

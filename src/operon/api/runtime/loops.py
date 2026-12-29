@@ -11,20 +11,23 @@ from pathlib import Path
 from typing import Any
 
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
+from operon.agent.hitl import wait_for_phone_notices
 from operon.agent.loop import AgentLoop
 from operon.agent.perception.capture import ScreenCaptureService
 from operon.agent.policy.thin import OwnDoneVerifier, ThinPolicy, ThinRecovery
-from operon.agent.structure import structure_enabled
+from operon.agent.structure import structure_enabled, structure_read_only
 from operon.agent.tools import enabled_tools
 from operon.api import ws_stream as _ws_stream
 from operon.api.runtime.services import build_browser_services, build_desktop_services
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
 from operon.core.contracts.perception import Environment as UnifiedEnvironment
+from operon.core.paths import browser_artifacts_dir, desktop_artifacts_dir, safe_run_dir
 from operon.core.runtime import current_runtime
 from operon.core.settings import get_settings
 from operon.environments import EnvironmentProvider, get_provider
 from operon.models.common import RunStatus
 from operon.store.memory import FileBackedMemoryStore
+from operon.store.private_screens import delete_private_screens
 from operon.store.run_store import FileBackedRunStore
 
 # The loops and the desktop provider live on the process runtime (KAN-156).
@@ -47,7 +50,8 @@ def iter_built_executors():
 
 async def close_built_runtime() -> None:
     """Release what the built loops hold: each executor's ``aclose()``, then the
-    desktop environment provider's ``stop()`` (KAN-80). Never raises.
+    desktop environment provider's ``stop()`` (KAN-80). Last, the phone notices still being sent are
+    awaited, also those started while closing (KAN-555). Never raises.
 
     The executors close side by side: each close has its own time limit, and one after another the
     (billed) machine would stay on for the sum of them (KAN-496)."""
@@ -80,6 +84,7 @@ async def close_built_runtime() -> None:
             runtime.desktop_starting = None
             if start_timed_out and getattr(provider, "billed", False):
                 _warn_start_still_running(provider)
+    await wait_for_phone_notices()  # after the closes, so a billed machine is not kept on for a slow send
 
 
 #: How long shutdown waits for a desktop start that is still running before it stops the machine anyway.
@@ -147,7 +152,8 @@ def _refuse_when_shutting_down(runtime: Any) -> None:
 
 
 def _stop_failed_start(runtime: Any) -> None:
-    """Before a replacement is built, stop the provider whose start failed (it may still be billing).
+    """Before a replacement is built, stop the provider whose start failed or whose machine stopped
+    answering (it may still be billing).
 
     Never drop it: a replacement can see the machine already running and so skip the stop that the
     first one still owes. If the stop fails again the new start is refused, loudly, and the provider
@@ -159,8 +165,8 @@ def _stop_failed_start(runtime: Any) -> None:
         old.stop()
     except Exception as exc:
         message = (
-            f"environment {old.name!r} failed to start and could NOT be stopped, so it may still be billing: "
-            f"{exc}. Not starting another one until it is stopped; stop it by hand or retry."
+            f"environment {old.name!r} failed to start or stopped answering, and could NOT be stopped, "
+            f"so it may still be billing: {exc}. Not starting another one until it is stopped; stop it by hand or retry."
         )
         logger.error(message)
         print(message, file=sys.stderr, flush=True)
@@ -187,6 +193,46 @@ async def ensure_desktop_provider() -> None:
         # Kept on the runtime so shutdown can wait for it; a failed one is replaced by the next request.
         task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(desktop_provider))
     await asyncio.shield(task)
+
+
+async def replace_dead_desktop() -> None:
+    """Before a new desktop task: replace a started machine that no longer answers (KAN-607).
+
+    Only a new task calls this; a stop or a resume never starts a machine. Kept as
+    ``desktop_start_task`` and shielded like a first start, so shutdown and a stop wait for it."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    if environment_name() == DEFAULT_ENVIRONMENT:
+        return
+    runtime = current_runtime()
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        if runtime.desktop_provider is None:
+            # No loop: nothing was started, or ensure_desktop_provider() retries it. A loop without a
+            # provider is an earlier replacement that failed, when its executor can be re-pointed.
+            loop = runtime.desktop_loop
+            if loop is None or not hasattr(getattr(loop, "raw_executor", loop.executor), "reconnect"):
+                return
+        task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(_replace_if_dead))
+    await asyncio.shield(task)
+
+
+def _replace_if_dead() -> None:
+    """The blocking half of ``replace_dead_desktop``. The executor is re-pointed here, in the worker
+    thread, so a cancelled request cannot leave the loop driving the old machine."""
+    runtime = current_runtime()
+    old = runtime.desktop_provider
+    if old is not None:
+        if old.alive():
+            return
+        logger.warning("environment %r stopped answering; replacing its machine", old.name)
+        runtime.desktop_starting = old  # desktop_provider() stops it before it starts another
+        runtime.desktop_provider = None
+    provider = desktop_provider()
+    loop = runtime.desktop_loop
+    reconnect = getattr(provider, "reconnect", None)
+    if loop is not None and reconnect is not None:
+        reconnect(getattr(loop, "raw_executor", loop.executor))
 
 
 def check_saved_run_environment(record: Any) -> None:
@@ -299,7 +345,13 @@ async def stop_saved_run(run_store: Any, record: Any) -> Any:
     record.cancel_ask()
     record.in_takeover = False
     await run_store.save_state(record)
-    return await run_store.set_status(record.run_id, RunStatus.CANCELLED)
+    stopped = await run_store.set_status(record.run_id, RunStatus.CANCELLED)
+    try:  # KAN-552: no loop cleanup runs for this one, so its private screens are deleted here
+        run_dir = safe_run_dir(run_store.root_dir, record.run_id)
+        await asyncio.to_thread(delete_private_screens, run_dir, browser_artifacts_dir(), desktop_artifacts_dir())
+    except Exception as exc:
+        logger.warning("could not delete the private screens of a stopped run: %s", type(exc).__name__)
+    return stopped
 
 
 def desktop_read_view():
@@ -332,16 +384,17 @@ def desktop_runs_on_host() -> bool:
 
 
 def _with_tools(executor, config):
-    """The executor plus Operon's tools when ``OPERON_TOOLS`` or ``OPERON_STRUCTURE`` turns them on (RFC 0002).
+    """The executor plus Operon's tools when ``OPERON_TOOLS``, ``OPERON_STRUCTURE`` or
+    ``OPERON_STRUCTURE_READ`` turns them on (RFC 0002).
     Only the Gemini computer-use backend declares tools, so only its runs get them."""
     tools = model_tools(config)
-    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE)
+    # KAN-270: read_controls / act_on_controls (OPERON_STRUCTURE, or OPERON_STRUCTURE_READ to read only)
     with_structure = structure_enabled() and config.backend == "computer_use"
     if not (tools or with_structure):
         return executor
     from operon.executor.tools import ToolExecutor
 
-    return ToolExecutor(executor, tools, structure_tools=with_structure)
+    return ToolExecutor(executor, tools, structure_tools=with_structure, read_only=structure_read_only())
 
 
 def _loop_layers(*, services) -> dict:

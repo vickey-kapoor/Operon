@@ -122,6 +122,9 @@ RISKY_NAMES: tuple[str, ...] = (
     "security.md",
     "conftest.py",
     "claude-code-reference.md",  # the standing rules for local sessions
+    "merging.md",  # the merge rule, moved out of CLAUDE.md
+    "commands.md",  # moved out of CLAUDE.md too, with its paid-run rules
+    "benchmarks-reference.md",  # moved out of evals/CLAUDE.md, with its paid-run rules
     "sitecustomize.py",  # python runs these on startup
     "usercustomize.py",
 )
@@ -357,6 +360,8 @@ def _low_risk_kind(path: str) -> bool:
     """Whether a non-src path (casefolded, no dot parts) is one of the allowed low-risk kinds."""
     name = path.rsplit("/", 1)[-1]
     if name in RISKY_NAMES or name.endswith(RISKY_SUFFIXES):
+        return False
+    if path.startswith("docs/lessons/"):  # lessons agents read as rules, moved out of the CLAUDE.md files
         return False
     if name.endswith(".md"):
         return True

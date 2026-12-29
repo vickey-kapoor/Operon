@@ -28,6 +28,7 @@ from operon.agent.done_proof import (
     sent_chars,
     typed_part_uncounted,
 )
+from operon.agent.running_plan import with_plan_answer
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
 from operon.agent.structure.runner import (
@@ -39,7 +40,6 @@ from operon.agent.subtask_planner import REPORTED_LABEL, REPORTED_REASON
 from operon.agent.task_note import enter_failed, tried_to
 from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
 from operon.agent.tools import summary as tool_summary
-from operon.api.plan_view import with_plan_answer
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.paths import safe_run_dir
 from operon.core.secret_text import Needles, clean_text, default_masker
@@ -503,6 +503,8 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         thought = with_plan_answer(thought, getattr(entry, "plan_answer", None)) or thought
     channel = step_channel(entry)
     image = step_image(entry, ctx.run_dir, ctx.secret_steps)
+    # A stop or a wait for the person changes nothing on screen, so its before-image is the screen after it too.
+    changes_screen = executed.action.action_type not in (ActionType.STOP, ActionType.WAIT_FOR_USER)
     return {
         "label": _mask(ctx, label, LABEL_LIMIT),
         "channel": channel,
@@ -510,6 +512,8 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         "answer": answer,
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
+        # The picture is the screen from before the step: it has no after-image to show.
+        "screen_before": image is not None and image.name != "after.png" and changes_screen,
         "environment_block": _block(ctx, channel),
     }
 
@@ -524,6 +528,7 @@ def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
         "answer": "",
         "tools": [],
         "screenshot_url": None,
+        "screen_before": False,
         "environment_block": _block(ctx, channel),
     }
 
@@ -539,6 +544,11 @@ def _mask_lines(ctx: FeedContext, text: str, limit: int) -> str:
         return ""
     text = clean_text(text, ctx.needles).strip()
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _comparable(ctx: FeedContext, text: Any) -> str:
+    """An error's text, whole and masked, in the form two copies of it compare equal."""
+    return _mask(ctx, str(text or ""), 100_000).rstrip("\u2026. ").casefold()
 
 
 def batch_typed_values(executed: Any) -> list[str]:
@@ -564,8 +574,8 @@ def finished_summary(
     final_message: str | None,
     failure_detail: str | None,
 ) -> dict[str, Any]:
-    """The Run room's summary card for a finished run (KAN-394), from the saved steps alone: no
-    model call. Every text goes through the one masker, as the step feed does; a typed value is
+    """The Run room's summary card (KAN-394) for a run that ended, or that nothing runs any more
+    (KAN-583), from the saved steps alone: no model call. Every text goes through the one masker, as the step feed does; a typed value is
     shown only from a step that is not a secret step, and none when the secret steps are unknown."""
     rows = [s for s in steps if s.get("checked_by") != "retried"]
     done: list[str] = []
@@ -603,7 +613,7 @@ def finished_summary(
         if done_checked is True:
             checked.append("A separate check agreed the task was done.")
         elif done_checked is False:
-            checked.append("Nothing checked it: the model said the task was done.")
+            checked.append("Nothing checked it. Operon itself said the task was done.")
         else:
             checked.append("No check was saved for this run.")
     else:
@@ -611,13 +621,17 @@ def finished_summary(
     if rows:
         checked.append(f"{ran_fine} of {len(rows)} steps ran without an error.")
     problems: list[str] = []
+    why = _mask(ctx, failure_detail or "", 400)
+    run_error = _comparable(ctx, why)  # the text as it is shown: a reason past its cut is not repeated there
     for step in rows:
         if step.get("ok") or step.get("action_type") in _NOT_AN_ACTION:
             continue
         reason = _mask(ctx, str(step.get("detail") or ""), VALUE_LIMIT)
+        step_error = _comparable(ctx, step.get("detail"))
+        if run_error and step_error and (step_error in run_error or run_error in step_error):
+            reason = ""  # the run's own error is shown once, on its own (KAN-580)
         problems.append(f"Step {step.get('step')}: {step.get('label') or 'an action'}" + (f" ({reason})" if reason else " failed"))
     answer = _mask_lines(ctx, final_message or "", ANSWER_LIMIT)
-    why = _mask(ctx, failure_detail or "", 400)
     return {
         "done": done[:SUMMARY_ITEMS],
         "done_more": max(0, len(done) - SUMMARY_ITEMS),

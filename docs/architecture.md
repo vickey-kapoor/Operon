@@ -25,12 +25,12 @@ Browser and desktop runs share `operon.agent.loop.AgentLoop`. The API builds one
 The perception and policy path never reads the DOM, CSS selectors, XPath or the accessibility
 tree; targets are pixel coordinates. Operon has a hybrid design (KAN-269, [RFC 0004](rfcs/0004-hybrid-structure-tools.md)):
 the model picks between code, screen structure and pixels, pixels are the fallback, and structure arrives only as
-model-called tools behind `OPERON_STRUCTURE` (off by default), with every action going through the same safety gates.
+model-called tools behind `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` (both off by default), with every action going through the same safety gates.
 The perception/policy rule above stays true for everything outside those tools. `tests/test_invariants.py` enforces this statically by
 scanning `agent/perception`, `agent/policy` and `agent/backends` for identifiers such as
 `locator`, `query_selector`, `get_by_role` and `accessibility`. Structured machine state is read
 only by graders after a run (`evals/desktop_state.py`, `evals/hybrid_state.py`), and by the agent only through
-the structure tools (never perception or policy) when `OPERON_STRUCTURE` is on (RFC 0004). File, HTTP and structure
+the structure tools (never perception or policy) when `OPERON_STRUCTURE` or `OPERON_STRUCTURE_READ` is on (RFC 0004). File, HTTP and structure
 tools are declared only on the Gemini computer-use backends; a registry-model run (`OPERON_*_BACKEND=model`) stays
 vision-only. The reason pixels stay the default is portability: the same loop works on any app that draws pixels, and bad
 targeting is fixed by improving perception rather than by reaching into app internals.
@@ -55,7 +55,7 @@ src/operon/
   models/        Pydantic schemas for state, perception, policy, execution, logs, memory
   prompts/       packaged model prompts and tool notes
   store/         run persistence, memory, replay, cleanup, background writer
-  cli.py         the `operon` command (subcommands in *_command.py)
+  cli.py         the `operon` command (subcommands in *_command.py, such as schedule_command.py)
   app_window.py  the Run room in its own window (`operon app`)
 ```
 
@@ -69,10 +69,11 @@ methods over a `StepContext` (`agent/step_context.py`, KAN-155). Fields a stage 
 
 | Order | Stage (`agent/loop.py`) | What it does |
 |---|---|---|
-| 0 | `_begin_step` | Refuses runs that are not PENDING or RUNNING; enforces `max_steps` (default 25, `models/common.py`); builds the `StepContext` |
-| 1 | `_warmup_stage` | Step 1 only: a browser run without a start URL navigates to google.com if the trust gate allows it; 2.5 s settle, or with `OPERON_SETTLE_DETECT` on a wait until the screen is still (at least 1 s, because a new window may not have started drawing, KAN-264, and at most the larger of `OPERON_SETTLE_MAX_S` and 2.5 s, KAN-203; `OPERON_CHANGE_NOTE` alone keeps the fixed wait); skipped in test safe mode |
+| 0 | `_begin_step` | Refuses runs that are not PENDING or RUNNING; enforces `max_steps` (default 25, `models/common.py`) and the dollar and time limits (`OPERON_MAX_TASK_USD`, `OPERON_MAX_TASK_MINUTES`); builds the `StepContext` |
+| 1 | `_warmup_stage` | Step 1 only: a browser run without a start URL navigates to google.com if the trust gate allows it; 2.5 s settle, or with `OPERON_SETTLE_DETECT` on a wait until the screen is still (at least 1 s, because a new window may not have started drawing, KAN-264, and at most the larger of `OPERON_SETTLE_MAX_S` and 2.5 s, KAN-203; `OPERON_CHANGE_NOTE` alone keeps the fixed wait; `OPERON_SMART_CAPTURE` waits for a still screen too); skipped in test safe mode |
 | 1b | `_consume_force_fresh_perception` | When the run record has `force_fresh_perception` set, waits for the UI to settle (1.0 s in a browser, 0.5 s on the desktop; `OPERON_SETTLE_DETECT` swaps the fixed sleep for settle detection), then clears the flag |
 | 2 | `_capture_stage` | `ScreenCaptureService.capture` (`agent/perception/capture.py`) asks the executor for a frame and moves it to `step_N/before.png` |
+| 2b | `_smart_capture_stage` | With `OPERON_SMART_CAPTURE` on, hands the backend, for this screenshot only, the small frames of the last action and a close-up of what changed (`agent/perception/smart_capture.py`), and saves them in the step folder; a failure never fails the step (KAN-571) |
 | 3 | `_consume_override_hint`, `_add_task_note`, `_add_secrets_hint` | Queue advisory text hints for the model: a user correction, `OPERON_TASK_NOTE`, secret names |
 | 3b | `_planner_stage` | With `OPERON_SUBTASK_PLANNER` on, asks the planner model when due and queues the current subtask as a note |
 | 4 | `_perceive_stage` | `perception_service.perceive` (or reuses the last perception when the screen is unchanged after a wait); stamps the monitor origin; saves the observation. Computer-use backends make the model call here and cache the decision |
@@ -141,7 +142,7 @@ fails the click with `EXECUTION_TARGET_NOT_FOUND`. Input is `pyautogui`.
 ### Browser
 
 Default backend: `BrowserComputerUseBackend` using `GeminiComputerUseHttpClient`
-(`computer_use`, `gemini-3.6-flash`). Gemini is the default model; other models (Claude, OpenAI, open-weight) are selectable
+(`computer_use`, `gemini-3.5-flash-lite`). Gemini is the default model; other models (Claude, OpenAI, open-weight) are selectable
 with `OPERON_BROWSER_BACKEND=model` and a profile from the model registry.
 
 Executor: `NativeBrowserExecutor`.
@@ -149,7 +150,7 @@ Executor: `NativeBrowserExecutor`.
 ### Desktop
 
 Default backend: the Gemini computer-use desktop backend (`desktop_computer_use.py`,
-`OPERON_DESKTOP_BACKEND=computer_use`, `gemini-3.6-flash`), which adds a `launch_app` function.
+`OPERON_DESKTOP_BACKEND=computer_use`, `gemini-3.5-flash-lite`), which adds a `launch_app` function.
 
 Executor: `DesktopExecutor` on Windows, `LinuxDesktopExecutor` on an X11 Linux desktop.
 The machine comes from an environment provider (`OPERON_ENVIRONMENT`, default `live`;
@@ -184,7 +185,7 @@ Dialogs the person raises while driving (takeover, or input sent through the liv
 
 ### Observable Browser Mode
 
-`RunTaskRequest.mode` accepts `batch` or `observable`. Observable browser mode uses `BrowserManager` to attach to Chrome over CDP, publish JPEG frames through `/ws/stream`, and accept `inject_input` control messages.
+`RunTaskRequest.mode` accepts `batch` or `observable`. Observable browser mode uses `BrowserManager` to attach to Chrome over CDP, publish JPEG frames through `/ws/stream`, and accept `inject_input` control messages. The live view shows the run's current page or nothing: after a tab switch it leaves the old page at once and looks for the new one in the background, and while it is not on the run's page, input is refused with a plain message (an `inject_input` error reply, or HTTP 400 from `/input`) instead of being sent somewhere the person cannot see (KAN-601).
 
 ### One front door (KAN-200)
 
@@ -236,6 +237,7 @@ GET  /app/api/runs
 GET  /app/api/runs/{run_id}
 GET  /app/api/runs/{run_id}/report
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot
+GET  /app/api/defaults
 GET  /app/api/task-files
 GET  /app/api/folders
 POST /app/api/runs/{run_id}/approve
@@ -249,6 +251,7 @@ POST /app/api/runs/{run_id}/input
 POST /app/api/runs/{run_id}/resume-interrupted
 GET  /app/api/interrupted
 POST /app/api/stream-token
+GET  /app/api/schedules   POST /app/api/schedules   DELETE /app/api/schedules/{id}   (KAN-556, started by `api/scheduler.py`)
 ```
 
 The browser and desktop routes also have `POST /run/{run_id}/resume-interrupted` and
@@ -259,6 +262,8 @@ Auth is an `X-API-Key` header, from `API_KEYS` or a key generated in `.var/api-k
 The Run room page is served by `routes/runroom.py` without an API key (its API calls need one): `GET /app`,
 `GET /app/runs/{run_id}` and `GET /app/static/{name}`. There are no active `/benchmark/*`, `/command-center`,
 `/console` or `/dashboard` routes.
+The page's Replay button plays a run's steps and their pictures from the step feed; a step whose picture is
+private or deleted shows a note and no picture (KAN-567).
 
 ## Policy Layer
 
@@ -282,7 +287,7 @@ No second model judges a "done". The benchmark graders (app state, request logs)
 
 ## Planner model (`OPERON_SUBTASK_PLANNER`, off)
 
-A strong Claude model (`OPERON_SUBTASK_PLANNER_MODEL`, default `claude-opus-5-5`) sits over the acting model
+A Claude model (`OPERON_SUBTASK_PLANNER_MODEL`, default `claude-haiku-5-5`) sits over the acting model
 (KAN-396, `agent/subtask_planner.py`). It sees the task, its plan, the acting model's reports, a progress
 summary, the person's later instructions and decisions, and the latest screenshot, and gives one subtask at a
 time. The subtask is a note the acting model gets with every model turn; its action is never replaced, retried
@@ -338,7 +343,8 @@ Only the Gemini computer-use backends declare these tools (`api/runtime/loops.py
 a registry-model backend does not get them.
 With `OPERON_STRUCTURE=on` (off by default, KAN-270) the same channel also carries `read_controls` and
 `act_on_controls`, which work only on an executor that has a structure backend (browser, Windows UIA,
-Linux AT-SPI, OSWorld Linux guest). Guest machines without a backend answer that structure is not
+Linux AT-SPI, OSWorld Linux guest). `OPERON_STRUCTURE_READ=on` carries `read_controls`
+alone (KAN-562). Guest machines without a backend answer that structure is not
 available. The `waa` environment refuses to start while tools or structure are on. See
 [structure-tools.md](structure-tools.md). Channel counts (KAN-274) record whether each step went
 by code, structure or pixels (`agent/channels.py`).
@@ -367,7 +373,7 @@ by code, structure or pixels (`agent/channels.py`).
   merged into `state.json` after each step. `OPERON_STRICT_ERRORS` (on in tests, off otherwise)
   re-raises the bug exceptions instead.
 - **Resumability.** Steps are separate calls, so a paused run (WAITING_FOR_USER) resumes with
-  `resume_run`. With `OPERON_CHECKPOINTS=on`, API startup calls `mark_interrupted_runs`
+  `resume_run`. With `OPERON_CHECKPOINTS` on (the default), API startup calls `mark_interrupted_runs`
   (`store/checkpoints.py`), which flags in-flight runs whose owner process is dead (pid plus
   creation time, `store/owner.py`) as WAITING_FOR_USER with `stop_reason=interrupted`. Nothing
   resumes on its own; `resume_interrupted` continues one from the current screen
@@ -382,7 +388,7 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
 .var/runs/<run_id>/
   state.json             AgentState snapshot (histories trimmed; the full history is in run.jsonl)
   run.jsonl              one StepLog per step, plus pre-step failure rows
-  settings.json          effective settings at start, secrets left out
+  settings.json          effective settings at start, secrets left out; operon_version, code_commit, code_modified, prompt_fingerprint
   host.json              os, home, cwd (the replay contract)
   displays.json          Windows only: DPI awareness and per-monitor scale
   owner.json             pid, process creation time, host of the owning process
@@ -397,6 +403,8 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
     task_note.txt   (when that feature is on)
     subtask_planner_<call>.json, _prompt.txt, _raw.txt, _usage.json
                      (when OPERON_SUBTASK_PLANNER asked the planner model at this step)
+    lesson.json, lesson_prompt.txt, lesson_raw.txt, lesson_usage.json
+                     (when OPERON_LESSONS asked for a lesson after the run failed; in the last step's folder)
     intent_check.json, intent_check_prompt.txt, intent_check_raw.txt, intent_check_usage.json
                      (when OPERON_INTENT_CHECK checked a risky action auto mode let through)
     done_check.json  (when OPERON_DONE_CHECK asked for an independent check of a done)
@@ -409,7 +417,29 @@ installed with pip (`OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`):
 Memory is stored under the runs folder, in `.var/runs/memory/memory.jsonl`. The loop writes it but does not read it
 back into a run.
 
+Lessons (KAN-572, `OPERON_LESSONS`, off by default) are one Markdown file each in `.var/runs/memory/lessons/`, masked,
+and tagged with the site (the page's host, or `desktop`), the last page type and the task type. Today no backend reports
+a page type, so that tag is always `unknown` and matching is by site and task type; the task type is `generic_task`
+unless the caller sets a benchmark. In practice a browser run gets the lessons for its host. A desktop run must also
+share a word with the lesson's task; the words left out are an English list, so this match is looser in other languages.
+
+After a run fails, one text call writes a lesson; a run that ends at its step limit does too. A run that matches gets at
+most three as notes, never as instructions, and lists them in `lessons_used.json`; success adds 1 to each score, a
+failure takes 1 away. No lesson is written and no score changes when a run ends at a cost or time limit, on an API or
+environment error, because perception failed or the provider blocked it, in a crash, or cancelled. A lesson at -2 or not
+touched for 30 days is deleted, and at most 100 are kept.
+
 Browser session videos are written under `.var/browser-artifacts/` by default. Desktop artifacts use `.var/desktop-artifacts/`. Set `OPERON_RUNTIME_ROOT`, `OPERON_RUNS_ROOT`, `OPERON_BROWSER_ARTIFACTS_ROOT`, or `OPERON_DESKTOP_ARTIFACTS_ROOT` to override these locations. Screenshots capture the whole screen, so review a run folder before sharing it.
+
+Retention (KAN-552). The server sweeps at startup and once a day: screenshots and recordings older than
+`OPERON_SCREENSHOTS_RETAIN_DAYS` (7) go, and run folders older than `OPERON_RUNS_RETAIN_DAYS` (14) go whole.
+A local `operon run` (not `--request`) sweeps before it starts, but never removes a run folder, and deletes private
+screens only of runs that ended. In a run folder only the top level and the `step_N` folders are swept.
+A step that typed a saved secret, typed into a password or card field (marked by an empty
+`step_N/private_screen` file) or typed a card number is hidden from every view and export. When its run ends,
+those screenshots (and the next step's non-after ones) and the run's recordings are deleted from disk.
+A paused or interrupted run can be resumed, so it keeps them (hidden) until they expire. A screen hidden only
+because a saved decision could not be masked is not deleted early.
 
 ## Observability
 
@@ -453,12 +483,14 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 
 | Flag | Default | Effect |
 |---|---|---|
+| `OPERON_SCREENSHOTS_RETAIN_DAYS` | 7 (-1 off) | Days screenshots and recordings are kept; text logs follow `OPERON_RUNS_RETAIN_DAYS` (14) (KAN-552) |
 | `OPERON_PARALLEL_RUNS` | 1 | Batch browser runs that may step at once, each with its own Chromium |
 | `OPERON_SETTLE_DETECT` / `OPERON_SETTLE_MAX_S` | off / 3.0 | Wait for the screen to stop changing instead of a fixed sleep |
 | `OPERON_FRESH_LOOK` | off | Fresh screenshot just before a pointer action; skip it when the spot around the target changed; gives up after 3 s and the action runs (KAN-207) |
 | `OPERON_CHANGE_NOTE` | off | One text line about what changed while the screen settled |
+| `OPERON_SMART_CAPTURE` | off | Wait for a still screen, send small frames of what moved and a close-up of what changed (KAN-571) |
 | `OPERON_RUNNING_PLAN` | off | The model keeps a short plan in its own words; Operon only saves and shows it (KAN-388) |
-| `OPERON_BROWSER_PROFILE` | off | Batch browser runs share one persistent profile of Operon's own (KAN-406) |
+| `OPERON_BROWSER_PROFILE` | on | Browser runs share one persistent profile of Operon's own (KAN-406, KAN-573) |
 | `OPERON_LOOP_FLAG` | off | Record a loop the progress tracker finds (run state, `efficiency.json`, report, observer) and give the model one advisory note; never stops or changes its action (KAN-85) |
 | `OPERON_FOCUS_GUARD` | off | Skip the first action after a capture if focus was stolen (Windows) |
 | `OPERON_DPI_AWARE` | off | Per-monitor-v2 DPI awareness before `pyautogui` loads (Windows) |
@@ -466,17 +498,20 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_EXPECT_CHECK` | off | The model writes what it expects after the action; a mismatch is a note, never a retry (KAN-116) |
 | `OPERON_BATCH_HINT` | off | One line telling Gemini and Claude they may send several certain actions in one reply (KAN-85) |
 | `OPERON_GIVE_UP_LINE` | off | One line telling the native Claude and GPT computer-use models how to give up in words; such a reply ends the run even before any action (KAN-524) |
+| `OPERON_ASK_USER` | off | The model may ask the person a question (`ask_user`); the run pauses (`waiting.kind` `question`) and the answer, never an approval, goes to the model (KAN-575) |
 | `OPERON_KEEP_SCREENSHOTS` | 0 (keep all) | Send the model only its most recent screenshots (KAN-85) |
 | `OPERON_SHORT_CONTEXT` | off | Send the model the task, a short record of older turns and only the latest turns whole (KAN-395) |
 | `OPERON_TASK_FILES` | off | Upload files to a task, or let it work in one folder; the file tools read them, PDFs as text (KAN-397) |
 | `OPERON_STRUCTURE` | off | `read_controls` and `act_on_controls` on the Gemini computer-use backends (KAN-270) |
+| `OPERON_STRUCTURE_READ` | off | `read_controls` alone, with no acting by name (KAN-562) |
 | `OPERON_PLANNER` / `OPERON_PLANNER_MODEL` | off / `gemini-3.5-flash-lite` | One text-only plan at task start |
-| `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-opus-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
+| `OPERON_SUBTASK_PLANNER` / `OPERON_SUBTASK_PLANNER_MODEL` | off / `claude-haiku-5-5` | A Claude planner model gives the acting model one subtask at a time (see "Planner model") |
 | `OPERON_DONE_PROOF` | off | A free check of the model's done against the run log (claimed actions, cited steps): an unproven done is a note, at most 2 per run; cited steps are read from a typed `proof_steps` list when the done call has one (model adapter), else parsed from the text |
-| `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.6-flash` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
-| `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.6-flash` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
+| `OPERON_INTENT_CHECK` / `OPERON_INTENT_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One check of a risky action that auto mode let through, against the task text; a "no" or an error pauses and asks the person |
+| `OPERON_LESSONS` / `OPERON_LESSON_MODEL` | off / `gemini-3.5-flash-lite` | A failed run leaves a short masked lesson; later runs that match are sent up to three as notes (KAN-572) |
+| `OPERON_DONE_CHECK` / `OPERON_DONE_CHECK_MODEL` | off / `gemini-3.5-flash-lite` | One independent check of the model's done: a rejection is a hint, at most 2 checks per run |
 | `OPERON_TASK_NOTE` / `OPERON_TASK_NOTE_MAX_ITEMS` | off / 8 | A running task-state note with each step, no model call |
-| `OPERON_CHECKPOINTS` | off | Mark interrupted runs at startup; resume on request |
+| `OPERON_CHECKPOINTS` | on | Mark interrupted runs at startup; resume on request |
 | `OPERON_PROGRESS_REVISIT` | off | A repeated action counts as progress only if its after-screen is new; the thin harness only records the loop in `progress_trace.json` |
 | `OPERON_TRUST_CATEGORIES` / `OPERON_TRUST_CATEGORY_LIST` | off / all seven | Named risk categories (payment, send, delete, account, install, login, irreversible_submit) need approval |
 | `OPERON_SECRETS` | off | Secrets vault placeholders |
@@ -486,7 +521,7 @@ Experimental work ships behind an env flag that defaults to off. Defaults are fr
 | `OPERON_*_BACKEND=model` with `OPERON_MODEL_PROFILE` | off | Registry models (Claude, OpenAI, open-weight) |
 
 Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`),
-`OPERON_ZOOM=dense`. `OPERON_STRUCTURE` stays off.
+`OPERON_ZOOM=dense`, `OPERON_BROWSER_PROFILE`. `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` stay off.
 
 ## Invariants
 
@@ -510,10 +545,10 @@ Defaults that are **on**: `OPERON_TRUST_GATE`, `OPERON_TOOLS=on` (no `run_shell`
 | Linux desktop container e2e | `tests/desktop_e2e/`, marker `desktop_container` | Free; needs Docker; CI job "Desktop (Linux container)" on every PR |
 | Windows runner e2e | `tests/desktop_e2e_windows_runner/`, marker `windows_runner` | Free; needs a real Windows desktop; CI job "Desktop (Windows runner)" on every PR (KAN-285) |
 | Live server tests | marker `live_server`: `tests/integration/test_e2e_quick_tasks.py`, `test_bug_fixes_verification.py` | Free; need only a local API on :8080, no model call; CI job "Live server tests" starts it on every PR (KAN-286); deselected by `addopts` |
-| Sanity tasks check | `python -m evals.sanity_free` (`evals/sanity_free.py`) | Free; needs KVM and Docker; workflow "Check the sanity tasks with scripted answers (free)" (KAN-526) |
-| Sanity test | `evals/sanity.py`, workflow `sanity.yml` | Real model credits; five tasks of our own, the one exception to public benchmarks only (Vickey, 2026-12-24, KAN-526); never a score |
+| Sanity tasks check | `python -m evals.sanity_free` (`evals/sanity_free.py`) | Free; the ten desktop tasks need KVM and Docker, the five browser tasks run through the app (`--through app`, Chromium only); workflow "Check the sanity tasks with scripted answers (free)" (KAN-526, KAN-605) |
+| Sanity test | `evals/sanity.py`, workflow `sanity.yml` (on the Google Cloud VM, shared `osworld-vm-start.yml` and `osworld-vm-stop.yml`) | Real model credits and VM time, started by hand after Vickey's OK; 15 tasks of our own (documents, web, spreadsheets, files, judgment; easy, medium, hard), the one exception to public benchmarks only (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605); the five easy ones are the stop sign; never a public score |
 | WebArena site check | `python -m evals.webarena_free --checker-python PY` (`evals/webarena_free.py`) | Free; needs Docker and Playwright's Chromium; workflow "Check WebArena on the real site (free)" (KAN-496) |
-| Paid benchmarks | `evals/osworld.py`, `osworld_full.py` (the full list, in parts, KAN-524), `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `webgames.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` (all four OSWorld-VM ones share `osworld-vm-start.yml` and `osworld-vm-stop.yml`), `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
+| Paid benchmarks | `evals/osworld.py`, `osworld_full.py` (the full list, in parts, KAN-524), `osworld_v2.py` (by hand only, KAN-497), `mind2web.py`, `webarena.py`, `webgames.py`, `grounding.py`, `waa.py` (with `scripts/waa-vm/waa.sh`), shared code in `bench_runner.py`; workflows `benchmark.yml`, `osworld-bench.yml`, `osworld-v2-bench.yml`, `waa-bench.yml`, `osworld-full-bench.yml` (all four OSWorld-VM ones share `osworld-vm-start.yml` and `osworld-vm-stop.yml`, as the sanity test does), `mind2web.yml`, `webarena.yml`, `webgames.yml`, `grounding.yml` (KAN-184: public benchmarks only; `live_bench.py`, `live_desktop_bench.py`, `live_hybrid_bench.py` are local only until the cleanup PR) | Real model credits; run only on request |
 
 On pull requests, Ubuntu runs the full offline suite with the 80% coverage floor.
 Windows and macOS repeat the runtime tests. They omit `tests/ci/` and `tests/evals/` on PRs, so
@@ -528,6 +563,12 @@ Chromium and Linux desktop E2E each use two pytest workers on one runner. Each b
 owns its fixture server, and all five repetitions of a reliability scenario run together. Linux desktop
 workers each start a separate XFCE container from the same image and keep tests grouped by file.
 Windows desktop and live-server tests remain serial.
+
+GitHub sometimes drops the macOS job because no Mac is free. `.github/workflows/mac-rerun.yml`
+(`scripts/mac_rerun.py`) re-runs that one job, up to 3 times, only in the newest run of its concurrency group and only
+while the run's commit is current. It runs when any CI run finishes, every 30 minutes and by hand, looks at runs of the
+last 24 hours, keeps looking while it waits for its re-runs, and starts the PR gate after a pull request's re-run. "Nightly report" does not call a lone drop a failure; after the fourth attempt it opens
+a "No Mac was available" issue.
 
 Terraform still reports a required check on every PR. It skips the expensive steps only when the
 merge tree matches the base for the infrastructure inputs; its workflow file (`ci.yml`) counts as an
@@ -561,7 +602,7 @@ world. `addopts` in `pyproject.toml` deselects `live_server`, `desktop_container
   only the burst screenshot and settle signature, only GPU 0, and only when the output rect matches
   the monitor exactly; otherwise `mss` is used. Servo, OCR, live view and the recorder stay on `mss`.
 - File, HTTP and structure tools are declared only on the Gemini computer-use backends.
-- Structure tools stay off unless `OPERON_STRUCTURE=on`. Guest machines without a structure backend
+- Structure tools stay off unless `OPERON_STRUCTURE=on` or `OPERON_STRUCTURE_READ=on`. Guest machines without a structure backend
   cannot act by id. `waa` refuses to start while tools or structure are on.
 - Windows Sandbox: one sandbox at a time; if it closes before the guest is ready (a busy or
   low-memory PC) the start is retried once (`WindowsSandboxProvider.start`).

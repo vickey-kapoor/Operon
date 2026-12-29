@@ -84,9 +84,9 @@ def test_the_run_room_shows_the_subtasks_as_the_plan(tmp_path: Path, site, monke
             page.on("pageerror", lambda exc: problems.append(str(exc)))
             page.goto(f"{url}/app#key={KEY}")
             page.fill("#task-input", "Open both pages")
-            page.get_by_role("button", name="Send").click()
+            page.get_by_role("button", name="Start", exact=True).click()
 
-            expect(page.locator(".banner")).to_be_visible(timeout=90_000)
+            expect(page.locator("#status-pill")).to_have_text("Finished", timeout=90_000)
             expect(page.locator(".plan-item.done")).to_have_count(2)
             expect(page.locator(".plan-card")).to_contain_text(SECOND)
             expect(page.locator(".step-answer")).to_have_count(1)

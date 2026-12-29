@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -295,7 +296,7 @@ async def test_the_check_writes_its_artifacts_and_its_cost(monkeypatch, tmp_path
     step_dir = verdict_path.parent
     verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
     assert verdict["verdict"] == "does_not_fit" and verdict["fits"] is False
-    assert verdict["model"] == "gemini-3.6-flash" and "never asked" in verdict["reason"]
+    assert verdict["model"] == "gemini-3.5-flash-lite" and "never asked" in verdict["reason"]
     assert "purchase now" in (step_dir / "intent_check_prompt.txt").read_text(encoding="utf-8")
     assert (step_dir / "intent_check_raw.txt").read_text(encoding="utf-8") == NO_FIT
     assert json.loads((step_dir / "intent_check_usage.json").read_text(encoding="utf-8"))["total_tokens"] == 110
@@ -727,10 +728,13 @@ async def test_one_structure_call_reaches_the_checker_with_every_operation_in_or
     await loop.step_run(StepRequest(run_id="run-1"))
     await loop.step_run(StepRequest(run_id="run-1"))
 
-    prompt = checker.calls[0][0]
-    select_at = prompt.index('select a2 combobox "From account" option "Savings 1000"')
-    type_at = prompt.index('type a1 textbox "Password" <typed text withheld>')
-    click_at = prompt.index('[RISKY: check this] click a3 button "Transfer funds"')
+    # Each label and option is inside its own pair of marks (KAN-570); shown here as « ».
+    prompt = re.sub(
+        r'<untrusted_content id="([0-9a-f]{16})">\\n(.*?)\\n</untrusted_content id="\1">', r"«\2»", checker.calls[0][0]
+    )
+    select_at = prompt.index('select a2 «combobox "From account"» option «Savings 1000»')
+    type_at = prompt.index('type a1 «textbox "Password"» <typed text withheld>')
+    click_at = prompt.index('[RISKY: check this] click a3 «button "Transfer funds"»')
     assert select_at < type_at < click_at
     assert "[RISKY: check this] select" not in prompt and "[RISKY: check this] type" not in prompt  # only the flagged one
     assert _PASSWORD not in prompt and _PASSWORD not in _everything_the_intent_check_wrote(run_root)

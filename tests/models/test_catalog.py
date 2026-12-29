@@ -92,12 +92,14 @@ def test_the_catalog_prices_keep_the_old_tables() -> None:
 
 @pytest.mark.parametrize(("provider", "table"), [("anthropic", OLD_ANTHROPIC_PRICES), ("gemini", OLD_GEMINI_PRICES)])
 def test_estimate_usage_cost_uses_every_old_price(provider: ModelProvider, table: dict[str, tuple[float, float, float]]) -> None:
-    for model, (rate_in, rate_out, rate_cache) in table.items():
-        plain = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=1_000_000,
+    # 50k input plus 50k cached stays within Claude Haiku 5.5's lower price tier (KAN-546).
+    for model, rates in table.items():
+        rate_in, rate_out, rate_cache = (rate / 20 for rate in rates)
+        plain = estimate_usage_cost(provider=provider, model=model, input_tokens=50_000, output_tokens=50_000,
                                     on=date(2026, 12, 31))
         assert plain[2] == pytest.approx(rate_in + rate_out)
-        cached = estimate_usage_cost(provider=provider, model=model, input_tokens=1_000_000, output_tokens=0,
-                                     cache_read_input_tokens=1_000_000, on=date(2026, 12, 31))
+        cached = estimate_usage_cost(provider=provider, model=model, input_tokens=50_000, output_tokens=0,
+                                     cache_read_input_tokens=50_000, on=date(2026, 12, 31))
         if provider == "anthropic":  # input_tokens excludes the cache reads
             assert cached[0] == pytest.approx(rate_in + rate_cache)
         else:  # the prompt count includes them
@@ -108,13 +110,13 @@ def test_osworld_labels_names_and_default_keep_main() -> None:
     cat = catalog()
     _keeps(OLD_MODEL_LABELS, cat.osworld_profiles)
     _keeps(OLD_GEMINI_MODELS, cat.osworld_gemini)
-    assert cat.default_gemini == "gemini-3.6-flash"
+    assert cat.default_gemini == "gemini-3.5-flash-lite"
     _keeps(OLD_PROFILE_NAMES, cat.dashboard_profiles)
     from evals import bench_runner
 
     _keeps(OLD_MODEL_LABELS, bench_runner.MODEL_LABELS)
     _keeps(OLD_GEMINI_MODELS, bench_runner.GEMINI_MODELS)
-    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.6-flash"
+    assert bench_runner.DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
     _keeps(OLD_GEMINI_NAMES, bench_runner.GEMINI_LABELS)
 
 
@@ -224,17 +226,21 @@ def test_the_catalog_default_gemini_is_the_settings_default() -> None:
 
 
 def test_dashboard_families_named_in_app_js_are_model_labels() -> None:
-    """KAN-377: app.js keys FIXED_SLOTS and RUN_PLAN by display name; renaming a label in models.yaml must fail here."""
+    """KAN-377: app.js names the models it lists as not run yet; each must be a model models.yaml knows, under the
+    same label, or a model that did run would also be listed as not run."""
     app = (REPO / "dashboard" / "app.js").read_text(encoding="utf-8")
-    slots = re.search(r"^const FIXED_SLOTS = \{(.*?)\};", app, re.M | re.S)
-    plan = re.search(r"^const RUN_PLAN = \[(.*?)\n\];", app, re.M | re.S)
-    assert slots and plan
-    families = set(re.findall(r'^\s*\{ family: "([^"]+)"', plan.group(1), re.M))
-    families |= {key.split(" · ")[0] for key in re.findall(r'"([^"]+)":\s*\d', slots.group(1))}
-    others = {name for name in families if name != "Gemini"}
-    assert others, "expected the non-Gemini families to be found in app.js"
-    shown = set(catalog().dashboard_profiles.values())
-    assert others <= shown, f"app.js names {sorted(others - shown)}, which no label in models.yaml gives; update app.js"
+    listed = re.search(r"^const COMPARE_MODELS = \[(.*?)\];", app, re.M | re.S)
+    assert listed
+    names = re.findall(r'"([^"]+)"', listed.group(1))
+    assert names
+    models = (REPO / "src" / "operon" / "agent" / "backends" / "model_adapter" / "models.yaml").read_text(encoding="utf-8")
+    labels = catalog().dashboard_profiles
+    for name in names:
+        model = name.lower().replace(" ", "-")
+        if model.startswith("claude-"):
+            model = model.replace(".", "-")
+        assert re.search(rf"(?<![\w.-]){re.escape(model)}(?![\w.-])", models), f"app.js lists {name}: no {model} in models.yaml"
+        assert labels.get(model, name) == name, f"app.js lists {name}, models.yaml labels {model} {labels[model]}"
 
 
 @pytest.mark.parametrize("module", ["operon.models.usage", "operon.models.logs", "operon.models.catalog", "evals.live_bench"])
@@ -269,7 +275,7 @@ def test_a_catalog_with_no_osworld_default_is_a_clear_error(tmp_path: Path) -> N
     path = _write(tmp_path, {"catalog": {"a": {"provider": "gemini", "pricing": GEMINI["pricing"]}}})
     with pytest.raises(ModelRegistryError, match="osworld_default"):
         build_catalog(path)
-    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.6-flash"
+    assert build_catalog(PACKAGED_PATH).default_gemini == "gemini-3.5-flash-lite"
 
 
 def test_a_repeated_key_in_models_yaml_is_refused(tmp_path: Path) -> None:
@@ -296,6 +302,24 @@ def test_two_claude_profiles_with_one_model_and_different_prices_are_refused(tmp
              "pricing": {"input_per_mtok": 9, "output_per_mtok": 2, "cached_input_per_mtok": 0.1}}
     with pytest.raises(ModelRegistryError, match="priced differently"):
         build_catalog(_write(tmp_path, {"a": profile(1), "b": other, "catalog": {"g": GEMINI}}))
+
+
+def test_two_profiles_of_one_model_with_different_write_prices_are_refused(tmp_path: Path) -> None:
+    from operon.models.catalog import build_catalog
+
+    def profile(write: float) -> dict:
+        return {"adapter": "openai_native", "model": "gpt-x",
+                "pricing": {"input_per_mtok": 1, "output_per_mtok": 2, "cache_write_per_mtok": write}}
+
+    with pytest.raises(ModelRegistryError, match="priced differently"):
+        build_catalog(_write(tmp_path, {"a": profile(1.25), "b": profile(2), "catalog": {"g": GEMINI}}))
+
+
+@pytest.mark.parametrize("adapter", ["claude_native", "openai_compat"])
+def test_a_write_price_no_transport_reads_is_refused(tmp_path: Path, adapter: str) -> None:
+    profile = {"adapter": adapter, "model": "x", "pricing": {"input_per_mtok": 1, "cache_write_per_mtok": 2}}
+    with pytest.raises(ModelRegistryError, match="does not read cache_write_per_mtok"):
+        load_registry(_write(tmp_path, {"p": profile}))
 
 
 def test_only_claude_profiles_share_the_catalog_price_table(tmp_path: Path) -> None:
@@ -412,7 +436,7 @@ def test_the_old_flash_id_is_an_alias_with_its_targets_price_on_every_date() -> 
     assert cat.price("gemini", "gemini-3.5-flash-lite", date(2027, 1, 1)) == (0.30, 2.50, 0.03)
     # The runner and the dashboard: the alias is not a model to pick, and old saved reports stay "Gemini".
     assert OLD_FLASH not in cat.osworld_gemini
-    assert NEW_FLASH not in dashboard_js_text() and OLD_FLASH not in dashboard_js_text()
+    assert f'"{NEW_FLASH}"' not in dashboard_js_text() and f'"{OLD_FLASH}"' not in dashboard_js_text()
     assert json.loads(osworld_json_text())["gemini_aliases"] == {OLD_FLASH: NEW_FLASH}
 
 
@@ -437,3 +461,18 @@ ALIAS = {"provider": "gemini", "alias_of": "a"}
 def test_a_wrong_alias_or_price_change_is_refused(tmp_path: Path, entries: dict, message: str) -> None:
     with pytest.raises(ModelRegistryError, match=message):
         load_catalog(_write(tmp_path, {"catalog": entries}))
+
+
+
+def test_every_generated_file_is_checked_out_with_lf_endings() -> None:
+    """stale_files() compares bytes, so a CRLF checkout on Windows would call a generated file stale."""
+    lines = (REPO / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    for path in catalog_module.generated_files():
+        assert f"{path.relative_to(REPO).as_posix()} text eol=lf" in lines
+
+
+def test_the_grader_model_is_priced_from_the_catalog() -> None:
+    """KAN-543: GPT-6 Luna is not a profile, so its list price is a catalog entry that reaches model_prices.json."""
+    cat = catalog()
+    assert cat.profile_prices["gpt-6-luna"] == (0.10, 0.50, 0.01) and cat.profile_write_prices["gpt-6-luna"] == 0.125
+    assert "gpt-6-luna" not in {*cat.anthropic_prices, *cat.gemini_prices}

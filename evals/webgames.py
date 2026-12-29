@@ -39,18 +39,31 @@ from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,
     MODEL_LABELS,
+    _amount,
     add_list_flag,
     benchmark_env,
+    capped_cost,
     check_model_flags,
     checkout_commit,
     checkout_version,
     current_gemini_model,
     find_run_since,
+    lost_stop,
+    lost_summary,
+    lost_words,
     parse_run_id,
+    record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
+    run_lost,
+    run_prices,
     run_state,
+    run_usage,
     run_usage_gaps,
+    task_timing,
+    utc_text,
+    write_atomically,
     write_task_log,
 )
 from evals.failure_cause import (
@@ -435,8 +448,9 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
         timed_out = True
     except Exception as exc:  # one task's failure must not stop the others
         error = hide(f"{type(exc).__name__}: {exc}")[:300]
+    ended = time.time()
     write_task_log(str(out / "logs"), task["task_id"], hide(f"timed_out={timed_out} error={error}"),
-                   hide(out_text), hide(err_text))
+                   hide(out_text), hide(err_text), wall)
     run_id = run_id or find_run_since(runs_root, wall)
     steps = m.read_steps(Path(runs_root) / run_id) if run_id else []
     run_status, stop_reason = run_state(run_id, runs_root)
@@ -469,26 +483,41 @@ def run_one(task: dict[str, Any], *, files: dict[str, bytes], password: str, pas
             "answered": answer is not None, "page_solved": page_solved, "stop_reason": stop_reason,
             "run_status": run_status, "failure_cause": cause, "error": why,
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
-            "steps": len(steps), **run_usage_gaps(run_id, runs_root)}
+            "steps": len(steps), **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
+            **run_lost(runs_root, run_id),
+            # The puzzle page needs no setup to speak of, and the password match is no grading phase.
+            "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
+                                  error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
+                                                        runs_root, passed=passed))}
+
+
+def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """The row of a task cut off before it finished (``record_stopped_task`` fills in what it spent)."""
+    return {"task_id": task["task_id"], "title": task["title"], "skill": task["skill"],
+            "difficulty": task.get("difficulty"), "run_id": run_id, "passed": None, "status": "error",
+            "answered": False, "page_solved": None, "stop_reason": None, "run_status": None,
+            "failure_cause": "bench_error", "steps": 0}
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(bool(r["passed"]) for r in results)
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in no count, rate or mean
+    n = len(finished)
+    passed = sum(bool(r["passed"]) for r in finished)
     by_skill: dict[str, dict[str, int]] = {}
-    for r in results:
+    for r in finished:
         row = by_skill.setdefault(r["skill"], {"tasks": 0, "passed": 0})
         row["tasks"] += 1
         row["passed"] += bool(r["passed"])
-    return {"tasks": n, "passed": passed, "success_rate": round(passed / n, 3) if n else 0.0,
-            "errors": sum(r["status"] == "error" for r in results),
-            "timed_out": sum(r["status"] == "timed_out" for r in results),
-            "by_cause": by_cause(r["failure_cause"] for r in results if not r["passed"]),
+    return {"tasks": n, "passed": passed, "success_rate": round(passed / n, 3) if n else None if results else 0.0,
+            "errors": sum(r["status"] == "error" for r in finished),
+            "timed_out": sum(r["status"] == "timed_out" for r in finished),
+            "by_cause": by_cause(r["failure_cause"] for r in finished if not r["passed"]),
             "by_skill": dict(sorted(by_skill.items())),
+            # spend and usage gaps are over every row: a cut-off task cost money too
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
-            "mean_seconds": round(sum(r["seconds"] for r in results) / n, 2) if n else 0.0,
+            "mean_seconds": round(sum(r["seconds"] for r in finished) / n, 2) if n else None if results else 0.0,
             "steps_without_usage": sum(r["steps_without_usage"] for r in results),
-            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results)}
+            "unreadable_usage_files": sum(r["unreadable_usage_files"] for r in results), **lost_summary(results)}
 
 
 def select_tasks(tasks: list[dict[str, Any]], only: str, limit: int) -> list[dict[str, Any]]:
@@ -546,34 +575,40 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
     results: list[dict[str, Any]] = []
     stopped = False
 
-    def save(complete: bool = False) -> None:
+    def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
                   "source_commit": SOURCE_COMMIT, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "run_uid": run_uid,
                   "label": f"{m.model_label(args.model, args.gemini_model)} · WebGames",
                   "max_steps": args.steps, "cost_cap_usd": cap, "tasks_planned": len(tasks), "suite_size": SUITE_SIZE,
                   "gemini_base_url": args.gemini_base_url or None, "complete": complete, "budget_stop": stopped,
-                  "summary": summarize(results), "results": results}
-        target.write_text(json.dumps(report, indent=1), encoding="utf-8")
+                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
+                  "finished_at": utc_text() if ended else None}
+        write_atomically(target, json.dumps(report, indent=1))
 
     spent, finished = 0.0, False
     try:
+        save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if cap and spent >= cap:
                 stopped = True
-                print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
+                lost = lost_stop(results)
+                known = sum(_amount(r.get("cost_usd")) or 0.0 for r in results)
+                print(f"::warning::cost cap ${cap:.2f} reached after ${known:.2f}{lost_words(lost)}; "
+                      f"stopping before task {task['task_id']}")
                 break
-            result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),
-                             max_steps=args.steps, timeout_s=args.task_timeout, out=out, python=args.operon_python,
-                             model=args.model, gemini_model=args.gemini_model,
-                             gemini_base_url=args.gemini_base_url, run=run)
-            spent += result["cost_usd"]
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
+                result = run_one(task, files=files, password=passwords[task["task_id"]], passwords=passwords.values(),
+                                 max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+                                 python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
+                                 gemini_base_url=args.gemini_base_url, run=run)
+            spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
             print(f"{result['status'].upper()} {task['task_id']} ${result['cost_usd']:.3f} {result['seconds']}s", flush=True)
         finished = True
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
     print(json.dumps(summarize(results), indent=1), f"\nreport: {target}")
     if no_score(results):
         print(f"::error::{no_score_line(results)}")

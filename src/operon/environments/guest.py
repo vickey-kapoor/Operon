@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from operon.core.secret_text import DEFERRED_CUTS, DeferredCuts
+from operon.core.secret_text import DEFERRED_CUTS, DeferredCuts, private_screen_watch
 from operon.core.vault import HOST_FILLED
 from operon.models.policy import AgentAction
 
@@ -95,6 +95,7 @@ def build_guest_executor():
     plus Operon's tools when ``OPERON_TOOLS`` (passed on by the host) turns them on:
     tools run here, so they act on this machine, never on the host."""
     from operon.agent.app_catalog import LINUX, desktop_platform
+    from operon.agent.structure import structure_read_only
     from operon.agent.tools import enabled_tools
 
     if desktop_platform() == LINUX:
@@ -112,10 +113,11 @@ def build_guest_executor():
     tools = enabled_tools()
     from operon.executor.tools import ToolExecutor
 
-    # Wrapped even with no tools: the host may declare the structure tools (OPERON_STRUCTURE), and
-    # this machine has no structure backend, so the model gets "not available on this screen, use
-    # the screenshot" instead of "no tool named read_controls" (KAN-270). Nothing acts here.
-    return ToolExecutor(executor, tools, structure_tools=True)
+    # Wrapped even with no tools: the host may declare the structure tools (OPERON_STRUCTURE or
+    # OPERON_STRUCTURE_READ), and this machine has no structure backend, so the model gets
+    # "not available on this screen, use the screenshot" instead of "no tool named read_controls"
+    # (KAN-270). Nothing acts here.
+    return ToolExecutor(executor, tools, structure_tools=True, read_only=structure_read_only())
 
 
 def create_guest_app(executor: Any, token: str) -> FastAPI:
@@ -165,7 +167,8 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
         token = HOST_FILLED.set(body.secret_filled)
         deferred = DEFERRED_CUTS.set(cuts)
         try:
-            result = await executor.execute(body.action)
+            with private_screen_watch() as private:
+                result = await executor.execute(body.action)
         finally:
             DEFERRED_CUTS.reset(deferred)
             HOST_FILLED.reset(token)
@@ -173,6 +176,8 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
         reply = {"result": result.model_dump(mode="json"), "files": files}
         if cuts is not None:
             reply["cuts"] = cuts.items
+        if private:
+            reply["private_screen"] = True  # KAN-552: it typed into a password or card field; an older host ignores it
         return reply
 
     @app.post("/call", dependencies=guarded)

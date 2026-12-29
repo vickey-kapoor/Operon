@@ -22,7 +22,7 @@ OLD_RULES = (
     "Vickey decides needs-vickey PRs",
 )
 FILES = (
-    "CLAUDE.md",
+    "docs/merging.md",
     "docs/CLAUDE-CODE-REFERENCE.md",
     "docs/local-playbook.md",
     ".claude/skills/pipeline/SKILL.md",

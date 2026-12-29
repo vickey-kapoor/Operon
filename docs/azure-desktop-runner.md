@@ -143,7 +143,7 @@ $scope = az group show --name $rg --query id -o tsv
 az role definition create --role-definition operon-role.json   # an existing role: az role definition update
 
 # An app registration GitHub can sign in as, trusted only for this repo's main branch
-# (/bench comments and manual runs both run main's workflow).
+# (paid runs are started by hand and run main's workflow).
 $appId = az ad app create --display-name operon-desktop-bench --query appId -o tsv
 az ad sp create --id $appId
 az ad app federated-credential create --id $appId --parameters (@"

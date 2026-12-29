@@ -102,9 +102,17 @@ class StreamState:
 class OperonRuntime:
     """Everything this process holds between requests."""
 
+    # When this process started serving: a run saved before then was not saved by it (KAN-580).
+    started_at: float = field(default_factory=time.time)
+
+    # The port the main API will serve on, set by the launchers that know it (``operon serve``, ``operon app``),
+    # so the phone's port (KAN-557) never takes it first. None under plain uvicorn.
+    api_port: int | None = None
     # The agent loops, built on first use (``api/runtime/loops.py``).
     browser_loop: Any = None
     desktop_loop: Any = None
+    # Phone notices still being sent (KAN-555): held so they are not collected, and awaited at shutdown.
+    notice_tasks: set[asyncio.Task] = field(default_factory=set)
     # OPERON_PARALLEL_RUNS > 1 (KAN-81): each batch browser run's own loop (own executor),
     # by run id, and the semaphore capping how many hold a slot.
     run_loops: dict[str, Any] = field(default_factory=dict)
@@ -115,6 +123,8 @@ class OperonRuntime:
     # running that start in a worker thread, so a shutdown can wait for it and then stop it.
     desktop_starting: Any = None
     desktop_start_task: Any = None
+    # Desktop runs being started now (``frontdoor.begin_run``); a scheduled desktop task waits (KAN-556).
+    desktop_starts: int = 0
     # Set first at shutdown: from then on nothing may build or start a (billed) desktop provider.
     shutting_down: bool = False
     # The connected CDP browser manager the browser executor attaches to.

@@ -4,7 +4,7 @@ Paid runs are public benchmarks only (KAN-184): OSWorld, ScreenSpot grounding, O
 and WebGames (KAN-483).
 Operon's own suites no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
 Runs are queued during the day and run together once Vickey approves the batch. The batch
-workflow (``.github/workflows/benchmark.yml``: a manual run or a ``/bench batch`` PR comment)
+workflow (``.github/workflows/benchmark.yml``, started by hand)
 passes its cell list here; this module checks every line and turns it into the job matrices
 the workflow runs: grounding, Mind2Web, WebArena and WebGames cells on hosted runners, OSWorld cells one after
 another (one VM).
@@ -31,9 +31,9 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
 ``osworld`` words: ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
 ``only=<task id prefix>`` (one task; overrides limit), ``steps=<1..200>`` (per task, default 50),
 ``model=<name>`` (a registry profile through the model adapter, KAN-168: ``claude-sonnet-5-5``,
-``claude-opus-5-5``, ``claude-fable-5-2``, ``openai-computer-use`` (gpt-6.1-sol), ``gpt-6.2-sol`` or
-``gpt-6.3-astra``; or a Gemini model, KAN-361: ``gemini-3.6-flash`` (the default), ``gemini-3.8-flash`` or
-``gemini-4-carbon``; no ``model=`` is Gemini's default), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
+``claude-opus-5-5``, ``claude-fable-5-2``, ``claude-haiku-5-5``, ``openai-computer-use`` (gpt-6.1-sol),
+``gpt-6.2-sol``, ``gpt-6.3-astra`` or ``gpt-6-luna``; or a Gemini model, KAN-361: ``gemini-3.5-flash-lite`` (the
+default), ``gemini-3.6-flash``, ``gemini-3.8-flash`` or ``gemini-4-carbon``; no ``model=`` is Gemini's default), ``donecheck`` (KAN-208: OPERON_DONE_CHECK on, one independent check of the model's done;
 default off), ``hybrid`` (KAN-276: screen structure, file and shell tools on the task VM, http_get from the runner;
 default off, Gemini only for now, needs KAN-273), ``running_plan`` (KAN-516: OPERON_RUNNING_PLAN on; default off),
 ``planner=<claude id>`` (KAN-516: a planner model over the screen model, OPERON_SUBTASK_PLANNER; default none; it spends
@@ -170,7 +170,7 @@ class Cell:
     def label(self) -> str:
         """The cell's name the way runs are named in chat: "Gemini · OSWorld · 25 tasks"."""
         if self.kind == "osworld":
-            name = MODEL_LABELS.get(self.model) or (GEMINI_MODELS[self.gemini_model] if self.gemini_model else "Gemini")
+            name = MODEL_LABELS.get(self.model) or GEMINI_MODELS[self.gemini_model or DEFAULT_GEMINI_MODEL]
             label = f"{name} · OSWorld · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
             if self.steps != DEFAULT_STEPS:
                 label += f" · {self.steps} steps"
@@ -185,7 +185,7 @@ class Cell:
             return label
         if self.kind in BROWSER_KINDS:
             _, steps, _, title = BROWSER_KINDS[self.kind]
-            name = MODEL_LABELS.get(self.model) or (GEMINI_MODELS[self.gemini_model] if self.gemini_model else "Gemini")
+            name = MODEL_LABELS.get(self.model) or GEMINI_MODELS[self.gemini_model or DEFAULT_GEMINI_MODEL]
             label = f"{name} · {title} · " + (f"task {self.only}" if self.only else f"{self.limit} tasks")
             if self.steps != steps:
                 label += f" · {self.steps} steps"
@@ -216,7 +216,7 @@ def parse_line(line: str, number: int) -> Cell | None:
         return None
     where = f"line {number} ({text!r})"
     # gemini and thin change nothing; accepted so earlier batches still parse.
-    words = [w for w in text.split() if w not in ("/bench", "gemini", "thin")]
+    words = [w for w in text.split() if w not in ("gemini", "thin")]
     for word in words:
         if word in ("full", "same-critic"):
             raise BatchError(f"{where}: the Full harness was removed (KAN-183); {word!r} no longer exists. Runs are thin.")

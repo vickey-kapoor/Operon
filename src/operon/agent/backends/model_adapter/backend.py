@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
+from operon.agent.ask_user import ASKED, ASKED_MIXED, question_action
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -32,6 +33,9 @@ from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
 from operon.agent.done_proof import clean_proof_steps
+from operon.agent.follow_up import earlier_task_note
+from operon.agent.perception.smart_capture import LABEL
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import parse_plan_block, plan_prompt_text, visible_words
 from operon.agent.short_context import (
     EarlierTurn,
@@ -46,6 +50,7 @@ from operon.agent.task_suffix import task_suffix
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment, mask_then_cut, saved_json
 from operon.core.settings import get_settings
+from operon.core.untrusted import mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
@@ -61,6 +66,10 @@ logger = logging.getLogger(__name__)
 GAVE_UP_PREFIX = "Model gave up: "
 # Rationale prefix of the WAIT that stands in for a reply the parser could not use.
 INVALID_PREFIX = "Invalid model reply: "
+
+
+# Heads the advisory notes of a turn, here and in the native GPT backend.
+ADVISORY_HEADING = "Advisory hints:\n"
 
 
 @dataclass(slots=True)
@@ -109,6 +118,25 @@ class ModelAdapterBackend(AgentBackend):
         self._hints: dict[str, list[tuple[str, str]]] = {}
 
     # ── AgentBackend ────────────────────────────────────────────────────────
+    def prompt_texts(self) -> dict[str, str]:
+        # A fixed task and screen size, so only the wording and the profile change the result.
+        mapper = CoordinateMapper(
+            space=self.profile.coords, sent_width=1280, sent_height=800,
+            screen_width=1280, screen_height=800, scroll_step=SCROLL_STEP_PX,
+        )
+        task_prompt = self._task_template.format(
+            intent="{intent}", environment_rules=PromptContext.environment_rules(self.environment)
+        ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps) + plan_prompt_text(
+            running_plan_on(), None
+        )
+        ctx = PromptContext(intent="{intent}", environment=self.environment, mapper=mapper, task_prompt=task_prompt)
+        return {
+            "task": task_prompt,
+            "hints_heading": ADVISORY_HEADING,
+            "system": self.format.system_prompt(ctx),
+            "tools": tool_text(self.format.tools(ctx)),
+        }
+
     @property
     def model_label(self) -> str | None:
         return self.profile.name or None
@@ -129,6 +157,10 @@ class ModelAdapterBackend(AgentBackend):
         saved_hints = snapshot_hints(self._hints, state.run_id)
         note, advice = await self._note(state.run_id)
         messages = self._messages(run, ctx, image, note, state.run_id)
+        if extra := self.step_images_for(state.run_id, screenshot.artifact_path):
+            # KAN-571: after the current screenshot, in this request only; the stored turns never hold them.
+            messages[-1]["content"] += [{"type": "text", "text": LABEL}]
+            messages[-1]["content"] += [{"type": "image_url", "image_url": {"url": i.data_url}} for i in extra]
         tools = self.format.tools(ctx)
         bg_writer.enqueue(prompt_path, saved_json({"messages": _without_images(messages), "tools": tools}, indent=2))
 
@@ -250,7 +282,7 @@ class ModelAdapterBackend(AgentBackend):
             intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
         ) + task_suffix(get_settings(), proof_steps_field=self.format.done_has_proof_steps) + plan_prompt_text(
             running_plan_on(), state
-        )
+        ) + earlier_task_note(state)
         return PromptContext(intent=state.intent, environment=self.environment, mapper=mapper, task_prompt=task_prompt)
 
     def _settle_last_turn(self, run: _Run, state: AgentState) -> None:
@@ -263,6 +295,9 @@ class ModelAdapterBackend(AgentBackend):
                 f"Error: your reply could not be used ({last.parsed.invalid}), so nothing ran. "
                 "Look at the screen and reply again in the required format."
             )
+        elif last.parsed.question is not None:
+            last.outcome = ASKED_MIXED if len(last.parsed.call_ids) > 1 else ASKED
+            run.not_executed_reason, run.not_executed_ran, run.not_executed_part_ran = None, 0, False
         elif run.refused_reason:
             last.outcome = f"Not executed: {run.refused_reason}"
             run.refused_reason = None
@@ -288,7 +323,7 @@ class ModelAdapterBackend(AgentBackend):
             executed = state.action_history[-1]
             ran = calls_run(last.parsed.action_ends, executed.batch_failed_index or 0)
             last.outcome = "OK" if executed.success else ran_first(
-                ran, f"Error: {executed.detail or 'the action failed'}"
+                ran, f"Error: {mark_focus_titles(executed.detail or '') or 'the action failed'}"
             )
         else:
             # A re-look before the action was recorded (a mid-step retry).
@@ -334,13 +369,22 @@ class ModelAdapterBackend(AgentBackend):
                 pass
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
-            parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
+            parts.append(ADVISORY_HEADING + "\n".join(f"- {h}" for h, _ in hints))
         return "\n".join(parts), kept_advice(hints)
 
     def _decide(self, parsed: ParsedReply, ctx: PromptContext) -> PolicyDecision:
         thought = parsed.thought.strip()
         plan = parse_plan_block(thought) if running_plan_on() else None
         thought = visible_words(thought).strip()
+        if parsed.question is not None:
+            return build_policy_decision(
+                {
+                    "action": question_action(parsed.question),
+                    "rationale": thought,
+                    "confidence": 0.7,
+                    "active_subgoal": "ask the person",
+                }
+            ).model_copy(update={"running_plan": plan})
         if parsed.invalid is None and parsed.terminal is not None:
             args = parsed.terminal.args or {}
             if parsed.terminal.name == "fail":

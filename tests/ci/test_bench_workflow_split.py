@@ -30,6 +30,8 @@ START, STOP = "osworld-vm-start.yml", "osworld-vm-stop.yml"
 OSWORLD = "osworld-bench.yml"
 # Every benchmark workflow and its jobs on the VM. OSWorld's can also be called (batch cells, the gate's dry run).
 ALL = {OSWORLD: ["bench"], **BENCHES}
+# The sanity test uses the VM too (KAN-605); its own shape is tested in test_paid_runs_environment.py.
+SANITY = "sanity.yml"
 # These workflows offer "gemini" where osworld-bench.yml offers "", and map it back to "" at every use.
 MODEL = "inputs.model != 'gemini' && inputs.model || ''"
 INPUTS = {
@@ -106,9 +108,13 @@ def test_osworld_bench_holds_only_osworld() -> None:
         assert gone not in text, gone
 
 
-def test_only_the_shared_start_and_stop_sign_in_to_google() -> None:
+# KAN-545: the one other sign-in, as an identity of its own that only reads the billing export (infra/gcp/costs.tf).
+COSTS = "cloud-costs.yml"
+
+
+def test_only_the_shared_start_and_stop_and_the_cost_record_sign_in_to_google() -> None:
     signing_in = {p.name for p in WORKFLOWS.glob("*.y*ml") if "google-github-actions/auth@" in p.read_text(encoding="utf-8")}
-    assert signing_in == {START, STOP}
+    assert signing_in == {START, STOP, COSTS}
 
 
 @pytest.mark.parametrize("file", BENCHES)
@@ -134,7 +140,7 @@ def test_the_model_choices_and_checks_are_osworld_benchs(file: str) -> None:
 
 
 def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
-    for file in ALL:
+    for file in [*ALL, SANITY]:
         assert _wf(file)["concurrency"] == {"group": "gcp-osworld-vm", "cancel-in-progress": False}, file
     # A group on a called workflow would wait on its own caller.
     for file in (START, STOP):
@@ -143,7 +149,7 @@ def test_only_one_benchmark_uses_the_vm_at_a_time() -> None:
         assert "concurrency" not in wf and all("concurrency" not in j for j in wf["jobs"].values()), file
 
 
-@pytest.mark.parametrize("file", [*ALL, START, STOP])
+@pytest.mark.parametrize("file", [*ALL, SANITY, START, STOP])
 def test_every_job_with_a_secret_or_on_the_vm_waits_in_paid_runs(file: str) -> None:
     for job_id, job in _wf(file)["jobs"].items():
         if "uses" in job:
@@ -320,7 +326,7 @@ def test_the_shared_start_asks_for_the_hugging_face_token_only_when_told(needs: 
 
 
 WAA_GOOD = {"TASK": "run", "LIMIT": "5", "ONLY": "", "MAX_COST": "2", "MAX_STEPS": "50", "MODEL": "",
-            "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
+            "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off"}
 
 
 def _waa_check(**env: str) -> subprocess.CompletedProcess[str]:
@@ -330,7 +336,7 @@ def _waa_check(**env: str) -> subprocess.CompletedProcess[str]:
 @pytest.mark.parametrize("odd", [
     {"TASK": "waa"}, {"TASK": ""}, {"LIMIT": "5x"}, {"LIMIT": "$(id)"}, {"MAX_STEPS": "1.5"}, {"MAX_COST": ""},
     {"MAX_COST": "1.2.3"}, {"MAX_COST": "."}, {"MAX_COST": "nan"}, {"MAX_COST": "-1"}, {"MAX_COST": "2; echo x"},
-    {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"MODEL": "claude-haiku-5-5"},
+    {"ONLY": "a;rm"}, {"ONLY": "a b"}, {"DONE_CHECK": "maybe"}, {"MODEL": "claude-sonnet-5"},
     {"OSWORLD_GEMINI_MODEL": "gemini-9"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])
@@ -404,13 +410,20 @@ def test_google_trusts_exactly_the_workflow_files_that_sign_in() -> None:
     block = re.search(r'variable "github_workflow_refs" \{(.*?)^\}', variables, re.M | re.S)
     assert block and "type        = set(string)" in block.group(1)
     trusted = re.findall(r'"vickey-kapoor/Operon/\.github/workflows/([\w.-]+)@refs/heads/main"', block.group(1))
-    assert sorted(trusted) == sorted(signing_in) == [START, STOP]
+    assert sorted(trusted) == sorted(signing_in - {COSTS}) == [START, STOP]
     assert block.group(1).count("vickey-kapoor/") == len(trusted)  # nothing trusted on another ref
+    # KAN-545: the cost record is not trusted by the VM's identity, and acts only as the billing reader, never the VM's.
+    accounts = {name: [step["with"]["service_account"] for job in _wf(name)["jobs"].values() for step in job.get("steps", [])
+                       if "google-github-actions/auth@" in str(step.get("uses", ""))] for name in signing_in}
+    assert accounts.pop(COSTS) == ["${{ vars.GCP_COST_SERVICE_ACCOUNT }}"]
+    assert all(found == ["${{ vars.GCP_SERVICE_ACCOUNT }}"] for found in accounts.values())
+    costs = (ROOT / "infra" / "gcp" / "costs.tf").read_text(encoding="utf-8")
+    assert re.findall(r"vickey-kapoor/Operon/\.github/workflows/([\w.-]+)@([\w/]+)", costs) == [(COSTS, "refs/heads/main")]
 
 
 # The full list's workflow (KAN-524): its free check, the reports it passes on, and the VM's setup script.
 FULL_GOOD = {"PART": "1/24", "LIMIT": "0", "MAX_COST": "2", "MAX_MINUTES": "840", "MAX_STEPS": "50",
-             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.6-flash", "DONE_CHECK": "off"}
+             "MODEL": "", "OSWORLD_GEMINI_MODEL": "gemini-3.5-flash-lite", "DONE_CHECK": "off"}
 FULL_LIST = json.loads((ROOT / "evals" / "osworld_full.json").read_text(encoding="utf-8"))
 
 
@@ -429,9 +442,10 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     inputs = wf[True]["workflow_dispatch"]["inputs"]
     assert {k: v["default"] for k, v in inputs.items()} == {
         "part": "1/4", "resume_run_ids": "", "limit": "5", "max_cost_usd": "2", "max_minutes": "840",
-        "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.6-flash", "done_check": "off",
+        "max_steps": "50", "model": "gemini", "gemini_model": "gemini-3.5-flash-lite", "done_check": "off",
         "dry_run": "false"}
-    assert "25%" in inputs["max_cost_usd"]["description"]
+    cap = inputs["max_cost_usd"]["description"]
+    assert "between tasks" in cap and "lower number than your real ceiling" in cap and "under-counted" not in cap
     bench = wf["jobs"]["bench"]
     assert bench["timeout-minutes"] == "${{ fromJSON(needs.check.outputs.minutes || '960') }}"
     run = _step(bench["steps"], "Run the tasks")
@@ -449,7 +463,7 @@ def test_the_full_lists_defaults_and_timeout() -> None:
     {"PART": "/4"}, {"PART": "1/"}, {"PART": "a/4"}, {"PART": "$(id)/4"}, {"LIMIT": ""}, {"LIMIT": "5x"}, {"MAX_STEPS": ""}, {"MAX_STEPS": "1.5"},
     {"MAX_COST": "0"}, {"MAX_COST": "-1"}, {"MAX_COST": "nan"}, {"MAX_COST": "1.2.3"}, {"MAX_MINUTES": "44"},
     {"MAX_MINUTES": "871"}, {"MAX_MINUTES": "60.5"}, {"MAX_MINUTES": ""}, {"DONE_CHECK": "maybe"},
-    {"MODEL": "claude-haiku-5-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
+    {"MODEL": "claude-sonnet-5"}, {"OSWORLD_GEMINI_MODEL": "gemini-9"},
     {"MODEL": "claude-sonnet-5-5", "OSWORLD_GEMINI_MODEL": "gemini-4-carbon"},
 ])
 def test_full_odd_inputs_are_refused_by_the_free_check(odd: dict[str, str]) -> None:
@@ -481,7 +495,7 @@ def _earlier(tmp_path: Path, rows: list[int], **changes: object) -> Path:
     """An earlier run's artifact as downloaded: a report with a score for FULL_LIST's tasks ``rows``."""
     tasks = FULL_LIST["tasks"]
     canonical = json.dumps(tasks, sort_keys=True).encode("utf-8")
-    report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.6-flash", "done_check": False,
+    report = {"benchmark": "osworld-verified-full", "model": "", "model_id": "gemini-3.5-flash-lite", "done_check": False,
               "max_steps": 50, "task_timeout": 1500.0, "task_list_sha256": hashlib.sha256(canonical).hexdigest(),
               "osworld_commit": FULL_LIST["osworld_commit"], "git_sha": "a" * 40, "summary": {},
               "results": [{"id": tasks[i]["id"], "status": "passed", "passed": True, "failure_cause": None,
@@ -614,13 +628,14 @@ def test_the_minutes_the_run_step_allows_are_the_vms_own_limit() -> None:
     assert not re.search(r"^\s*UPTIME_FILE:", (WORKFLOWS / FULL).read_text(encoding="utf-8"), re.M)
 
 
-@pytest.mark.parametrize("model, gemini, refused", [
-    ("", "gemini-3.6-flash", False), ("", "gemini-3.8-flash", True), ("", "gemini-3.5-flash", False),
-    ("claude-sonnet-5-5", "gemini-3.6-flash", False),  # not a Gemini run: its report has no model id
+@pytest.mark.parametrize("model, ran, gemini, refused", [
+    ("", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", False), ("", "gemini-3.5-flash-lite", "gemini-3.8-flash", True),
+    ("", "gemini-3.6-flash", "gemini-3.5-flash", False), ("", "gemini-3.6-flash", "gemini-3.5-flash-lite", True),  # a pass begun on the old default
+    ("claude-sonnet-5-5", "", "gemini-3.5-flash-lite", False),  # not a Gemini run: its report has no model id
 ])
-def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, model: str, gemini: str,
+def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, model: str, ran: str, gemini: str,
                                                             refused: bool) -> None:
-    earlier = _earlier(tmp_path, [0], **({"model": model, "model_id": None} if model else {}))
+    earlier = _earlier(tmp_path, [0], **({"model": model, "model_id": None} if model else {"model_id": ran}))
     done, data = _fetch(tmp_path, earlier)
     assert done.returncode == 0, done.stdout + done.stderr
     assert _unpack(data, tmp_path / "check").returncode == 0
@@ -628,7 +643,7 @@ def test_resuming_with_another_gemini_model_stops_the_check(tmp_path: Path, mode
                  **{**FULL_GOOD, "MODEL": model, "OSWORLD_GEMINI_MODEL": gemini}, RUNNER_TEMP=str(tmp_path / "check"))
     assert (left.returncode != 0) is refused, left.stdout + left.stderr
     if refused:
-        assert "model_id is 'gemini-3.6-flash', not 'gemini-3.8-flash'" in left.stderr
+        assert f"model_id is '{ran}', not '{gemini}'" in left.stderr
 
 
 def test_the_job_that_downloads_earlier_reports_runs_no_repo_code() -> None:
@@ -794,7 +809,7 @@ def test_four_reports_of_90_tasks_with_long_errors_fit_the_job_output(tmp_path: 
 def test_only_the_report_artifact_reaches_the_dashboard() -> None:
     names = [s["with"]["name"] for job in _wf(FULL)["jobs"].values() for s in job.get("steps", [])
              if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
-    assert names == [dashboard.OSWORLD_FULL_ARTIFACT]
+    assert names == ["osworld-report-full"] and dashboard.ARTIFACT_GIVES[names[0]] == "osworldfull"
     listened = _wf("dashboard-data.yml")[True]["workflow_run"]["workflows"]
     assert NAMES[FULL] in listened
 

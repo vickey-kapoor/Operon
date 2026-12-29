@@ -52,11 +52,19 @@ import httpx
 
 from evals.bench_runner import (
     GEMINI_API_BASE_URL,
+    call_usage,
     checkout_version,
     current_gemini_model,
+    lost_stop,
+    lost_words,
+    merge_usage,
+    run_prices,
+    task_timing,
+    write_atomically,
 )
 from evals.failure_cause import no_score_line
 from operon.agent.actions.zoom import zoom_settings
+from operon.core.run_logging import ensure_console_tag, run_log_scope
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
 from operon.models.policy import AgentAction
@@ -71,6 +79,7 @@ OUTCOMES = ("hit", "miss", "no_click", "error")
 BACKEND = "computer_use"
 DEFAULT_PER_SET = 100
 DEFAULT_MAX_COST_USD = 5.0
+SAVE_EVERY = 10  # samples between saves of the report (KAN-543)
 BUDGET_EXIT_CODE = 3
 SEED = "operon-grounding-v1"
 CACHE_DIR = Path(".var/grounding/cache")
@@ -107,13 +116,16 @@ class SampleResult:
     image_height: int
     seconds: float
     cost_usd: float
-    input_tokens: int
-    output_tokens: int
-    cache_read_tokens: int
-    cache_write_tokens: int
+    input_tokens: int | None  # None: the call reported none
+    output_tokens: int | None  # thinking included
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
     detail: str
     # The model used tokens its price table doesn't know, so cost_usd counts it as $0.
     unpriced_model: str | None = None
+    thoughts_tokens: int | None = None
+    usage: dict | None = None  # the call as the task benchmarks save it (KAN-521)
+    lost_call_max_usd: float = 0.0  # KAN-543: the most its lost calls can have cost; for the cap only
 
 
 # ---------- dataset ----------
@@ -352,7 +364,7 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         intent=INTENT.format(instruction=sample.instruction),
         status=RunStatus.RUNNING,
     )
-    point, detail, usage = None, "", None
+    point, detail, usage, backend = None, "", None, None
     try:
         backend = make_backend(sample)
         frame = CaptureFrame(artifact_path=str(screen), width=width, height=height)
@@ -365,6 +377,9 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         outcome, distance = score(point, sample.bbox)
     except Exception as exc:  # one broken sample must not end the run
         outcome, distance, detail = "error", None, f"{type(exc).__name__}: {exc}"[:300]
+        if usage is None and backend is not None:  # a failed call may still have spent (KAN-543)
+            failed = getattr(backend.latest_debug_artifacts(), "usage", None)
+            usage = failed if getattr(failed, "lost_calls", None) is not None else None
     return SampleResult(
         id=sample.id,
         set=sample.set,
@@ -380,13 +395,22 @@ async def run_sample(sample: Sample, image: bytes, make_backend, work_dir: Path)
         image_height=height,
         seconds=round(time.monotonic() - started, 2),
         cost_usd=round(getattr(usage, "estimated_cost_usd", None) or 0.0, 6),
-        input_tokens=getattr(usage, "input_tokens", None) or 0,
-        output_tokens=(getattr(usage, "output_tokens", None) or 0) + (getattr(usage, "thoughts_tokens", None) or 0),
-        cache_read_tokens=getattr(usage, "cache_read_input_tokens", None) or 0,
-        cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None) or 0,
+        input_tokens=getattr(usage, "input_tokens", None),
+        output_tokens=_known_sum(getattr(usage, "output_tokens", None), getattr(usage, "thoughts_tokens", None)),
+        cache_read_tokens=getattr(usage, "cache_read_input_tokens", None),
+        cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None),
+        thoughts_tokens=getattr(usage, "thoughts_tokens", None),
+        usage=call_usage(usage),
         detail=detail,
         unpriced_model=_unpriced_model(usage),
+        lost_call_max_usd=getattr(usage, "lost_call_max_usd", None) or 0.0,
     )
+
+
+def _known_sum(*values: int | None) -> int | None:
+    """The sum of the values that are known; None when none is."""
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
 
 
 def _unpriced_model(usage) -> str | None:
@@ -414,10 +438,18 @@ async def run_samples(
     def spent() -> float:
         return round(sum(r.cost_usd for r in results), 6)
 
+    def counted() -> float:
+        # KAN-543: the cap also counts the most the lost calls can have cost.
+        return spent() + sum(r.lost_call_max_usd for r in results)
+
+    def lost() -> dict:
+        return lost_stop([{"lost_call_max_usd": r.lost_call_max_usd,
+                           "lost_calls": (r.usage or {}).get("lost_calls")} for r in results])
+
     async def worker() -> None:
         nonlocal stopped
         while queue:
-            if max_cost_usd > 0 and spent() >= max_cost_usd:
+            if max_cost_usd > 0 and counted() >= max_cost_usd:
                 stopped = stopped or {"limit_usd": max_cost_usd, "spent_usd": spent(), "tasks_planned": len(samples)}
                 return
             sample = queue.pop(0)
@@ -433,7 +465,7 @@ async def run_samples(
 
     await asyncio.gather(*(worker() for _ in range(max(1, concurrency))))
     if stopped:
-        stopped.update(spent_usd=spent(), tasks_run=len(results))
+        stopped.update(spent_usd=spent(), tasks_run=len(results), **lost())
     order = {s.id: i for i, s in enumerate(samples)}
     results.sort(key=lambda r: order[r.id])
     return results, stopped
@@ -464,8 +496,9 @@ def summarize(results: list[SampleResult]) -> dict:
         "mean_seconds": round(sum(r.seconds for r in results) / total, 2) if total else 0.0,
         "cost_usd": cost,
         "cost_per_sample_usd": round(cost / total, 6) if total else 0.0,
-        **{key: sum(getattr(r, key) for r in results) for key in
-           ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")},
+        **{key: _known_sum(*(getattr(r, key) for r in results)) for key in
+           ("input_tokens", "output_tokens", "thoughts_tokens", "cache_read_tokens", "cache_write_tokens")},
+        "usage": merge_usage([r.usage for r in results]),
         # Calls with tokens but no price: counted as $0, so the dashboard flags the run.
         "unpriced_calls": sum(1 for r in results if r.unpriced_model),
         "unpriced_models": sorted({r.unpriced_model for r in results if r.unpriced_model}),
@@ -493,7 +526,7 @@ def format_report(summary: dict) -> str:
 
 
 def _default_model() -> str:
-    return os.getenv("OPERON_BROWSER_MODEL") or "gemini-3.6-flash"
+    return os.getenv("OPERON_BROWSER_MODEL") or "gemini-3.5-flash-lite"
 
 
 def _max_cost_default() -> float:
@@ -508,7 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--set", action="append", choices=SETS, help="sets to run (default: all)")
     parser.add_argument("--per-set", type=int, default=DEFAULT_PER_SET, help="samples per set")
-    parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.6-flash)")
+    parser.add_argument("--model", help="Gemini model (default: $OPERON_BROWSER_MODEL or gemini-3.5-flash-lite)")
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
@@ -573,39 +606,70 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
     out_dir = Path(args.out_dir)
     work_dir = Path(".var/grounding") / started_at
 
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"grounding-{started_at}.json"
+    # KAN-544: the model clients write model_calls.jsonl into the log scope's folder; without one they record nothing.
+    # That folder is work_dir itself: a folder under it could be a sample's, whose id comes from the dataset.
+    work_dir.mkdir(parents=True, exist_ok=True)
+    wall = time.time()
+
+    def save(results: list[SampleResult], stopped: dict | None, *, complete: bool, crashed: bool = False) -> dict:
+        summary = summarize(results)
+        timing = task_timing(work_dir.parent, [work_dir.name], started=wall, error_at=time.time() if crashed else None)
+        if not (complete or crashed):
+            timing["finished_at"] = None
+        # "samples", not "results": the dashboard importer takes any JSON with both
+        # "summary" and "results" for a live benchmark report.
+        report = {
+            "kind": "grounding",
+            "suite": "grounding",
+            "started_at": started_at,
+            "version": checkout_version(),
+            "backend": BACKEND,
+            "model": model,
+            "effort": effort,
+            "zoom": {"mode": zoom.mode, "min_side": zoom.min_side, "factor": zoom.factor},
+            "per_set": args.per_set,
+            "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION},
+            "budget_stop": stopped,
+            # KAN-543: saved as it goes, so a killed run keeps what it spent. Only a complete report has a score.
+            "complete": complete,
+            "finished_at": timing["finished_at"],
+            "timing": timing,
+            "samples_planned": len(samples),
+            "summary": summary,
+            "prices": run_prices([{"usage": summary["usage"]}], started_at),
+            "samples": [asdict(r) for r in results],
+        }
+        if season_run is not None:
+            from evals.leaderboard.season import report_block
+
+            report["season"] = report_block(season_run)
+        write_atomically(path, json.dumps(report, indent=2))
+        return report
+
+    done_so_far: list[SampleResult] = []
+    save(done_so_far, None, complete=False)
+
     def progress(result: SampleResult, done: int, total: int) -> None:
+        done_so_far.append(result)
+        if done % SAVE_EVERY == 0:
+            save(done_so_far, None, complete=False)
         if not args.json:
             print(f"[{done}/{total}] {result.id}: {result.outcome}", flush=True)
 
-    results, stopped = await run_samples(
-        samples, dataset, make_backend, work_dir,
-        concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,
-    )
-    summary = summarize(results)
-    # "samples", not "results": the dashboard importer takes any JSON with both
-    # "summary" and "results" for a live benchmark report.
-    report = {
-        "kind": "grounding",
-        "suite": "grounding",
-        "started_at": started_at,
-        "version": checkout_version(),
-        "backend": BACKEND,
-        "model": model,
-        "effort": effort,
-        "zoom": {"mode": zoom.mode, "min_side": zoom.min_side, "factor": zoom.factor},
-        "per_set": args.per_set,
-        "datasets": {V2_REPO: V2_REVISION, PRO_REPO: PRO_REVISION},
-        "budget_stop": stopped,
-        "summary": summary,
-        "samples": [asdict(r) for r in results],
-    }
-    if season_run is not None:
-        from evals.leaderboard.season import report_block
-
-        report["season"] = report_block(season_run)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"grounding-{started_at}.json"
-    path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
+    try:
+        with run_log_scope("grounding", work_dir):
+            results, stopped = await run_samples(
+                samples, dataset, make_backend, work_dir,
+                concurrency=args.concurrency, max_cost_usd=args.max_cost_usd, on_result=progress,
+            )
+    except BaseException:  # a crash or a cancel: the report still says when the run ended
+        save(done_so_far, None, complete=False, crashed=True)
+        raise
+    report = save(results, stopped, complete=True)
+    summary = report["summary"]
     if not args.keep:
         shutil.rmtree(work_dir, ignore_errors=True)
     if args.json:
@@ -614,7 +678,8 @@ async def run(args: argparse.Namespace, make_backend=None, dataset: Dataset | No
         print()
         print(format_report(summary))
         if stopped:
-            print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples.")
+            print(f"Stopped at the ${args.max_cost_usd:.2f} cost cap after {stopped['tasks_run']} of {len(samples)} samples "
+                  f"(spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}).")
         print(f"\nsaved {path}")
     if all(r.outcome == "error" for r in results):  # also when no sample ran
         print(f"::error::{no_score_line(results, 'sample')}", file=sys.stderr)  # stderr: stdout may be the JSON

@@ -32,7 +32,11 @@ from operon.core.secret_text import (
     cut_without_fragment,
     deferred_cut,
     longest_secret,
+    mark_private_step,
+    mask_cards,
     masked_for_model,
+    register_typed_secret,
+    safe_end,
 )
 from operon.core.vault import has_placeholder
 from operon.models.execution import ToolOutput
@@ -105,14 +109,15 @@ def _clean(text: str, limit: int, total: int | None = None) -> str:
             masked = masked_for_model(raw[:window])
             # A secret across the window's end is left half, unmasked, in its last characters: never show those.
             head = masked[: max(0, len(masked) - margin)]
-            return " ".join(head.split())[: limit - 1] + "…"
+            line = " ".join(head.split())
+            return line[: safe_end(line, limit - 1)] + "…"
     text = " ".join(raw.split())
     # The raw length: much whitespace before a secret must not let it through unmasked.
     if length <= limit:
         return text
     # Masked before the lines are joined too: joining changes a secret that holds repeated spaces or breaks.
     text = " ".join(masked_for_model(raw).split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return text if len(text) <= limit else text[: safe_end(text, limit - 1)] + "…"
 
 
 def control_action(ref: ControlRef) -> ControlAction:
@@ -301,6 +306,10 @@ class StructureRunner:
             try:
                 problem, control = await self._item_problem(backend, view, cid, op, value, gate)
                 if problem is None and control is not None:
+                    if op == "type" and isinstance(value, str) and hides_value(control):
+                        register_typed_secret(value)  # KAN-553: a password field, so no record keeps it
+                    elif op == "type" and isinstance(value, str) and mask_cards(value) != value:
+                        mark_private_step()  # KAN-552: a card number is on screen
                     try:
                         result = await asyncio.wait_for(backend.act(control, op, value), ACT_TIMEOUT_S)
                     except TimeoutError:

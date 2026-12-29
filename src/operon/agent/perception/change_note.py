@@ -68,7 +68,7 @@ def _cells_changed(a: bytes, b: bytes) -> list[bool]:
     return out
 
 
-def _regions(cells: set[int]) -> list[set[int]]:
+def grid_regions(cells: set[int], cols: int = GRID_COLS, rows: int = GRID_ROWS) -> list[set[int]]:
     """Group grid cells that touch (up, down, left, right) into regions."""
     remaining = set(cells)
     found: list[set[int]] = []
@@ -77,10 +77,10 @@ def _regions(cells: set[int]) -> list[set[int]]:
         region = {stack[0]}
         while stack:
             cell = stack.pop()
-            row, col = divmod(cell, GRID_COLS)
+            row, col = divmod(cell, cols)
             for r, c in ((row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1)):
-                n = r * GRID_COLS + c
-                if 0 <= r < GRID_ROWS and 0 <= c < GRID_COLS and n in remaining:
+                n = r * cols + c
+                if 0 <= r < rows and 0 <= c < cols and n in remaining:
                     remaining.discard(n)
                     region.add(n)
                     stack.append(n)
@@ -145,9 +145,9 @@ class ChangeWatcher:
         if len(moving) > WHOLE_SCREEN_SHARE * total:
             parts.append("most of the screen was still changing when the wait ended (an animation or a video, or a page still loading)")
         else:
-            for region in sorted(_regions(moving), key=len, reverse=True)[:MAX_REGIONS_PER_KIND]:
+            for region in sorted(grid_regions(moving), key=len, reverse=True)[:MAX_REGIONS_PER_KIND]:
                 parts.append(f"{_where(region)} was still changing when the wait ended (a loading indicator, or content still arriving)")
-        for region in sorted(_regions(transient), key=len, reverse=True)[:MAX_REGIONS_PER_KIND]:
+        for region in sorted(grid_regions(transient), key=len, reverse=True)[:MAX_REGIONS_PER_KIND]:
             frames = sorted({f for cell in region for f in self._changed_frames[cell]})
             seconds = (frames[-1] - frames[0] + 1) * self._interval_s
             span = "briefly" if seconds <= 0.5 else f"for about {seconds:.1f} s"

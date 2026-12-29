@@ -7,6 +7,7 @@ benchmark runners and other clients start, follow and report runs through them.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
@@ -14,11 +15,24 @@ from fastapi.responses import FileResponse
 from pydantic import Field
 
 from operon.agent import task_files
-from operon.api import frontdoor, stream_tokens
+from operon.agent.backends.model_adapter.registry import (
+    ModelRegistryError,
+    resolve_profile,
+)
+from operon.agent.policy.trust_gate import default_permission_mode
+from operon.api import frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
-from operon.core.secret_text import error_for_api
+from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
-from operon.models.common import StrictModel
+from operon.core.urls import is_web_url, web_url_refusal
+from operon.models.common import MAX_INTENT_CHARS, StrictModel
+from operon.store.schedules import (
+    Schedule,
+    ScheduleError,
+    ScheduleFileError,
+    ScheduleStore,
+)
 
 router = APIRouter(prefix="/app/api")
 
@@ -63,6 +77,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     """Start a task in the browser or on the desktop and step it in the background."""
     try:
         await frontdoor.check_task_files(task, task.environment)
+        await frontdoor.check_follow_up(task, task.environment)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     if task.environment == "browser" and not test_safe_mode_enabled():
@@ -75,6 +90,33 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
+
+
+def _task_models() -> dict[str, str]:
+    """The model a new task runs on per environment, chosen as ``build_*_services`` choose it; no backend is
+    built. An environment whose model profile cannot be used is left out."""
+    models = {}
+    for environment, config in (("browser", browser_mode_config()), ("desktop", desktop_mode_config())):
+        if config.backend == "computer_use":
+            models[environment] = config.primary_model
+        elif config.backend == "model":
+            try:
+                profile = resolve_profile()
+            except ModelRegistryError:
+                continue
+            if environment in profile.environments:
+                models[environment] = profile.model
+    return models
+
+
+@router.get("/defaults")
+async def defaults() -> dict[str, Any]:
+    """What a task gets when it names nothing, so the Run room says the real value (KAN-581)."""
+    return {
+        "permission_mode": default_permission_mode().value,
+        "desktop": get_settings().environment,
+        "models": _task_models(),  # KAN-584
+    }
 
 
 @router.get("/task-files")
@@ -137,10 +179,10 @@ async def step_screenshot(run_id: str, step: int = Path(ge=1)) -> FileResponse:
     return FileResponse(image)
 
 
-async def _call(fn, run_id: str, *args) -> dict[str, Any]:
+async def _call(fn, run_id: str, *args, **kwargs) -> dict[str, Any]:
     run_id = checked_run_id(run_id)
     try:
-        return await fn(run_id, *args)
+        return await fn(run_id, *args, **kwargs)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
 
@@ -155,6 +197,18 @@ async def approve(run_id: str, body: ApproveRequest | None = None) -> dict[str, 
 async def decline(run_id: str, body: DeclineRequest | None = None) -> dict[str, Any]:
     body = body or DeclineRequest()
     return await _call(frontdoor.decline, run_id, body.note, body.question)
+
+
+class AnswerRequest(StrictModel):
+    text: str = Field(min_length=1, max_length=1000)
+    # KAN-473: ``waiting.question`` from the status; an answer to another question is refused.
+    question: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/runs/{run_id}/answer")
+async def answer(run_id: str, body: AnswerRequest) -> dict[str, Any]:
+    """KAN-575: reply to the model's own question. Never an approval."""
+    return await _call(frontdoor.answer, run_id, body.text, body.question)
 
 
 @router.get("/interrupted")
@@ -194,14 +248,80 @@ async def message(run_id: str, body: MessageRequest) -> dict[str, Any]:
     return await _call(frontdoor.send_message, run_id, body.note)
 
 
+class StopRequest(StrictModel):
+    by_person: bool = False  # KAN-580: the person pressed Stop on the page
+
+
 @router.post("/runs/{run_id}/stop")
-async def stop(run_id: str) -> dict[str, Any]:
-    return await _call(frontdoor.stop, run_id)
+async def stop(run_id: str, body: StopRequest | None = None) -> dict[str, Any]:
+    return await _call(frontdoor.stop, run_id, by_person=bool(body and body.by_person))
 
 
 @router.post("/runs/{run_id}/input")
 async def user_input(run_id: str, body: UserInputRequest) -> dict[str, Any]:
     return await _call(frontdoor.user_input, run_id, body.model_dump())
+
+
+class ScheduleRequest(StrictModel):
+    """KAN-556: a task to start later, or every week."""
+
+    intent: str = Field(min_length=1, max_length=MAX_INTENT_CHARS)
+    at: str = Field(min_length=1, max_length=40)  # local date and time; an offset is converted to local
+    repeat: str = Field(default="once", pattern=r"^(once|weekly)$")
+    environment: str = Field(default="browser", pattern=r"^(browser|desktop)$")
+    start_url: str | None = Field(default=None, min_length=1, max_length=4096)
+    permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
+    max_steps: int = Field(default=25, ge=1, le=200)
+    max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)  # None = OPERON_MAX_TASK_USD
+
+
+def _schedule_view(entry: Schedule) -> dict[str, Any]:
+    view = entry.model_dump()
+    for name in ("intent", "start_url", "last_error"):
+        view[name] = mask_for_api(view[name])
+    return view
+
+
+def _file_error(exc: ScheduleFileError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=error_for_api(exc))
+
+
+@router.get("/schedules")
+async def list_schedules() -> dict[str, Any]:
+    try:
+        entries = await asyncio.to_thread(ScheduleStore().list)
+    except ScheduleFileError as exc:
+        raise _file_error(exc) from exc
+    return {"schedules": await asyncio.to_thread(lambda: [_schedule_view(entry) for entry in entries])}
+
+
+@router.post("/schedules", status_code=status.HTTP_201_CREATED)
+async def add_schedule(body: ScheduleRequest) -> dict[str, Any]:
+    refused = scheduler.refusal(body.environment, body.max_cost_usd)
+    if refused is None and body.start_url and not is_web_url(body.start_url):
+        refused = web_url_refusal(body.start_url, "start_url")
+    if refused:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=mask_for_api(refused))
+    try:
+        entry = await asyncio.to_thread(
+            ScheduleStore().add, now=datetime.now(timezone.utc), **body.model_dump()
+        )
+    except ScheduleError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_for_api(exc)) from exc
+    except ScheduleFileError as exc:
+        raise _file_error(exc) from exc
+    return await asyncio.to_thread(_schedule_view, entry)
+
+
+@router.delete("/schedules/{schedule_id}")
+async def remove_schedule(schedule_id: str = Path(pattern=r"^[0-9a-f]{32}$")) -> dict[str, Any]:
+    try:
+        removed = await asyncio.to_thread(ScheduleStore().remove, schedule_id)
+    except ScheduleFileError as exc:
+        raise _file_error(exc) from exc
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such scheduled task")
+    return {"removed": schedule_id}
 
 
 @router.post("/stream-token")

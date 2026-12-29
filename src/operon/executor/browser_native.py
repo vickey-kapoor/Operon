@@ -36,6 +36,7 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import frame_signature
+from operon.agent.perception.smart_capture import SmallFrameBuffer
 from operon.agent.structure.backend import StructureBackend
 from operon.browser.keys import normalize_key
 from operon.browser.profile import ProfileError, ProfileLock, ensure_profile_dir
@@ -53,7 +54,11 @@ from operon.core.paths import (
     runs_dir,
     safe_run_dir,
 )
-from operon.core.secret_text import cut_without_fragment
+from operon.core.secret_text import (
+    cut_without_fragment,
+    note_step_frame,
+    register_typed_secret,
+)
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
 from operon.core.vault import SecretError, redact, resolve_text
@@ -63,6 +68,7 @@ from operon.executor.batch_detail import (
     batch_stop_fields,
 )
 from operon.executor.browser import Executor
+from operon.executor.browser_structure import focused_field_is_secret
 from operon.executor.os_picker_macro import PickerOutcome, run_os_picker_macro
 from operon.models.capture import CaptureFrame
 from operon.models.common import FailureCategory, LoopStage
@@ -226,6 +232,15 @@ class _BrowserSession:
     profile_lock: ProfileLock | None = None
 
 
+# How long the live view looks for the run's page: when a session starts, and after a tab switch (that one
+# runs in the background). Each connect and teardown call under the live view's lock is limited too.
+_LIVE_VIEW_WAIT_S = 1.0
+_LIVE_VIEW_SWITCH_WAIT_S = 3.0
+_LIVE_VIEW_RETRY_S = 0.05
+_LIVE_VIEW_CONNECT_S = 15.0
+_LIVE_VIEW_CLOSE_S = 5.0
+
+
 class NativeBrowserExecutor(Executor):
     """Browser executor backed by a controlled Playwright Chromium session."""
 
@@ -235,6 +250,7 @@ class NativeBrowserExecutor(Executor):
     # Class defaults, so an executor built without __init__ (some tests do) still works.
     _acting = 0  # actions running now (a batch's children count too)
     _viewer_shot: asyncio.Future[bytes] | None = None  # the live view's screenshot in flight
+    _live_view_page: object | None = None  # the run's page the live view was last put on
     _focus_retry_s = 0.2
 
     def __init__(
@@ -260,6 +276,7 @@ class NativeBrowserExecutor(Executor):
         self._record_video = record_video
         self._post_action_delay = post_action_delay
         self._change_notes = ChangeNoteBuffer()
+        self._small_frames = SmallFrameBuffer()
         # Per run: what the model should hear about tabs its clicks opened (KAN-314), handed to it
         # with the change notes at the next step.
         self._tab_notes: dict[str, list[str]] = {}
@@ -546,6 +563,8 @@ class NativeBrowserExecutor(Executor):
         if session is None:
             return False
         page = session.page
+        if self._run_mode.get(run_id) == "observable":
+            self._require_live_view_on(run_id, page)
         x = max(0.0, min(1.0, x_ratio)) * self._viewport_width
         y = max(0.0, min(1.0, y_ratio)) * self._viewport_height
         if input_type == "click":
@@ -562,6 +581,28 @@ class NativeBrowserExecutor(Executor):
         else:
             raise ValueError(f"unsupported input_type {input_type!r}")
         return True
+
+    def _require_live_view_on(self, run_id: str, page: object) -> None:
+        """Refuse input when the person's live picture is not this page: what they clicked is something
+        else. With no live view registered the picture is a screenshot of ``page`` itself."""
+        from operon.browser.manager import NO_LIVE_PAGE_MESSAGE, get_active_manager
+
+        manager = get_active_manager()
+        if manager is None or (
+            not self._page_closed(page) and self._live_view_page is page and manager.showing_live_page
+        ):
+            return  # a dropped connection or stopped stream leaves a frozen picture, so both count
+        self.refollow_live_view(run_id)  # so that trying again works
+        raise ValueError(NO_LIVE_PAGE_MESSAGE)
+
+    def refollow_live_view(self, run_id: str) -> None:
+        """Put the live view back on the run's current page, in the background: observable runs only,
+        and not while another switch is still pending."""
+        session = self._sessions.get(run_id)
+        if session is None or self._page_closed(session.page):
+            return
+        if all(task.done() for task in self._live_view_tasks):
+            self._follow_in_live_view_soon(run_id, session.page)
 
     async def execute(self, action: AgentAction) -> ExecutedAction:
         # A live-view frame is never taken while an action runs, and one already in flight is dropped: a
@@ -705,6 +746,8 @@ class NativeBrowserExecutor(Executor):
                 if action.clear_before_typing:
                     await page.keyboard.press("Control+A")
                     await page.keyboard.press("Backspace")
+                if await focused_field_is_secret(page):
+                    register_typed_secret(text)  # KAN-553: masks records only
                 await page.keyboard.type(text)
                 if action.press_enter:
                     try:
@@ -840,8 +883,7 @@ class NativeBrowserExecutor(Executor):
                     )
 
                 run_id = self._current_run_id or ""
-                run_headless = self._run_headless.get(run_id, self._headless)
-                if run_headless:
+                if self._browser_is_hidden(run_id):
                     return self._fail(
                         action,
                         "upload_file_native requires headed browser mode (OS file picker unavailable in headless)",
@@ -1105,10 +1147,13 @@ class NativeBrowserExecutor(Executor):
             logger.info("Click%s opened a background tab at %s; staying on the current page", held, url_origin_for_log(getattr(new_page, "url", None)))
         else:
             page_before_load = session.page
+            shown_page = page_before_load
             if session.page is not new_page and not self._page_closed(new_page):
                 # Adopt it before its load wait, so a popup it opens while loading moves the run on
                 # (its popup handler follows only from the run's page) and its closing sends the run back.
                 session.page = new_page
+                self._follow_in_live_view_soon(run_id, new_page)
+                shown_page = new_page
             try:
                 await new_page.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:  # a slow page is still the page to work in
@@ -1129,6 +1174,7 @@ class NativeBrowserExecutor(Executor):
                 # there and claim nothing.
                 if self._page_closed(session.page) and not self._page_closed(page_before_load):
                     session.page = page_before_load  # the close event has not come yet
+                    self._follow_in_live_view_soon(run_id, page_before_load)
                 return None
             if self._page_closed(new_page):
                 new_page = still_open[-1]  # a held-key double-click opened two and one closed: take the other
@@ -1136,7 +1182,8 @@ class NativeBrowserExecutor(Executor):
             session.page = new_page
             if new_page is not page_before_load:
                 logger.info("New tab detected after click — switched session to %s", url_origin_for_log(getattr(new_page, "url", None)))
-                await self._follow_in_live_view(run_id, new_page)
+            if new_page is not shown_page:
+                self._follow_in_live_view_soon(run_id, new_page)
             if getattr(session, "click_person_acted", False):
                 # The person also acted meanwhile, so a page may be theirs: say what the screen shows,
                 # not which click opened it.
@@ -1211,6 +1258,7 @@ class NativeBrowserExecutor(Executor):
             finally:
                 if outermost:
                     self._executing_child = None
+            note_step_frame(result.artifact_path)  # KAN-552
             completed.append(f"{child_action.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return ExecutedAction(
@@ -1284,7 +1332,7 @@ class NativeBrowserExecutor(Executor):
 
     @property
     def structure_backend(self) -> StructureBackend | None:
-        """The DOM-reading structure backend (KAN-271), only when ``OPERON_STRUCTURE`` is on."""
+        """The DOM-reading structure backend (KAN-271), only when a structure switch is on."""
         from operon.agent.structure import structure_enabled
 
         if not structure_enabled():
@@ -1298,7 +1346,11 @@ class NativeBrowserExecutor(Executor):
 
     async def settle_now(self, fallback_delay: float, *, min_s: float | None = None) -> None:
         """Wait for the page to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
-        await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
+        await self._small_frames.settle(self._change_notes.settle, self._grab_signature, fallback_delay, min_s=min_s)
+
+    def pop_small_frames(self) -> list[bytes]:
+        """The small frames of a moving screen since the last call (OPERON_SMART_CAPTURE)."""
+        return self._small_frames.pop()
 
     def _record_page_arrivals(self, session: _BrowserSession) -> None:
         """Note when each new page of the session's context arrives (once per session)."""
@@ -1376,8 +1428,8 @@ class NativeBrowserExecutor(Executor):
             notes.extend(self._tab_notes.pop(self._current_run_id, []))
         return " ".join(notes) or None
 
-    async def _grab_signature(self) -> bytes | None:
-        """One small grayscale frame of the page, for settle detection.
+    async def _grab_signature(self, keep: Callable[[bytes], None] | None = None) -> bytes | None:
+        """One small grayscale frame of the page, for settle detection; ``keep`` also gets the grabbed image.
 
         With no browser open for the run yet, there is nothing to watch: return None (the
         settle wait then sleeps its fixed time) instead of launching the browser inside the
@@ -1391,6 +1443,8 @@ class NativeBrowserExecutor(Executor):
         except Exception as exc:  # settle falls back to a plain sleep
             logger.debug("settle: page grab failed: %s", exc)
             return None
+        if keep is not None:
+            await asyncio.to_thread(keep, shot)  # decoding and shrinking stay off the event loop
         return frame_signature(shot)
 
     async def context_reset(self) -> None:
@@ -1552,12 +1606,19 @@ class NativeBrowserExecutor(Executor):
         self._background_pages.discard(replacement)  # the run is on it now: no longer background
         self._attach_page_listeners(replacement, run_id)  # a page that came late may have none yet
         logger.info("The current tab was closed — switched session to %s", url_origin_for_log(getattr(replacement, "url", None)))
-        await self._follow_in_live_view(run_id, replacement)
+        self._follow_in_live_view_soon(run_id, replacement)
 
     def _follow_in_live_view_soon(self, run_id: str, page: object) -> None:
-        """Schedule the live view to follow ``page`` (observable mode); keeps a reference to the task."""
+        """Schedule the live view to follow ``page`` (observable mode); keeps a reference to the task.
+        The old page is left at once, so its picture and input stop before the new one is found."""
         if self._run_mode.get(run_id) != "observable":
             return
+        from operon.browser.manager import get_active_manager
+
+        manager = get_active_manager()
+        if manager is not None and not (page is self._live_view_page and manager.showing_live_page):
+            manager.leave_page()
+            self._live_view_page = None
         task = asyncio.get_running_loop().create_task(self._follow_in_live_view(run_id, page))
         self._live_view_tasks.add(task)
         task.add_done_callback(self._live_view_tasks.discard)
@@ -1582,38 +1643,126 @@ class NativeBrowserExecutor(Executor):
         # closes cleanly when the task ends.
         return await self._ensure_session_batch(run_id, foreground=foreground)
 
+    def _observable_launch_args(self) -> list[str]:
+        # --headless=new renders to an off-screen surface that CDP
+        # Page.startScreencast CAN capture — no OS window appears.
+        # Launches pass headless=False to tell Playwright not to inject its own
+        # --headless flag (which would force old headless mode); we manage it ourselves.
+        # Caveat: some sites detect headless via JS fingerprinting.
+        # --headless=new is far less detectable than old headless but not
+        # invisible. If specific benchmarks regress with anti-bot blocks
+        # after this change, browser fingerprint masking is the fix, not
+        # reverting this flag.
+        return [
+            "--headless=new",
+            f"--window-size={self._viewport_width},{self._viewport_height}",
+            "--remote-debugging-port=9222",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]
+
+    def _take_profile(self, run_id: str) -> tuple[Path, ProfileLock] | None:
+        """Operon's profile folder and its lock for this run, or None when it uses a fresh browser.
+
+        One Chromium can hold the profile at a time (KAN-406): a run that cannot take the lock (another
+        run, or the sign-in window) gets a fresh browser, as before."""
+        if not get_settings().browser_profile:
+            return None
+        lock = ProfileLock()
+        try:
+            profile_dir = ensure_profile_dir()
+            acquired = lock.try_acquire()
+        except (ProfileError, OSError) as exc:
+            # A folder or lock that cannot be prepared is the same outcome as a busy one.
+            logger.warning(
+                "OPERON_BROWSER_PROFILE is on but the profile cannot be prepared (%s): run %s uses a fresh, empty browser",
+                exc, run_id,
+            )
+            return None
+        if not acquired:
+            logger.warning(
+                "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
+                "`operon browser-profile open`): run %s uses a fresh, empty browser",
+                run_id,
+            )
+            return None
+        return profile_dir, lock
+
+    async def _ensure_session_observable_profile(
+        self, run_id: str, profile_dir: Path, profile_lock: ProfileLock, *, foreground: bool
+    ) -> _BrowserSession:
+        """An observable run on Operon's profile: its own Chromium on port 9222, closed with the run."""
+        playwright = None
+        context = None
+        try:
+            from playwright.async_api import async_playwright
+
+            # The shared browser holds port 9222, which the live view connects to.
+            if self._obs_browser is not None:
+                await self._disconnect_live_view()
+                await self.close_persistent_browser()
+            playwright = await async_playwright().start()
+            context_kwargs, video_dir = self._context_kwargs(run_id)
+            context = await playwright.chromium.launch_persistent_context(
+                user_data_dir=str(profile_dir),
+                headless=False,  # as for the shared browser: --headless=new is in the args
+                args=self._observable_launch_args(),
+                **context_kwargs,
+            )
+            page = context.pages[0] if context.pages else await context.new_page()
+            self._attach_page_listeners(page, run_id)
+            if foreground and hasattr(page, "bring_to_front"):
+                await page.bring_to_front()
+            async with self._live_view_lock:  # after an earlier run's close has stopped its stream
+                await self._attach_live_view(page, 9222)
+            session = _BrowserSession(
+                playwright=playwright,
+                browser=None,
+                context=context,
+                page=page,
+                video_dir=video_dir,
+                browser_pid=None,
+                profile_lock=profile_lock,
+            )
+        except BaseException:
+            # As in batch mode: the lock is freed only after Chromium and the driver are stopped.
+            try:
+                await self._close_started_parts(context=context, playwright=playwright)
+            finally:
+                profile_lock.release()
+                await self._disconnect_live_view()
+            raise
+        self._sessions[run_id] = session
+        self._fresh_session_run_id = run_id
+        return session
+
     async def _ensure_session_observable(self, run_id: str, *, foreground: bool = True) -> _BrowserSession:
-        """Observable mode: reuse the persistent browser across tasks; only context+page are new."""
+        """Observable mode: reuse the persistent browser across tasks; only context+page are new.
+        With Operon's browser profile, each run has its own Chromium on the profile instead (KAN-573)."""
         await self._close_other_sessions(run_id)
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:
             raise RuntimeError("playwright is not installed for native browser execution.") from exc
 
+        profile = self._take_profile(run_id)
+        if profile is not None:
+            return await self._ensure_session_observable_profile(run_id, *profile, foreground=foreground)
+
+        # A shared browser that crashed or was closed stays stored, and no run can use it (KAN-604).
+        if self._obs_browser is not None and not self._obs_browser.is_connected():
+            logger.warning("Observable mode: the persistent browser is gone; starting a new one")
+            await self._disconnect_live_view()
+            await self.close_persistent_browser()
+
         # First observable run: launch Chromium and keep it alive.
         # Subsequent runs skip launch entirely and reuse _obs_browser.
         if self._obs_browser is None:
             obs_playwright = await async_playwright().start()
             try:
-                # --headless=new renders to an off-screen surface that CDP
-                # Page.startScreencast CAN capture — no OS window appears.
-                # headless=False tells Playwright not to inject its own --headless
-                # flag (which would force old headless mode); we manage it ourselves.
-                # Caveat: some sites detect headless via JS fingerprinting.
-                # --headless=new is far less detectable than old headless but not
-                # invisible. If specific benchmarks regress with anti-bot blocks
-                # after this change, browser fingerprint masking is the fix, not
-                # reverting this flag.
-                launch_args = [
-                    "--headless=new",
-                    f"--window-size={self._viewport_width},{self._viewport_height}",
-                    "--remote-debugging-port=9222",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                ]
                 obs_browser = await obs_playwright.chromium.launch(
                     headless=False,  # Playwright must not inject --headless; we own it
-                    args=launch_args,
+                    args=self._observable_launch_args(),
                 )
             except Exception:
                 await obs_playwright.stop()
@@ -1642,7 +1791,8 @@ class NativeBrowserExecutor(Executor):
                 await page.bring_to_front()
             # Once the page exists: connecting right after launch found no page of ours
             # and streamed a blank one the manager made for itself.
-            await self._attach_live_view(page, 9222)
+            async with self._live_view_lock:  # after an earlier run's close has stopped its stream
+                await self._attach_live_view(page, 9222)
 
             session = _BrowserSession(
                 playwright=obs_playwright,
@@ -1675,11 +1825,7 @@ class NativeBrowserExecutor(Executor):
         profile_lock: ProfileLock | None = None
         try:
             chromium_executable = getattr(playwright.chromium, "executable_path", None)
-            launch_headless = self._run_headless.get(run_id)
-            if launch_headless is None:
-                launch_headless = self._headless
-            if get_settings().test_safe_mode:
-                launch_headless = True
+            launch_headless = self._browser_is_hidden(run_id)
             # browser_pid is only consumed by _bring_browser_to_foreground (gated
             # to non-headless runs). Skip the WMI/CIM PowerShell calls entirely
             # when launching headless — they fire twice per session, each can
@@ -1697,39 +1843,17 @@ class NativeBrowserExecutor(Executor):
                 "--window-position=0,0",
             ]
             context_kwargs, video_dir = self._context_kwargs(run_id)
-            if get_settings().browser_profile:
-                # One persistent Chromium can hold the profile at a time (KAN-406): a run that cannot
-                # take the lock (another run, or the sign-in window) gets a fresh browser, as before.
-                profile_dir: Path | None = None
-                profile_lock = ProfileLock()
-                try:
-                    profile_dir = ensure_profile_dir()
-                    acquired = profile_lock.try_acquire()
-                except (ProfileError, OSError) as exc:
-                    # A folder or lock that cannot be prepared is the same outcome as a busy one.
-                    profile_dir, acquired = None, False
-                    logger.warning(
-                        "OPERON_BROWSER_PROFILE is on but the profile cannot be prepared (%s): run %s uses a fresh, empty browser",
-                        exc, run_id,
-                    )
-                    profile_lock = None
-                else:
-                    if not acquired:
-                        profile_lock = None
-                        logger.warning(
-                            "OPERON_BROWSER_PROFILE is on but the profile is in use (another run or "
-                            "`operon browser-profile open`): run %s uses a fresh, empty browser",
-                            run_id,
-                        )
-                if profile_dir is not None and acquired:
-                    # A failure here is cleaned up by the handler below, which frees the lock
-                    # only after Chromium and the driver are stopped.
-                    context = await playwright.chromium.launch_persistent_context(
-                        user_data_dir=str(profile_dir),
-                        headless=launch_headless,
-                        args=launch_args,
-                        **context_kwargs,
-                    )
+            profile = self._take_profile(run_id)
+            if profile is not None:
+                profile_dir, profile_lock = profile
+                # A failure here is cleaned up by the handler below, which frees the lock
+                # only after Chromium and the driver are stopped.
+                context = await playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(profile_dir),
+                    headless=launch_headless,
+                    args=launch_args,
+                    **context_kwargs,
+                )
             if context is None:
                 browser = await playwright.chromium.launch(
                     headless=launch_headless,
@@ -1775,12 +1899,16 @@ class NativeBrowserExecutor(Executor):
             await asyncio.sleep(self._foreground_settle_s)
         return session
 
-    async def _attach_live_view(self, page: object, port: int) -> None:
+    async def _attach_live_view(
+        self, page: object, port: int, *, wait_s: float = _LIVE_VIEW_WAIT_S,
+        wanted: Callable[[], bool] | None = None,
+    ) -> None:
         """Point the live view (screencast and the user's input) at ``page``.
 
         Connects the BrowserManager to this executor's Chromium on ``port`` if it
-        isn't connected yet, then has it follow the run's page. Best-effort: a
-        failure only means no live view, never a failed run."""
+        isn't connected (a manager whose browser is gone is replaced), then has it
+        follow the run's page, trying again for up to ``wait_s`` while ``wanted()``.
+        Best-effort: a failure stops the live picture, never the run."""
         from operon.api import ws_stream as _ws
         from operon.browser.manager import (
             BrowserManager,
@@ -1789,24 +1917,63 @@ class NativeBrowserExecutor(Executor):
             set_active_manager,
         )
 
-        try:
-            target_id = await _target_id(page)
-            manager = get_active_manager()
+        if self._live_view_page is not page:
+            self._live_view_page = None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_s
+        connected_here = False
+        error: Exception | None = None
+        manager = get_active_manager()
+        while wanted is None or wanted():
             if manager is None or not manager.is_connected:
-                manager = BrowserManager()
-                await manager.connect(port)
-                set_active_manager(manager)
-                _ws.set_browser_manager(manager)
+                if connected_here:
+                    break
+                try:
+                    if manager is not None:  # its browser is gone
+                        set_active_manager(None)
+                        _ws.set_browser_manager(None)
+                        await asyncio.wait_for(manager.disconnect(), _LIVE_VIEW_CLOSE_S)
+                    manager = BrowserManager()
+                    await asyncio.wait_for(manager.connect(port), _LIVE_VIEW_CONNECT_S)
+                    manager.leave_page()  # its first page is not the run's
+                    set_active_manager(manager)
+                    _ws.set_browser_manager(manager)
+                except Exception as exc:  # no retry: the screenshot fallback takes over
+                    logger.warning("Observable mode: live view unavailable — %s", exc)
+                    return
+                connected_here = True
+                deadline = loop.time() + wait_s
                 logger.info("Observable mode: live view connected to the executor's Chromium on port %d", port)
-            if target_id is None or not await manager.follow_target(target_id):
-                logger.warning(
-                    "Observable mode: the browser on port %d has no page of this run; "
-                    "is another Chrome using the port? The live view may show the wrong page.",
-                    port,
-                )
-            await manager.start_screencast(fps=15)
-        except Exception as exc:
-            logger.warning("Observable mode: live view unavailable — %s", exc)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    target_id = await _target_id(page)
+                    if target_id is not None and await manager.follow_target(
+                        target_id, timeout_s=deadline - loop.time(), wanted=wanted
+                    ):
+                        await manager.start_screencast(fps=15)
+                        if wanted is None or wanted():
+                            self._live_view_page = page
+                            return
+            except Exception as exc:  # a tab still being set up fails here; so does the time limit
+                error = exc
+            if loop.time() >= deadline:
+                break
+            await asyncio.sleep(_LIVE_VIEW_RETRY_S)
+        self._live_view_page = None
+        if manager is None:
+            return
+        manager.leave_page()
+        try:
+            await asyncio.wait_for(manager.stop_screencast(), _LIVE_VIEW_CLOSE_S)
+        except Exception:
+            logger.debug("Observable mode: stopping the screencast failed", exc_info=True)
+        if wanted is None or wanted():
+            logger.warning(
+                "Observable mode: the browser on port %d did not show this run's page (%s); "
+                "is another Chrome using the port? The live picture is stopped.",
+                port,
+                type(error).__name__ if error is not None else "no such page",
+            )
 
     async def _follow_in_live_view(self, run_id: str, page: object) -> None:
         """Keep the live view on the page the run works in after it switches tabs.
@@ -1815,11 +1982,14 @@ class NativeBrowserExecutor(Executor):
         is dropped: two quick popups must not leave the view on the older tab."""
         if self._run_mode.get(run_id) != "observable":
             return
-        async with self._live_view_lock:
+
+        def wanted() -> bool:
             session = self._sessions.get(run_id)
-            if session is None or session.page is not page:
-                return
-            await self._attach_live_view(page, 9222)
+            return session is not None and session.page is page
+
+        async with self._live_view_lock:
+            if wanted():
+                await self._attach_live_view(page, 9222, wait_s=_LIVE_VIEW_SWITCH_WAIT_S, wanted=wanted)
 
     def _attach_page_listeners(self, page: Page, run_id: str, opener: Page | None = None) -> None:
         """Wire console/network/dialog/close listeners onto a newly created page.
@@ -1908,12 +2078,21 @@ class NativeBrowserExecutor(Executor):
 
         page.on("dialog", _on_dialog)
 
+    def _browser_is_hidden(self, run_id: str) -> bool:
+        """Whether the run's browser has no window on screen.
+
+        Observable runs always use ``--headless=new``, whatever the request or BROWSER_HEADLESS says,
+        and test-safe mode hides every browser.
+        ``configure_run`` stores None for a request that did not choose, which means the default, not
+        "visible" (KAN-547)."""
+        if self._run_mode.get(run_id) == "observable" or get_settings().test_safe_mode:
+            return True
+        chosen = self._run_headless.get(run_id)
+        return self._headless if chosen is None else chosen
+
     async def focus_window(self) -> None:
-        """Bring the active browser window to the foreground. No-op in headless mode."""
-        if self._current_run_id is None:
-            return
-        run_headless = self._run_headless.get(self._current_run_id, self._headless)
-        if run_headless:
+        """Bring the run's browser window to the foreground. No-op when the browser is hidden."""
+        if self._current_run_id is None or self._browser_is_hidden(self._current_run_id):
             return
         session = self._sessions.get(self._current_run_id)
         if session is None:
@@ -1925,9 +2104,8 @@ class NativeBrowserExecutor(Executor):
             return
         if self._fresh_session_run_id != self._current_run_id:
             return
-        run_headless = self._run_headless.get(self._current_run_id, self._headless)
         session = self._sessions.get(self._current_run_id)
-        if session is None or run_headless:
+        if session is None or self._browser_is_hidden(self._current_run_id):
             return
         await self._bring_browser_to_foreground(session.browser_pid)
         await asyncio.sleep(0.5)
@@ -1936,7 +2114,12 @@ class NativeBrowserExecutor(Executor):
         frame = np.full((self._viewport_height, self._viewport_width, 3), 255, dtype=np.uint8)
         cv2.imwrite(str(path), frame)
 
-    async def _bring_browser_to_foreground(self, browser_pid: int | None = None) -> None:
+    async def _bring_browser_to_foreground(self, browser_pid: int | None) -> None:
+        if browser_pid is None:
+            # Chrome, VS Code, ChatGPT and other Chromium-based apps share our window class, so
+            # without a pid any window we picked could be one of the person's own apps (KAN-547).
+            logger.debug("Browser window not brought to the front: its process id is unknown")
+            return
         for _ in range(8):
             if self._focus_browser_window(browser_pid):
                 return
@@ -1953,7 +2136,7 @@ class NativeBrowserExecutor(Executor):
         except Exception:
             return
 
-    def _focus_browser_window(self, browser_pid: int | None = None) -> bool:
+    def _focus_browser_window(self, browser_pid: int) -> bool:
         if os.name != "nt":
             return False
         handles = self._find_browser_window_handles(browser_pid)
@@ -1963,7 +2146,7 @@ class NativeBrowserExecutor(Executor):
         return False
 
     @staticmethod
-    def _find_browser_window_handles(browser_pid: int | None = None) -> list[int]:
+    def _find_browser_window_handles(browser_pid: int) -> list[int]:
         if sys.platform != "win32":
             return []
         user32 = ctypes.windll.user32
@@ -1976,7 +2159,7 @@ class NativeBrowserExecutor(Executor):
                 return True
             process_id = ctypes.c_ulong()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
-            if browser_pid is not None and int(process_id.value) != browser_pid:
+            if int(process_id.value) != browser_pid:
                 return True
             class_buffer = ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, class_buffer, 256)
@@ -2033,13 +2216,13 @@ class NativeBrowserExecutor(Executor):
         return result
 
     @staticmethod
-    def _app_activate_browser_window(browser_pid: int | None = None) -> bool:
+    def _app_activate_browser_window(browser_pid: int) -> bool:
         if os.name != "nt":
             return False
-        activation_target = str(browser_pid) if browser_pid is not None else "Google Chrome for Testing"
         command = (
             "$wshell = New-Object -ComObject WScript.Shell; "
-            f"if ($wshell.AppActivate('{activation_target}')) {{ exit 0 }} "
+            # A number, not a quoted string: AppActivate reads a string as a window title.
+            f"if ($wshell.AppActivate({browser_pid})) {{ exit 0 }} "
             "else { exit 1 }"
         )
         try:
@@ -2187,13 +2370,30 @@ class NativeBrowserExecutor(Executor):
         observable run restarts it when it attaches."""
         from operon.browser.manager import get_active_manager
 
-        manager = get_active_manager()
-        if manager is None:
-            return
-        try:
-            await manager.stop_screencast()
-        except Exception:
-            logger.debug("Observable mode: stopping the screencast failed", exc_info=True)
+        async with self._live_view_lock:  # a background switch must not restart it afterwards
+            self._live_view_page = None
+            manager = get_active_manager()
+            if manager is None:
+                return
+            try:
+                await asyncio.wait_for(manager.stop_screencast(), _LIVE_VIEW_CLOSE_S)
+            except Exception:
+                logger.debug("Observable mode: stopping the screencast failed", exc_info=True)
+
+    async def _disconnect_live_view(self) -> None:
+        """Drop the live view's connection to a Chromium that has been closed, so the next observable
+        run connects to its own on the same port."""
+        from operon.browser.manager import get_active_manager
+
+        async with self._live_view_lock:
+            self._live_view_page = None
+            manager = get_active_manager()
+            if manager is None:
+                return
+            try:
+                await asyncio.wait_for(manager.disconnect(), _LIVE_VIEW_CLOSE_S)
+            except Exception:
+                logger.debug("Observable mode: disconnecting the live view failed", exc_info=True)
 
     async def _close_session(self, session: _BrowserSession, *, observable: bool = False) -> None:
         # Every step runs even when an earlier one fails or is cancelled, so Chromium is stopped before
@@ -2231,11 +2431,14 @@ class NativeBrowserExecutor(Executor):
             await step(close_page())
         else:
             await step(session.context.close())
-        if not observable:
+        # An observable run on the profile has a Chromium of its own, like a batch run (KAN-573).
+        if not observable or session.profile_lock is not None:
             if session.browser is not None:
                 await step(session.browser.close())
             if session.playwright is not None:
                 await step(session.playwright.stop())
+            if observable:
+                await step(self._disconnect_live_view())
         # Only after Chromium is gone may another run or the sign-in window take the profile. After a step was cut
         # short it may still run, so the lock stays held: it is an OS file lock (profile.py) that the system frees
         # when this process, which is shutting down, ends.

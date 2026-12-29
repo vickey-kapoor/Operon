@@ -1,22 +1,28 @@
-"""KAN-394: what the Run room shows when a run ends: banner, final answer, summary card, and the
-past-run list with steps and cost. Offline: a real front door over a scripted loop, no model."""
+"""KAN-394, KAN-583: what the server gives the Run room about a run that ended, or that nothing runs
+any more: the summary card, the fields "Run again" reads, and the past-run list with steps and cost. Offline: a real front door over a scripted loop, no model."""
 
 from __future__ import annotations
 
+import json
+import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import httpx
 import pytest
 
 from operon.agent.policy.thin import OwnDoneVerifier
-from operon.api import frontdoor, step_feed, ws_stream
+from operon.api import frontdoor, run_export, step_feed, ws_stream
 from operon.api.runtime import loops, tasks
 from operon.api.server import app
 from operon.core import vault
+from operon.core.runtime import current_runtime
 from operon.models.common import StepRequest, StopReason
 from operon.models.policy import ActionType, AgentAction
+from operon.models.usage import ModelUsage
 from operon.models.verification import VerificationResult, VerificationStatus
 from operon.store.background_writer import bg_writer
 from tests.fixtures.batches import untyped
@@ -254,6 +260,64 @@ async def test_the_run_list_carries_steps_and_cost_and_a_gap_is_not_zero(monkeyp
     assert known["cost_usd"] == 0.5
 
 
+async def test_the_report_has_time_cost_and_model_per_step(monkeypatch, tmp_path, scheduled) -> None:
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path))
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE, AgentAction(action_type=ActionType.STOP, text="Saved.")])
+    loop.verifier_service = OwnDoneVerifier()
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        run_id = (await _start(client, permission_mode="auto"))["run_id"]
+        await loop.step_run(StepRequest(run_id=run_id))
+        await loop.step_run(StepRequest(run_id=run_id))
+        await bg_writer.flush()
+        for path, model, cost in (("planner_usage.json", "model-p", 0.004), ("step_1/intent_check_usage.json", "model-c", 0.001)):
+            usage = ModelUsage(provider="gemini", model=model, request_kind="x", estimated_cost_usd=cost)
+            (tmp_path / run_id / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / run_id / path).write_text(usage.model_dump_json(), encoding="utf-8")
+        from operon.api import run_usage
+
+        reads: list[str] = []
+        real_replay = run_usage.load_run_replay
+        monkeypatch.setattr(run_usage, "load_run_replay", lambda rid, **kw: (reads.append(rid), real_replay(rid, **kw))[1])
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+        assert reads == [run_id]  # cost and table share one reading of run.jsonl
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("no table")
+
+        monkeypatch.setattr("operon.api.run_usage.step_timing", broken)
+        without = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+
+    table = report["step_table"]
+    rows, other, total = table["rows"], table["other"], table["total"]
+    assert [row["step"] for row in rows] == [1, 2]
+    assert [row["label"] for row in rows] == [step["label"] for step in report["timeline"]]
+    assert rows[0]["cost_usd"] == 0.001 and rows[0]["models"] == ["model-c"] and rows[0]["seconds"] is not None
+    assert other["cost_usd"] == 0.004 and other["models"] == ["model-p"]
+    assert total["cost_usd"] == report["cost_usd"] == 0.005
+    assert total["seconds"] == report["duration_s"]
+    assert total["calls"] == 2 and total["models"] == ["model-c", "model-p"]
+    assert without["step_table"] is None and without["cost_usd"] == 0.005  # the table never breaks the report
+
+
+def test_the_step_table_puts_the_time_outside_any_step_under_other() -> None:
+    row = {"cost_usd": 0.0, "models": [], "calls": 0}
+    timing = {1: {**row, "seconds": 2.0}, 2: {**row, "seconds": 3.0}}
+    steps = [{"step": 1, "label": "Clicked"}, {"step": 2, "label": "Stopped"}]
+    table = frontdoor._step_table(timing, steps, 9.0, 0.0)
+    assert table["other"] == {**row, "seconds": 4.0}
+    assert sum(r["seconds"] for r in table["rows"]) + table["other"]["seconds"] == table["total"]["seconds"]
+    assert frontdoor._step_table(timing, steps, None, None)["other"] is None
+    assert frontdoor._step_table({**timing, 2: {**row, "seconds": None}}, steps, 9.0, 0.0)["other"] is None
+
+
+def test_a_step_row_with_no_timing_entry_has_no_cost() -> None:
+    table = frontdoor._step_table({}, [{"step": 1, "label": "Clicked"}], 2.0, None)
+    assert table["rows"][0]["cost_usd"] is None  # nothing was read for it: not $0 (KAN-177)
+    timed = {1: {"seconds": 1.0, "cost_usd": 0.0, "models": [], "calls": 0}}
+    assert frontdoor._step_table(timed, [{"step": 1, "label": "Clicked"}], 3.0, 0.0)["other"]["cost_usd"] == 0.0
+
+
 def test_format_report_says_cost_not_recorded_when_usage_has_a_gap() -> None:
     base = {
         "outcome": "Done", "intent": "x", "summary": "Done after 1 step.", "permission_mode": "risky",
@@ -262,3 +326,51 @@ def test_format_report_says_cost_not_recorded_when_usage_has_a_gap() -> None:
     assert "cost not recorded" in frontdoor.format_report(base)
     assert "about $0.0123" in frontdoor.format_report({**base, "cost_usd": 0.0123})
     assert "cost not recorded" not in frontdoor.format_report({k: v for k, v in base.items() if k != "cost_usd"})
+
+
+async def test_status_carries_what_run_again_needs_with_the_start_url_masked(monkeypatch, tmp_path, scheduled) -> None:
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    vault.set_secret("bank", SECRET)
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        plain = (await client.get(f"/app/api/runs/{(await _start(client))['run_id']}")).json()
+        again = await _start(client, start_url=f"https://example.com/?pin={SECRET}", review_plan=True,
+                             follow_up_of=None)
+        status = (await client.get(f"/app/api/runs/{again['run_id']}")).json()
+
+    assert (plain["start_url"], plain["review_plan"], plain["follow_up"]) == (None, False, False)
+    assert status["review_plan"] is True and status["follow_up"] is False
+    assert status["start_url"] == "https://example.com/?pin=[secret]"
+
+
+async def test_a_run_nothing_runs_any_more_still_has_a_report(monkeypatch, tmp_path, scheduled) -> None:
+    loop, _ = build_loop(monkeypatch, tmp_path, [CLICK_SAVE])
+    _use(monkeypatch, loop)
+    run_id = loop.run_store.create_run("Save the form").run_id  # never started, and no process holds it
+    (tmp_path / run_id / "owner.json").unlink(missing_ok=True)
+    then = time.time() - 10_000
+    os.utime(tmp_path / run_id / "state.json", (then, then))
+    current_runtime().started_at = time.time() - 100
+    async with _client() as client:
+        report = (await client.get(f"/app/api/runs/{run_id}/report")).json()
+
+    assert report["over"] is True and report["status"] not in ("succeeded", "failed", "cancelled")
+    assert report["summary_card"]["checked"] == ["Not checked: the run did not finish the task."]
+
+
+def test_the_cleaned_bundle_holds_the_whole_of_an_answer_the_page_cuts(monkeypatch, tmp_path) -> None:
+    # KAN-583: the page tells the person to download the report for the rest of a cut answer.
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    answer = "word " * 1500 + "THE END OF IT"
+    run_dir = tmp_path / "run-long"
+    run_dir.mkdir()
+    row = {"step_index": 1, "executed_action": {"action": {"action_type": "stop", "text": answer}}}
+    (run_dir / "run.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    out = tmp_path / "bundle.zip"
+    run_export.write_clean_zip(run_dir, out)
+
+    with ZipFile(out) as bundle:
+        name = next(n for n in bundle.namelist() if n.endswith("run.jsonl"))
+        saved = json.loads(bundle.read(name).decode("utf-8"))
+    assert saved["executed_action"]["action"]["text"] == answer

@@ -5,6 +5,7 @@ from typing import Any
 
 from operon.agent import structure as _structure
 from operon.agent import tools as _tools
+from operon.agent.ask_user import ASK_USER
 from operon.agent.backends.base import BackendCompatibilityError
 from operon.core.held_keys import (
     held_key_duplicate,
@@ -240,7 +241,7 @@ def normalize_computer_use_function_call(
         return _scroll_payload(
             direction, magnitude, _scale_grid_coord(args["x"], screen_width), _scale_grid_coord(args["y"], screen_height)
         )
-    if name in _tools.TOOL_NAMES or (name in _structure.STRUCTURE_TOOL_NAMES and _structure.structure_enabled()):
+    if name in _tools.TOOL_NAMES or name in _structure.offered_tool_names():
         # A call to one of Operon's tools (RFC 0002): run by the ToolExecutor, and its
         # output goes back to the model as the answer to this call.
         tool_args = {key: value for key, value in args.items() if key != "safety_decision"}
@@ -667,6 +668,8 @@ def translate_computer_use_action(action_payload: dict[str, Any]) -> AgentAction
         return AgentAction(
             action_type=ActionType.WAIT_FOR_USER,
             text=action_payload["text"],
+            # Only the model's own question names a tool (KAN-575); any other is dropped.
+            tool=ASK_USER if action_payload.get("tool") == ASK_USER else None,
         )
 
     if action_type == "stop":

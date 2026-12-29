@@ -47,7 +47,7 @@ def test_only_settings_and_the_named_tools_read_operon_variables_directly() -> N
 def test_defaults_match_the_old_call_sites() -> None:
     s = Settings.from_env({})
     assert s.desktop_backend == s.browser_backend == "computer_use"
-    assert s.browser_model == "gemini-3.6-flash"
+    assert s.browser_model == "gemini-3.5-flash-lite"
     assert s.browser_thinking == "low"
     assert s.trust_gate is True and s.trust_confirm == ()
     assert s.permission_mode == "" and s.tools is None
@@ -55,7 +55,7 @@ def test_defaults_match_the_old_call_sites() -> None:
     assert (s.browser_width, s.browser_height, s.browser_headless) == (1920, 1080, False)
     assert s.runs_retain_days == 14 and s.stream_token_ttl_s == 600
     assert s.environment == "live" and s.desktop_platform == "windows"
-    assert (s.sandbox_memory_mb, s.sandbox_start_timeout) == (4096, 240)
+    assert (s.sandbox_memory_mb, s.sandbox_start_timeout) == (0, 240)
     assert s.errors == () and s.warnings == ()
 
 
@@ -81,7 +81,7 @@ def test_values_parse_as_before() -> None:
     assert s.api_keys == ("a", "b")
     assert s.allowed_hosts == ("box.local",)
     assert s.browser_thinking is None  # blank turns thinking off; unset means "low"
-    assert s.browser_model == "gemini-3.6-flash"
+    assert s.browser_model == "gemini-3.5-flash-lite"
     assert s.desktop_backend == "computer_use"
     assert s.trust_gate is False
     assert s.trust_deny == ("rm -rf", "format")
@@ -190,14 +190,16 @@ _EXPERIMENTAL_OFF = [
     ("claude_zoom", False),
     ("progress_revisit", False),
     ("settle_detect", False),
-    ("browser_profile", False),
     ("browser_har_dir", None),
     ("browser_extra_headers", {}),
     ("fresh_look", False),
     ("change_note", False),
+    ("smart_capture", False),
     ("running_plan", False),
     ("loop_flag", False),
+    ("stuck_model", ""),
     ("structure", False),
+    ("structure_read", False),
     ("focus_guard", False),
     ("trust_categories", False),
     ("secrets", False),
@@ -205,15 +207,16 @@ _EXPERIMENTAL_OFF = [
     ("dpi_aware", False),
     ("planner", False),
     ("task_note", False),
-    ("checkpoints", False),
     ("click_text", False),
     ("expect_check", False),
     ("done_check", False),
     ("intent_check", False),
+    ("lessons", False),
     ("subtask_planner", False),
     ("done_proof", False),
     ("batch_hint", False),
     ("give_up_line", False),
+    ("ask_user", False),
     ("keep_screenshots", 0),
     ("short_context", False),
     ("model_profile", ""),
@@ -231,21 +234,27 @@ _PLAIN_SWITCHES_OFF = [
     "trace",
     "w365_power",
     "benchmark",
+    "remote",  # KAN-557
 ]
 # Graduated: on by default on purpose. (`tools` is unset by default and resolves to on.)
-_GRADUATED_ON = [("trust_gate", True), ("zoom", "dense")]
+_GRADUATED_ON = [
+    ("trust_gate", True), ("zoom", "dense"),
+    ("max_task_usd", 1.0), ("max_task_minutes", 30.0), ("max_step_seconds", 300.0),
+    ("checkpoints", True),  # KAN-558
+    ("browser_profile", True),  # KAN-573
+]
 _GRADUATED_RESOLVED = ["tools"]
 # Plain configuration: models, paths, hosts, keys, timeouts and sizes; no feature to turn on.
 _PLAIN_CONFIG = {
-    "api_keys", "gemini_safety", "cors_origins", "allowed_hosts", "api_url", "runs_retain_days", "stream_token_ttl_s",
-    "hitl_webhook_url", "config_dir", "runtime_root", "runs_root", "browser_artifacts_root",
+    "api_keys", "gemini_safety", "cors_origins", "allowed_hosts", "api_url", "runs_retain_days", "screenshots_retain_days", "stream_token_ttl_s",
+    "hitl_webhook_url", "phone_notify_url", "remote_port", "remote_user", "config_dir", "runtime_root", "runs_root", "browser_artifacts_root",
     "desktop_artifacts_root", "test_artifacts_root", "gemini_api_key", "google_api_key", "gemini_model",
     "gemini_api_base_url", "vertex_project", "vertex_location", "model_registry", "anthropic_api_key",
     "anthropic_api_base_url", "openai_api_key", "openweight_api_key", "openai_api_base_url", "desktop_backend", "desktop_model",
     "desktop_thinking", "browser_backend", "browser_model", "browser_thinking", "settle_max_s",
-    "planner_model", "done_check_model", "intent_check_model", "subtask_planner_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
+    "planner_model", "done_check_model", "intent_check_model", "lesson_model", "subtask_planner_model", "task_note_max_items", "trust_deny", "trust_confirm", "trust_allow_domains", "trust_category_list",
     "permission_mode", "keyring",
-    "allowed_file_roots", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
+    "allowed_file_roots", "work_folder", "zoom_min_side", "zoom_factor", "environment", "desktop_platform",
     "sandbox_memory_mb", "sandbox_start_timeout", "container_image", "container_start_timeout",
     "container_ca_bundle", "dockur_image", "dockur_port", "dockur_ram", "dockur_cpus",
     "dockur_disk", "dockur_version", "dockur_storage", "dockur_python_url", "dockur_boot_timeout", "osworld_url", "osworld_post_action_wait_s", "waa_url", "waa_post_action_wait_s", "browser_width", "browser_height",

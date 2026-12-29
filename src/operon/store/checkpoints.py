@@ -70,6 +70,8 @@ def _flag(state: AgentState) -> None:
     state.status = RunStatus.WAITING_FOR_USER
     state.stop_reason = StopReason.INTERRUPTED
     state.in_takeover = False  # the person's takeover ended with the process
+    if state.interrupted_from is not RunStatus.WAITING_FOR_USER:
+        state.pause_action = None  # KAN-584: it held no action to ask about
     state.pause_reason = (
         "Interrupted: Operon restarted while this run was in progress. "
         "Resume to continue from the current screen."

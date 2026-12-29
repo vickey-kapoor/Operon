@@ -511,6 +511,62 @@ async def test_responses_client_bills_cache_hits_at_the_cached_rate(monkeypatch)
     assert usage.estimated_cost_usd == pytest.approx((100 * 1.0 + 2000 * 0.1 + 120 * 4.0) / 1e6)
 
 
+async def _usage_of(monkeypatch, usage: dict, pricing: Pricing | None = None):
+    """What the client records for one reply that reports ``usage``."""
+    reply = sample("openai_computer_call")
+    reply["usage"] = usage
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=reply)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    profile = load_registry()["gpt-6.3-astra"]
+    if pricing is not None:
+        profile = profile.model_copy(update={"pricing": pricing})
+    client = OpenAIResponsesClient(profile, transport=httpx.MockTransport(handler))
+    await client.create(input_items=[], tools=[], previous_response_id=None)
+    return client.latest_usage()
+
+
+def _reported(input_tokens: int, cached: int, written: int | None, output: int = 18) -> dict:
+    details = {"cached_tokens": cached} | ({} if written is None else {"cache_write_tokens": written})
+    return {"input_tokens": input_tokens, "input_tokens_details": details, "output_tokens": output}
+
+
+async def test_stored_text_is_priced_at_1_25_times_input(monkeypatch) -> None:
+    usage = await _usage_of(monkeypatch, _reported(3635, 2407, 1129))
+    # input_tokens holds both the reused (2407) and the stored (1129) ones; 99 are ordinary.
+    assert usage.cache_creation_input_tokens == 1129 and usage.input_tokens == 3635
+    assert usage.estimated_cost_usd == pytest.approx((99 * 8.0 + 2407 * 0.4 + 1129 * 10.0 + 18 * 40.0) / 1e6)
+    assert round(usage.estimated_cost_usd, 7) == 0.0137648
+
+
+async def test_a_reply_without_stored_tokens_is_priced_as_before(monkeypatch) -> None:
+    usage = await _usage_of(monkeypatch, _reported(3635, 2407, None))
+    assert usage.cache_creation_input_tokens is None
+    assert round(usage.estimated_cost_usd, 7) == 0.0115068
+
+
+async def test_reads_and_stored_tokens_never_exceed_the_input(monkeypatch) -> None:
+    usage = await _usage_of(monkeypatch, _reported(100, 80, 70, output=0))
+    assert usage.cache_creation_input_tokens == 20
+    assert usage.input_cost_usd == pytest.approx((80 * 0.4 + 20 * 10.0) / 1e6)
+
+
+async def test_without_a_write_price_stored_tokens_bill_as_input(monkeypatch) -> None:
+    priced = Pricing(input_per_mtok=1.0, cached_input_per_mtok=0.1, output_per_mtok=4.0)
+    usage = await _usage_of(monkeypatch, _reported(1000, 200, 500, output=0), priced)
+    assert usage.cache_creation_input_tokens == 500
+    assert usage.input_cost_usd == pytest.approx((800 * 1.0 + 200 * 0.1) / 1e6)
+
+
+def test_every_openai_native_profile_prices_stored_tokens_at_1_25_times_input() -> None:
+    priced = {n: p.pricing for n, p in load_registry().items() if p.adapter == "openai_native"}
+    assert {"openai-computer-use", "gpt-6.2-sol", "gpt-6.3-astra"} <= set(priced)
+    for name, price in priced.items():
+        assert price.cache_write_per_mtok == pytest.approx(price.input_per_mtok * 1.25), name
+
+
 async def test_responses_client_needs_a_key(monkeypatch) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(ModelTransportError, match="OPENAI_API_KEY"):

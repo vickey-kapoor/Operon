@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
+from operon.agent.perception.smart_capture import ExtraImage
 from operon.agent.short_context import PersonNote, SummaryCache
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
@@ -38,7 +40,7 @@ def restore_hints(hints: dict[str, list[tuple[str, str]]], saved: dict[str, list
 
 
 # Notes where only the newest counts: a queued one is replaced, never stacked, when no model turn ran.
-REPLACED_SOURCES = frozenset({"task_note", "subtask"})
+REPLACED_SOURCES = frozenset({"task_note", "subtask", "lessons"})
 
 
 def drop_replaced(bucket: list[tuple[str, str]], source: str) -> None:
@@ -51,6 +53,11 @@ class AgentBackend(ABC):
     # What the person told or decided for each run, oldest first. Kept in memory only, so OPERON_SHORT_CONTEXT
     # (KAN-395) can repeat it after it condenses the turns that held it.
     _person_notes: dict[str, list[PersonNote]]
+
+    def prompt_texts(self) -> dict[str, str]:
+        """The static instruction texts and tool declarations this backend sends under the current settings,
+        by name, for the run's prompt fingerprint (KAN-578). Nothing about one run; empty when it sends none."""
+        return {}
 
     def note_person_words(self, words: str, run_id: str, step: int | None = None) -> None:
         """The person said ``words`` to this run (a correction, a message): their words only, without the
@@ -81,6 +88,21 @@ class AgentBackend(ABC):
         if caches is None:
             caches = self._summary_caches = {}
         return caches.setdefault(run_id, SummaryCache())
+
+    # Each run's extra pictures (KAN-571, OPERON_SMART_CAPTURE) and the screenshot they were made for.
+    _step_images: dict[str, tuple[str, list[ExtraImage]]]
+
+    def add_step_images(self, images: list[ExtraImage], run_id: str, screenshot_path: str) -> None:
+        """The pictures to send beside ``screenshot_path`` (empty: none). The loop calls this every step."""
+        kept = getattr(self, "_step_images", None)
+        if kept is None:
+            kept = self._step_images = {}
+        kept[run_id] = (screenshot_path, list(images))
+
+    def step_images_for(self, run_id: str, screenshot_path: str) -> list[ExtraImage]:
+        """The pictures for this request: none for any other screenshot than the one they were made for."""
+        path, images = getattr(self, "_step_images", {}).get(run_id, ("", []))
+        return images if path == screenshot_path else []
 
     @property
     def model_label(self) -> str | None:
@@ -128,8 +150,17 @@ class AgentBackend(ABC):
         self.note_not_executed(run_id, reason)
         self.discard_held_actions(run_id, f"Not executed: {reason}")
 
+    def use_stronger_model(self, run_id: str, on: bool) -> str | None:
+        """Ask the stronger model for this run's next turn, or not (KAN-574, OPERON_STUCK_MODEL). The loop calls
+        this every step. The model to be asked; None when this backend cannot change its model. Optional hook."""
+        return None
+
+    def take_stronger_call(self, run_id: str) -> dict[str, Any] | None:
+        """``{"model": ..., "fell_back": ...}`` when this step asked the stronger model, once; else None."""
+        return None
+
     # Per-run caches the backends keep, keyed by run_id.
-    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches")
+    _PER_RUN_CACHES = ("_conversations", "_last_frames", "_advisory_hints", "_runs", "_hints", "_cached_decisions", "_person_notes", "_summary_caches", "_step_images", "_stronger", "_stronger_calls", "_failed_usage")
 
     def release_run(self, run_id: str) -> None:
         """The run finished: drop everything kept for it (conversation, last frame,

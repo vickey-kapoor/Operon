@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import Field
 
 from operon.agent import control as run_control
-from operon.agent import task_files
+from operon.agent import follow_up, task_files
 from operon.agent.done_proof import ran_leaves
 from operon.agent.loop import (
     AgentLoop,
@@ -34,14 +34,15 @@ from operon.agent.running_plan import (
     MAX_STEPS,
     clip_plan_text,
     render_plan,
+    with_plan_answer,
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, check_planner_config
 from operon.agent.tools import LIST_DIR, READ_FILE
-from operon.api import step_feed
+from operon.api import run_state, step_feed
 from operon.api import ws_stream as _ws_stream
 from operon.api.legacy_rationale import legacy_rationales as _legacy_rationales
 from operon.api.legacy_rationale import shown_rationale
-from operon.api.plan_view import plan_field, with_plan_answer
+from operon.api.plan_view import plan_field
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.api.runtime import loops as _loops
 from operon.api.runtime import tasks as _tasks
@@ -71,6 +72,7 @@ from operon.models.common import (
 from operon.models.logs import StepLog
 from operon.models.plan import PlanStep, RunningPlan
 from operon.models.policy import ActionType
+from operon.models.state import PauseAction
 from operon.store.background_writer import bg_writer
 from operon.store.replay import load_run_replay
 from operon.store.run_store import stored_environment
@@ -97,6 +99,8 @@ class FrontDoorTask(StrictModel):
     # KAN-397 (OPERON_TASK_FILES): uploaded files, or one folder on this computer the run may use.
     files: list[TaskFile] = Field(default_factory=list, max_length=task_files.MAX_FILES)
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    # KAN-554: an ended run this task follows up on ("now also do this").
+    follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class FrontDoorError(Exception):
@@ -128,6 +132,17 @@ def _loop_of(run_id: str):
 def _waits_for_the_person(record) -> bool:
     """approve and decline need the machine only for a paused run the agent (not the person) holds."""
     return record.status is RunStatus.WAITING_FOR_USER and not getattr(record, "in_takeover", False)
+
+
+def _cut_off(record) -> bool:
+    """A restart interrupted this run and only a resume answers it (KAN-558)."""
+    return get_settings().checkpoints and record.stop_reason is StopReason.INTERRUPTED
+
+
+def _refuse_cut_off(record) -> None:
+    """A yes or a no here would skip the re-ask resume_interrupted does."""
+    if _cut_off(record):
+        raise FrontDoorError("This run was cut off by a restart; resume it first")
 
 
 def _under_the_persons_control(record) -> bool:
@@ -196,6 +211,7 @@ async def start_task(
         review_plan=task.review_plan,
         files=task.files,
         work_folder=task.work_folder,
+        follow_up_of=task.follow_up_of,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -205,8 +221,13 @@ async def start_task(
 async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
     """Refuse files or a folder a run cannot use (KAN-397), before anything is started or saved.
 
-    ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``)."""
+    ``begin_run`` calls it for a start; a route that brings up a browser first calls it itself (then passes ``files_checked``).
+    It also refuses an ``OPERON_WORK_FOLDER`` that cannot be used, and a picked folder outside it (KAN-563)."""
     if not (task.files or task.work_folder):
+        try:
+            await asyncio.to_thread(task_files.under_limit, None)
+        except task_files.TaskFilesError as exc:
+            raise FrontDoorError(error_for_api(exc), exc.status) from exc
         return
     if task.files and task.work_folder:
         raise FrontDoorError("Upload files or work in a folder, not both.", 400)
@@ -224,8 +245,22 @@ async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: st
             "This desktop run happens on another machine, which does not have your files.", 400
         )
     try:
-        await asyncio.to_thread(task_files.read_request, task.files, task.work_folder)
+        given = await asyncio.to_thread(task_files.read_request, task.files, task.work_folder)
+        await asyncio.to_thread(task_files.under_limit, given)
     except task_files.TaskFilesError as exc:
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
+
+
+async def check_follow_up(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
+    """Refuse a follow-up of a run that is unknown, has not ended or ran elsewhere (KAN-554), before anything is
+    started. ``begin_run`` calls it; a route that brings up a browser first calls it itself too."""
+    run_id = task.follow_up_of
+    if not run_id:
+        return
+    await bg_writer.flush()
+    try:
+        await asyncio.to_thread(follow_up.load_ended, run_id, environment, runs_root())
+    except follow_up.FollowUpError as exc:
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
 
 
@@ -248,8 +283,30 @@ async def begin_run(
     ``/desktop/cleanup``. ``files_checked`` says the route already ran ``check_task_files``, which decodes the
     uploads, so it is not run twice. Returns the RunResponse.
     A start URL the policy refuses raises ``StartUrlBlockedError`` (a ValueError) before any run exists."""
+    runtime = current_runtime()
+    counted = 1 if environment == "desktop" else 0
+    runtime.desktop_starts += counted
+    try:
+        return await _begin_run(
+            request, environment, auto_run=auto_run, loop_factory=loop_factory,
+            close_apps_when_done=close_apps_when_done, files_checked=files_checked,
+        )
+    finally:
+        runtime.desktop_starts -= counted
+
+
+async def _begin_run(
+    request: RunTaskRequest,
+    environment: str,
+    *,
+    auto_run: bool,
+    loop_factory: Callable[[], AgentLoop] | None,
+    close_apps_when_done: bool,
+    files_checked: bool,
+) -> RunResponse:
     if not files_checked:
         await check_task_files(request, environment)
+    await check_follow_up(request, environment)
     loop = None
     try:
         if environment == "browser" and _loops.runs_in_parallel(request.mode):
@@ -261,9 +318,12 @@ async def begin_run(
             if environment == "desktop":
                 if get_settings().subtask_planner:
                     check_planner_config(get_settings())  # KAN-396: before a billed machine starts
+                await _loops.replace_dead_desktop()  # KAN-607: only a new task replaces a machine
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)
+    except follow_up.FollowUpError as exc:  # changed since the check above; no run was created
+        raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except task_files.TaskFilesError as exc:  # changed since the check above; no run was created
         raise FrontDoorError(error_for_api(exc), exc.status) from exc
     except RunStartFailed as exc:
@@ -460,7 +520,10 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if record.status is not RunStatus.WAITING_FOR_USER:
         return None
     if getattr(record, "in_takeover", False):
-        return {"kind": "takeover", "reason": "You are in control. Hand back when you are done."}
+        return {"kind": "takeover", "reason": "You are in control. Give control back when you are done."}
+    if _cut_off(record):
+        reason = getattr(record, "pause_reason", None) or "Interrupted by a restart."
+        return {"kind": "interrupted", "gate": None, "reason": mask_for_api(reason)}
     not_ready = getattr(loop, "question_not_ready", None)
     asking = not_ready(record) if callable(not_ready) else None
     if isinstance(asking, str):  # KAN-473: nothing to answer yet
@@ -468,6 +531,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
     if getattr(record, "plan_review", None) == "waiting":  # KAN-393: the plan itself is the status's "plan"
         reason = getattr(record, "pause_reason", None) or "Check the plan."
         return {"kind": "plan", "gate": None, "reason": mask_for_api(reason), "question": record.question_id()}
+    asked = getattr(record, "model_question", None)
+    if asked:  # KAN-575: answered with words (``answer``), never approved
+        return {"kind": "question", "gate": None, "reason": mask_for_api(asked), "question": record.question_id()}
     restore = getattr(loop, "restore_pending_approval", None)
     if callable(restore):
         restore(record)  # after a restart the loop holds nothing until it reads the saved state (KAN-226)
@@ -483,6 +549,9 @@ def _waiting(loop, record) -> dict[str, Any] | None:
         waiting["verdict"] = verdict  # "deny" is a hard policy block, "confirm" is approvable
     if isinstance(category, str) and category:
         waiting["category"] = category  # KAN-103: only present for a named risk category pause or the intent-check pause (KAN-407)
+    held = getattr(record, "pause_action", None)
+    if isinstance(held, PauseAction) and (do := mask_for_api(held.do)):  # KAN-584: absent when nothing is known
+        waiting["action"] = {"do": do, "yes": mask_for_api(held.yes) or None, "named": held.named}
     return waiting
 
 
@@ -522,8 +591,9 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
     if record.status in TERMINAL:
         _mark_finished(run_id)
-    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     environment = feed.environment  # resolved in the thread already
+    evidence = await asyncio.to_thread(_state_evidence, loop, record, environment)
+    latest = _public_screenshot(loop, run_id, steps[-1]) if steps else None
     return {
         "run_id": record.run_id,
         "intent": mask_for_api(record.intent),
@@ -538,6 +608,8 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "outcome": outcome_label(record),
         "done_checked": done_checked(record),
         "done": record.status in TERMINAL,
+        **run_state.state_fields(
+            record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None),
         "step_count": record.step_count,
         "max_steps": record.max_steps,
         "permission_mode": resolve_permission_mode(getattr(record, "permission_mode", None)).value,
@@ -548,7 +620,17 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "plan": plan_field(record),
         "files": [mask_for_api(Path(path).name) for path in getattr(record, "task_files", [])],
         "work_folder": mask_for_api(getattr(record, "work_folder", None)),
+        # KAN-583: what "Run again" fills the Home page from.
+        "start_url": mask_for_api(getattr(record, "start_url", None)),
+        "review_plan": getattr(record, "plan_review", None) is not None,
+        "follow_up": bool(getattr(record, "follow_up_of", None)),
     }
+
+
+def _state_evidence(loop, record, environment: str) -> run_state.Evidence:
+    """What says whether the run is still going. Reads the disk: run it in a worker thread."""
+    root = getattr(getattr(loop, "run_store", None), "root_dir", None)  # None: a run kept only in memory
+    return run_state.gather(record, root, environment=environment, cost_of=_usage_cost)
 
 
 def _check_environment(loop, record) -> None:
@@ -560,10 +642,13 @@ def _check_environment(loop, record) -> None:
             raise FrontDoorError(error_for_api(exc)) from exc
 
 
-async def _resume(loop, record, *, approve: bool, question: str | None = None) -> None:
+async def _resume(loop, record, *, approve: bool, question: str | None = None, answer: str | None = None) -> None:
     _check_environment(loop, record)
     try:
-        await _tasks.resume_and_schedule(loop, record.run_id, approve_gated_action=approve, question=question)
+        said = {} if answer is None else {"answer": answer}
+        await _tasks.resume_and_schedule(
+            loop, record.run_id, approve_gated_action=approve, question=question, **said
+        )
     except ValueError as exc:
         raise FrontDoorError(error_for_api(exc)) from exc
 
@@ -632,12 +717,13 @@ async def approve(run_id: str, plan: list[str] | None = None, question: str | No
     ``question`` is ``waiting.question`` as the person saw it; a yes for another question is refused."""
     loop, record = await _require_run(
         run_id,  # a yes for another question starts no machine
-        drive_if=lambda r: _waits_for_the_person(r) and (question is None or question == r.question_id()),
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r) and (question is None or question == r.question_id()),
     )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to approve")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back instead")
+        raise FrontDoorError("You are in control; give control back instead")
+    _refuse_cut_off(record)
     try:
         check_question(loop, record, question)  # here too: an edited plan resumes without a yes
     except QuestionChangedError as exc:
@@ -703,22 +789,36 @@ def interrupted_runs(root: Path | None = None) -> list[dict[str, Any]]:
     ]
 
 
-async def decline(run_id: str, hint: str | None = None, question: str | None = None) -> dict[str, Any]:
+async def decline(
+    run_id: str, hint: str | None = None, question: str | None = None, *, same_question: bool = False
+) -> dict[str, Any]:
     """Refuse the paused action; the model gets the person's correction instead.
 
     Words are kept as the person's newest instruction, so they count only for the ``question`` they were
-    written for (KAN-473). A bare no is always accepted."""
+    written for (KAN-473). A bare no is always accepted, except with ``same_question`` (the phone, KAN-557):
+    then it too counts only for ``question``, checked again where the run resumes.
+
+    At the model's own question (KAN-575) there is no action to refuse: a note is the answer, and no note
+    continues without one."""
     note = (hint or "").strip()
     loop, record = await _require_run(
         run_id,  # words for another question start no machine
-        drive_if=lambda r: _waits_for_the_person(r)
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
         and (not note or question is None or question == r.question_id()),
     )
     if record.status is not RunStatus.WAITING_FOR_USER:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to decline")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back instead")
-    if note:
+        raise FrontDoorError("You are in control; give control back instead")
+    _refuse_cut_off(record)
+    bound = question if same_question else None
+    if record.model_question:
+        if note:
+            return await answer(run_id, note, question)
+        await _resume(loop, record, approve=False, question=bound)
+        _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
+        return await run_status(run_id)
+    if note or same_question:
         try:
             check_question(loop, record, question)  # before the hint: a refusal must leave nothing behind
         except QuestionChangedError as exc:
@@ -729,7 +829,7 @@ async def decline(run_id: str, hint: str | None = None, question: str | None = N
         text += f"{run_control.DECLINE_INSTEAD}{note}"
     _check_environment(loop, record)  # before the hint: a refusal must leave nothing behind
     async with run_control.attempt_while_waiting(loop.run_store, run_id, record, text):
-        await _resume(loop, record, approve=False)
+        await _resume(loop, record, approve=False, question=bound)
     _ws_stream.publish_event({"type": "control_ack", "action": "decline", "run_id": run_id})
     return await run_status(run_id)
 
@@ -752,9 +852,39 @@ async def send_message(run_id: str, note: str) -> dict[str, Any]:
     if record.status in TERMINAL:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to steer")
     if getattr(record, "in_takeover", False):
-        raise FrontDoorError("You are in control; hand back with a note instead")
+        raise FrontDoorError("You are in control; give control back with a note instead")
     run_control.queue_note(run_id, text)
     return {"ok": True}
+
+
+async def answer(run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
+    """Reply to the question the model asked (KAN-575) and keep the run going. The words reach the model as the
+    person's message; nothing is approved. ``question`` is ``waiting.question`` as the person saw it."""
+    said = (text or "").strip()
+    if not said:
+        raise FrontDoorError("Type an answer first", 422)
+    if len(said) > MESSAGE_MAX:
+        raise FrontDoorError(f"The answer is over {MESSAGE_MAX} characters", 422)
+    loop, record = await _require_run(
+        run_id,  # an answer to another question starts no machine
+        drive_if=lambda r: _waits_for_the_person(r) and not _cut_off(r)
+        and (question is None or question == r.question_id()),
+    )
+    if record.status is not RunStatus.WAITING_FOR_USER:
+        raise FrontDoorError(f"Run is {record.status.value}; nothing to answer")
+    if getattr(record, "in_takeover", False):
+        raise FrontDoorError("You are in control; give control back instead")
+    _refuse_cut_off(record)
+    if not record.model_question:
+        raise FrontDoorError("Run is not waiting on a question")
+    try:
+        check_question(loop, record, question)
+    except QuestionChangedError as exc:
+        raise FrontDoorError(error_for_api(exc)) from exc
+    # The loop queues the words only once nothing can refuse the resume.
+    await _resume(loop, record, approve=False, question=question, answer=said)
+    _ws_stream.publish_event({"type": "control_ack", "action": "answer", "run_id": run_id})
+    return await run_status(run_id)
 
 
 async def pause(run_id: str) -> dict[str, Any]:
@@ -765,6 +895,7 @@ async def pause(run_id: str) -> dict[str, Any]:
         raise FrontDoorError(f"Run is {record.status.value}; nothing to pause")
     record = await loop.pause_run(run_id)
     record.pause_reason = "Paused by you. Continue when you are ready."
+    record.pause_action = None
     await loop.run_store.save_state(record)
     _ws_stream.publish_event({"type": "control_ack", "action": "pause", "run_id": run_id})
     return await run_status(run_id)
@@ -796,7 +927,8 @@ async def hand_back(run_id: str, note: str | None = None) -> dict[str, Any]:
     return await run_status(run_id)
 
 
-async def stop(run_id: str) -> dict[str, Any]:
+async def stop(run_id: str, *, by_person: bool = False) -> dict[str, Any]:
+    """``by_person``: the person pressed Stop on the page (KAN-580), saved with the run."""
     # A live desktop run waits while a billed start is in flight in this process (something this process launched,
     # including a retry that begins after the first wait), then is re-read from a fresh view and, if it has not
     # finished, cancelled through the driving loop. A browser run, a finished run and an unknown run never wait. A failed
@@ -805,6 +937,8 @@ async def stop(run_id: str) -> dict[str, Any]:
         run_id, drive_if=lambda r: r.status not in TERMINAL and not _loops.nothing_started_here(),
         check_environment=False, wait_for_start=True)
     was_live = record.status not in TERMINAL
+    if was_live:
+        record.stopped_by_person = by_person  # saved by the write below
     if was_live and isinstance(loop, _loops._StoredDesktopRuns):
         # Left behind by an earlier process and nothing started here: stop it from the saved run alone.
         with run_scope_for_store(loop.run_store, run_id):  # KAN-257
@@ -891,12 +1025,12 @@ def outcome_banner(record) -> dict[str, str]:
     return {"text": outcome, "tone": "stopped" if record.status is RunStatus.CANCELLED else "info"}
 
 
-def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any]]:
+def recent_runs(limit: int = 20, root: Path | None = None, *, from_phone: bool = False) -> list[dict[str, Any]]:
     """The newest runs on this computer, newest first, for listings.
 
     Reads each run's ``state.json`` under the runs directory, which both loops share.
     ``root`` is resolved on the event loop by the route, so this disk read can run in a worker
-    without building the browser loop there."""
+    without building the browser loop there. ``from_phone`` lists only runs started from a phone (KAN-557)."""
     from operon.models.state import AgentState
 
     root = Path(root) if root is not None else runs_root()
@@ -919,6 +1053,9 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             continue
         if state.run_id != run_dir.name:
             continue  # a state copied or hand-edited under another folder name
+        if from_phone and not state.from_phone:
+            continue
+        shown = run_state.state_fields(state, run_state.gather(state, root))
         runs.append({
             "run_id": state.run_id,
             "intent": mask_for_api(state.intent),
@@ -926,6 +1063,9 @@ def recent_runs(limit: int = 20, root: Path | None = None) -> list[dict[str, Any
             "outcome": outcome_label(state),
             "done_checked": done_checked(state),
             "done": state.status in TERMINAL,
+            "state": shown["state"],
+            "state_label": shown["state_label"],
+            "over": shown["over"],
             "step_count": state.step_count,
             "cost_usd": _usage_cost(state.run_id),  # None when usage is missing: a gap is not $0 (KAN-177)
             "updated_at": state_path.stat().st_mtime,
@@ -962,15 +1102,57 @@ def _final_message(steps: list[dict[str, Any]], record) -> str | None:
 
 def _usage_cost(run_id: str) -> float | None:
     try:
-        from operon.api.run_usage import summarize_run_usage
+        from operon.api.run_usage import known_cost, summarize_run_usage
 
-        usage = summarize_run_usage(run_id)
-        if usage.steps_without_usage or usage.unreadable_usage_files:
-            return None  # a step's cost is missing: the total would read as less than it was (KAN-177)
-        return round(usage.estimated_cost_usd, 4)
+        return known_cost(summarize_run_usage(run_id), 4)
     except Exception:  # a report without cost beats no report
         logger.debug("usage summary failed for %s", run_id, exc_info=True)
         return None
+
+
+def _cost_and_step_table(run_id: str, final_rows: list[dict[str, Any]], duration: float | None) -> tuple[float | None, dict[str, Any] | None]:
+    """The report's total cost and its per-step table (KAN-576), from one reading of the usage files
+    and one of run.jsonl."""
+    try:
+        from operon.api import run_usage
+
+        entries = run_usage.load_entries(run_id)
+        parts = run_usage.usage_by_step(run_id, entries)
+        cost = run_usage.known_cost(run_usage.total_usage(parts), 4)
+    except Exception:  # a report without cost beats no report
+        logger.debug("usage summary failed for %s", run_id, exc_info=True)
+        return None, None
+    try:
+        return cost, _step_table(run_usage.step_timing(run_id, parts, entries), final_rows, duration, cost)
+    except Exception:
+        logger.debug("step table failed for %s", run_id, exc_info=True)
+        return cost, None
+
+
+def _step_table(timing: dict[int | None, dict[str, Any]], final_rows: list[dict[str, Any]], duration: float | None, cost: float | None) -> dict[str, Any]:
+    """One row per step, ``other`` for what no step holds, and the total. ``other``'s seconds are the
+    run's time outside any step: planning, waiting for the person, the gaps between steps."""
+    labels = {row["step"]: row.get("label") or "" for row in final_rows}
+    empty: dict[str, Any] = {"seconds": None, "cost_usd": 0.0, "models": [], "calls": 0}
+    numbers = sorted(set(labels) | {step for step in timing if step is not None})
+    unread = {**empty, "cost_usd": None}  # a row nothing was read for: its cost is unknown, not $0
+    rows = [{"step": step, "label": labels.get(step, ""), **timing.get(step, unread)} for step in numbers]
+    spent = [row["seconds"] for row in rows]
+    outside = None
+    if duration is not None and None not in spent:
+        left = round(duration - sum(spent), 3)
+        outside = left if left > 0 else None
+    other = timing.get(None)
+    if other is not None or outside is not None:
+        other = {**(other or empty), "seconds": outside}
+    parts = rows + ([other] if other is not None else [])
+    total = {
+        "seconds": duration,
+        "cost_usd": cost,
+        "models": sorted({model for part in parts for model in part["models"]}),
+        "calls": sum(part["calls"] for part in parts),
+    }
+    return {"rows": rows, "other": other, "total": total}
 
 
 # How long a report waits for a finished run's task and background writes (seconds).
@@ -1008,7 +1190,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         await settle_run(run_id)
         loop, record = await _require_run(run_id, drive=False)
     steps, feed = await asyncio.to_thread(_steps_and_feed, loop, run_id)  # KAN-192: reads the run folder
-    cost = await asyncio.to_thread(_usage_cost, run_id)
+    evidence = await asyncio.to_thread(_state_evidence, loop, record, feed.environment)
     status = record.status
     stop_reason = record.stop_reason.value if record.stop_reason is not None else None
     failure_cause = getattr(record, "failure_cause", None)  # KAN-175
@@ -1024,6 +1206,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
     # Rows for actions retried within a step are extras: a step counts once, by its final action.
     final_rows = [step for step in steps if step["checked_by"] != "retried"]
     retries = len(steps) - len(final_rows)
+    cost, step_table = await asyncio.to_thread(_cost_and_step_table, run_id, final_rows, duration)  # KAN-192
     failed_steps = sum(1 for step in final_rows if not step["ok"])
     outcome = outcome_label(record)
     approvals = getattr(record, "approval_count", 0)
@@ -1035,8 +1218,10 @@ async def build_report(run_id: str) -> dict[str, Any]:
         summary += f", {takeovers} takeover{'s' if takeovers != 1 else ''}"
     summary += "."
     final_message = _final_message(steps, record)
+    state = run_state.state_fields(
+        record, evidence, done_checked=done_checked(record), last_step=steps[-1] if steps else None)
     card = None
-    if status in TERMINAL:
+    if status in TERMINAL or state["over"]:  # a task nothing runs any more has a report too (KAN-583)
         card = step_feed.finished_summary(
             feed,
             steps,
@@ -1052,6 +1237,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "status": status.value,
         "outcome": outcome,
         "done_checked": done_checked(record),
+        **state,
         "summary": summary,
         "stop_reason": stop_reason,
         "failure_cause": failure_cause.value if failure_cause is not None else None,
@@ -1069,6 +1255,7 @@ async def build_report(run_id: str) -> dict[str, Any]:
         "max_steps": record.max_steps,
         "duration_s": duration,
         "cost_usd": cost,
+        "step_table": step_table,
         **_loop_flag_field(record),
         "run_dir": str(Path(loop.run_store.root_dir) / run_id),
         "plan": plan_field(record),

@@ -33,6 +33,16 @@ class PendingApproval(StrictModel):
     dialog_message: str | None = None
     # A tool call raised it, so a yes never replays the turn (KAN-446).
     dialog_from_tool: bool = False
+    # KAN-557: a yes would type a saved secret (or might: the held call cannot be read). The phone cannot give it.
+    uses_secret: bool = False
+
+
+class PauseAction(StrictModel):
+    """The action a pause holds, in plain words for a page (KAN-584). Display only."""
+
+    do: str  # completes "Can I ...?"; masked, one line
+    yes: str | None = None  # completes "Yes, ..."
+    named: bool = False  # False when ``do`` is vague (a click by position, an Enter key)
 
 
 class AgentState(StrictModel):
@@ -55,6 +65,12 @@ class AgentState(StrictModel):
     plan_review: Literal["wanted", "waiting", "done"] | None = None
     step_count: int = Field(default=0, ge=0)
     max_steps: int = Field(default=25, ge=1, le=200)
+    # KAN-550: the limits this run started with (None: no limit, as on runs saved before them), and the time
+    # spent inside its steps so far. A wait for the person is in no step, so it does not count.
+    max_cost_usd: float | None = None
+    max_minutes: float | None = None
+    max_step_seconds: float | None = None
+    active_seconds: float = Field(default=0.0, ge=0)
     observation_history: list[ScreenPerception] = Field(default_factory=list)
     action_history: list[ExecutedAction] = Field(default_factory=list)
     verification_history: list[VerificationResult] = Field(default_factory=list)
@@ -113,6 +129,16 @@ class AgentState(StrictModel):
     # let the run work in. Saved raw: a resumed run reads and guards by them.
     task_files: list[str] = Field(default_factory=list)
     work_folder: str | None = None
+    # KAN-554: a follow-up run names the ended run it follows, holds a masked account of it for the model, and
+    # what the person asked before (their words only, for the calls that judge or plan). Empty on other runs.
+    follow_up_of: str | None = None
+    earlier_task: str | None = None
+    earlier_requests: list[str] = Field(default_factory=list)
+    # An earlier run of the chain was given files or a folder, so the account may quote them (the export says so).
+    earlier_given_files: bool = False
+    # KAN-557: started from a paired phone. Kept for the whole run, whoever resumes it: no file or shell
+    # tools (agent/phone_limits.py), and only these runs are seen on the phone's port.
+    from_phone: bool = False
     # True while the person has taken over the screen; no step runs until they hand back.
     in_takeover: bool = False
     # KAN-204: how many replies in a row had words only and no action (reset by any action
@@ -123,18 +149,27 @@ class AgentState(StrictModel):
     approval_count: int = Field(default=0, ge=0)
     # Why the run is paused for the person (the gate's or the model's own words).
     pause_reason: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-584: the held action of that pause, for display; None when the pause holds none.
+    pause_action: PauseAction | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-575: the model's own question (masked) while the run waits on the answer; None otherwise. Apart from
+    # ``pause_reason``, which a restart overwrites.
+    model_question: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-580: the person pressed Stop on the Run room page (a CLI or API stop leaves it False).
+    stopped_by_person: bool = Field(default=False, json_schema_extra={"ending": True})
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
     pending_approval: PendingApproval | None = None
 
     def cancel_ask(self) -> None:
         """Drop the question this pause was asking. A start page, if one was waiting, stays.
 
-        The question is ``hitl_message``, ``pause_reason`` and ``pending_approval.reason``.
+        The question is ``hitl_message``, ``pause_reason``, ``model_question`` and ``pending_approval.reason``.
         A takeover cancels the approval, so those three go together: a later yes must not
         answer a question this transition already dropped (KAN-236).
         """
         self.hitl_message = None
         self.pause_reason = None
+        self.pause_action = None
+        self.model_question = None
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
@@ -183,3 +218,5 @@ class AgentState(StrictModel):
     # KAN-85 (OPERON_LOOP_FLAG): count, first_step, last_step and last pattern of the steps where the
     # progress tracker reported a loop. None when the flag is off or no loop was seen.
     loop_flag: dict[str, Any] | None = None
+    # KAN-574 (OPERON_STUCK_MODEL): one {step, model, reason, fell_back} per step that asked the stronger model.
+    stuck_model_steps: list[dict[str, Any]] | None = None

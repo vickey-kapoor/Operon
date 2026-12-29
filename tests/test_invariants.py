@@ -1007,7 +1007,7 @@ def _model_id_tables(root: Path) -> list[str]:
     quoted = re.compile(r"""["'](%s)["']""" % ids)  # two or more ids on one line: a list, tuple or set copy
     # Not seen: YAML, shell and workflow files (osworld-bench.yml is checked by tests/evals/test_bench_batch.py), and a
     # list whose ids sit on different lines.
-    skip = {"evals/osworld_models.json", "dashboard/models.js"}
+    skip = {"evals/osworld_models.json", "evals/model_prices.json", "dashboard/models.js"}  # generated from models.yaml
     # Suffixes scanned: .py, .json, .js, .mjs, .cjs, .ts, .html. Files git tracks or would add (git ls-files; ignored
     # files such as a local build folder are left out, a new file not yet added is still read); without git, or when
     # git lists nothing, every file under the folders.

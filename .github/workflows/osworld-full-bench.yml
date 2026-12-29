@@ -13,9 +13,10 @@
 # A task is never paid for twice: give resume_run_ids the ids of the earlier runs of this workflow. `earlier` takes their
 # reports (kept 90 days) and passes on only what tells which tasks have a score; a run whose report is missing stops it.
 #
-# Cost: estimated, not measured on this list, about $5.50 for a part of 90 tasks on the default Gemini until 2026-12-31
-# and twice that from 2027 (evals/CLAUDE.md). The cap is checked between tasks, so a run can overshoot by one task, and
-# Claude cache writes and GPT input can be under-counted by up to 25%. The VM is about $0.20 an hour while it runs.
+# Cost: estimated, not measured on this list, about $5.50 for a part of 90 tasks on Gemini 3.6 Flash until 2026-12-31
+# and twice that from 2027 (evals/CLAUDE.md); not estimated again for the default, 3.5 Flash-Lite, which costs less per
+# token. The cap is checked between tasks, so a run can overshoot by one task.
+# The VM is about $0.20 an hour while it runs.
 # No task starts that might not end within max_minutes; Google stops the VM after 17 hours, so a late second Approve
 # lowers max_minutes to what is left. No videos.
 name: Run OSWorld full list, one part (own VM)
@@ -33,7 +34,7 @@ on:
         description: "Run the first N tasks of the part still without a score. 0 = all of the part"
         default: "5"
       max_cost_usd:
-        description: "Stop starting tasks once this much is spent. Checked between tasks, and Claude cache writes and GPT input can be under-counted by up to 25%: type a lower number than your real ceiling"
+        description: "Stop starting tasks once this much is spent. Checked between tasks, so a run can pass it by the task in progress: type a lower number than your real ceiling"
         default: "2"
       max_minutes:
         description: "Start no task that might not end within this many minutes (45 to 870); lowered if the VM's 17 hours leave less"
@@ -42,15 +43,15 @@ on:
         description: "Step cap per task"
         default: "50"
       model:
-        description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 10.7 times the default Gemini's per-token price until 2026-12-31 and 5.3 times from 2027, estimated from prices not measured)"
+        description: "Model besides Gemini (gemini = Gemini, see gemini_model). Spends that provider's credits: needs Vickey's cost OK (about $3-6 per 25 tasks on the default tier; claude-fable-5-2 and gpt-6.3-astra cost about 16 to 27 times the default Gemini's per-token price, estimated from prices not measured)"
         type: choice
         default: gemini
-        options: [gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra]
+        options: [gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra, gpt-6-luna]
       gemini_model:
-        description: "Gemini model, used only when model is gemini. Per million tokens in/out: 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
+        description: "Gemini model, used only when model is gemini. Per million tokens in/out: 3.5 Flash-Lite $0.30/$2.50; 3.6 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 3.8 Flash $0.75/$3.75 until 2026-12-31, then $1.50/$7.50; 4 Carbon $4/$20. Needs Vickey's cost OK"
         type: choice
-        default: gemini-3.6-flash
-        options: [gemini-3.6-flash, gemini-3.8-flash, gemini-4-carbon]
+        default: gemini-3.5-flash-lite
+        options: [gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash, gemini-4-carbon]
       done_check:
         description: "OPERON_DONE_CHECK (KAN-208): one independent check of the model's done; adds a small Gemini call per done"
         type: choice
@@ -169,9 +170,9 @@ jobs:
           case "$MAX_MINUTES" in (*[!0-9]* | "") echo "::error::max_minutes must be a whole number"; exit 1;; esac
           if ! { [ "$MAX_MINUTES" -ge 45 ] && [ "$MAX_MINUTES" -le 870 ]; }; then echo "::error::max_minutes must be from 45 to 870"; exit 1; fi
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
-          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, openai-computer-use, gpt-6.2-sol or gpt-6.3-astra"; exit 1;; esac
-          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
-          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.6-flash ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
+          case "$MODEL" in ("" | claude-sonnet-5-5 | claude-opus-5-5 | claude-fable-5-2 | claude-haiku-5-5 | openai-computer-use | gpt-6.2-sol | gpt-6.3-astra | gpt-6-luna) ;; (*) echo "::error::model must be gemini, claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5, openai-computer-use, gpt-6.2-sol, gpt-6.3-astra or gpt-6-luna"; exit 1;; esac
+          case "$OSWORLD_GEMINI_MODEL" in ("" | gemini-3.5-flash-lite | gemini-3.6-flash | gemini-3.8-flash | gemini-4-carbon | gemini-3.5-flash) ;; (*) echo "::error::gemini_model must be gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash or gemini-4-carbon"; exit 1;; esac
+          if [ -n "$MODEL" ] && [ -n "$OSWORLD_GEMINI_MODEL" ] && [ "$OSWORLD_GEMINI_MODEL" != gemini-3.5-flash-lite ]; then echo "::error::gemini_model is for Gemini runs: leave model at gemini"; exit 1; fi
       # The reports of earlier runs, from the job above: data, read by the module below and never executed.
       - name: Unpack the earlier reports
         if: inputs.resume_run_ids != ''
@@ -298,6 +299,10 @@ jobs:
           done
           if [ -n "$RESUME" ] && [ "$found" = 0 ]; then echo "::error::The earlier reports are missing: nothing ran"; exit 1; fi
           OPERON_DESKTOP_PLATFORM=linux "$HOME/osw-venv/bin/python" -m evals.osworld_full "${args[@]}" | tee osworld.log
+      # KAN-543: a killed task step (a cancel, the time limit) ran no code; this adds that task's cost to the report.
+      - name: Keep the cost of a task that was cut off
+        if: always()
+        run: python3 -m evals.stopped_cost --bench-dir .var/bench
       - name: Summary
         if: always()
         run: |

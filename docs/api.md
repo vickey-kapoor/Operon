@@ -19,6 +19,9 @@ Any `Host` other than loopback or `OPERON_ALLOWED_HOSTS` gets 400, which blocks 
 `OPERON_ALLOW_UNAUTHENTICATED=true` turns authentication off, which is only safe on a throwaway
 machine. See [configuration.md](configuration.md).
 
+With `OPERON_REMOTE` on, the server also listens on a second loopback port for a paired phone, with its own
+short route list and device keys; none of the routes or keys above work there. See [remote.md](remote.md).
+
 ## `operon run` and the run API
 
 Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-user file).
@@ -32,6 +35,32 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   once. `decline` refuses it, and an optional note tells the model what to do instead. While there is no
   question to answer yet (it is still being written, or an approved start page is opening), `waiting.kind` is
   `asking`: no yes and no note is taken.
+  For `approval` and `needs_you`, `waiting.action` (`{do, yes, named}`, masked, display only, absent when nothing is
+  known) words the held step; `waiting.reason` stays whole.
+- **Questions (KAN-575, `OPERON_ASK_USER=on`).** The model may ask you something (a CAPTCHA, a sign-in, an unclear
+  choice). `waiting.kind` is `question` and `waiting.reason` is the question. `answer` with
+  `{"text": "...", "question": "<waiting.question>"}` (at most 1000 characters) gives the model your words as your
+  message; it approves no action. `approve` continues without an answer, and the model is told so. `decline` works
+  too: its note is the answer, and with no note the run continues without one. The run's `hitl_message` is the
+  question, so older clients show it. An answer is saved like a message: don't type a password or code there; in the
+  Run room press Take control and type it on screen.
+- **Follow-up (KAN-554).** After a run has ended (done, failed, stopped or at its step limit), start a task with
+  `"follow_up_of": "<run_id>"` to say "now also do this". It is a new run with its own logs, limits and gates; the
+  earlier run is only read, so it works after a restart. The model is given a short masked record of what the earlier
+  run was asked and did (no tool output, page text or typed text). A browser follow-up without `start_url` opens the
+  earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
+  environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
+  into the box under a finished run.
+- **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
+  week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
+  runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A
+  browser task waits while a run is being stepped. A desktop task also waits while any desktop run has not ended
+  (paused and taken over too) or is starting. Every
+  scheduled run has a dollar limit (`max_cost_usd`, else `OPERON_MAX_TASK_USD`; with no limit, or a model Operon has no price for, it
+  is refused). A
+  desktop task on a billed environment is refused, and so is a task or start page holding a password or key: use
+  `{{secret:NAME}}`. Files and work folders cannot be scheduled. In the Run room, tick **Run it later** under **Options**. On the command
+  line: `operon schedule add|list|remove`.
 - **Plan first (KAN-393).** Start with `"review_plan": true` and the run pauses before its first action
   with the model's plan (`waiting.kind` is `plan`; the lines are in `plan`). `approve` with no body starts
   with it. `approve` with `{"plan": ["step", "step"]}` starts with your version (1 to 8 steps), and the model
@@ -55,7 +84,9 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   intent check does not accept, KAN-407). Deny rules and the domain allowlist block in every mode, and so
   does a vendor safety confirmation. `ask` asks even when `OPERON_TRUST_GATE=off`.
 - **Report.** `GET /app/api/runs/{run_id}/report` gives the outcome, steps, approvals and
-  takeovers once the run ends. A finished run whose "done" nothing checked (the default thin
+  takeovers once the run ends (or nothing runs it any more: `over: true`), and in `step_table` the time, cost, models and calls per step,
+  `other` (calls and time that belong to no step) and the total (KAN-576). The run status also carries
+  `start_url` (masked), `review_plan` and `follow_up`, which "Run again" in the Run room fills the home page from. A finished run whose "done" nothing checked (the default thin
   harness takes the model's word) has the outcome "Model says done" and `done_checked: false`;
   a run whose done was checked (for example by `OPERON_DONE_CHECK`) says "Done". Its status is
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the
@@ -79,6 +110,7 @@ operon run "Search Wikipedia for Alan Turing" --url https://www.wikipedia.org --
 operon run --desktop "Open Notepad and type hello"
 operon run --request "Search Wikipedia for Alan Turing"   # send to a running API (OPERON_API_URL)
 operon run --review-plan "Search Wikipedia for Alan Turing"   # check and edit the plan before it starts
+operon run --after <run_id> "Now also open the article on Enigma"   # follow up on a run that has ended
 ```
 
 `operon run` prints each step and asks in the terminal when the run waits for you: `y`
@@ -124,24 +156,30 @@ GET  /observer/api/run/{run_id}
 GET  /observer/api/artifact
 GET  /observer/api/usage
 GET  /observer/api/settings          # {"trust_gate": "on"|"off", "tools": "<names>"|"off"}, read by the benchmarks
-GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one
+GET  /observer/api/export/{run_id}   # cleaned zip (KAN-103); ?raw=true for the unfiltered one (both leave out owner.json)
 GET  /observer/api/live-browser/{run_id}
 
 # Run API (KAN-89)
-POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder}
+POST /app/api/runs                     # {intent, environment, start_url, permission_mode, max_steps, headless, review_plan, files, work_folder, follow_up_of}
+GET  /app/api/defaults                 # {permission_mode, desktop, models}: what a task that names none gets (KAN-581, KAN-584)
 GET  /app/api/task-files               # {on, max_files, max_bytes} (KAN-397)
 GET  /app/api/folders?path=            # the folder picker; 404 while OPERON_TASK_FILES is off
 GET  /app/api/runs?limit=20            # newest runs on this PC
+GET  /app/api/schedules                # KAN-556: scheduled tasks, next time and last result
+POST /app/api/schedules                # {intent, at, repeat: once|weekly, environment, start_url, permission_mode, max_steps, max_cost_usd}
+DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
-GET  /app/api/runs/{run_id}/report
+GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
 POST /app/api/runs/{run_id}/approve    # {plan, question}: question is waiting.question from the status; a yes for another question is refused (409)
 POST /app/api/runs/{run_id}/decline    # {note, question}
+POST /app/api/runs/{run_id}/answer     # {text, question} reply to the model's question (OPERON_ASK_USER); approves nothing
 POST /app/api/runs/{run_id}/message    # {note} steer a live run; read on its next step
 POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback   # {note}
 POST /app/api/runs/{run_id}/input      # your click/keys during a takeover (browser, Linux desktop, guest machine)
+                                       #   400 in observable mode while the live picture is not on the task's page: try again
 POST /app/api/runs/{run_id}/stop
 POST /app/api/stream-token             # {scope: view|control}
 
@@ -187,6 +225,8 @@ curl -X POST http://127.0.0.1:8080/desktop/step \
 Request fields for both `run-task` routes: `intent` (required), `start_url`, `headless`,
 `mode` (`batch` or `observable`), `max_steps` (1 to 200), `permission_mode` (`ask`, `risky` or `auto`),
 `review_plan`, `files` and `work_folder` (with `OPERON_TASK_FILES` on), `clear_desktop` and `benchmark`.
+`max_cost_usd`, `max_minutes` and `max_step_seconds` set the run's dollar, task time and step time limits
+(default: `OPERON_MAX_TASK_USD`, `OPERON_MAX_TASK_MINUTES`, `OPERON_MAX_STEP_SECONDS`; 0 is no limit).
 
 ## Parallel browser runs (OPERON_PARALLEL_RUNS, KAN-81)
 
@@ -200,7 +240,7 @@ are never parallel and keep taking turns. The cap is read when the first paralle
 
 ## Interrupted runs (OPERON_CHECKPOINTS, KAN-80)
 
-With `OPERON_CHECKPOINTS=on`, the API start marks every run the last process left `pending`,
+With `OPERON_CHECKPOINTS` on (the default), the API start marks every run the last process left `pending`,
 `running` or `waiting_for_user` as interrupted: its `status` stays `waiting_for_user`, its
 `stop_reason` is `interrupted`, and `pause_reason` says why. Nothing resumes by itself.
 `POST /run/{run_id}/resume-interrupted` (browser) or `POST /desktop/run/{run_id}/resume-interrupted`
@@ -208,3 +248,10 @@ continues one from the current screen: the model gets the task, the actions save
 run's state and a fresh screenshot, not its old conversation, and the step budget carries on
 from the saved `step_count`. A run that was waiting for approval when the process died
 stays paused until you approve it again. With the flag off these routes answer 404.
+
+`GET /app/api/interrupted` lists these runs, newest first (`run_id`, `intent`, `environment`,
+`step_count`, `interrupted_from`; empty with the flag off), and
+`POST /app/api/runs/{run_id}/resume-interrupted` resumes one. `GET /app/api/runs/{run_id}`
+reports such a run with `waiting.kind` `interrupted`; `/app/api/runs/{run_id}/approve` and
+`/decline` answer 409 until it is resumed. The Run room shows the list on its home
+page and a Resume button on the run's page.

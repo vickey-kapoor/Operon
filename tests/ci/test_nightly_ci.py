@@ -6,6 +6,7 @@ the nightly; the report script runs against a stub `gh` on PATH.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,8 @@ from typing import Any
 
 import pytest
 import yaml
+
+from tests.ci.conftest import load_script
 
 ROOT = Path(__file__).resolve().parents[2]
 TEXT = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -73,7 +76,8 @@ def test_reports_run_one_at_a_time_so_two_cannot_open_two_issues() -> None:
 
 def test_report_job_only_writes_issues() -> None:
     # actions: read is for downloading the scorecards (KAN-247); still no write but issues.
-    assert REPORT["permissions"] == {"contents": "read", "issues": "write", "actions": "read"}
+    # checks: read is for the dropped Mac job's annotation.
+    assert REPORT["permissions"] == {"contents": "read", "issues": "write", "actions": "read", "checks": "read"}
     assert CI["permissions"] == {"contents": "read"}
     assert all("permissions" not in j for n, j in JOBS.items() if n != "nightly-report")
 
@@ -136,14 +140,16 @@ needs_bash = pytest.mark.skipif(
 
 STUB_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
-case "$1 $2" in
+case "$*" in
+  *"/jobs?"*) [ -z "${STUB_FAIL_JOBS:-}" ] || exit 1; jq -r "${@: -1}" "$STUB_JOBS" ;;
+  *"/annotations"*) [ -z "${STUB_FAIL_NOTES:-}" ] || exit 1; printf '%s\\n' "$STUB_NOTES" ;;
   "api repos/"*) printf '%s\\n' "$STUB_MAIN_SHA" ;;
-  "issue list") printf '%s' "$STUB_OPEN" ;;
+  "issue list"*) printf '%s' "$STUB_OPEN" ;;
 esac
 """
 
 
-def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = "") -> list[str]:
+def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = "", **extra: str) -> list[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     gh = bin_dir / "gh"
@@ -163,10 +169,17 @@ def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = 
         "RESULTS": results,
         "EVENT": "workflow_dispatch",
         "RUN_SHA": "abc123",
+        "RUN_ID": "1",
+        "RUN_ATTEMPT": "1",
+        "MAC_RESULT": "success",
+        "MAC_MAX_ATTEMPTS": REPORT["env"]["MAC_MAX_ATTEMPTS"],
+        **extra,
     }
     # Only the failure-issue step: the free score steps (KAN-247) run on a schedule only and have their own tests.
     script = "\n".join(s.get("run", "") for s in REPORT["steps"] if "if" not in s)
-    subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=True, timeout=30)
+    done = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=True, timeout=30,
+                          capture_output=True, text=True)
+    (tmp_path / "stdout.txt").write_text(done.stdout, encoding="utf-8")
     return log.read_text(encoding="utf-8").splitlines()
 
 
@@ -221,6 +234,91 @@ def test_failure_and_cancelled_still_count_as_failed(tmp_path: Path, bad: str) -
     assert sum(c.startswith("issue create") for c in calls) == 1
 
 
+# ---------- a Mac job GitHub dropped for want of a free Mac ----------
+
+needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="the stub gh runs the real filter through jq")
+MAC_NAME = JOBS["test-macos"]["name"]
+NOTE = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+
+def _mac_report(tmp_path: Path, results: str = "success cancelled skipped", *, attempt: str = "1",
+                job: dict[str, Any] | None = None, open_issues: str = "", **extra: str) -> list[str]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    mac = {"id": 55, "name": MAC_NAME, "conclusion": "cancelled", "runner_id": 0, "steps": [], **(job or {})}
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps({"jobs": [{"id": 54, "name": "Lint", "conclusion": "success"}, mac]}), encoding="utf-8")
+    env = {"MAC_RESULT": "cancelled", "RUN_ATTEMPT": attempt, "STUB_JOBS": str(jobs), "STUB_NOTES": NOTE, **extra}
+    return _run_report(tmp_path, results, "abc123", open_issues, **env)
+
+
+def _writes_to_issues(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith(("issue create", "issue comment", "issue close"))]
+
+
+@needs_bash
+@needs_jq
+@pytest.mark.parametrize("attempt", ["1", "2", "3"])
+@pytest.mark.parametrize("result", ["abandoned", "cancelled"])  # GitHub gives needs.*.result "abandoned" for a drop
+def test_a_dropped_mac_job_only_warns_while_it_will_be_re_run(tmp_path: Path, attempt: str, result: str) -> None:
+    calls = _mac_report(tmp_path, f"success {result} skipped", attempt=attempt, open_issues="7\n", MAC_RESULT=result)
+    assert _writes_to_issues(calls) == []
+    out = (tmp_path / "stdout.txt").read_text(encoding="utf-8")
+    assert f"::warning::No Mac was available for the Mac tests (attempt {attempt} of 4)" in out
+    assert any(f"/runs/1/attempts/{attempt}/jobs?" in c for c in calls)
+
+
+@needs_bash
+@needs_jq
+def test_the_last_attempt_opens_the_no_mac_issue_or_comments_on_the_open_one(tmp_path: Path) -> None:
+    calls = _mac_report(tmp_path / "new", attempt="4")
+    (create,) = _writes_to_issues(calls)
+    assert create.startswith("issue create") and "No Mac was available for the tests on main" in create
+    assert "--label nightly-failure" in create
+    calls = _mac_report(tmp_path / "open", attempt="4", open_issues="7\n")
+    (comment,) = _writes_to_issues(calls)
+    assert comment.startswith("issue comment 7")
+
+
+@needs_bash
+@needs_jq
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"results": "failure cancelled", "extra": {}},  # a drop and a real failure
+        {"results": "failure abandoned", "extra": {"MAC_RESULT": "abandoned"}},
+        {"job": {"conclusion": "failure", "runner_id": 9, "steps": [{}]}, "extra": {"MAC_RESULT": "failure"},
+         "results": "success failure"},  # a real Mac failure
+        {"extra": {"STUB_NOTES": "Canceling since a higher priority waiting request exists"}},
+        {"job": {"runner_id": 9}, "extra": {}},
+        {"job": {"steps": [{}]}, "extra": {}},
+        {"job": {"name": "Test (macOS)"}, "extra": {}},
+        {"extra": {"STUB_FAIL_JOBS": "1"}},
+        {"extra": {"STUB_FAIL_NOTES": "1"}},
+    ],
+)
+def test_anything_but_a_lone_drop_is_reported_as_a_failure(tmp_path: Path, case: dict[str, Any]) -> None:
+    calls = _mac_report(tmp_path, case.get("results", "success cancelled"), job=case.get("job"), **case["extra"])
+    (create,) = _writes_to_issues(calls)
+    assert create.startswith("issue create") and "Tests failed on main" in create
+
+
+@needs_bash
+def test_a_cancelled_job_that_is_not_the_mac_one_is_reported_without_asking_about_macs(tmp_path: Path) -> None:
+    calls = _run_report(tmp_path, "cancelled success", "abc123")
+    assert not any("/jobs?" in c for c in calls)
+    assert any("Tests failed on main" in c for c in calls)
+
+
+def test_the_report_and_the_re_run_script_agree() -> None:
+    script = load_script("mac_rerun")
+    assert REPORT["env"]["MAC_MAX_ATTEMPTS"] == str(script.MAX_ATTEMPTS) == "4"
+    assert REPORT["env"]["MAC_RESULT"] == "${{ needs.test-macos.result }}"
+    assert REPORT["env"]["RUN_ATTEMPT"] == "${{ github.run_attempt }}"
+    run = REPORT["steps"][0]["run"]
+    assert f'.name == "{script.JOB_NAME}"' in run and script.DROPPED_NOTE in run
+    assert script.JOB_NAME == MAC_NAME
+
+
 # ---------- KAN-246 / KAN-247: the nightly free score ----------
 
 FREE_STEPS = [s for s in REPORT["steps"] if "if" in s]
@@ -229,7 +327,9 @@ FREE_STEPS = [s for s in REPORT["steps"] if "if" in s]
 def test_free_score_steps_run_on_a_schedule_only_and_never_fail_the_report() -> None:
     assert len(FREE_STEPS) == 5 and len(FREE_STEPS) == len(REPORT["steps"]) - 1
     for step in FREE_STEPS:
-        assert step["if"] == "github.event_name == 'schedule'", step["name"]
+        # Only the comment is also limited to the first attempt: a re-run Mac job re-runs this job.
+        once = " && github.run_attempt == 1" if "gh issue comment" in step.get("run", "") else ""
+        assert step["if"] == "github.event_name == 'schedule'" + once, step["name"]
         assert step["continue-on-error"] is True, step["name"]
     assert "if" not in REPORT["steps"][0]  # the failure issue step still runs on every report
 

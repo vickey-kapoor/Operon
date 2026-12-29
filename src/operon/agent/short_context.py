@@ -17,8 +17,9 @@ from typing import Any
 from operon.agent.running_plan import visible_words
 from operon.agent.screenshot_trim import PLACEHOLDER, claude_dropped_count
 from operon.core.held_keys import holding_phrase
-from operon.core.secret_text import Needles, clean_text, default_masker
+from operon.core.secret_text import Needles, clean_text, default_masker, safe_end
 from operon.core.text_parts import join_text_parts
+from operon.core.untrusted import close_open_marks
 from operon.core.vault import SecretError
 
 # 3 to 5 turns stay whole: turns are condensed 3 at a time, so the request prefix is the same for 3 turns in a
@@ -101,7 +102,7 @@ def _one_line(text: str, limit: int) -> str:
     """``text`` with every run of whitespace (line breaks included) as one space, cut to ``limit``. Page, file and
     model text goes through here, so it cannot start a new line or a section of its own."""
     line = " ".join(text.split())
-    return line if len(line) <= limit else line[: limit - 3] + "..."
+    return line if len(line) <= limit else line[: safe_end(line, limit - 3)] + "..."
 
 
 def _note_line(note: PersonNote) -> str:
@@ -161,7 +162,8 @@ def _turn_line(turn: EarlierTurn, needles: Needles) -> str:
         pieces.append(f"{'asked for' if turn.not_done() else 'did'}: {actions}")
     if result := _masked_line(clean_text(turn.result, needles), _MAX_RESULT, needles):
         pieces.append(f"result: {result}")
-    return " | ".join(pieces)
+    # The cut can drop the mark that ends fetched web text (KAN-564).
+    return close_open_marks(" | ".join(pieces))
 
 
 def _turn_key(turn: EarlierTurn) -> str:
@@ -171,7 +173,7 @@ def _turn_key(turn: EarlierTurn) -> str:
 
 def _turn_lines(turns: Sequence[EarlierTurn], cache: SummaryCache) -> list[str]:
     try:
-        needles = default_masker().needles()  # one read of the stored secrets for the whole record
+        needles = default_masker().model.needles()  # one read of the stored secrets for the whole record
     except SecretError:
         cache.needles, cache.lines = None, {}
         return [f"{number}. {WITHHELD}" for number in range(1, len(turns) + 1)]
@@ -213,7 +215,8 @@ def render_summary(
     out.append("Earlier turns:")
     if first:
         out.append(f"({first} earlier turns not listed)")
-    out.extend(line[:MAX_SUMMARY_CHARS] for line in lines[first:])
+    # This cut can drop a closing mark too (KAN-564).
+    out.extend(close_open_marks(line[:MAX_SUMMARY_CHARS]) for line in lines[first:])
     return "\n".join(out)
 
 

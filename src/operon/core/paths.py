@@ -196,6 +196,11 @@ def runtime_dir() -> Path:
     return _env_path("OPERON_RUNTIME_ROOT", checkout / ".var" if checkout else user_config_dir())
 
 
+def remote_access_file() -> Path:
+    """The paired phones and the daily count (KAN-557, ``api/remote/pairing.py``; its lock ends in ``.lock``)."""
+    return runtime_dir() / "remote-access.json"
+
+
 def runs_dir() -> Path:
     """Return the local run-artifact directory."""
     return _env_path("OPERON_RUNS_ROOT", runtime_dir() / "runs")

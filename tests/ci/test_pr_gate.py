@@ -1303,9 +1303,9 @@ def test_label_calls_join_line_continuations() -> None:
     assert len(calls) == 2 and "--description" in calls[0], calls
 
 
-def test_claude_md_lists_every_paid_run_pattern() -> None:
-    """The rule in CLAUDE.md and the gate's list must agree."""
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+def test_merging_md_lists_every_paid_run_pattern() -> None:
+    """The rule in docs/merging.md and the gate's list must agree."""
+    text = (ROOT / "docs" / "merging.md").read_text(encoding="utf-8")
     section = text[text.index("**Paid-run exception") :]
     section = section[: section.index("\n- **")]
     named = {m.casefold() for m in re.findall(r"`([^`]+)`", section)}
@@ -1326,6 +1326,10 @@ def test_claude_md_lists_every_paid_run_pattern() -> None:
         "docs/CLAUDE-CODE-REFERENCE.md",
         "docs/CLAUDE.md",
         "tests/integration/CLAUDE.md",
+        "docs/merging.md",
+        "docs/lessons/agent.md",
+        "docs/commands.md",
+        "docs/benchmarks-reference.md",
         "src/operon/agents.md",
         "a/b/c/AGENTS.md",
     ],
@@ -1524,8 +1528,8 @@ def test_pr_gate_header_says_the_label_is_advisory() -> None:
     assert "The label is advisory" in text and "the classifier that judges a PR is never the PR's own copy" not in text
 
 
-def test_claude_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+def test_merging_md_hand_merge_needs_a_fresh_classify_and_lists_the_split() -> None:
+    text = (ROOT / "docs" / "merging.md").read_text(encoding="utf-8")
     assert "has first run main's `scripts/pr_gate.py classify`" in text
     assert "Waits for Vickey (`needs-vickey`)" in text and "Risky, not Vickey:" in text
     assert "Fable reviews only needs-vickey PRs" in text
@@ -2414,8 +2418,8 @@ def test_daily_note_says_paused() -> None:
     assert "\\nPause: %s\\n" in run and '"$mode" "$pause"' in run
 
 
-def test_claude_md_states_the_pause_rule() -> None:
-    text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+def test_merging_md_states_the_pause_rule() -> None:
+    text = (ROOT / "docs" / "merging.md").read_text(encoding="utf-8")
     assert "While an open issue labelled `auto-work-paused` exists" in text
 
 
@@ -2996,7 +3000,9 @@ def _free_modules() -> set[str]:
 # Eval modules that are still needs-vickey: judge_check calls the paid judge model, and live_desktop_bench is run by
 # hand by scripts/azure-desktop-runner/setup-runner.ps1 (its comment names it; the drift check reads that).
 # evals.waa (KAN-184) left this set when a paid workflow started running it (now waa-bench.yml).
-_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench"}
+# evals.practice_screens (KAN-577) calls a paid model when run by hand, and evals.practice imports it: both stay
+# needs-vickey.
+_UNREACHED_BUT_WAITING = {"evals.judge_check", "evals.live_desktop_bench", "evals.practice", "evals.practice_screens"}
 
 
 def _helper_modules() -> set[str]:
@@ -3311,7 +3317,7 @@ def test_every_eval_report_helper_is_a_real_file_under_a_paid_pattern() -> None:
 
 
 def test_the_closure_seeds_only_from_entry_points() -> None:
-    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING & {"evals.judge_check"})
+    assert _paid_eval_closure() == set(_evals_modules()) - _free_modules() - (_UNREACHED_BUT_WAITING - {"evals.live_desktop_bench"})
     assert "evals.live_bench" in _paid_eval_closure({"scripts/x.sh": "python -m evals.live_bench"})
 
 
@@ -3329,7 +3335,7 @@ def test_a_docs_rename_waits_when_either_name_is_not_docs() -> None:
 # only notice a listed workflow starting to look like a paid one.
 _PAID_WORKFLOWS = (
     "benchmark.yml", "grounding.yml", "osworld-bench.yml", "mind2web.yml", "webarena.yml", "sanity.yml", "webgames.yml",
-    "gate-dryrun.yml", "gate-dryrun-called.yml", "osworld-v2-tasks.yml",
+    "gate-dryrun.yml", "gate-dryrun-called.yml",
     "osworld-v2-bench.yml", "waa-bench.yml", "osworld-vm-start.yml", "osworld-vm-stop.yml",
     "osworld-full-bench.yml",
 )
@@ -3624,7 +3630,6 @@ def test_the_playbook_and_pipeline_skill_do_not_dispatch_ci_on_a_pr_branch() -> 
 _FREE_WORKFLOW_WRITES = {
     ".github/workflows/ci.yml": {("nightly-report", "issues")},  # the nightly failure issue
     ".github/workflows/security.yml": {("codeql", "security-events")},  # CodeQL results
-    ".github/workflows/dashboard-data.yml": {("import", "pull-requests")},  # the /bench results comment, on the import job only (KAN-245)
 }
 
 

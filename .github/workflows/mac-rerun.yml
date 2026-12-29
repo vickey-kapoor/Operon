@@ -1,0 +1,45 @@
+name: Re-run dropped Mac jobs
+
+# GitHub drops a macOS job when no Mac is free. This re-runs that one job, up to 3 times (scripts/mac_rerun.py).
+# Runs from main (workflow_run, schedule, workflow_dispatch use the default branch).
+# Checks out the default branch, never a PR head, never pull_request_target.
+# No secret but the workflow's own token.
+
+on:
+  # Safe: no data from the event is used; the script reads the runs through the API with main's code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Check code (tests, lint, types)"]
+    types: [completed]
+  # A run started with GITHUB_TOKEN (the gate's run on main) fires no workflow_run. Any other finished CI run,
+  # green ones included, sweeps and picks it up; the timer is the backup.
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run dropped Mac jobs
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80  # the script stops waiting after 70
+    # Every sweep is the same, so a pending one replaced by a newer one loses nothing.
+    concurrency:
+      group: mac-rerun
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write # re-run the one job, start the PR gate
+      checks: read # the job's annotation says whether it was dropped
+      pull-requests: read # is the head still the pull request's head
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Re-run dropped Mac jobs
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/mac_rerun.py

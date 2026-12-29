@@ -9,7 +9,7 @@ different with the same answers or leaves a recorded answer unused
 There are two kinds:
 
 - **Real Gemini runs** (`dyn_*`), copied from a paid run's artifact. To add one: open a
-  batch or `/bench` artifact, take `<report>/recordings/<task>.json`, read it (it holds the
+  batch's artifact, take `<report>/recordings/<task>.json`, read it (it holds the
   model's own words about the screen, nothing else), and copy it here. If a deliberate
   change alters what the loop does, re-record from the next paid run instead of editing
   the expected actions by hand. A recording made before KAN-313 (PR 427) did not save the

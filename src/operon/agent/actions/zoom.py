@@ -31,6 +31,9 @@ from typing import Any
 
 from operon.core.secret_text import cut_without_fragment
 from operon.models.usage import ModelUsage
+from operon.models.usage import (
+    merge_usage as merge_usage,  # the zoom's callers merge through here
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,24 +140,6 @@ def _point(response: dict) -> tuple[float, float, dict] | None:
         except (KeyError, TypeError, ValueError):
             continue
     return None
-
-
-def merge_usage(first: ModelUsage | None, second: ModelUsage | None) -> ModelUsage | None:
-    """Both requests' tokens and cost as one record, so the step's cost counts the zoom."""
-    if first is None or second is None:
-        return first or second
-
-    def add(a, b):
-        return None if a is None and b is None else (a or 0) + (b or 0)
-
-    return first.model_copy(update={
-        field: add(getattr(first, field), getattr(second, field))
-        for field in (
-            "input_tokens", "output_tokens", "total_tokens", "cache_creation_input_tokens",
-            "cache_read_input_tokens", "thoughts_tokens", "input_cost_usd", "output_cost_usd",
-            "estimated_cost_usd",
-        )
-    })
 
 
 @dataclass

@@ -19,6 +19,14 @@ from operon.agent.actions.translation import (
     normalize_computer_use_actions,
     translate_computer_use_action,
 )
+from operon.agent.ask_user import (
+    ASK_USER,
+    ASKED_MIXED,
+    GEMINI_DECLARATION,
+    ask_user_instruction,
+    ask_user_on,
+    question_action,
+)
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -29,6 +37,9 @@ from operon.agent.backends.base import (
 )
 from operon.agent.backends.model_adapter.backend import GAVE_UP_PREFIX
 from operon.agent.batch_hint import batch_instruction
+from operon.agent.follow_up import earlier_task_note
+from operon.agent.perception.smart_capture import LABEL, ExtraImage
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     plan_prompt_text,
     plan_reminder,
@@ -47,13 +58,16 @@ from operon.clients.gemini_computer_use import (
     GeminiComputerUseClient,
     GeminiComputerUseError,
     GeminiPromptBlockedError,
+    current_model_override,
+    use_model,
 )
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import mask_then_cut, saved_json, saved_text
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
+from operon.core.untrusted import is_marked_fetch, mark, mark_focus_titles
 from operon.models.capture import CaptureFrame
-from operon.models.execution import ToolOutput
+from operon.models.execution import ExecutedAction, ToolOutput
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
@@ -89,6 +103,37 @@ def _with_recent_screenshots_only(
             parts = [p for p in content["parts"] if "inline_data" not in p]
         pruned.append({**content, "parts": parts or [{"text": "(earlier screenshot omitted)"}]})
     return pruned
+
+
+def _with_step_images(contents: list[dict], images: list[ExtraImage]) -> list[dict]:
+    """``contents`` with the step's extra pictures (KAN-571) after the last turn's parts, in a copy; ``contents``
+    itself when there are none."""
+    if not images:
+        return contents
+    extra = [{"text": LABEL}, *({"inline_data": {"mime_type": i.media_type, "data": i.b64}} for i in images)]
+    return [*contents[:-1], {**contents[-1], "parts": [*contents[-1]["parts"], *extra]}]
+
+
+# Google's documented value for history written by another model; it calls it a last resort.
+_SKIP_SIGNATURE = "skip_thought_signature_validator"
+_SIGNATURE_KEYS = ("thoughtSignature", "thought_signature")
+
+
+def _without_signatures(contents: list[dict], turns: list[dict]) -> list[dict] | None:
+    """A copy of ``contents`` with the thought signatures of ``turns`` replaced; None when they carry none."""
+    changed = False
+    out: list[dict] = []
+    for content in contents:
+        if not any(content is turn for turn in turns):
+            out.append(content)
+            continue
+        parts = []
+        for part in content.get("parts", []):
+            signed = [key for key in _SIGNATURE_KEYS if key in part]
+            changed = changed or bool(signed)
+            parts.append({**part, **{key: _SKIP_SIGNATURE for key in signed}})
+        out.append({**content, "parts": parts})
+    return out if changed else None
 
 
 @dataclass(slots=True)
@@ -128,6 +173,8 @@ class _ConversationState:
     # Why the open calls did not run when a gate set them aside; the next answer
     # reports it instead of an outcome.
     not_run_reason: str | None = None
+    # The model turns in ``contents`` that the stronger model wrote (KAN-574): the same dicts, not copies.
+    strong_turns: list[dict] = field(default_factory=list)
 
 
 # The "give up" tool (KAN-202). Gemini's computer use tool has no way to say a task
@@ -151,9 +198,37 @@ GIVE_UP_FUNCTION: dict = {
 _ANSWERED_TOOLS = frozenset(_tools.TOOL_NAMES) | frozenset(STRUCTURE_TOOL_NAMES)
 
 
+# Tools whose answer can hold text from a file, a command, the screen or a web page (KAN-570). write_file's is
+# Operon's own words.
+_UNTRUSTED_TOOLS = _ANSWERED_TOOLS - {_tools.WRITE_FILE}
+
+
+def _model_text(result: ToolOutput) -> str:
+    """A tool's answer as the model reads it. The stored output stays as it is: the UI and task note parse it."""
+    if result.tool not in _UNTRUSTED_TOOLS or (result.tool == _tools.HTTP_GET and is_marked_fetch(result.output)):
+        return result.output
+    return mark(result.output)
+
+
+def _failure_text(executed: ExecutedAction) -> str:
+    """A failed action's detail for the model, marked when a tool failed, since the detail quotes its answer."""
+    detail = executed.detail or ""
+    last = executed.tool_outputs[-1] if executed.tool_outputs else None
+    if last is None or last.ok or last.tool not in _UNTRUSTED_TOOLS:
+        return mark_focus_titles(detail)
+    return mark(detail)
+
+
 def _give_up_call(function_calls: list[dict]) -> dict | None:
     """The turn's give_up call, if the model made one."""
     return next((call for call in function_calls if call.get("name") == GIVE_UP), None)
+
+
+def _ask_call(function_calls: list[dict]) -> dict | None:
+    """The turn's ask_user call, if ``OPERON_ASK_USER`` is on and the model made one (KAN-575)."""
+    if not ask_user_on():
+        return None
+    return next((call for call in function_calls if call.get("name") == ASK_USER), None)
 
 
 def _give_up_reason(call: dict, rationale: object) -> str:
@@ -224,6 +299,9 @@ class BrowserComputerUseBackend(AgentBackend):
         declared = getattr(client, "function_declarations", None)
         if isinstance(declared, list) and not any(d.get("name") == GIVE_UP for d in declared):
             client.function_declarations = [*declared, GIVE_UP_FUNCTION]
+        declared = getattr(client, "function_declarations", None)
+        if ask_user_on() and isinstance(declared, list) and not any(d.get("name") == ASK_USER for d in declared):
+            client.function_declarations = [*declared, GEMINI_DECLARATION]
         self.prompt_path = prompt_path
         self.browser_runtime = browser_runtime
         # The tools the client declares (RFC 0002); their skill notes join the prompt.
@@ -237,22 +315,59 @@ class BrowserComputerUseBackend(AgentBackend):
         self._conversations: dict[str, _ConversationState] = {}
         # Usage of a blocked (then retried) request, merged into the step's usage.
         self._blocked_usage: dict[str, ModelUsage] = {}
+        # KAN-574: the runs whose next turn goes to the stronger model, what was asked of it, and the usage of
+        # billed calls that failed before another model answered.
+        self._stronger: dict[str, str] = {}
+        self._stronger_calls: dict[str, dict[str, Any]] = {}
+        self._failed_usage: dict[str, ModelUsage] = {}
+        self._step_model: str | None = None  # the stronger model, when it did the latest step
         # Zoom before clicking on dense screens (KAN-82, OPERON_ZOOM; off by default).
         self.zoom = _zoom.zoom_settings()
 
+    def prompt_texts(self) -> dict[str, str]:
+        return {
+            "template": self._prompt_template,
+            "skills": self._skill_text,
+            "retry": self._retry_suffix,
+            "hints_heading": self._hint_text([("{note}", "")]),
+            "task_suffix": task_suffix(get_settings()),
+            "batch": batch_instruction(),
+            "plan": plan_prompt_text(running_plan_on(), None),
+            "tools": tool_text({
+                "functions": getattr(self.client, "function_declarations", None),
+                "environment": getattr(self.client, "environment", None),
+                "excluded": getattr(self.client, "excluded_predefined_functions", None),
+            }),
+            **({"ask_user": ask_user_instruction()} if ask_user_on() else {}),
+        }
+
     @property
     def model_label(self) -> str | None:
-        return getattr(self.client, "model", None) or None
+        return self._step_model or getattr(self.client, "model", None) or None
+
+    def use_stronger_model(self, run_id: str, on: bool) -> str | None:
+        model = get_settings().stuck_model if on else ""
+        self._stronger_calls.pop(run_id, None)
+        if model:
+            self._stronger[run_id] = model
+            return model
+        self._stronger.pop(run_id, None)
+        return None
+
+    def take_stronger_call(self, run_id: str) -> dict[str, Any] | None:
+        return self._stronger_calls.pop(run_id, None)
 
     async def perceive(self, screenshot: CaptureFrame, state: AgentState) -> ScreenPerception:
         # A step that fails before this ends must not report the previous step's files.
         self._last_debug_artifacts = None
+        self._step_model = None
         self._last_frames[state.run_id] = screenshot
         step_dir = Path(screenshot.artifact_path).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
         prompt_path = step_dir / "computer_use_prompt.txt"
         raw_path = step_dir / "computer_use_raw.json"
         parsed_path = step_dir / "computer_use_parsed.json"
+        usage_path = step_dir / "computer_use_usage.json"
 
         zoom_usage = None
         # The client's answers for this step (retries and zoom included), saved below
@@ -298,14 +413,32 @@ class BrowserComputerUseBackend(AgentBackend):
             except BaseException:
                 # The model never saw these hints: queue them again for the next try.
                 restore_hints(self._advisory_hints, saved_hints)
+                # The step has no answer, but its billed calls still count towards the run's cost.
+                usage = _zoom.merge_usage(
+                    self._blocked_usage.pop(state.run_id, None), self._failed_usage.pop(state.run_id, None)
+                )
+                if usage is not None:
+                    bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
                 raise
-            if self.zoom.enabled and _give_up_call(response_payload.get("function_calls") or []) is None:
-                response_payload, zoom_usage = await self._zoom_first_click(response_payload, screenshot, state)
+            asked = _ask_call(response_payload.get("function_calls") or [])
+            if (
+                self.zoom.enabled
+                and asked is None
+                and _give_up_call(response_payload.get("function_calls") or []) is None
+            ):
+                with use_model(self._stronger.get(state.run_id)):
+                    response_payload, zoom_usage = await self._zoom_first_click(response_payload, screenshot, state)
+            self._step_model = self._stronger.get(state.run_id)
             function_calls = response_payload.get("function_calls") or []
             conversation = self._conversations[state.run_id]
             conversation.last_calls = list(function_calls)
             conversation.last_rationale = response_payload.get("rationale")
-            if _give_up_call(function_calls) is None and any(_requires_confirmation(call) for call in function_calls):
+            if asked is not None:
+                # KAN-575: nothing of this turn runs, so nothing is ever held for a yes.
+                conversation.last_calls = []
+                if len(function_calls) > 1:
+                    conversation.not_run_reason = ASKED_MIXED
+            elif _give_up_call(function_calls) is None and any(_requires_confirmation(call) for call in function_calls):
                 conversation.held_calls = function_calls
                 conversation.held_rationale = conversation.last_rationale
 
@@ -323,7 +456,14 @@ class BrowserComputerUseBackend(AgentBackend):
             if "function_call" in response_payload
             else None
         )
-        if give_up is not None:
+        asked = _ask_call(response_payload.get("function_calls") or []) if model_turn else None
+        if asked is not None:
+            response_payload = {
+                **response_payload,
+                "action": question_action(asked.get("args")),
+                "active_subgoal": "ask the person",
+            }
+        elif give_up is not None:
             # The model gave up (KAN-202): the run ends as not done, with its reason.
             # Other calls in the same turn do not run.
             response_payload = {
@@ -374,7 +514,6 @@ class BrowserComputerUseBackend(AgentBackend):
                 }
             ),
         )
-        usage_path = step_dir / "computer_use_usage.json"
         if not model_turn:
             # No model call this step: the client's latest usage is the previous turn's,
             # and recording it again would count that turn twice.
@@ -389,6 +528,12 @@ class BrowserComputerUseBackend(AgentBackend):
         blocked_usage = self._blocked_usage.pop(state.run_id, None)
         if blocked_usage is not None:
             usage = _zoom.merge_usage(blocked_usage, usage)
+            if usage is not None:
+                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+        failed_usage = self._failed_usage.pop(state.run_id, None)
+        if failed_usage is not None:
+            # Second, so the record keeps the name of the model that answered.
+            usage = _zoom.merge_usage(usage, failed_usage)
             if usage is not None:
                 bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
         self._last_debug_artifacts = ModelDebugArtifacts(
@@ -560,7 +705,7 @@ class BrowserComputerUseBackend(AgentBackend):
         self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
     ) -> dict:
         try:
-            response_payload = await self._run_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+            response_payload = await self._ask_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
         except ModelBlockedError:
             raise
         except (GeminiComputerUseError, BackendCompatibilityError) as exc:
@@ -576,11 +721,20 @@ class BrowserComputerUseBackend(AgentBackend):
         # the first turn's conversation (and its answer) stays as _run_turn left it.
         retry_prompt = prompt + self._retry_suffix
         first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+        strong = self._stronger.get(state.run_id)
         try:
-            retry_payload = await self.client.run_step(
-                prompt=retry_prompt,
-                screenshot_path=screenshot.artifact_path,
-            )
+            images = self.step_images_for(state.run_id, screenshot.artifact_path)
+            if images:
+                # ``run_step`` builds its own request, which cannot carry the pictures: build the same one here.
+                first = self._build_user_content(prompt=retry_prompt, image_path=Path(screenshot.artifact_path))
+                with use_model(strong):
+                    retry_payload = await self.client.generate_turn(contents=_with_step_images([first], images))
+            else:
+                with use_model(strong):
+                    retry_payload = await self.client.run_step(
+                        prompt=retry_prompt,
+                        screenshot_path=screenshot.artifact_path,
+                    )
         except (GeminiComputerUseError, BackendCompatibilityError):
             # The first turn's usage is already what the client holds unless the failed
             # retry recorded its own: then both were paid for and perceive sums them.
@@ -602,6 +756,8 @@ class BrowserComputerUseBackend(AgentBackend):
             model_content = retry_payload.get("model_content")
             if isinstance(model_content, dict):
                 conversation.contents.append({"role": "model", "parts": model_content.get("parts", [])})
+                if strong:
+                    conversation.strong_turns.append(conversation.contents[-1])
             if retry_payload.get("function_calls"):
                 conversation.pending_function_names = [
                     function_call.get("name")
@@ -610,6 +766,64 @@ class BrowserComputerUseBackend(AgentBackend):
                 ]
             self._conversations[state.run_id] = conversation
         return retry_payload if not self._needs_stronger_retry(retry_payload) else response_payload
+
+    async def _ask_turn(
+        self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
+    ) -> dict:
+        """One turn, from the stronger model when the loop asked for it (KAN-574). An API error there asks the
+        normal model instead, but not after a timeout: that call may be billed and is not counted against the
+        dollar cap. Only which model is asked changes, never an action."""
+        run_id = state.run_id
+        strong = self._stronger.get(run_id)
+        if strong:
+            call = self._stronger_calls[run_id] = {"model": strong, "fell_back": False}
+            try:
+                with use_model(strong):
+                    return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+            except GeminiComputerUseError as exc:
+                if exc.timed_out:
+                    raise
+                logger.warning("The stronger model %s failed; asking the normal model: %s", strong, exc)
+                self._stronger.pop(run_id, None)
+                call["fell_back"] = True
+        try:
+            return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+        except GeminiComputerUseError as exc:
+            # The API may refuse history another model signed (a 400): try once without those signatures.
+            conversation = self._conversations.get(run_id)
+            if exc.status != 400 or conversation is None:
+                raise
+            replaced = _without_signatures(conversation.contents, conversation.strong_turns)
+            if replaced is None:
+                raise
+            logger.warning("Retrying without the stronger model's thought signatures after: %s", exc)
+            original, strong_turns = conversation.contents, conversation.strong_turns
+            conversation.contents, conversation.strong_turns = replaced, []
+            try:
+                return await self._run_turn_keeping_usage(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+            except BaseException:
+                conversation.contents, conversation.strong_turns = original, strong_turns
+                raise
+
+    def _client_usage(self) -> ModelUsage | None:
+        return self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+
+    async def _run_turn_keeping_usage(
+        self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
+    ) -> dict:
+        """``_run_turn``; a failed call that reported usage was billed, so keep it for the step's usage record."""
+        before = self._client_usage()
+        try:
+            return await self._run_turn(prompt=prompt, screenshot=screenshot, state=state, hints=hints)
+        except BaseException:
+            after = self._client_usage()
+            if after is not before:
+                self._add_failed_usage(state.run_id, after)
+            raise
+
+    def _add_failed_usage(self, run_id: str, usage: ModelUsage | None) -> None:
+        if isinstance(usage, ModelUsage):
+            self._failed_usage[run_id] = _zoom.merge_usage(self._failed_usage.get(run_id), usage) or usage
 
     async def _run_turn(
         self, *, prompt: str, screenshot: CaptureFrame, state: AgentState, hints: list[tuple[str, str]] | None = None
@@ -626,6 +840,7 @@ class BrowserComputerUseBackend(AgentBackend):
             pending_function_names=list(conversation.pending_function_names),
             held_calls=list(conversation.held_calls),
             last_calls=list(conversation.last_calls),
+            strong_turns=list(conversation.strong_turns),
         )
         if conversation.pending_function_names:
             # Always answer the model's open tool call before asking again: the API
@@ -653,7 +868,7 @@ class BrowserComputerUseBackend(AgentBackend):
                 # their keys stay as they left them (KAN-459).
                 calls_ran = calls_run(conversation.action_ends, recorded[-1].batch_failed_index or 0)
                 conversation.key_hold = _hold_after(conversation.last_calls[:calls_ran], conversation.key_hold)
-                failed = recorded[-1].detail
+                failed = _failure_text(recorded[-1])
                 if not calls_ran and conversation.turn_part_ran:
                     # The replay of the dialog's action failed at once: what it did the first time still stands.
                     already = (
@@ -737,7 +952,8 @@ class BrowserComputerUseBackend(AgentBackend):
                     else conversation.contents
                 )
                 sent = self._short_context(sent, state.run_id)
-                response_payload = await self.client.generate_turn(contents=sent)
+                images = self.step_images_for(state.run_id, screenshot.artifact_path)
+                response_payload = await self.client.generate_turn(contents=_with_step_images(sent, images))
             except GeminiPromptBlockedError as blocked:
                 # An API-call retry, not a change to any model action: same turn, older
                 # screenshots dropped. The stored history is only replaced if it succeeds.
@@ -754,11 +970,20 @@ class BrowserComputerUseBackend(AgentBackend):
                 if pruned_view == sent:
                     # Nothing to drop from what was actually sent: an identical request would just be blocked again.
                     raise ModelBlockedError(blocked.block_reason) from blocked
-                first_usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+                first_usage = self._client_usage()
                 try:
-                    response_payload = await self.client.generate_turn(contents=pruned_view)
-                except GeminiPromptBlockedError as again:
-                    raise ModelBlockedError(again.block_reason) from again
+                    try:
+                        response_payload = await self.client.generate_turn(
+                            contents=_with_step_images(pruned_view, images)
+                        )
+                    except GeminiPromptBlockedError as again:
+                        raise ModelBlockedError(again.block_reason) from again
+                except BaseException:
+                    # The caller keeps the client's latest usage. If the retry recorded its own, that would
+                    # drop the blocked request's; if it recorded none, the latest is still the blocked one.
+                    if self._client_usage() is not first_usage:
+                        self._add_failed_usage(state.run_id, first_usage)
+                    raise
                 if isinstance(first_usage, ModelUsage):
                     self._blocked_usage[state.run_id] = first_usage
                 conversation.contents = pruned
@@ -769,6 +994,8 @@ class BrowserComputerUseBackend(AgentBackend):
         model_content = response_payload.get("model_content")
         if isinstance(model_content, dict):
             conversation.contents.append({"role": "model", "parts": model_content.get("parts", [])})
+            if current_model_override():
+                conversation.strong_turns.append(conversation.contents[-1])
         if response_payload.get("function_calls"):
             conversation.pending_function_names = [
                 function_call.get("name")
@@ -809,9 +1036,9 @@ class BrowserComputerUseBackend(AgentBackend):
             previous_summary=state.observation_history[-1].summary if state.observation_history else "none",
             retry_counts=json.dumps(state.retry_counts, sort_keys=True),
             advisory_hints=hint_block,
-        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + plan_prompt_text(
+        ) + self._skill_text + task_suffix(get_settings()) + batch_instruction() + ask_user_instruction() + plan_prompt_text(
             running_plan_on(), state
-        ) + task_files_note(state)
+        ) + task_files_note(state) + earlier_task_note(state)
 
     @staticmethod
     def _subgoal_for_calls(function_calls: list[dict]) -> str:
@@ -970,8 +1197,8 @@ class BrowserComputerUseBackend(AgentBackend):
                 payload["error"] = f"Not run: {error}" if error else "This call did not run."
             elif result.ok:
                 payload.pop("error", None)
-                payload["output"] = result.output
+                payload["output"] = _model_text(result)
             else:
-                payload["error"] = result.output
+                payload["error"] = _model_text(result)
 
 

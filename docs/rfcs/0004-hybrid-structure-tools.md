@@ -41,10 +41,11 @@ KAN-270 built the interface and gates; KAN-271 (browser), KAN-272 (Linux AT-SPI)
 KAN-273 (OSWorld VM) and KAN-275 (Windows UIA) added the backends; KAN-274 logs which way each
 step went. See [`../structure-tools.md`](../structure-tools.md).
 
-Wiring today: `OPERON_STRUCTURE` defaults to off. `api/runtime/loops.py:_with_tools` attaches
+Wiring today: `OPERON_STRUCTURE` defaults to off; `OPERON_STRUCTURE_READ` (also off, KAN-562) offers `read_controls`
+alone and refuses acting by name. `api/runtime/loops.py:_with_tools` attaches
 the tools only when the backend is Gemini `computer_use`. A registry-model run does not get
 them. Guest machines without a structure backend answer that structure is not available.
-The `waa` environment refuses to start while tools or structure are on.
+The `waa` environment refuses to start while tools or either structure switch are on.
 
 ## 4. Why this is not a rejected idea
 

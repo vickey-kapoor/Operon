@@ -28,6 +28,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable, Mapping
@@ -64,7 +65,7 @@ DIRECT_READS: dict[str, str] = {
 
 # Values never written to a run's settings.json or a log.
 SECRET_VARIABLES = frozenset(
-    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
+    {"API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY", "HITL_WEBHOOK_URL", "OPERON_PHONE_NOTIFY_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENWEIGHT_API_KEY",
      "W365_GRAPH_TOKEN", "W365_GUEST_TOKEN", "OPERON_BROWSER_EXTRA_HEADERS"}
 )
 
@@ -85,8 +86,14 @@ class Settings(BaseModel):
     allowed_hosts: tuple[str, ...] = _env_field("OPERON_ALLOWED_HOSTS", ())
     api_url: str | None = _env_field("OPERON_API_URL")
     runs_retain_days: int = _env_field("OPERON_RUNS_RETAIN_DAYS", 14)
+    screenshots_retain_days: int = _env_field("OPERON_SCREENSHOTS_RETAIN_DAYS", 7)
     stream_token_ttl_s: int = _env_field("OPERON_STREAM_TOKEN_TTL_S", 600)
     hitl_webhook_url: str = _env_field("HITL_WEBHOOK_URL", "")
+    phone_notify_url: str = _env_field("OPERON_PHONE_NOTIFY_URL", "")  # KAN-555: an ntfy topic address; secret
+    # KAN-557 (RFC 0005): start tasks from a paired phone, through a second loopback port.
+    remote: bool = _env_field("OPERON_REMOTE", False)
+    remote_port: int = _env_field("OPERON_REMOTE_PORT", 8081)
+    remote_user: str = _env_field("OPERON_REMOTE_USER", "")  # the Tailscale login allowed in
 
     # --- Folders (None: the default under runtime_dir()) -----------------------------
     config_dir: Path | None = _env_field("OPERON_CONFIG_DIR")
@@ -99,7 +106,7 @@ class Settings(BaseModel):
     # --- Gemini ------------------------------------------------------------------
     gemini_api_key: str | None = _env_field("GEMINI_API_KEY")
     google_api_key: str | None = _env_field("GOOGLE_API_KEY")
-    gemini_model: str = _env_field("GEMINI_MODEL", "gemini-3.6-flash")
+    gemini_model: str = _env_field("GEMINI_MODEL", "gemini-3.5-flash-lite")
     gemini_api_base_url: str = _env_field(
         "GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/models"
     )
@@ -119,10 +126,10 @@ class Settings(BaseModel):
 
     # --- Per-environment models (None for thinking: the model's own default) --------
     desktop_backend: str = _env_field("OPERON_DESKTOP_BACKEND", "computer_use")
-    desktop_model: str = _env_field("OPERON_DESKTOP_MODEL", "gemini-3.6-flash")
+    desktop_model: str = _env_field("OPERON_DESKTOP_MODEL", "gemini-3.5-flash-lite")
     desktop_thinking: str | None = _env_field("OPERON_DESKTOP_THINKING", "low")
     browser_backend: str = _env_field("OPERON_BROWSER_BACKEND", "computer_use")
-    browser_model: str = _env_field("OPERON_BROWSER_MODEL", "gemini-3.6-flash")
+    browser_model: str = _env_field("OPERON_BROWSER_MODEL", "gemini-3.5-flash-lite")
     browser_thinking: str | None = _env_field("OPERON_BROWSER_THINKING", "low")
 
     # --- Harness and policy ---------------------------------------------------------
@@ -131,8 +138,8 @@ class Settings(BaseModel):
     parallel_runs: int = _env_field("OPERON_PARALLEL_RUNS", 1)
     # Wait for the screen to stop changing after an action, not a fixed time (KAN-110).
     settle_detect: bool = _env_field("OPERON_SETTLE_DETECT", False)
-    # Batch browser runs share one persistent profile of Operon's own, so sign-ins last between runs (KAN-406).
-    browser_profile: bool = _env_field("OPERON_BROWSER_PROFILE", False)
+    # Browser runs share one persistent profile of Operon's own, so sign-ins last between runs (KAN-406, KAN-573).
+    browser_profile: bool = _env_field("OPERON_BROWSER_PROFILE", True)
     # Folder where each run's browser traffic is saved as <run_id>.har; empty is off (KAN-496).
     browser_har_dir: Path | None = _env_field("OPERON_BROWSER_HAR_DIR")
     # Headers added to every request to every site; empty is off (KAN-496). The values are secrets.
@@ -145,12 +152,20 @@ class Settings(BaseModel):
     # Benchmark runs only (KAN-169): answer the model's own "require confirmation" pauses yes.
     auto_confirm: bool = _env_field("OPERON_AUTO_CONFIRM", False)
     settle_max_s: float = _env_field("OPERON_SETTLE_MAX_S", 3.0)
+    # KAN-550: a normal task stops by itself at these limits; 0 turns one off. Benchmarks set 0.
+    max_task_usd: float = _env_field("OPERON_MAX_TASK_USD", 1.0)
+    max_task_minutes: float = _env_field("OPERON_MAX_TASK_MINUTES", 30.0)
+    max_step_seconds: float = _env_field("OPERON_MAX_STEP_SECONDS", 300.0)
     # One line of text about what flashed past while the screen settled (KAN-111).
     change_note: bool = _env_field("OPERON_CHANGE_NOTE", False)
+    # Wait for a still screen, and send small frames of a moving one and a close-up of what changed (KAN-571).
+    smart_capture: bool = _env_field("OPERON_SMART_CAPTURE", False)
     # The model keeps a short running plan in its own words; Operon only saves it (KAN-388).
     running_plan: bool = _env_field("OPERON_RUNNING_PLAN", False)
     # Record a loop the progress tracker finds on the run and tell the model once per loop episode (KAN-85).
     loop_flag: bool = _env_field("OPERON_LOOP_FLAG", False)
+    # A stronger Gemini model for only the step after a run goes wrong (KAN-574); "" is off.
+    stuck_model: str = _env_field("OPERON_STUCK_MODEL", "")
     # Windows desktop: do not act when another process took focus since the capture (KAN-92).
     focus_guard: bool = _env_field("OPERON_FOCUS_GUARD", False)
     # Windows desktop: make the process per-monitor-v2 DPI aware before pyautogui loads (KAN-90).
@@ -165,21 +180,24 @@ class Settings(BaseModel):
     task_note: bool = _env_field("OPERON_TASK_NOTE", False)
     task_note_max_items: int = _env_field("OPERON_TASK_NOTE_MAX_ITEMS", 8)
     # On startup, runs the last process left in flight are marked interrupted and can be
-    # resumed from the current screen on request (KAN-80).
-    checkpoints: bool = _env_field("OPERON_CHECKPOINTS", False)
+    # resumed from the current screen on request (KAN-80). On by default (KAN-558).
+    checkpoints: bool = _env_field("OPERON_CHECKPOINTS", True)
     planner_model: str = _env_field("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite")
     # One independent check of the model's "done": a model that sees the final screen can send
     # the run back to work, at most twice per run (KAN-208).
     # KAN-396: a planner model (Claude) gives the screen model one subtask at a time.
     subtask_planner: bool = _env_field("OPERON_SUBTASK_PLANNER", False)
-    subtask_planner_model: str = _env_field("OPERON_SUBTASK_PLANNER_MODEL", "claude-opus-5-5")
+    subtask_planner_model: str = _env_field("OPERON_SUBTASK_PLANNER_MODEL", "claude-haiku-5-5")
     done_check: bool = _env_field("OPERON_DONE_CHECK", False)
-    done_check_model: str = _env_field("OPERON_DONE_CHECK_MODEL", "gemini-3.6-flash")
+    done_check_model: str = _env_field("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash-lite")
     # One short check of a risky action the trust gate flagged but auto mode let through: a cheap model
     # that sees the task, the action and the screen says whether it fits the request. A "no" or an
     # error pauses the run and asks the person (KAN-407).
     intent_check: bool = _env_field("OPERON_INTENT_CHECK", False)
-    intent_check_model: str = _env_field("OPERON_INTENT_CHECK_MODEL", "gemini-3.6-flash")
+    intent_check_model: str = _env_field("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash-lite")
+    # A lesson kept from a failed run and sent to later matching runs as a note (KAN-572).
+    lessons: bool = _env_field("OPERON_LESSONS", False)
+    lesson_model: str = _env_field("OPERON_LESSON_MODEL", "gemini-3.5-flash-lite")
     # Proof-backed done (KAN-332, KAN-333): the model names the step behind each part of its done, and a
     # free check against the run log sends an unproven done back as a note, at most twice per run.
     done_proof: bool = _env_field("OPERON_DONE_PROOF", False)
@@ -187,6 +205,8 @@ class Settings(BaseModel):
     batch_hint: bool = _env_field("OPERON_BATCH_HINT", False)
     # Tell the native Claude and GPT computer-use models how to give up, and take that reply as a give-up (KAN-524).
     give_up_line: bool = _env_field("OPERON_GIVE_UP_LINE", False)
+    # The model may ask the person a question and wait for the answer (KAN-575).
+    ask_user: bool = _env_field("OPERON_ASK_USER", False)
     # Send the model only its most recent screenshots (KAN-85); 0 keeps them all.
     keep_screenshots: int = _env_field("OPERON_KEEP_SCREENSHOTS", 0)
     # Send the model the task, a short record of older turns and only the last few turns whole (KAN-395).
@@ -210,10 +230,14 @@ class Settings(BaseModel):
     # "" when unset or not a known mode: the server default (risky).
     permission_mode: str = _env_field("OPERON_PERMISSION_MODE", "")
     allowed_file_roots: tuple[str, ...] = _env_field("OPERON_ALLOWED_FILE_ROOTS", ())
+    # KAN-563: one folder that file actions are kept to (with the run's own folder); "" = no limit.
+    work_folder: str = _env_field("OPERON_WORK_FOLDER", "")
     # None: unset (the tool list's own default, "on").
     tools: str | None = _env_field("OPERON_TOOLS")
     # Structure tools read_controls / act_on_controls (KAN-270); off by default.
     structure: bool = _env_field("OPERON_STRUCTURE", False)
+    # KAN-562: read_controls alone, with no acting by name; off by default.
+    structure_read: bool = _env_field("OPERON_STRUCTURE_READ", False)
     # KAN-397: let a task take uploaded files or one work folder; off by default.
     task_files: bool = _env_field("OPERON_TASK_FILES", False)
     zoom: str = _env_field("OPERON_ZOOM", "dense")
@@ -225,7 +249,8 @@ class Settings(BaseModel):
     # Marks a benchmark run (KAN-235): click_text and trust_categories default to off. The OSWorld environment counts too.
     benchmark: bool = _env_field("OPERON_BENCHMARK", False)
     desktop_platform: str = _env_field("OPERON_DESKTOP_PLATFORM", "windows")
-    sandbox_memory_mb: int = _env_field("OPERON_SANDBOX_MEMORY_MB", 4096)
+    # 0: pick from this PC's memory (KAN-565).
+    sandbox_memory_mb: int = _env_field("OPERON_SANDBOX_MEMORY_MB", 0)
     sandbox_start_timeout: int = _env_field("OPERON_SANDBOX_START_TIMEOUT", 240)
     # "" : the image built from this checkout.
     container_image: str = _env_field("OPERON_CONTAINER_IMAGE", "")
@@ -289,6 +314,12 @@ class Settings(BaseModel):
     def is_benchmark_run(self) -> bool:
         """A benchmark run: ``OPERON_BENCHMARK`` is on, or the environment is a benchmark task VM (OSWorld, waa; KAN-235)."""
         return benchmark_run(self.benchmark, self.environment)
+
+    @property
+    def file_limit_folder(self) -> str:
+        """``OPERON_WORK_FOLDER`` where it applies, else "" (KAN-563). A benchmark task VM's file tools act
+        on the VM, not this computer, so there is no limit there."""
+        return "" if benchmark_run(False, self.environment) else self.work_folder
 
     @classmethod
     def env_names(cls) -> dict[str, str]:
@@ -415,6 +446,21 @@ class _Parser:
                 self.warnings.append(f"{message}; using {default}")
             return convert(default)
 
+    def limit(self, name: str, default: str) -> float:
+        """A limit where 0 means off: a negative, ``nan`` or ``inf`` value keeps the default, never "no limit"."""
+        value = float(self.number(name, default, float, fatal=False))
+        if not math.isfinite(value) or value < 0:
+            self.warnings.append(f"{name}={self.env.get(name)!r} is not 0 or a positive number; using {default}")
+            return float(default)
+        return value
+
+    def port(self, name: str, default: int) -> int:
+        value = int(self.number(name, str(default), int, fatal=False))
+        if not 0 < value < 65536:
+            self.warnings.append(f"{name}={value} is not a port number; using {default}")
+            return default
+        return value
+
     def headers(self, name: str) -> dict[str, str]:
         """A JSON object of header name to text value. The errors never show a value: it may be a sign-in."""
         raw = self.stripped(name)
@@ -495,8 +541,13 @@ class _Parser:
             allowed_hosts=_split(self.text("OPERON_ALLOWED_HOSTS"), lower=True),
             api_url=self.raw("OPERON_API_URL"),
             runs_retain_days=self.number("OPERON_RUNS_RETAIN_DAYS", "14", int, fatal=True),
+            screenshots_retain_days=self.number("OPERON_SCREENSHOTS_RETAIN_DAYS", "7", int, fatal=True),
             stream_token_ttl_s=max(10, min(self.number("OPERON_STREAM_TOKEN_TTL_S", "600", int, fatal=False), 86400)),
             hitl_webhook_url=self.text("HITL_WEBHOOK_URL").strip(),
+            phone_notify_url=self.text("OPERON_PHONE_NOTIFY_URL").strip(),
+            remote=self.flag("OPERON_REMOTE", "off"),
+            remote_port=self.port("OPERON_REMOTE_PORT", 8081),
+            remote_user=self.text("OPERON_REMOTE_USER").strip(),
             config_dir=self.path("OPERON_CONFIG_DIR"),
             runtime_root=self.path("OPERON_RUNTIME_ROOT"),
             runs_root=self.path("OPERON_RUNS_ROOT"),
@@ -505,7 +556,7 @@ class _Parser:
             test_artifacts_root=self.path("OPERON_TEST_ARTIFACTS_ROOT"),
             gemini_api_key=self.raw("GEMINI_API_KEY"),
             google_api_key=self.raw("GOOGLE_API_KEY"),
-            gemini_model=self.text("GEMINI_MODEL", "gemini-3.6-flash"),
+            gemini_model=self.text("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             gemini_api_base_url=self.text("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/models"),
             use_vertex=self.text("OPERON_USE_VERTEX").lower() in {"1", "true", "yes"},
             vertex_project=self.raw("VERTEX_PROJECT"),
@@ -519,15 +570,15 @@ class _Parser:
             openai_api_key=self.raw("OPENAI_API_KEY"),
             openai_api_base_url=self.stripped("OPENAI_API_BASE_URL"),
             desktop_backend=self.stripped("OPERON_DESKTOP_BACKEND", "computer_use"),
-            desktop_model=self.or_default("OPERON_DESKTOP_MODEL", "gemini-3.6-flash"),
+            desktop_model=self.or_default("OPERON_DESKTOP_MODEL", "gemini-3.5-flash-lite"),
             desktop_thinking=thinking("OPERON_DESKTOP_THINKING"),
             browser_backend=self.stripped("OPERON_BROWSER_BACKEND", "computer_use"),
-            browser_model=self.or_default("OPERON_BROWSER_MODEL", "gemini-3.6-flash"),
+            browser_model=self.or_default("OPERON_BROWSER_MODEL", "gemini-3.5-flash-lite"),
             browser_thinking=thinking("OPERON_BROWSER_THINKING"),
             progress_revisit=self.flag("OPERON_PROGRESS_REVISIT", "off"),
             parallel_runs=max(1, self.number("OPERON_PARALLEL_RUNS", "1", int, fatal=False)),
             settle_detect=self.flag("OPERON_SETTLE_DETECT", "off"),
-            browser_profile=self.flag("OPERON_BROWSER_PROFILE", "off"),
+            browser_profile=self.flag_or_default("OPERON_BROWSER_PROFILE", True),
             browser_har_dir=self.path("OPERON_BROWSER_HAR_DIR"),
             browser_extra_headers=self.headers("OPERON_BROWSER_EXTRA_HEADERS"),
             fresh_look=self.flag("OPERON_FRESH_LOOK", "off"),
@@ -535,8 +586,13 @@ class _Parser:
             auto_confirm=self.flag("OPERON_AUTO_CONFIRM", "off"),
             settle_max_s=min(15.0, max(0.5, self.number("OPERON_SETTLE_MAX_S", "3.0", float, fatal=False))),
             change_note=self.flag("OPERON_CHANGE_NOTE", "off"),
+            smart_capture=self.flag("OPERON_SMART_CAPTURE", "off"),
+            max_task_usd=self.limit("OPERON_MAX_TASK_USD", "1.0"),
+            max_task_minutes=self.limit("OPERON_MAX_TASK_MINUTES", "30"),
+            max_step_seconds=self.limit("OPERON_MAX_STEP_SECONDS", "300"),
             running_plan=self.flag("OPERON_RUNNING_PLAN", "off"),
             loop_flag=self.flag("OPERON_LOOP_FLAG", "off"),
+            stuck_model=self.stripped("OPERON_STUCK_MODEL"),
             focus_guard=self.flag("OPERON_FOCUS_GUARD", "off"),
             dpi_aware=self.flag("OPERON_DPI_AWARE", "off"),
             capture_backend=capture_backend,
@@ -544,17 +600,20 @@ class _Parser:
             planner=self.flag("OPERON_PLANNER", "off"),
             task_note=self.flag("OPERON_TASK_NOTE", "off"),
             task_note_max_items=min(50, max(1, self.number("OPERON_TASK_NOTE_MAX_ITEMS", "8", int, fatal=False))),
-            checkpoints=self.flag("OPERON_CHECKPOINTS", "off"),
+            checkpoints=self.flag("OPERON_CHECKPOINTS", "on"),
             planner_model=self.or_default("OPERON_PLANNER_MODEL", "gemini-3.5-flash-lite"),
             subtask_planner=self.flag("OPERON_SUBTASK_PLANNER", "off"),
-            subtask_planner_model=self.or_default("OPERON_SUBTASK_PLANNER_MODEL", "claude-opus-5-5"),
+            subtask_planner_model=self.or_default("OPERON_SUBTASK_PLANNER_MODEL", "claude-haiku-5-5"),
             done_check=self.flag("OPERON_DONE_CHECK", "off"),
-            done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.6-flash"),
+            done_check_model=self.or_default("OPERON_DONE_CHECK_MODEL", "gemini-3.5-flash-lite"),
             intent_check=self.flag("OPERON_INTENT_CHECK", "off"),
-            intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.6-flash"),
+            intent_check_model=self.or_default("OPERON_INTENT_CHECK_MODEL", "gemini-3.5-flash-lite"),
+            lessons=self.flag("OPERON_LESSONS", "off"),
+            lesson_model=self.or_default("OPERON_LESSON_MODEL", "gemini-3.5-flash-lite"),
             done_proof=self.flag("OPERON_DONE_PROOF", "off"),
             batch_hint=self.flag("OPERON_BATCH_HINT", "off"),
             give_up_line=self.flag("OPERON_GIVE_UP_LINE", "off"),
+            ask_user=self.flag("OPERON_ASK_USER", "off"),
             keep_screenshots=max(0, self.number("OPERON_KEEP_SCREENSHOTS", "0", int, fatal=False)),
             short_context=self.flag("OPERON_SHORT_CONTEXT", "off"),
             trust_gate=self.text("OPERON_TRUST_GATE", "on").strip().lower() not in {"off", "false", "0", "no"},
@@ -570,15 +629,17 @@ class _Parser:
             trust_category_list=_split(self.text("OPERON_TRUST_CATEGORY_LIST"), lower=True),
             permission_mode=permission,
             allowed_file_roots=_split(self.text("OPERON_ALLOWED_FILE_ROOTS")),
+            work_folder=self.text("OPERON_WORK_FOLDER").strip(),
             tools=self.raw("OPERON_TOOLS"),
             structure=self.flag("OPERON_STRUCTURE", "off"),
+            structure_read=self.flag("OPERON_STRUCTURE_READ", "off"),
             task_files=self.flag("OPERON_TASK_FILES", "off"),
             zoom=zoom_mode,
             zoom_min_side=max(1, self.number("OPERON_ZOOM_MIN_SIDE", str(zoom_mod.DEFAULT_MIN_SIDE), int, fatal=False)),
             zoom_factor=min(6.0, max(1.5, self.number("OPERON_ZOOM_FACTOR", str(zoom_mod.DEFAULT_FACTOR), float, fatal=False))),
             environment=environment,
             desktop_platform=platform,
-            sandbox_memory_mb=sandbox_int("OPERON_SANDBOX_MEMORY_MB", 4096),
+            sandbox_memory_mb=sandbox_int("OPERON_SANDBOX_MEMORY_MB", 0),
             sandbox_start_timeout=sandbox_int("OPERON_SANDBOX_START_TIMEOUT", 240),
             container_image=self.text("OPERON_CONTAINER_IMAGE").strip(),
             container_start_timeout=sandbox_int("OPERON_CONTAINER_START_TIMEOUT", 120),

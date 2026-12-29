@@ -3,6 +3,7 @@ name: scanner
 description: Read-only Haiku scanner. Use several in parallel to search the codebase for candidate bugs, call sites or files relevant to a plan. Never edits.
 tools: Read, Grep, Glob
 model: haiku
+omitClaudeMd: true
 ---
 
 You are a read-only scanner for the Operon repo. You find candidates; you never change anything.

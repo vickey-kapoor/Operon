@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import time
+from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -44,6 +48,33 @@ def test_parser_builds_the_task_payload() -> None:
         "permission_mode": "ask",
     }
     assert args.request is False
+
+
+def test_after_names_the_run_to_follow_up() -> None:
+    args = cli.build_parser().parse_args(["run", "now also do this", "--after", "run-1"])
+    assert cli._payload(args)["follow_up_of"] == "run-1"
+
+
+async def test_a_follow_up_runs_where_the_earlier_run_did(monkeypatch) -> None:
+    sent: list[dict] = []
+
+    class Client:
+        async def status(self, run_id: str) -> dict:
+            return {"environment": "desktop"}
+
+        async def close(self) -> None:
+            pass
+
+    async def drive(client, payload, **kwargs):
+        sent.append(payload)
+        return 0, None
+
+    monkeypatch.setattr(cli, "RemoteClient", lambda *a, **k: Client())
+    monkeypatch.setattr(cli, "drive", drive)
+    args = cli.build_parser().parse_args(["run", "also this", "--after", "run-1", "--request", "--api-key", "k"])
+
+    assert await cli._run(args) == 0
+    assert sent[0]["environment"] == "desktop" and sent[0]["follow_up_of"] == "run-1"
 
 
 def test_parser_rejects_an_unknown_mode() -> None:
@@ -419,6 +450,7 @@ def test_run_output_keeps_library_warnings_out(monkeypatch) -> None:
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", [])
     monkeypatch.setattr(root, "level", logging.WARNING)
+    monkeypatch.setattr(logging.getLogger("operon"), "level", logging.NOTSET)  # "run" sets it; put it back
     cli._console_logging("run")
     try:
         assert root.level == logging.ERROR and root.handlers
@@ -429,6 +461,47 @@ def test_run_output_keeps_library_warnings_out(monkeypatch) -> None:
 
     cli._console_logging("serve")
     assert root.handlers == []
+
+
+def test_run_keeps_operon_warnings_in_the_run_log_and_off_the_console(monkeypatch, tmp_path, capsys) -> None:
+    """KAN-544: under `operon run` a retry warning was never created, so no run log held it."""
+    import logging
+
+    from operon.core.run_logging import run_log_scope
+
+    root, operon = logging.getLogger(), logging.getLogger("operon")
+    levels = root.level, operon.level
+    monkeypatch.setattr(root, "handlers", [])
+    try:
+        operon.setLevel(logging.NOTSET)
+        cli._console_logging("run")
+        with run_log_scope("run-1", tmp_path):
+            logging.getLogger("operon.clients.gemini").warning("Retrying the request")
+            logging.getLogger("operon.clients.gemini").info("quiet detail")
+            logging.getLogger("operon.clients.gemini").error("it failed")
+        logging.getLogger("other.library").warning("library noise")
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        root.setLevel(levels[0])
+        operon.setLevel(levels[1])
+
+    log = (tmp_path / "operon.log").read_text(encoding="utf-8")
+    assert "Retrying the request" in log and "it failed" in log and "quiet detail" not in log
+    console = capsys.readouterr().err
+    assert "it failed" in console
+    assert "Retrying" not in console and "library noise" not in console
+
+
+def test_run_leaves_a_host_that_set_up_logging_alone(monkeypatch) -> None:
+    import logging
+
+    handler = logging.NullHandler()
+    monkeypatch.setattr(logging.getLogger(), "handlers", [handler])
+    operon = logging.getLogger("operon")
+    monkeypatch.setattr(operon, "level", logging.NOTSET)
+    cli._console_logging("run")
+    assert operon.level == logging.NOTSET and handler.filters == []
 
 
 class _FakeClient:
@@ -1140,3 +1213,109 @@ async def test_the_remote_decline_names_the_question_only_with_words(note, quest
     finally:
         await client.close()
     assert json.loads(sent[0]) == body
+
+
+class _CutOffClient:
+    """Records what the terminal sends for a run a restart interrupted (KAN-558)."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def status(self, run_id: str) -> dict:
+        self.sent.append("status")
+        return {"run_id": run_id, "waiting": _CUT_OFF}
+
+    async def resume_interrupted(self, run_id: str) -> dict:
+        self.sent.append("resume")
+        return {"run_id": run_id, "waiting": None}
+
+    async def stop(self, run_id: str) -> dict:
+        self.sent.append("stop")
+        return {"run_id": run_id, "waiting": None}
+
+
+_CUT_OFF = {"kind": "interrupted", "gate": None, "reason": "Interrupted: Operon restarted."}
+
+
+@pytest.mark.parametrize(
+    ("reply", "sent"),
+    [("r", "resume"), ("resume", "resume"), ("s", "stop"), ("", "status"), ("y", "status"), ("n", "status"), ("go on", "status")],
+)
+async def test_an_interrupted_run_is_only_resumed_when_asked_for(reply: str, sent: str) -> None:
+    client = _CutOffClient()  # it has no approve or decline to call
+    ask, asked = _answers(reply)
+    said: list[str] = []
+
+    await cli._answer(client, "run-1", _CUT_OFF, ask, said.append)
+
+    assert client.sent == [sent]
+    assert said == [_CUT_OFF["reason"]]
+    assert "[r] resume" in asked[0] and "approve" not in asked[0]
+
+
+async def test_without_a_terminal_an_interrupted_run_is_left_to_resume() -> None:
+    """KAN-558: approve is refused for such a run, so the advice must be to resume it."""
+
+    class Client(_CutOffClient):
+        base_url = "http://127.0.0.1:8080"
+
+        async def start(self, payload: dict) -> dict:
+            return {"run_id": "run-1", "environment": "browser", "permission_mode": "ask", "done": False,
+                    "in_takeover": False, "waiting": _CUT_OFF}
+
+    client, said = Client(), []
+
+    code, report = await cli.drive(client, {}, ask=lambda _: pytest.fail("asked"), out=said.append,
+                                   interactive=False, leave_paused=True)
+
+    assert (code, report, client.sent) == (2, None, [])
+    assert "Left paused: resume it with `operon resume run-1 --request`, or in the Run room." in said
+    assert not any("approve" in line for line in said)
+
+
+def test_a_local_run_sweeps_old_screens_first(monkeypatch) -> None:
+    from operon.store import cleanup
+
+    order: list[str] = []
+
+    async def drive(*_args, **_kwargs):
+        order.append("run")
+        return 0, None
+
+    monkeypatch.setattr(cleanup, "retention_sweep", lambda _settings, **_kwargs: order.append("sweep"))
+    monkeypatch.setattr(cli, "drive", drive)
+    monkeypatch.setattr(cli, "LocalClient", lambda: type("Client", (), {"close": lambda self: asyncio.sleep(0)})())
+
+    assert asyncio.run(cli._run(cli.build_parser().parse_args(["run", "x"]))) == 0
+    assert order == ["sweep", "run"]
+
+
+def test_a_local_run_sweep_keeps_run_folders_and_unfinished_runs(monkeypatch, tmp_path) -> None:
+    for name in ("RUNS", "BROWSER_ARTIFACTS", "DESKTOP_ARTIFACTS"):
+        monkeypatch.setenv(f"OPERON_{name}_ROOT", str(tmp_path / name.lower()))
+    old = time.time() - 30 * 86400
+
+    def run(status: str) -> Path:
+        run_dir = tmp_path / "runs" / str(uuid4())
+        (run_dir / "step_1").mkdir(parents=True)
+        (run_dir / "files").mkdir()
+        (run_dir / "files" / "mine.txt").write_text("x")
+        (run_dir / "step_1" / "private_screen").write_text("")
+        (run_dir / "step_1" / "after.png").write_text("x")
+        (run_dir / "state.json").write_text(json.dumps({"status": status}))
+        os.utime(run_dir / "state.json", (old, old))
+        return run_dir
+
+    ended, paused, unowned = run("succeeded"), run("waiting_for_user"), run("running")
+
+    async def drive(*_args, **_kwargs):
+        return 0, None
+
+    monkeypatch.setattr(cli, "drive", drive)
+    monkeypatch.setattr(cli, "LocalClient", lambda: type("Client", (), {"close": lambda self: asyncio.sleep(0)})())
+
+    assert asyncio.run(cli._run(cli.build_parser().parse_args(["run", "x"]))) == 0
+
+    assert all((folder / "state.json").exists() and (folder / "files" / "mine.txt").exists() for folder in (ended, paused, unowned))
+    assert not (ended / "step_1" / "after.png").exists()
+    assert (paused / "step_1" / "after.png").exists() and (unowned / "step_1" / "after.png").exists()

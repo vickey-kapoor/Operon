@@ -139,7 +139,9 @@ class AgentAction(StrictModel):
             ):
                 raise ValueError("tool cannot include fields other than tool, tool_args, text and url")
             return self
-        if self.tool is not None or self.tool_args is not None:
+        # KAN-575: the model's own question is the one wait that names a tool.
+        asks = self.action_type is ActionType.WAIT_FOR_USER and self.tool == "ask_user" and self.tool_args is None
+        if not asks and (self.tool is not None or self.tool_args is not None):
             raise ValueError("tool and tool_args are only valid on a tool action")
 
         if self.action_type is ActionType.BATCH:

@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -299,14 +298,6 @@ class FakeRun:
         result = verdict_file(task_id, self.status, score, actual={"headers": w.DEMO_LOGIN})
         (folder / "eval_result.json").write_text(json.dumps(result), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 1, "", "")  # the exit code is not the grade
-
-
-@pytest.fixture
-def private_tmp(tmp_path: Path, monkeypatch) -> Path:
-    private = tmp_path / "private-tmp"
-    private.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(private))
-    return private
 
 
 def run_main(tmp_path: Path, fake: FakeRun, site: FakeSite | None = None, *extra: str) -> tuple[int, dict, FakeSite]:
@@ -637,7 +628,7 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(tmp_path: Path, private_tm
     code, report, _ = run_main(tmp_path, fake, None, "--gemini-model", "gemini-3.5-flash")
     assert code == 0 and fake.operon_env["OPERON_BROWSER_MODEL"] == "gemini-3.6-flash"
     assert report["model_id"] == "gemini-3.6-flash"
-    assert report["label"] == "Gemini · WebArena-Verified (shop admin)"
+    assert report["label"] == "Gemini 3.6 Flash · WebArena-Verified (shop admin)"
 
 
 @pytest.mark.parametrize(("fake", "words"), [
@@ -657,3 +648,21 @@ def test_kan_515_one_verdict_among_broken_tasks_is_a_score(tmp_path: Path, priva
     code, report, _ = run_main(tmp_path, FakeRun(), FakeSite(["no"]), "--limit", "2")
     assert code == 0 and report["graded"] is True
     assert "::error::" not in capsys.readouterr().out
+
+
+def test_a_lost_call_counts_against_the_cap(tmp_path: Path, private_tmp: Path) -> None:
+    """KAN-543: the first task's known cost is under the cap; the most its lost call can have cost is not."""
+    fake = FakeRun()
+
+    def run(cmd, *args, **kwargs):
+        done = fake(cmd, *args, **kwargs)
+        for path in (tmp_path / "out").rglob("*_usage.json"):
+            path.write_text(json.dumps({"estimated_cost_usd": 0.1, "lost_calls": 1, "lost_call_max_usd": 2.0}))
+        return done
+
+    out = tmp_path / "out"
+    w.main(["run", "--checker-python", checker_python(tmp_path), "--out-dir", str(out), "--limit", "2",
+            "--max-cost-usd", "1.0"], run=run, site=FakeSite())
+    report = json.loads(next(out.rglob("webarena-*.json")).read_text(encoding="utf-8"))
+    assert report["budget_stop"] is True and len(report["results"]) == 1 and report["tasks_planned"] == 2
+    assert report["results"][0]["cost_usd"] == pytest.approx(0.1) and report["results"][0]["lost_calls"] == 1

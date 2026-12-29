@@ -107,6 +107,44 @@ for (const [name, fail] of Object.entries({ ...failures, ...badConnections })) {
   });
 }
 
+const line = (over) => ({ name: "Example part", usd: 6.17, ...over });
+const detail = (lines, title = "What the Example cost was for") => ({ title, lines });
+
+test("notes, titles, lines and detail are sent on, and fields the page does not know are dropped", async () => {
+  const item = cost({
+    title: "Example cloud, from Example Inc", extra: 1,
+    lines: [line({ note: "made up", extra: 1 }), line({ name: "Example other part" })],
+    detail: { ...detail([line({ extra: 1 }), line({ name: "Example rest", explained: false, note: "not yet" })]), extra: 1 },
+  });
+  const value = month("2026-12", { note: "Example note.", group_notes: { Cloud: "Example sentence." }, items: [item] });
+  reply = () => Response.json({ "bill_2026-12": value });
+  const { body } = await call();
+  assert.deepEqual(body.skipped, []);
+  assert.deepEqual(body.months[0], month("2026-12", {
+    note: "Example note.", group_notes: { Cloud: "Example sentence." },
+    items: [cost({
+      title: "Example cloud, from Example Inc",
+      lines: [line({ note: "made up" }), line({ name: "Example other part" })],
+      detail: detail([line(), line({ name: "Example rest", explained: false, note: "not yet" })]),
+    })],
+  }));
+});
+
+test("lines that add up within rounding are kept, and a line or item with no amount skips the sum check", async () => {
+  const items = [
+    // 12.34 against 12.33 and 12.36: two lines may be out by 0.015 before rounding, three by 0.02.
+    cost({ lines: [line({ usd: 6.17 }), line({ name: "Example b", usd: 6.155 })] }),
+    cost({ item: "Example b", lines: [line(), line({ name: "Example b", usd: 6.17 }), line({ name: "Example c", usd: 0.02 })] }),
+    cost({ item: "Example c", detail: detail([line(), line({ name: "Example b", usd: 6.18 })]) }),
+    cost({ item: "Example d", lines: [line(), line({ name: "Example b", usd: null })], detail: detail([line({ usd: null })]) }),
+    cost({ item: "Example e", usd: null, basis: "unknown", lines: [line()] }),
+  ];
+  reply = () => Response.json({ "bill_2026-12": month("2026-12", { items }) });
+  const { body } = await call();
+  assert.deepEqual(body.skipped, []);
+  assert.equal(body.months[0].items.length, 5);
+});
+
 const bad = {
   "not an object": [1, 2],
   "another month inside": month("2026-10"),
@@ -125,6 +163,27 @@ const bad = {
   "counted as text": month("2026-11", { items: [cost({ counted: "yes" })] }),
   "a note that is not text": month("2026-11", { items: [cost({ note: 5 })] }),
   "the same cost twice": month("2026-11", { items: [cost({ usd: 98765 }), cost()] }),
+  "a month note that is not text": month("2026-11", { note: 5 }),
+  "group notes that are a list": month("2026-11", { group_notes: ["x"] }),
+  "a note for an unknown group": month("2026-11", { group_notes: { Misc: "x" } }),
+  "a group note that is not text": month("2026-11", { group_notes: { Cloud: 5 } }),
+  "a title that is not a name": month("2026-11", { items: [cost({ title: " " })] }),
+  "lines that are not a list": month("2026-11", { items: [cost({ lines: {} })] }),
+  "no lines in the list": month("2026-11", { items: [cost({ lines: [] })] }),
+  "a line that is not an object": month("2026-11", { items: [cost({ lines: ["x"] })] }),
+  "a line with no name": month("2026-11", { items: [cost({ lines: [line({ name: "" })] })] }),
+  "a line note that is not text": month("2026-11", { items: [cost({ lines: [line({ note: 5, usd: 12.34 })] })] }),
+  "a line amount as text": month("2026-11", { items: [cost({ lines: [line({ usd: "98765" })] })] }),
+  "a line with no amount field": month("2026-11", { items: [cost({ lines: [line({ usd: undefined })] })] }),
+  "the same line twice": month("2026-11", { items: [cost({ lines: [line(), line()] })] }),
+  "lines that do not add up": month("2026-11", { items: [cost({ usd: 98765, lines: [line()] })] }),
+  "lines out by more than rounding": month("2026-11", { items: [cost({ lines: [line(), line({ name: "Example b", usd: 6.19 })] })] }),
+  "a detail that is a list": month("2026-11", { items: [cost({ detail: [line()] })] }),
+  "a detail with no title": month("2026-11", { items: [cost({ detail: { lines: [line({ usd: 12.34 })] } })] }),
+  "a detail with no lines": month("2026-11", { items: [cost({ detail: detail([]) })] }),
+  "a detail mark that is not true or false": month("2026-11", { items: [cost({ detail: detail([line({ usd: 12.34, explained: "no" })]) })] }),
+  "the same detail line twice": month("2026-11", { items: [cost({ detail: detail([line(), line()]) })] }),
+  "a detail that does not add up": month("2026-11", { items: [cost({ detail: detail([line(), line({ name: "Example b", usd: 6.19 }), line({ name: "Example c", usd: 0 })]) })] }),
 };
 
 for (const [name, value] of Object.entries(bad)) {
@@ -148,9 +207,9 @@ test("other keys are ignored, and both lists are newest first", async () => {
   assert.deepEqual(body.skipped.map((s) => s.month), ["2026-12", "2026-10"]);
 });
 
-test("the page knows the same groups and bases as the server", () => {
+test("the page knows the same groups as the server, and the basis it reads is one", () => {
   const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   const literal = (name) => new Function(`return ${app.match(new RegExp(`^const ${name} = (.*);$`, "m"))[1]};`)();
   assert.deepEqual(literal("BILL_GROUPS"), GROUPS);
-  assert.deepEqual(Object.keys(literal("BILL_BASES")), BASES);
+  assert.ok(app.includes('=== "free plan"') && BASES.includes("free plan"));
 });

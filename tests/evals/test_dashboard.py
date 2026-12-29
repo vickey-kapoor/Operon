@@ -16,7 +16,6 @@ from evals.dashboard import (
     add_change,
     attach_traces,
     check_alerts,
-    comment_row,
     find_reports,
     import_reports,
     main,
@@ -27,9 +26,7 @@ from evals.dashboard import (
 )
 from evals.leaderboard.changes import (
     DROP_POINTS,
-    cell_name,
     change_line,
-    change_markdown,
 )
 
 
@@ -214,7 +211,7 @@ def test_osworld_import_reads_the_stamp_from_the_file_name(tmp_path) -> None:
     path.write_text(json.dumps(_osworld_report(started_at=None)))
     [found] = find_reports([tmp_path])
     report = prepare(json.loads(found.read_text()), {}, found.stem.removeprefix("osworld-"))
-    assert comment_row(report)["summary"]["success"] == 1
+    assert report["summary"]["success"] == 1
 
 
 def _full_osworld_report(**top) -> dict:
@@ -561,8 +558,7 @@ def test_add_change_compares_with_the_previous_run_of_the_same_cell() -> None:
     assert report["summary"]["score_range"]["score"] == 0.5
     # The cell: same mode, suite, backend, harness, model, registry profile and season.
     assert conn.queries[0][1][:7] == ("desktop", "desktop-core", "computer_use", "full", "gemini-x", None, "1")
-    row = comment_row(report)
-    assert row["cell"] == "gemini-x · Desktop · Full (desktop-core)" and row["run_url"] == "https://gh/run/2"
+    assert report["config"]["github_run_url"] == "https://gh/run/2"
 
 
 def test_add_change_marks_a_cells_first_run_and_skips_flagged_runs() -> None:
@@ -597,8 +593,7 @@ def test_import_compares_each_run_with_the_cells_previous_run_and_fills_older_ru
     with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
         conn.execute("DROP TABLE IF EXISTS bench_task_results, bench_runs")
         conn.commit()
-        rows: list[dict] = []
-        import_reports([first, second], conn, {}, comment_rows=rows)
+        import_reports([first, second], conn, {})
         changes = dict(conn.execute("SELECT key, summary->'change' FROM bench_runs").fetchall())
         # A run stored before KAN-60 (no change in its summary) gets one on the next import.
         conn.execute("UPDATE bench_runs SET summary = summary - 'change' - 'score_range' WHERE started_at > '2026-11-08T12:00:00Z'")
@@ -610,7 +605,6 @@ def test_import_compares_each_run_with_the_cells_previous_run_and_fills_older_ru
     first_key, second_key = sorted(changes)
     assert changes[first_key]["label"] == "First run"
     assert changes[second_key]["broke"] == ["t3"] and changes[second_key]["previous"]["key"] == first_key
-    assert [r["summary"]["success"] for r in rows] == [10, 9]
     assert filled[0]["broke"] == ["t3"] and filled[1]["score"] == 0.9
 
 
@@ -731,28 +725,6 @@ def test_an_osworld_report_with_no_commit_records_none() -> None:
 def test_other_kinds_of_run_keep_the_import_commit() -> None:
     other, _ = to_rows(prepare(_report(backend="computer_use"), {"git_sha": "abc123"}))
     assert other["git_sha"] == "abc123"
-
-
-def test_the_trend_tooltip_hides_a_missing_steps_count() -> None:
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("no node")
-    source = (Path(__file__).resolve().parents[2] / "dashboard" / "app.js").read_text(encoding="utf-8")
-    start = source.index("function trendDetail(")
-    fn = source[start:source.index("\n}\n", start) + 3]
-    script = fn + (
-        'console.log(JSON.stringify([trendDetail({summary:{success:1,tasks:3}}),'
-        'trendDetail({summary:{success:1,tasks:3,mean_steps:4.5}})]));'
-    )
-    # No timeout and UTF-8, like the other app.js tests (tests/evals/test_dashboard_month_spend.py): this is often the first Node
-    # start on a Windows runner, which once took over 30 s (CI run 49600003108), and Windows decodes as cp1252 by default.
-    out = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True,
-                         stdin=subprocess.DEVNULL).stdout
-    assert json.loads(out) == ["1/3", "1/3 · 4.5 steps"]
 
 
 # ---------- the nightly free score (KAN-248) ----------
@@ -1113,7 +1085,7 @@ def test_a_graded_mind2web_report_is_imported_as_mode_and_suite_mind2web(tmp_pat
 
 
 def test_an_ungraded_mind2web_report_keeps_its_cost_but_is_flagged_and_unscored() -> None:
-    # A grader outage after the agent spent must not drop that spend from the Cost tab (Codex on #521).
+    # A grader outage after the agent spent must not drop that spend from the database (Codex on #521).
     for flag in (False, "yes"):  # a truthy non-boolean graded flag is not trusted either
         report = _mind2web_report(graded=flag)
         report["summary"]["cost_usd"] = 1.23
@@ -1139,6 +1111,14 @@ def test_a_capped_mind2web_report_gets_its_cap_as_the_limit_and_a_null_judge_cos
     # The official grader reports no usage: the judge cost is a gap (null), not $0 (KAN-177).
     assert stopped["summary"]["judge_cost_usd"] is None
     assert to_rows(stopped)[1][0]["judge_cost_usd"] is None
+
+
+def test_a_recorded_grader_cost_is_the_mind2web_judge_cost() -> None:
+    run = prepare(_mind2web_report(grader_cost_usd=0.0123), {})
+    assert run["summary"]["judge_cost_usd"] == 0.0123
+    assert prepare(_mind2web_report(graded=False, grader_cost_usd=0.0123), {})["summary"]["judge_cost_usd"] == 0.0123
+    for unknown in (None, -1, "0.1", True, float("nan")):
+        assert prepare(_mind2web_report(grader_cost_usd=unknown), {})["summary"]["judge_cost_usd"] is None
 
 
 def test_a_mind2web_drop_is_flagged_like_an_osworld_one() -> None:
@@ -1312,11 +1292,10 @@ def test_webgames_partial_budget_stop_profile_and_keys() -> None:
 
 
 def test_a_webgames_drop_is_flagged_and_named_webgames() -> None:
-    from evals.leaderboard.changes import DROP_POINTS, cell_name
+    from evals.leaderboard.changes import DROP_POINTS
 
     assert DROP_POINTS["webgames"] == 8.0
     report = prepare(_webgames_report(), {})
-    assert " · WebGames · " in cell_name(report)
     old = [(f"game-{i}", "success") for i in range(52)]
     previous = ("old-key", {"success": 52, "tasks": 52}, "https://gh/run/1", datetime(2026, 12, 1, tzinfo=timezone.utc))
     add_change(_CellConn(previous, {"old-key": old}), report)
@@ -1356,16 +1335,31 @@ def test_only_a_webgames_report_is_imported_from_a_webgames_artifact(tmp_path, m
     assert "only a WebGames report" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("name", ["bench-1", "grounding-computer_use", "osworld-report", "osworld-report-v2",
-                                  "osworld-report-full", "mind2web-report", "webarena-report", "webgames-report",
-                                  "webgames-run-cell1"])
-def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str) -> None:
-    """The per-benchmark rules can hide a name missing from BENCHMARK_ARTIFACTS, so ask the shared rule itself."""
+@pytest.mark.parametrize("name,own", [
+    ("bench-1", "plain"), ("grounding-computer_use", "grounding"), ("osworld-report", "osworld"),
+    ("osworld-report-v2", "osworld2"), ("osworld-report-full", "osworldfull"), ("mind2web-report", "mind2web"),
+    ("mind2web-run-cell1", "mind2web"), ("webarena-report", "webarena"), ("webgames-report", "webgames"),
+    ("webgames-run-cell1", "webgames")])
+def test_every_benchmarks_artifact_is_known_to_the_shared_rule(tmp_path, name: str, own: str) -> None:
+    """The per-benchmark rules can hide a name missing from ARTIFACT_GIVES, so ask the shared rule itself."""
     import evals.dashboard as dashboard
 
     path = tmp_path / name / "x.json"
-    assert dashboard.from_another_benchmarks_artifact(path, [tmp_path], "some-other-benchmark")
-    assert not dashboard.from_another_benchmarks_artifact(path, [tmp_path], name)
+    kinds = [*dashboard.BENCHMARK_REPORTS, dashboard.PLAIN, None]
+    assert [k for k in kinds if not dashboard.from_another_benchmarks_artifact(path, [tmp_path], k)] == [own]
+
+
+def test_every_artifact_the_import_downloads_has_its_own_benchmark() -> None:
+    """A new benchmark's download pattern in dashboard-data.yml must be in ARTIFACT_GIVES, or nothing guards it."""
+    import re
+
+    import evals.dashboard as dashboard
+
+    workflow = (Path(__file__).parents[2] / ".github" / "workflows" / "dashboard-data.yml").read_text(encoding="utf-8")
+    patterns = set(re.findall(r"--pattern '([^'*]+)\*'", workflow))
+    assert len(patterns) >= 6
+    assert not [p for p in patterns if not p.startswith(tuple(dashboard.ARTIFACT_GIVES))]
+    assert set(dashboard.ARTIFACT_GIVES.values()) == {*dashboard.BENCHMARK_REPORTS, dashboard.PLAIN}
 
 
 @pytest.mark.parametrize("folder,kept", [
@@ -1422,7 +1416,6 @@ def test_an_osworld_2_report_is_a_run_of_its_own_with_partial_scores(tmp_path) -
         ("osworld_v2/001", "success", 1.0), ("osworld_v2/002", "failure", 0.6)]
     # It never shares a cell with OSWorld-Verified.
     assert run["key"] != to_rows(prepare(_full_osworld_report(), {}))[0]["key"]
-    assert cell_name(prepare(_osworld_v2_report(), {})) == "gemini-3.6-flash · OSWorld 2.0 · Thin (osworld2)"
     assert DROP_POINTS["osworld2"] == DROP_POINTS["osworld"]
 
 
@@ -1476,8 +1469,6 @@ def test_kan_515_an_all_broken_run_has_no_pass_rate_and_keeps_its_spend(make) ->
     sent: list[str] = []
     assert check_alerts(None, report, sent.append) and len(sent) == 1  # the cost cap stop still alerts
     assert to_rows(report)[0]["flagged"] == NO_SCORE
-    comment = change_markdown([comment_row(report)])
-    assert f"| no score ⚠️ {NO_SCORE} |" in comment
 
 
 def test_kan_515_one_real_result_among_broken_tasks_keeps_the_score() -> None:
@@ -1732,6 +1723,7 @@ def test_a_webarena_report_is_not_imported_from_another_benchmarks_artifact(tmp_
     if plain:
         report = {"suite": "webarena", "mode": "webarena", "started_at": report["started_at"],
                   "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+        kept = False  # only the runner's own report shape counts, even in the right artifact (KAN-506)
     path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
@@ -1756,6 +1748,7 @@ def test_an_osworld_2_report_is_imported_only_from_its_own_artifact(tmp_path, mo
     if plain:
         report = {"suite": "osworld2", "mode": "osworld2", "started_at": report["started_at"],
                   "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+        kept = False  # only the runner's own report shape counts, even in the right artifact (KAN-506)
     path.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
@@ -1783,6 +1776,81 @@ def test_an_osworld_2_artifact_gives_no_other_report(tmp_path, monkeypatch, caps
     assert "::warning::Skipping" in capsys.readouterr().err
 
 
+def _reports_by_benchmark() -> dict[str, dict]:
+    """One importable report of each benchmark, and plain ones (no benchmark's own shape)."""
+    from evals.osworld_full import SPEC
+
+    plain = {"suite": "full", "mode": "browser", "started_at": "20261224T101500Z",
+             "summary": {"tasks": 1, "success_rate": 1.0}, "results": [{"task": "t", "outcome": "success"}]}
+    return {
+        "osworld": _full_osworld_report(), "osworld2": _osworld_v2_report(),
+        "osworldfull": {**_full_osworld_report(), "benchmark": SPEC.benchmark}, "grounding": _grounding_report(),
+        "mind2web": _mind2web_report(graded=True), "webarena": _webarena_report(), "webgames": _webgames_report(),
+        "plain": plain, "plain-named-grounding": {**plain, "suite": "grounding", "mode": "grounding"},
+        "plain-named-osworld": {**plain, "suite": "OSWorld", "mode": "browser"},
+        "no-suite": {k: v for k, v in plain.items() if k != "suite"},
+    }
+
+
+@pytest.mark.parametrize("folder,own", [
+    ("grounding-computer_use", "grounding"), ("grounding-computer_use-cell1/.var/bench", "grounding"),
+    ("osworld-report", "osworld"), ("osworld-report-cell2/.var/bench", "osworld"),
+    ("osworld-report-v2", "osworld2"), ("osworld-report-full/.var/bench", "osworldfull"),
+    ("mind2web-report-cell1", "mind2web"), ("mind2web-report/a/b", "mind2web"),
+    ("webarena-report", "webarena"), ("webgames-report/webgames-out/webgames-x", "webgames"),
+    ("bench-computer_use/.var/bench", "plain"),
+    ("grounding-computer_use/osworld-report", None), ("grounding-computer_use/mind2web-report", None)])
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames",
+                                  "plain", "plain-named-grounding", "plain-named-osworld", "no-suite"])
+def test_an_artifact_gives_only_its_own_benchmarks_report(tmp_path, monkeypatch, capsys, folder, own, kind) -> None:
+    """KAN-506: a PR's code writes a grounding artifact, so any other score in it is made up."""
+    import evals.dashboard as dashboard
+
+    root = tmp_path / "artifacts"
+    path = root / folder / "x-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_reports_by_benchmark()[kind]), encoding="utf-8")
+    written: list[dict] = []
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
+    if own == "plain" and kind == "no-suite":  # a broken report of the right kind still fails the import
+        with pytest.raises(KeyError, match="suite"):
+            import_reports([root], _NoConn(), {})
+        assert not written
+        return
+    assert import_reports([root], _NoConn(), {}) == (["key"] if kind == own else [])
+    assert len(written) == (kind == own)
+    assert ("::warning::Skipping" in capsys.readouterr().err) is (kind != own)
+
+
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames"])
+@pytest.mark.parametrize("also_grounding", [False, True])
+def test_a_report_is_judged_as_the_benchmark_it_is_stored_as(kind, also_grounding) -> None:
+    """report_kind() and prepare() ask the shapes in one order, or a file with two shapes is judged as one benchmark and
+    stored as another (Fable on #682)."""
+    import evals.dashboard as dashboard
+
+    report = _reports_by_benchmark()[kind]
+    if also_grounding:
+        report = {**report, **_grounding_report()}
+    stored = prepare(report, {}, "20261224T101500")
+    assert {stored["suite"], stored["mode"]} == {dashboard.report_kind(report)} == {"grounding" if also_grounding else kind}
+
+
+@pytest.mark.parametrize("kind", ["osworld", "osworld2", "osworldfull", "grounding", "mind2web", "webarena", "webgames", "plain"])
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_report_outside_any_artifact_folder_is_still_imported(tmp_path, monkeypatch, kind, by_hand) -> None:
+    """The backfill of committed reports (dashboard/data/reports), and a file a person names by hand."""
+    import evals.dashboard as dashboard
+
+    path = tmp_path / "dashboard" / "data" / "reports" / "x-20261224T101500.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_reports_by_benchmark()[kind]), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
+    monkeypatch.setattr(dashboard, "write_report", lambda conn, report: "key")
+    assert import_reports([path if by_hand else tmp_path], _NoConn(), {}) == ["key"]
+
+
 def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:
     """KAN-496: a HAR holds cookies and sign-in headers, so it is not even parsed as a report."""
     import evals.dashboard as dashboard
@@ -1794,3 +1862,448 @@ def test_the_import_never_reads_a_har(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(dashboard, "add_change", lambda *a, **k: None)
     monkeypatch.setattr(dashboard, "write_report", lambda conn, report: written.append(report) or "key")
     assert import_reports([har], _NoConn(), {}) == [] and not written
+
+
+def test_a_webarena_task_cut_off_mid_run_leaves_the_finished_ones_scored(tmp_path) -> None:
+    from evals import bench_runner as br
+    from evals import webarena as w
+
+    report = _webarena_report(tasks=3)
+    for r in report["results"]:
+        r.update(status="ran", passed=True, score=1.0)
+    runs, task = tmp_path / "runs", {"task_id": 103, "task_type": "retrieve", "intent": "x",
+                                     "start_urls": ["__SHOPPING_ADMIN__"]}
+    with pytest.raises(KeyboardInterrupt), br.record_stopped_task(
+            str(runs), report["results"], lambda run_id: w.stopped_result(task, run_id)):
+        (runs / "abc12345" / "step_1").mkdir(parents=True)
+        raise KeyboardInterrupt
+    report["results"][3]["cost_usd"] = 0.5
+    report.update(complete=False, tasks_planned=25, summary=w.summarize(report["results"]))
+    assert (report["summary"]["passed"], report["summary"]["success_rate"], report["summary"]["ungraded"]) == (3, 1.0, [])
+    assert report["summary"]["by_cause"] == {}  # the cut-off task is no failure of any cause
+    assert (report["summary"]["tasks"], report["summary"]["errors"]) == (3, 0)
+
+    run, tasks = to_rows(prepare(report, {}))
+    assert run["flagged"] == "incomplete: the run ended after 3 of 25 tasks (crashed, timed out or cancelled)"
+    summary = run["summary"]
+    assert (summary["tasks"], summary["success"], summary["error"], summary["success_rate"]) == (3, 3, 0, 1.0)
+    assert summary["cost_usd"] == 0.8 and summary["incomplete"] is True and len(tasks) == 4
+
+
+@pytest.mark.parametrize("build", [_osworld_report, _mind2web_report, _webarena_report, _webgames_report])
+@pytest.mark.parametrize("finished", [0, 2])
+def test_a_report_that_counted_a_cut_off_task_is_imported_without_it(build, finished) -> None:
+    report = build()
+    row = {**report["results"][0], "passed": True, "status": "ran", "seconds": 10, "cost_usd": 0.1}
+    ids = [key for key in ("id", "task_id") if key in row]
+    rows = [{**row, **{key: f"t{i}" for key in ids}} for i in range(finished)]
+    cut = {**row, **{key: "cut" for key in ids}, "passed": None, "status": "error", "seconds": 90, "cost_usd": 0.5,
+           "cut_off": True}
+    n = finished + 1
+    report.update(complete=False, results=[*rows, cut],
+                  summary={"tasks": n, "passed": finished, "errors": 1, "timed_out": 0, "mean_seconds": 50.0,
+                           "success_rate": 1.0 if finished else None, "cost_usd": round(0.1 * finished + 0.5, 4)})
+    summary = prepare(report, {})["summary"]
+    assert (summary["tasks"], summary["errors"], summary["error"]) == (finished, 0, 0)
+    assert summary["mean_seconds"] == (10.0 if finished else None)  # no finished task: unknown, not 0 s
+    cost = round(0.1 * finished + 0.5, 4)
+    assert summary["cost_usd"] == cost
+    assert summary["cost_per_task_usd"] == (round(cost / finished, 4) if finished else None)
+
+
+def _full_list_report() -> dict:
+    return {**_osworld_report(), "benchmark": "osworld-verified-full"}
+
+
+@pytest.mark.parametrize("build", [_osworld_report, _full_list_report, _osworld_v2_report, _mind2web_report,
+                                   _webarena_report, _webgames_report])
+@pytest.mark.parametrize("written", [50.0, None])
+def test_a_row_with_null_seconds_still_imports(build, written) -> None:
+    report = build()
+    for r in report["results"]:
+        r["seconds"] = 40
+    report["results"][0]["seconds"] = None
+    report["summary"].pop("mean_seconds", None)
+    if written is not None:
+        report["summary"]["mean_seconds"] = written
+    n = len(report["results"])
+    run, _ = to_rows(prepare(report, {}))
+    assert run["summary"]["mean_seconds"] == (written if written is not None else round(40 * (n - 1) / n, 2))
+
+
+@pytest.mark.parametrize("build", [_mind2web_report, _webarena_report])
+@pytest.mark.parametrize("graded", [True, False])
+def test_the_ungraded_list_names_finished_tasks_only(build, graded) -> None:
+    report = build(graded=graded, tasks=3, complete=False)
+    ids = [r["task_id"] for r in report["results"]]
+    for r in report["results"]:
+        r.update(status="ran", ungraded=not graded)
+    report["results"][0]["ungraded"] = True
+    report["results"][2].update(cut_off=True, status="error", passed=None, ungraded=True)
+    summary = prepare(report, {})["summary"]
+    assert summary["ungraded"] == (ids[:1] if graded else ids[:2])
+
+
+@pytest.mark.parametrize("build", [_mind2web_report, _webarena_report])
+@pytest.mark.parametrize("graded", [True, False])
+def test_a_run_of_only_cut_off_tasks_has_no_score(build, graded) -> None:
+    report = build(graded=graded, tasks=1, complete=False)
+    report["results"][0].update(cut_off=True, status="error", passed=None, score=None, ungraded=True, seconds=90)
+    run, _ = to_rows(prepare(report, {}))
+    assert run["flagged"].startswith("no score:")
+    summary = run["summary"]
+    assert (summary["tasks"], summary["success_rate"], summary["mean_seconds"], summary.get("ungraded", [])) == (0, None, None, [])
+    assert summary["cost_usd"] == pytest.approx(0.1)
+
+
+def test_no_finished_task_leaves_each_runners_mean_unknown_and_no_rows_keeps_it_zero() -> None:
+    from evals import bench_runner as br
+    from evals import mind2web
+    from evals import webarena as w
+
+    cut = {"task_id": "t", "level": "easy", "task_type": "retrieve", "domain": "d", "status": "error", "passed": None,
+           "cost_usd": 0.5, "seconds": 90, "cut_off": True}
+    for summarize in (br.summarize, mind2web.summarize, w.summarize):
+        assert summarize([cut])["mean_seconds"] is None
+        assert summarize([])["mean_seconds"] == 0.0
+
+
+def test_a_cut_off_task_is_left_out_of_the_stored_score_range() -> None:
+    from evals import mind2web
+
+    done = {"task_id": "t0", "level": "easy", "status": "ran", "passed": True, "cost_usd": 0.1}
+    cut = {**mind2web.stopped_result({"task_id": "t1", "level": "easy", "website": "w", "confirmed_task": "x"}, "r"),
+           "cut_off": True, "cost_usd": 0.5}
+    report = prepare({"benchmark": mind2web.BENCHMARK, "graded": True, "started_at": "20261224T101500Z",
+                      "complete": False, "tasks_planned": 25, "suite_size": 25,
+                      "summary": mind2web.summarize([done, cut], graded=True), "results": [done, cut]}, {})
+    add_change(_NoConn(), report)
+    assert report["summary"]["score_range"] == {"score": 1.0, "low": 1.0, "high": 1.0, "tasks": 1}
+    assert report["summary"]["by_cause"] == {}  # nor is it counted as a failure of any cause
+
+def test_a_mind2web_task_cut_off_mid_run_is_not_counted_in_the_rate() -> None:
+    from evals import mind2web
+
+    done = [{"task_id": f"t{i}", "level": "easy", "status": "ran", "passed": True, "cost_usd": 0.1, "seconds": 10}
+            for i in range(3)]
+    cut = {**mind2web.stopped_result({"task_id": "t3", "level": "easy", "website": "w", "confirmed_task": "x"}, "r"),
+           "cut_off": True, "cost_usd": 0.5, "seconds": 90}
+    results = [*done, cut]
+    summary = mind2web.summarize(results, graded=True)
+    assert (summary["passed"], summary["success_rate"], summary["by_level"]["easy"]["tasks"]) == (3, 1.0, 3)
+    assert (summary["tasks"], summary["errors"], summary["mean_seconds"], summary["cost_usd"]) == (3, 0, 10.0, 0.8)
+    none_finished = mind2web.summarize([cut], graded=True)
+    assert (none_finished["tasks"], none_finished["success_rate"], none_finished["mean_seconds"]) == (0, None, None)
+    report = {"benchmark": mind2web.BENCHMARK, "graded": True, "started_at": "20261224T101500Z", "complete": False,
+              "tasks_planned": 25, "suite_size": 25, "summary": summary, "results": results}
+    run, tasks = to_rows(prepare(report, {}))
+    assert run["flagged"].startswith("incomplete") and len(tasks) == 4
+    assert (run["summary"]["tasks"], run["summary"]["success"], run["summary"]["error"]) == (3, 3, 0)
+    assert run["summary"]["cost_usd"] == 0.8
+
+
+class _CorrectionConn:
+    """The rows the cost corrections read and write: bench_runs by key, their task costs, and run_costs by run id."""
+
+    def __init__(self, runs: dict[str, dict], costs: dict[int, float] | None = None) -> None:
+        self.runs = runs
+        self.costs = costs
+        self._rows: list = []
+
+    def execute(self, sql, params=None):
+        if sql.startswith("SELECT key, mode, started_at"):
+            self._rows = [(k, r["mode"], r["started_at"], r["url"], r["notes"], json.loads(json.dumps(r["summary"])))
+                          for k, r in self.runs.items()]
+        elif sql.startswith("UPDATE bench_runs"):
+            self.runs[params[1]]["summary"] = json.loads(params[0])
+        elif sql.startswith("SELECT task, attempt, cost_usd"):
+            self._rows = [(i, 1, t["cost_usd"], t.get("input_tokens"), t.get("output_tokens"), t.get("cache_read_tokens"))
+                          for i, t in enumerate(self.runs[params[0]]["tasks"])]
+        elif sql.startswith("UPDATE bench_task_results"):
+            cost, patch, key, task, _attempt = params
+            row = self.runs[key]["tasks"][task]
+            assert "result = result || %s::jsonb" in sql
+            row.update(cost_usd=cost, result={**row["result"], **json.loads(patch)})
+        elif sql.startswith("SELECT to_regclass"):
+            self._rows = [(None if self.costs is None else "run_costs",)]
+        elif sql.startswith("UPDATE run_costs"):
+            if params[1] in self.costs:
+                self.costs[params[1]] = params[0]
+        return self
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0]
+
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...
+
+
+def _url(run_id: int) -> str:
+    return f"https://github.com/o/r/actions/runs/{run_id}"
+
+
+def _task(cost: float, **tokens: int) -> dict:
+    return {"cost_usd": cost, "result": {"cost_usd": cost}, **tokens}
+
+
+def _costs(conn, key: str) -> list[float]:
+    """The task costs, after checking the report's copy (result.cost_usd, "By task") says the same."""
+    rows = conn.runs[key]["tasks"]
+    assert [t["result"]["cost_usd"] for t in rows] == [t["cost_usd"] for t in rows]
+    return [t["cost_usd"] for t in rows]
+
+
+def _stored(summary: dict, run_id: int | None = 77, stamp: str = "20261215T000000Z", mode: str = "osworld",
+            tasks: tuple = (), notes: bool = False) -> dict:
+    return {"mode": mode, "started_at": datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc),
+            "url": None if run_id is None else _url(run_id), "notes": notes, "summary": dict(summary),
+            "tasks": [_task(t) if isinstance(t, float) else t for t in tasks]}
+
+
+CORRECTIONS = {"77": {"added_usd": 0.5, "why": "stored text", "checked": "2026-12-26"}}
+
+
+def _corrections(tmp_path, monkeypatch, entries: dict = CORRECTIONS) -> None:
+    from evals import dashboard
+
+    path = tmp_path / "cost_corrections.json"
+    path.write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setattr(dashboard, "COST_CORRECTIONS", path)
+
+
+def _apply(conn) -> int:
+    from evals.dashboard import apply_cost_corrections
+
+    return apply_cost_corrections(conn)
+
+
+def test_a_cost_correction_is_added_once_and_again_after_a_reimport(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch)
+    old = {"cost_usd": 1.25, "tasks": 4, "cost_per_task_usd": 0.3125, "cache_write_tokens": None}
+    conn = _CorrectionConn({"k": _stored(old, tasks=(1.0,)), "other": _stored(old, 177)}, costs={77: 1.25})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert (summary["cost_usd"], summary["cost_per_task_usd"]) == (1.75, 0.4375)
+    assert summary["cost_corrected"] == {"from_usd": 1.25, "added_usd": 0.5, "why": "stored text"}
+    assert conn.costs == {77: 1.75} and conn.runs["other"]["summary"] == old
+    assert _costs(conn, "k") == [1.0]  # an added amount is for the run as a whole
+    assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
+    conn.runs["k"] = _stored(old)  # a re-import writes the report's own numbers again
+    assert _apply(conn) == 1 and conn.runs["k"]["summary"] == summary
+
+
+@pytest.mark.parametrize("extra", [
+    {"cache_write_tokens": 10},
+    {"by_model": {"gpt-6.3-astra": {"cache_write_tokens": 10}}},
+    {"cost_usd": None},
+])
+def test_a_report_that_priced_its_stored_tokens_or_has_no_cost_is_not_corrected(tmp_path, monkeypatch, extra) -> None:
+    _corrections(tmp_path, monkeypatch)
+    summary = {"cost_usd": 1.0, "tasks": 1, **extra}
+    conn = _CorrectionConn({"k": _stored(summary)})
+    assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
+
+
+def test_a_run_with_two_reports_is_refused_not_split(tmp_path, monkeypatch, capsys) -> None:
+    _corrections(tmp_path, monkeypatch)
+    conn = _CorrectionConn({k: _stored({"cost_usd": 1.0, "tasks": 1}) for k in "ab"}, costs={77: 2.0})
+    assert _apply(conn) == 0 and conn.costs == {77: 2.0}
+    assert all("cost_corrected" not in r["summary"] for r in conn.runs.values())
+    assert "77" in capsys.readouterr().err
+
+
+def test_an_entry_can_set_the_cost_of_one_of_two_reports_or_of_a_run_without_a_workflow(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {
+        "77@20261216T024225Z": {"set_usd": 1.0, "why": "old price", "checked": "x"},
+        "grounding@20261027T045950Z": {"set_usd": 0.5, "why": "old price", "checked": "x", "estimate": True},
+    })
+    conn = _CorrectionConn({
+        "a": _stored({"cost_usd": 2.0, "tasks": 2}, stamp="20261216T024225Z", tasks=(1.5, 0.5)),
+        "b": _stored({"cost_usd": 3.0, "tasks": 2}, stamp="20261216T041749Z", tasks=(3.0,)),
+        "g": _stored({"cost_usd": 1.5, "tasks": 300, "by_model": {"gemini-3.5-flash": {"cost_usd": 1.5}}}, None,
+                     "20261027T045950Z", "grounding"),
+    }, costs={77: 5.0})
+    assert _apply(conn) == 2
+    a, g = conn.runs["a"]["summary"], conn.runs["g"]["summary"]
+    assert a["cost_usd"] == 1.0 and a["cost_corrected"] == {
+        "from_usd": 2.0, "set_usd": 1.0, "why": "old price",
+        "tasks_repriced": 0, "tasks_estimated": 2, "tasks_unchanged": 0}
+    assert _costs(conn, "a") == [0.75, 0.25] and _costs(conn, "b") == [3.0]
+    assert all(t["result"]["cost_estimated"] is True for t in conn.runs["a"]["tasks"])
+    assert g["cost_usd"] == 0.5 and g["by_model"]["gemini-3.5-flash"]["cost_usd"] == 0.5
+    assert g["cost_corrected"]["estimate"] is True and "estimate" in g["cost_note"]
+    assert conn.costs == {77: 4.0}  # both reports of the workflow run
+    assert _apply(conn) == 0
+
+
+@pytest.mark.parametrize("entry", [
+    {"why": "w", "checked": "c"},
+    {"added_usd": 1, "set_usd": 1, "why": "w", "checked": "c"},
+    {"set_usd": -1, "why": "w", "checked": "c"},
+    {"set_usd": "1", "why": "w", "checked": "c"},
+    {"set_usd": 1, "checked": "c"},
+])
+def test_a_wrong_correction_entry_is_refused(tmp_path, monkeypatch, entry) -> None:
+    _corrections(tmp_path, monkeypatch, {"77": entry})
+    with pytest.raises(ValueError, match="cost_corrections.json"):
+        _apply(_CorrectionConn({}))
+
+
+# A live_bench bucket as the old price (1.50 / 0.15 / 9.00) stored it; output includes thinking.
+OLD_FLASH_BUCKET = {"input_tokens": 1975309, "cache_read_tokens": 1497733, "output_tokens": 9006, "cost_usd": 1.022078}
+NEW_FLASH_COST = 0.504284  # (477576 * 0.75 + 1497733 * 0.075 + 9006 * 3.75) / 1e6
+
+
+def _flash_run(bucket: dict = OLD_FLASH_BUCKET, stamp: str = "20261108T045102Z", tasks: tuple = (), **others) -> dict:
+    by_model = {"gemini-3.5-flash": dict(bucket), **others}
+    total = round(sum(b["cost_usd"] for b in by_model.values()), 6)
+    return _stored({"cost_usd": total, "tasks": 2, "by_model": by_model}, stamp=stamp, mode="browser", tasks=tasks)
+
+
+def test_a_gemini_3_5_flash_run_is_repriced_from_its_tokens_once(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    half = OLD_FLASH_BUCKET["cost_usd"] / 2
+    conn = _CorrectionConn({"k": _flash_run(tasks=(half, half))}, costs={77: 1.022078})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert summary["by_model"]["gemini-3.5-flash"]["cost_usd"] == NEW_FLASH_COST == summary["cost_usd"]
+    assert summary["cost_per_task_usd"] == pytest.approx(NEW_FLASH_COST / 2, abs=1e-6)
+    assert summary["cost_corrected"]["from_usd"] == 1.022078 and summary["cost_corrected"]["tasks_estimated"] == 2
+    assert sum(_costs(conn, "k")) == pytest.approx(NEW_FLASH_COST, abs=2e-6)
+    assert conn.costs == {77: 0.5043}
+    assert _apply(conn) == 0 and conn.runs["k"]["summary"] == summary
+
+
+def test_repricing_leaves_the_other_models_and_then_the_task_rows_alone(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(tasks=(1.0,), **{"claude-opus-5-5": {"cost_usd": 0.25}})})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert summary["by_model"]["claude-opus-5-5"] == {"cost_usd": 0.25}
+    assert summary["cost_usd"] == pytest.approx(NEW_FLASH_COST + 0.25)
+    assert _costs(conn, "k") == [1.0] and summary["cost_corrected"]["tasks_unchanged"] == 1
+
+
+# Two tasks that split the run's tokens unevenly: the first is mostly output, which fell from $9 to $3.75, not half.
+OUTPUT_HEAVY = {"input_tokens": 100000, "cache_read_tokens": 0, "output_tokens": 8000}  # old 0.222, now 0.105
+CACHE_HEAVY = {"input_tokens": 1875309, "cache_read_tokens": 1497733, "output_tokens": 1006}
+
+
+def _old_cost(t: dict) -> float:
+    cached = t["cache_read_tokens"]
+    return round(((t["input_tokens"] - cached) * 1.5 + cached * 0.15 + t["output_tokens"] * 9.0) / 1e6, 6)
+
+
+def _new_cost(t: dict) -> float:
+    cached = t["cache_read_tokens"]
+    return round(((t["input_tokens"] - cached) * 0.75 + cached * 0.075 + t["output_tokens"] * 3.75) / 1e6, 6)
+
+
+def test_each_task_is_repriced_from_its_own_tokens(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(tasks=tuple(
+        _task(_old_cost(t), **t) for t in (OUTPUT_HEAVY, CACHE_HEAVY)))})
+    assert _apply(conn) == 1
+    assert _costs(conn, "k") == [_new_cost(OUTPUT_HEAVY), _new_cost(CACHE_HEAVY)]
+    summary = conn.runs["k"]["summary"]
+    assert sum(_costs(conn, "k")) == pytest.approx(summary["cost_usd"], abs=2e-6)
+    assert summary["cost_corrected"]["tasks_repriced"] == 2 and summary["cost_corrected"]["tasks_estimated"] == 0
+    assert not any("cost_estimated" in t["result"] for t in conn.runs["k"]["tasks"])
+    assert _apply(conn) == 0 and _costs(conn, "k") == [_new_cost(OUTPUT_HEAVY), _new_cost(CACHE_HEAVY)]
+
+
+def test_a_task_without_usable_tokens_is_scaled_and_marked_an_estimate(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(tasks=(
+        _task(_old_cost(OUTPUT_HEAVY), **OUTPUT_HEAVY), 0.4,
+        _task(0.4, input_tokens=1, output_tokens=1, cache_read_tokens=0)))})  # tokens that do not explain the cost
+    assert _apply(conn) == 1
+    factor = NEW_FLASH_COST / OLD_FLASH_BUCKET["cost_usd"]
+    assert _costs(conn, "k") == pytest.approx([_new_cost(OUTPUT_HEAVY), 0.4 * factor, 0.4 * factor], abs=1e-6)
+    corrected = conn.runs["k"]["summary"]["cost_corrected"]
+    assert (corrected["tasks_repriced"], corrected["tasks_estimated"], corrected["tasks_unchanged"]) == (1, 2, 0)
+    assert [t["result"].get("cost_estimated") for t in conn.runs["k"]["tasks"]] == [None, True, True]
+
+
+def test_a_run_and_its_copies_of_the_cost_stay_in_step(tmp_path, monkeypatch) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    run = _flash_run()
+    run["summary"].update(success=2, cost_per_success_usd=0.511039, total_cost_usd=1.122078)
+    conn = _CorrectionConn({"k": run})
+    assert _apply(conn) == 1
+    summary = conn.runs["k"]["summary"]
+    assert summary["cost_per_success_usd"] == pytest.approx(NEW_FLASH_COST / 2, abs=1e-6)
+    assert summary["total_cost_usd"] == pytest.approx(NEW_FLASH_COST + 0.1, abs=1e-6)
+
+
+@pytest.mark.parametrize(("bucket", "stamp"), [
+    ({**OLD_FLASH_BUCKET, "cost_usd": NEW_FLASH_COST}, "20261225T000000Z"),  # priced right already
+    (OLD_FLASH_BUCKET, "20261007T235959Z"),  # before Google moved the id
+    (OLD_FLASH_BUCKET, "20270102T000000Z"),  # from 2027 the price is 1.50 in again
+    ({"cost_usd": 1.0}, "20261108T000000Z"),  # no tokens to price
+])
+def test_a_run_the_old_price_does_not_explain_is_not_repriced(tmp_path, monkeypatch, bucket, stamp) -> None:
+    _corrections(tmp_path, monkeypatch, {})
+    conn = _CorrectionConn({"k": _flash_run(bucket, stamp)})
+    assert _apply(conn) == 0 and "cost_corrected" not in conn.runs["k"]["summary"]
+
+
+def test_every_import_applies_the_cost_corrections(tmp_path, monkeypatch) -> None:
+    from evals import dashboard
+
+    _corrections(tmp_path, monkeypatch)
+    monkeypatch.setattr(dashboard, "fill_changes", lambda conn: 0)
+    conn = _CorrectionConn({"k": _stored({"cost_usd": 1.0, "tasks": 1})})
+    assert import_reports([tmp_path / "none"], conn, {}) == []
+    assert conn.runs["k"]["summary"]["cost_usd"] == 1.5
+
+
+def test_the_corrections_file_names_the_runs_that_were_priced_wrong() -> None:
+    from evals import bench_runner, dashboard
+
+    entries = json.loads(dashboard.COST_CORRECTIONS.read_text(encoding="utf-8"))
+    assert {k: v.get("added_usd", v.get("set_usd")) for k, v in entries.items()} == {
+        "51736975615": 0.6068, "51796085005": 0.0824, "51810302753": 4.0035, "51873084652": 4.0513,
+        "48912769611@20261216T024225Z": 1.2822, "48912769611@20261216T041749Z": 1.3381,
+        "grounding@20261027T045950Z": 0.66}
+    assert all(v["why"] and v["checked"] for v in entries.values())
+    assert entries["grounding@20261027T045950Z"]["estimate"] is True
+    with_tokens = {k: v for k, v in entries.items() if "tokens" in v}
+    assert len(with_tokens) == 2
+    for key, entry in with_tokens.items():
+        stamp = key.split("@")[1]
+        price = bench_runner.run_prices([{"usage": {"by_model": {"gemini-3.5-flash": {}}}}], stamp)["gemini-3.5-flash"]
+        tokens = entry["tokens"]
+        cost = ((tokens["input"] - tokens["cache_read"]) * price["input"] + tokens["cache_read"] * price["cache_read"]
+                + tokens["output"] * price["output"]) / 1e6
+        assert round(cost, 4) == entry["set_usd"], key
+
+
+@pytest.mark.skipif(not os.getenv("OPERON_TEST_DATABASE_URL"), reason="no test database")
+def test_a_cost_correction_reaches_a_real_database(tmp_path, monkeypatch) -> None:
+    psycopg = pytest.importorskip("psycopg")
+    _corrections(tmp_path, monkeypatch)
+    path = tmp_path / "full-20261024T012945Z.json"
+    path.write_text(json.dumps(_report(summary={"tasks": 2, "success": 1, "success_rate": 0.5, "cost_usd": 1.0})))
+    flash = tmp_path / "full-20261108T045102Z.json"
+    flash.write_text(json.dumps(_report(
+        started_at="20261108T045102Z",
+        summary={"tasks": 1, "success": 1, "success_rate": 1.0, "cost_usd": _old_cost(OUTPUT_HEAVY),
+                 "by_model": {"gemini-3.5-flash": {**OUTPUT_HEAVY, "cost_usd": _old_cost(OUTPUT_HEAVY)}}},
+        results=[{"task": "t", "outcome": "success", "cost_usd": _old_cost(OUTPUT_HEAVY), **OUTPUT_HEAVY}])))
+    with psycopg.connect(os.environ["OPERON_TEST_DATABASE_URL"]) as conn:
+        conn.execute("DROP TABLE IF EXISTS bench_task_results, bench_runs, run_costs")
+        conn.commit()
+        import_reports([path], conn, {"github_run_url": _url(77)})
+        import_reports([path], conn, {"github_run_url": _url(77)})
+        assert _apply(conn) == 0
+        import_reports([flash], conn, {})
+        import_reports([flash], conn, {})
+        column, result = conn.execute("SELECT cost_usd, result FROM bench_task_results WHERE task = 't'").fetchone()
+        assert column == result["cost_usd"] == _new_cost(OUTPUT_HEAVY)
+        (summary,) = conn.execute("SELECT summary FROM bench_runs WHERE github_run_url IS NOT NULL").fetchone()
+    assert summary["cost_usd"] == 1.5 and summary["cost_corrected"]["from_usd"] == 1.0

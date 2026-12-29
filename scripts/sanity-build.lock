@@ -1,4 +1,4 @@
-# The build tools of the sanity test's source-only packages (KAN-526), passed by scripts/sanity-setup.sh to uv as
+# The build tools of the sanity free check's source-only packages (KAN-526), passed by scripts/sanity-setup.sh to uv as
 # --build-constraints. 16 packages in sanity-osworld.lock have no wheel for this runner, so uv builds them, and it would
 # otherwise fetch the newest build tools unchecked. All build with setuptools; pyscreeze also asks for wheel, which needs
 # packaging. uv checks these hashes, but it lets in unchecked a build requirement that is not listed here, has no hash or

@@ -36,7 +36,7 @@ def test_the_page_is_served_without_a_key(client: TestClient) -> None:
         resp = client.get(path)
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/html")
-        assert "Type a task, or try a sample task" in resp.text
+        assert "For example: find the opening hours of the Field Museum" in resp.text
         assert 'id="steps"' in resp.text and 'id="composer"' in resp.text
         assert "Operon can make mistakes. Watch it and step in if needed." in resp.text
         _assert_page_headers(resp)
@@ -83,6 +83,49 @@ def test_the_assets_ship_as_package_data() -> None:
         assert any(Path(relative).match(pattern) for pattern in globs), relative
 
 
+def test_the_defaults_say_what_an_unnamed_task_gets_and_need_the_key(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KAN-581: the page shows the server's real permission mode and desktop, never a guess."""
+    assert client.get("/app/api/defaults").status_code == 401
+    monkeypatch.delenv("OPERON_PERMISSION_MODE", raising=False)
+    monkeypatch.delenv("OPERON_ENVIRONMENT", raising=False)
+    for name in ("OPERON_BROWSER_MODEL", "OPERON_DESKTOP_MODEL", "OPERON_BROWSER_BACKEND", "OPERON_DESKTOP_BACKEND"):
+        monkeypatch.delenv(name, raising=False)
+    headers = {"X-API-Key": _KEY}
+    assert client.get("/app/api/defaults", headers=headers).json() == {
+        "permission_mode": "risky", "desktop": "live",
+        "models": {"browser": "gemini-3.5-flash-lite", "desktop": "gemini-3.5-flash-lite"},
+    }
+    monkeypatch.setenv("OPERON_PERMISSION_MODE", "auto")
+    assert client.get("/app/api/defaults", headers=headers).json()["permission_mode"] == "auto"
+
+
+def test_the_pages_fonts_are_served_from_here_and_ship_with_their_licences(client: TestClient) -> None:
+    """KAN-581: no other site is asked for a font."""
+    import tomllib
+
+    css = client.get("/app/static/runroom.css").text
+    root = Path(__file__).resolve().parents[2]
+    globs = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"][
+        "package-data"]["operon"]
+    names = re.findall(r'url\("/app/static/([^"]+)"\)', css)
+    assert len(names) == 4 and len(set(names)) == 4
+    for name in names:
+        resp = client.get(f"/app/static/{name}")
+        assert resp.status_code == 200 and resp.headers["content-type"] == "font/woff2"
+        assert resp.content[:4] == b"wOF2"
+        _assert_page_headers(resp)
+    fonts = runroom.ASSET_DIR / "fonts"
+    shipped = names + ["inter-LICENSE.txt", "space-grotesk-LICENSE.txt"]
+    for name in shipped:
+        assert (fonts / name).is_file(), name
+        relative = (fonts / name).relative_to(root / "src" / "operon").as_posix()
+        assert any(Path(relative).match(pattern) for pattern in globs), relative
+    for licence in shipped[4:]:
+        assert "SIL Open Font License" in (fonts / licence).read_text(encoding="utf-8")
+
+
 def test_the_page_builds_no_html_from_text() -> None:
     script = (runroom.ASSET_DIR / "runroom.js").read_text(encoding="utf-8")
     for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
@@ -90,6 +133,17 @@ def test_the_page_builds_no_html_from_text() -> None:
     for name in ("index.html", "runroom.css", "runroom.js"):
         text = (runroom.ASSET_DIR / name).read_text(encoding="utf-8")
         assert "http://" not in text and "https://" not in text and "//cdn" not in text
+
+
+def test_a_task_can_be_scheduled_from_the_page(client: TestClient) -> None:
+    """KAN-556: the form has the date, the weekly box and the list, and Schedule saves instead of starting."""
+    html = client.get("/app").text
+    for needle in ('id="schedule-on"', 'type="datetime-local"', 'id="schedule-weekly"', 'id="scheduled-list"'):
+        assert needle in html
+    js = client.get("/app/static/runroom.js").text
+    assert 'addEventListener("submit", submitTask)' in js
+    schedule = js[js.index("function scheduleTask"):js.index("// ---- files or a folder")]
+    assert "Files and folders cannot be scheduled" in schedule and '"/app/api/runs"' not in schedule
 
 
 def test_the_intent_check_pause_has_its_own_words() -> None:

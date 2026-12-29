@@ -1,13 +1,18 @@
 """Structure backend for the browser (KAN-271): the labelled controls of the current page.
 
-This is the one place in the browser path that reads the DOM. It is the opt-in structure exception
-to vision-only: it only runs when ``OPERON_STRUCTURE`` is on and the model asks for the control list
-(``read_controls``) or acts on one (``act_on_controls``). It uses ``page.evaluate`` and element handles
+This is the one place in the browser path that reads the DOM. The control list is the opt-in structure
+exception to vision-only: it only runs when ``OPERON_STRUCTURE`` or
+``OPERON_STRUCTURE_READ`` is on and the model asks for it (``read_controls``) or acts on one (``act_on_controls``,
+not offered when reading only). It uses ``page.evaluate`` and element handles
 only, never ``page.locator``. The model still decides from pixels; the list is extra data.
+
+One more read runs with the flag off too (KAN-553): before a type, ``focused_field_is_secret`` asks
+whether the focused field is a password or payment card field. The answer only masks records.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -19,7 +24,7 @@ from operon.agent.structure.backend import (
     RawControl,
     StructureSnapshot,
 )
-from operon.core.secret_text import masked_head
+from operon.core.secret_text import masked_head, register_typed_secret
 
 if TYPE_CHECKING:
     from operon.executor.browser_native import NativeBrowserExecutor
@@ -201,6 +206,61 @@ _TEXT_LIKE_JS = (
     "(el.getAttribute('type') || 'text').toLowerCase()); }"
 )
 _TAG_JS = "(el) => el.tagName.toLowerCase()"
+
+# KAN-553: a password field, or a payment card one by its autocomplete or its name. camelCase is split first, so
+# "cardCvc" reads "card cvc".
+_SECRET_FIELD_JS = r"""(el) => {
+  if (!el || !el.getAttribute) return false;
+  const attr = (name) => el.getAttribute(name) || '';
+  if (el.tagName === 'INPUT' && attr('type').toLowerCase() === 'password') return true;
+  const tokens = attr('autocomplete').toLowerCase().split(/\s+/);
+  if (tokens.some((t) => t.startsWith('cc-') || t === 'current-password' || t === 'new-password')) return true;
+  if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !el.isContentEditable) return false;
+  const labels = Array.from(el.labels || [], (l) => l.textContent);
+  const card = new RegExp('(?<![a-z])(card[ _-]?(number|num|no)(?![a-z])|cc[ _-]?(number|num)(?![a-z])'
+    + '|cvc2?(?![a-z])|cvv2?(?![a-z])|cvn(?![a-z])|csc(?![a-z])|security[ _-]?code|card[ _-]?verification)');
+  return [attr('name'), attr('id'), attr('aria-label'), attr('placeholder'), ...labels]
+    .some((s) => card.test(s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()));
+}"""
+# The focused element of one document, through its open shadow roots.
+_FOCUSED_JS = """() => {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}"""
+_FRAME_DEPTH = 8
+_DETECT_TIMEOUT_S = 2.0
+
+
+async def _focused_field(page: Any) -> bool:
+    frame = page.main_frame
+    for _ in range(_FRAME_DEPTH):
+        element = (await frame.evaluate_handle(_FOCUSED_JS)).as_element()
+        if element is None:
+            return False
+        inner = await element.content_frame()  # focus is inside this frame, cross-origin ones too
+        if inner is None:
+            return await element.evaluate(_SECRET_FIELD_JS) is True
+        frame = inner
+    return False
+
+
+async def focused_field_is_secret(page: Any) -> bool:
+    """Whether the focused element of ``page`` is a password or card field. Only used to mask records: it never
+    changes what is typed or what the model sees, and any failure reads as no."""
+    try:
+        return await asyncio.wait_for(_focused_field(page), _DETECT_TIMEOUT_S)
+    except Exception as exc:  # the check must never fail the type
+        logger.debug("password field check did not finish: %s", type(exc).__name__)
+        return False
+
+
+async def _register_if_secret_field(element: Any, value: str) -> None:
+    try:
+        if await asyncio.wait_for(element.evaluate(_SECRET_FIELD_JS), _DETECT_TIMEOUT_S) is True:
+            register_typed_secret(value)
+    except Exception as exc:  # the check must never fail the type
+        logger.debug("password field check did not finish: %s", type(exc).__name__)
 _OPTION_INDEX_JS = (
     "(el, want) => { const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();"
     " return Array.from(el.options).findIndex((o) => clean(o.label || o.textContent) === clean(want)); }"
@@ -344,6 +404,7 @@ class BrowserStructureBackend:
                 return ActResult(False, "not an editable field; use click for this control")
             await element.scroll_into_view_if_needed(timeout=_ACT_TIMEOUT_MS)
             await element.focus()
+            await _register_if_secret_field(element, value)
             await _send(op, element.fill(value, timeout=_ACT_TIMEOUT_MS))
             return self._after_dialog_check("typed")
         if op == "select":

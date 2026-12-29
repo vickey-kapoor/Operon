@@ -159,7 +159,7 @@ if mode.get("crash"):  # dies at start: no run folder, no state
 run_id = str(uuid.uuid4())
 run = Path(os.environ["OPERON_RUNS_ROOT"]) / run_id
 (run / "step_1").mkdir(parents=True)
-(run / "step_1" / "decide_usage.json").write_text(json.dumps({{"estimated_cost_usd": mode["cost"]}}))
+(run / "step_1" / "decide_usage.json").write_text(json.dumps({{"estimated_cost_usd": mode["cost"], **mode.get("usage", {{}})}}))
 state = {{"status": mode.get("status", "succeeded"), "failure_detail": "{MARKER}", **mode.get("state", {{}})}}
 (run / "state.json").write_text(json.dumps(state))
 print("Run", run_id, "started", flush=True)
@@ -470,6 +470,28 @@ def test_a_task_does_not_start_when_the_run_cap_cannot_cover_it(world: World,
     assert not (world.repo / "probe" / "task_env_002").exists()
 
 
+LOST = {"lost_calls": 1, "lost_call_max_usd": 2.0}
+
+
+@posix
+def test_a_lost_call_counts_against_the_task_cap(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.5, hang=True, usage=LOST)  # KAN-543: 0.5 known, under the $2 cap; 2.5 counted
+    assert world.run("--limit", "1", "--task-timeout", "30") == 0
+    world.said(capfd)
+    (row,) = world.report()[0]["results"]
+    assert (row["status"], row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == ("cost_capped", 0.5, 1, 2.0)
+    assert world.report()[0]["summary"]["lost_calls"] == 1
+    all_gone(world)
+
+
+@posix
+def test_a_lost_call_counts_against_the_run_cap(world: World, capfd: pytest.CaptureFixture[str]) -> None:
+    world.mode(cost=0.5, usage={**LOST, "lost_call_max_usd": 1.0})
+    assert world.run("--max-cost-usd", "3") == 0
+    world.said(capfd)
+    assert [r["id"] for r in world.report()[0]["results"]] == ["001"]
+
+
 @posix
 def test_a_task_timeout_leaves_no_process(world: World, capfd: pytest.CaptureFixture[str]) -> None:
     world.mode(cost=0.1, hang=True)
@@ -511,9 +533,12 @@ def test_ctrl_c_removes_the_private_folder_and_every_process(world: World,
         finished.set()
         sender.join()
     assert signal.getsignal(signal.SIGINT) is before
-    world.said(capfd)
-    (row,) = world.report()[0]["results"]
+    out = world.said(capfd)
+    report = world.report()[0]
+    (row,) = report["results"]
     assert row["cost_usd"] == 0.2  # money already spent is still counted
+    assert row["cut_off"] is True and report["summary"]["mean_score"] is None  # KAN-521
+    assert "mean score none" in out
     all_gone(world)
 
 
@@ -886,7 +911,7 @@ def test_the_public_row_drops_everything_that_is_not_on_the_list() -> None:
 
 
 @pytest.mark.parametrize(("argv", "expected"), [
-    ([], "gemini-3.6-flash"), (["--gemini-model", "gemini-3.8-flash"], "gemini-3.8-flash"),
+    ([], "gemini-3.5-flash-lite"), (["--gemini-model", "gemini-3.8-flash"], "gemini-3.8-flash"),
     (["--model", "claude-sonnet-5-5"], None), (["--demo"], None)])
 def test_a_report_with_no_child_model_id_names_the_model_the_run_sets(argv: list[str], expected: str | None) -> None:
     """KAN-510: a child that stopped before saving leaves no model id; a demo claims no model."""
@@ -1390,7 +1415,7 @@ def test_kan_510_the_old_model_name_runs_as_3_6_flash(world: World, capfd: pytes
     assert world.run("--gemini-model", "gemini-3.5-flash", "--only", "001") == 0
     operon_env = json.loads((world.fake / "operon_env").read_text())
     assert operon_env["OPERON_DESKTOP_MODEL"] == operon_env["GEMINI_MODEL"] == "gemini-3.6-flash"
-    assert world.report()[0]["label"].startswith("Gemini · ")
+    assert world.report()[0]["label"].startswith("Gemini 3.6 Flash · ")
 
 
 @posix

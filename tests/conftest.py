@@ -1,9 +1,13 @@
 """Shared pytest configuration and auto-skip guards."""
 
+import importlib.util
 import os
 import sys
+import uuid
 
 import pytest
+
+from tests import ci_selection
 
 # Prevent any AgentLoop from calling reset_desktop() (Win+D) or other
 # real desktop side-effects during the test suite.
@@ -13,9 +17,13 @@ os.environ["OPERON_SUBTASK_PLANNER"] = "off"
 os.environ["OPERON_PLANNER"] = "off"
 os.environ["OPERON_DONE_CHECK"] = "off"
 os.environ["OPERON_INTENT_CHECK"] = "off"
+os.environ["OPERON_LESSONS"] = "off"
 # KAN-158: a bug (AttributeError, NameError, ...) caught by one of the agent loop's
 # recovery sites re-raises in tests instead of passing as an ordinary recovery.
 os.environ.setdefault("OPERON_STRICT_ERRORS", "true")
+# KAN-573: the browser profile is on by default, and lives under the runtime root: tests that launch a
+# browser must not share one in the checkout's .var. A test of the profile sets the flag itself.
+os.environ.setdefault("OPERON_BROWSER_PROFILE", "off")
 # Starlette's TestClient and httpx test transports send Host: testserver / test.
 os.environ.setdefault("OPERON_ALLOWED_HOSTS", "testserver,test")
 # Offline tests call the API without a key; importing the server must not write
@@ -58,6 +66,23 @@ class _MemoryKeyring(keyring.backend.KeyringBackend):
         if (service, username) not in self.data:
             raise PasswordDeleteError("not found")
         del self.data[(service, username)]
+
+
+@pytest.fixture(autouse=True)
+def _no_phone_notices(monkeypatch):
+    """KAN-555: a machine's own topic must never get a test's notices. A test that wants one sets its own."""
+    monkeypatch.delenv("OPERON_PHONE_NOTIFY_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _own_schedules(monkeypatch, tmp_path_factory):
+    """KAN-556: no test reads, or starts a task from, the checkout's own .var/schedules.json."""
+    if importlib.util.find_spec("operon.store.schedules") is None:
+        return  # the red-test check runs this file over the base branch's code
+    from operon.store import schedules
+
+    path = tmp_path_factory.getbasetemp() / f"schedules-{uuid.uuid4().hex}.json"
+    monkeypatch.setattr(schedules, "default_path", lambda: path)
 
 
 @pytest.fixture(autouse=True)
@@ -128,10 +153,26 @@ def _sync_bg_writer():
     bg_writer._sync = False
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip tests marked for a different OS (@pytest.mark.windows_only / linux_only)."""
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip other-OS tests (windows_only / linux_only); on pull request CI, deselect tests/ci_selection.py's list."""
+    left = ci_selection.left_out_on_this_run()
+    deselected = [item for item in items if ci_selection.is_left_out(item.nodeid, left)]
+    if deselected:
+        items[:] = [item for item in items if item not in deselected]
+        config.hook.pytest_deselected(items=deselected)
     for item in items:
         if item.get_closest_marker("windows_only") and os.name != "nt":
             item.add_marker(pytest.mark.skip(reason="Windows-only test"))
         if item.get_closest_marker("linux_only") and sys.platform != "linux":
             item.add_marker(pytest.mark.skip(reason="Linux-only test"))
+
+
+@pytest.fixture(autouse=True)
+def _forget_typed_values():
+    """KAN-553: what one test typed into a password field must not mask the next test's text."""
+    yield
+    from operon.core.secret_text import default_masker
+
+    forget = getattr(default_masker(), "forget_typed", None)  # absent on the red test check's base code
+    if forget is not None:
+        forget()

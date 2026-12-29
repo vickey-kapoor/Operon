@@ -468,24 +468,30 @@ async def run_scenario(scenario: Scenario, *, root: Path | None = None) -> RunRe
         (root / "frames").mkdir(parents=True, exist_ok=True)
         # The done check and the planner call a real model: off unless the scenario turns them on, never
         # inherited from the shell.
-        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off", "OPERON_PLANNER": "off", **scenario.env}
+        env = {"OPERON_TEST_SAFE_MODE": "true", "OPERON_DONE_CHECK": "off", "OPERON_PLANNER": "off",
+               "OPERON_STUCK_MODEL": "", **scenario.env}
         if scenario.intent_check is None:
             # No scripted checker answer: never inherit the switch, or the loop would build a real Gemini client.
             env["OPERON_INTENT_CHECK"] = "off"
         # No scenario scripts the planner model, so it is always off here (KAN-396).
         env["OPERON_SUBTASK_PLANNER"] = "off"
+        # Nor a lesson call, and no scenario learns from another (KAN-572).
+        env["OPERON_LESSONS"] = "off"
         stack.enter_context(patch.dict(os.environ, env))
         # The loop's settle/backoff waits are wall-clock sleeps; the fake screen
         # never animates, so skip them.
         stack.enter_context(patch("operon.agent.loop.asyncio.sleep", _no_sleep))
-        # A pause must not reach the desktop, a webhook or a background timer.
+        # A run must not reach the desktop, a webhook, a phone or a background timer.
         stack.enter_context(patch("operon.agent.hitl.notify_desktop", lambda **_: None))
         stack.enter_context(patch("operon.agent.hitl.post_hitl_webhook", _no_sleep))
+        stack.enter_context(patch("operon.agent.hitl.send_phone_notice", lambda *_a, **_k: None))
         stack.enter_context(patch("operon.agent.hitl.start_escalation_timer", _no_sleep))
         world = _World(scenario, root / "frames")
         loop, executor, model_client = _build_loop(scenario, world, root)
 
-        run = await loop.start_run(RunTaskRequest(intent=scenario.intent, max_steps=scenario.max_steps))
+        # KAN-550: a scripted scenario has its own step limit and no dollar or time limit.
+        run = await loop.start_run(RunTaskRequest(intent=scenario.intent, max_steps=scenario.max_steps,
+                                                  max_cost_usd=0, max_minutes=0, max_step_seconds=0))
         run_id = run.run_id
         status = run.status
         pauses = resumes = 0

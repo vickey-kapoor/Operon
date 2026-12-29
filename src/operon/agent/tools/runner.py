@@ -28,6 +28,7 @@ from operon.agent.tools import (
 from operon.core.launch_env import launch_env
 from operon.core.secret_text import deferred_cut, masked_head
 from operon.core.settings import get_settings
+from operon.core.untrusted import defuse, wrap
 from operon.core.urls import parse_web_url
 from operon.models.execution import ToolOutput
 
@@ -201,7 +202,8 @@ class ToolRunner:
         path = tool_path(_string_arg(args, "path"))
         if not path.is_file():
             raise ToolError(f"failed: {path} is not a file")
-        if get_settings().task_files and _is_pdf(path):
+        settings = get_settings()
+        if (settings.task_files or settings.file_limit_folder) and _is_pdf(path):
             text = await self._pdf_text(path, run_id)
             # A text at the reader's own cap is only the start of a longer one: a secret may be cut at its end (KAN-449).
             return _cut(text, TEXT_LIMIT, len(text) + (len(text) >= pdf_text.MAX_CHARS))
@@ -353,10 +355,16 @@ class ToolRunner:
                     except (httpx.ConnectError, httpx.ConnectTimeout):
                         if index == len(addresses) - 1:
                             raise
+        except httpx.RemoteProtocolError as exc:
+            # Its message can quote the server's raw bytes, which must not reach the model unmarked (KAN-564).
+            raise ToolError(f"failed: {exc.__class__.__name__}: the server's reply was malformed") from None
         except httpx.HTTPError as exc:
             raise ToolError(f"failed: {exc.__class__.__name__}: {exc}") from None
-        head = f"status: {response.status_code}\ncontent-type: {response.headers.get('content-type', '')}"
+        head = f"content-type: {response.headers.get('content-type', '')}"
         location = response.headers.get("location")
         if location:
             head += f"\nlocation: {location}"
-        return f"{head}\n\n{_cut(response.text, TEXT_LIMIT)}"
+        # Everything the server wrote goes inside the mark (KAN-564). Defused before the cut: on a guest the host fills
+        # in the cut text later (KAN-464). Wrapped after it, so the closing mark is never cut off.
+        body = _cut(defuse(response.text), TEXT_LIMIT)
+        return f"status: {response.status_code}\n" + wrap(f"{defuse(head)}\n\n{body}")

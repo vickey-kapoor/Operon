@@ -1,7 +1,7 @@
 """``operon browser-profile``: sign in once to the sites you choose (KAN-406).
 
-``open`` shows a window on Operon's own profile folder. Runs use that profile only when
-``OPERON_BROWSER_PROFILE=on``. It is never your everyday Chrome or Edge profile.
+``open`` shows a window on Operon's own profile folder. Browser runs use that profile unless
+``OPERON_BROWSER_PROFILE=off``. It is never your everyday Chrome or Edge profile.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ async def _open(url: str | None) -> int:
             except Exception as exc:
                 # A page that does not load (offline, DNS, timeout) must not end the sign-in window.
                 print(f"Could not load that page ({str(exc).splitlines()[0] if str(exc) else type(exc).__name__}); the window stays open.", file=sys.stderr)
-        print("Sign in to the sites you want, then close the window. Runs use this profile only with OPERON_BROWSER_PROFILE=on.")
+        print("Sign in to the sites you want, then close the window. Browser runs use this profile unless OPERON_BROWSER_PROFILE=off.")
         await closed.wait()
         return 0
     finally:
@@ -77,13 +77,13 @@ def _open_entry(args: argparse.Namespace) -> int:
 def add_parser(sub) -> None:
     parser = sub.add_parser(
         "browser-profile",
-        help="manage Operon's own signed-in browser profile (runs use it only when OPERON_BROWSER_PROFILE=on)",
+        help="manage Operon's own signed-in browser profile (browser runs use it unless OPERON_BROWSER_PROFILE=off)",
     )
     actions = parser.add_subparsers(dest="browser_profile_command", required=True)
     open_parser = actions.add_parser(
         "open",
         help="open Operon's own browser profile in a window so you can sign in; exits when you close it. "
-        "Runs use this profile only when OPERON_BROWSER_PROFILE=on. Never your everyday Chrome profile.",
+        "Browser runs use this profile unless OPERON_BROWSER_PROFILE=off. Never your everyday Chrome profile.",
     )
     open_parser.add_argument("--url", default=None, help="page to open first (http or https)")
     open_parser.set_defaults(func=_open_entry)

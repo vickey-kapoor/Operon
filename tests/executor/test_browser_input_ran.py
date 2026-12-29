@@ -181,6 +181,12 @@ async def test_done_check_counts_the_text_but_not_the_enter_of_a_type_whose_ente
     assert not any(a.action_type == "press_key" for a in found)
 
 
+@pytest.fixture
+def visible_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tests/conftest.py turns on test-safe mode, which hides every browser and so refuses a native upload."""
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", "false")
+
+
 def _upload_executor(tmp_path: Path):
     page = _page()
     executor = _executor(tmp_path, page)
@@ -194,6 +200,7 @@ def _upload_action() -> AgentAction:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("visible_browser")
 async def test_native_upload_macro_failure_survives_a_failing_capture(tmp_path: Path) -> None:
     from unittest.mock import patch
 
@@ -213,6 +220,7 @@ async def test_native_upload_macro_failure_survives_a_failing_capture(tmp_path: 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("visible_browser")
 async def test_native_upload_macro_exception_is_a_failure(tmp_path: Path) -> None:
     from unittest.mock import patch
 
@@ -226,6 +234,7 @@ async def test_native_upload_macro_exception_is_a_failure(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("visible_browser")
 async def test_native_upload_success_with_a_failing_capture_is_reported_as_run(tmp_path: Path) -> None:
     from unittest.mock import patch
 
@@ -327,6 +336,7 @@ async def test_a_successful_upload_counts_its_click(tmp_path: Path, batched: boo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("batched", [False, True])
 @pytest.mark.parametrize("outcome", [None, "PICKER_NOT_DETECTED", "FILE_NOT_REFLECTED", "UNAVAILABLE"])
+@pytest.mark.usefixtures("visible_browser")
 async def test_a_native_upload_that_fails_after_its_click_says_so(
     tmp_path: Path, batched: bool, outcome: str | None
 ) -> None:

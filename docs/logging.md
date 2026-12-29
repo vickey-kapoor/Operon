@@ -8,8 +8,9 @@ behavior and recommends additional events to capture.
 
 | Layer | What it records | Where it goes |
 |---|---|---|
-| Python application logs | Startup/configuration warnings, model retries, executor and cleanup errors, task lifecycle events | Standard output/error through the server's Uvicorn logging setup. `operon run` configures console logging at `ERROR` when no handler exists. |
+| Python application logs | Startup/configuration warnings, model retries, executor and cleanup errors, task lifecycle events | Standard output/error through the server's Uvicorn logging setup. `operon run` configures console logging at `ERROR` when no handler exists; `operon` warnings still reach the per-run log file. |
 | Per-run log file | Every Python log line made while a run is served (and the loop trace when on), with the run id and step number | `<run folder>/operon.log`, only that run's lines. It holds what the `operon` logger lets through: `operon serve` and `operon app` run at `info` by default. Any stored secret value is masked before a line is written. |
+| Model call log | One line for every attempt of every model request: start time, step, provider, model, attempt number, seconds, outcome, HTTP status and the wait before the next attempt. Numbers, times, fixed words and the model id only. | `<run folder>/model_calls.jsonl` |
 | Loop trace | Capture, perception, policy, gate, execution, verification, recovery, and finish stages | With `OPERON_TRACE=1`, through the `operon.trace` logger: the console as before, and the run's `operon.log`. |
 | Structured run log | A start row, step perception, chosen and executed actions, verification/recovery results, failure records, timing, and one end row | `runs/<run_id>/run.jsonl`; written asynchronously for normal steps and synchronously for critical pre-step failures. |
 | Run state and metrics | Current state, bounded recent history, status, recovered-error counts, and end-of-run efficiency | `state.json`, `efficiency.json`, and related files in the run folder. |
@@ -46,11 +47,13 @@ In a source checkout, generated data defaults to `.var/`; installed runs use
 desktop artifact root settings can change these locations. `.var/` and the
 legacy artifact directories are ignored by Git.
 
-The server's startup retention sweep defaults to 14 days and deletes old run
+The server's retention sweep (at startup and once a day) defaults to 14 days and deletes old run
 directories containing `state.json`, `operon.log` included. `OPERON_RUNS_RETAIN_DAYS=-1` disables this
-sweep. The same setting covers expired browser videos in the separate browser
+sweep. Screenshots and recordings go sooner, after `OPERON_SCREENSHOTS_RETAIN_DAYS` (7), and those showing a
+password, card or saved-secret step are deleted when the run ends; see [architecture](architecture.md). The same setting covers expired browser videos in the separate browser
 artifact root. The video sweep keeps recordings with a recent run state or a
-live recorded owner. Run folders can contain screenshots, prompts, model replies,
+live recorded owner. A local `operon run` also sweeps before it starts: old screenshots and
+recordings, and the private screens of ended runs, but never a run folder. Run folders can contain screenshots, prompts, model replies,
 task text, actions, and URLs. Review artifacts before exporting or sharing them.
 
 ## Logging improvements

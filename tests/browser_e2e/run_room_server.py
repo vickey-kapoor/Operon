@@ -81,6 +81,24 @@ def scripted_loop(
     return loop, executor
 
 
+def open_options(page: Any) -> None:
+    """Show Home's options (mode, files, schedule), which start closed (KAN-581)."""
+    options = page.locator("#options")
+    if options.is_hidden():
+        page.locator("#options-btn").click()
+    options.wait_for(state="visible")
+
+
+def fits(page: Any, where: str) -> None:
+    """No sideways scroll on a wide window, a narrow one, at 200% zoom or on a phone; then back to 1280."""
+    for width in (1280, 800, 640, 360):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        assert page.evaluate("[document.documentElement, ...document.querySelectorAll('.main, .sidebar, .approve-card,"
+                             " .folder-card, .connect-card')].every(e => e.scrollWidth <= e.clientWidth)"), (where, width)
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+
 @contextmanager
 def serve_run_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: list, tools: tuple[str, ...] = (), *, planner: Any = None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,7 @@ PAID_NAMES = [
     "Run OSWorld 2.0 test tasks (own VM)",
     "Run Windows Agent Arena test tasks (own VM)",
     "Run OSWorld full list, one part (own VM)",
+    "Run our sanity tasks with the real models (paid)",
 ]
 
 
@@ -109,3 +111,10 @@ def test_a_requested_import_can_leave_the_screenshots_out(tmp_path: Path, screen
     assert args[:3] == ["-m", "evals.dashboard", "import"] and "--run-url" in args
     assert ("--blob" in args) is uploads and ("--blob-cleanup" in args) is uploads
     assert "" not in args
+
+
+def test_the_sanity_workflows_name_is_the_same_wherever_it_is_followed() -> None:
+    name = yaml.safe_load((WF.parent / "sanity.yml").read_text(encoding="utf-8"))["name"]
+    followed = ON["workflow_run"]["workflows"]
+    skipped = re.findall(r"github\.event\.workflow_run\.name != '([^']+)'", WF.read_text(encoding="utf-8"))
+    assert name in followed and skipped == [name]

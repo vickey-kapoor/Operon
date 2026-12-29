@@ -9,6 +9,7 @@ It runs on Python 3.9 too (WAA's container), imports no ``operon`` and nothing t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,8 @@ from evals.failure_cause import (
     by_cause,
     no_score,
     no_score_line,
+    not_the_models_cause,
+    run_cause,
 )
 
 # The OSWorld allow-lists come from osworld_models.json, generated from models.yaml (the one catalog of model ids,
@@ -39,10 +42,11 @@ MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
 # Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
-DONE_CHECK_MODEL = "gemini-3.6-flash"
+DONE_CHECK_MODEL = "gemini-3.5-flash-lite"
 PLANNER_MODEL = "gemini-3.5-flash-lite"
-INTENT_CHECK_MODEL = "gemini-3.6-flash"  # KAN-407: Operon's own default, never the runner's
-SUBTASK_PLANNER_MODEL = "claude-opus-5-5"  # KAN-396: Operon's own default, never the runner's
+INTENT_CHECK_MODEL = "gemini-3.5-flash-lite"  # KAN-407: Operon's own default, never the runner's
+LESSON_MODEL = "gemini-3.5-flash-lite"  # KAN-572: Operon's own default
+SUBTASK_PLANNER_MODEL = "claude-haiku-5-5"  # KAN-396: Operon's own default, never the runner's
 # KAN-516: the planner models OSWorld's --planner may name (Operon takes a priced Claude model only).
 PLANNER_MODELS: dict[str, str] = {k: v for k, v in MODEL_LABELS.items() if k.startswith("claude")}
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -50,8 +54,8 @@ ANTHROPIC_API_BASE_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_MODELS: dict[str, str] = dict(_MODELS["gemini"])
 # Old Gemini ids Google now serves as another model (KAN-510).
 GEMINI_ALIASES: dict[str, str] = dict(_MODELS["gemini_aliases"])
-# A non-default Gemini model names the run; the default stays plain "Gemini" like earlier reports.
-GEMINI_LABELS = {k: v for k, v in GEMINI_MODELS.items() if k != DEFAULT_GEMINI_MODEL}
+# A Gemini run is named after its model, the default too (KAN-546): a plain "Gemini" meant another model before.
+GEMINI_LABELS = dict(GEMINI_MODELS)
 # What "operon run" imports only when it runs: each benchmark's machine loads it once before anything is paid for.
 # The setup scripts under scripts/ name the same modules (tests/evals/test_waa.py keeps them in step).
 OPERON_IMPORTS = ("import operon.cli, operon.api.frontdoor, operon.api.run_usage, operon.environments.osworld, "
@@ -73,6 +77,7 @@ NO_MODEL_CALL = "No model call"
 # KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
+# KAN-572: no lesson is written or read, so one task never helps or misleads the next.
 SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
@@ -81,6 +86,8 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
+    "OPERON_LESSONS": "off",
+    "OPERON_LESSON_MODEL": LESSON_MODEL,
     "OPERON_SUBTASK_PLANNER": "off",
     "OPERON_SUBTASK_PLANNER_MODEL": SUBTASK_PLANNER_MODEL,
     "OPERON_MODEL_REGISTRY": "",
@@ -89,12 +96,20 @@ SHARED_SETTINGS: dict[str, str] = {
     "OPENAI_API_BASE_URL": "",
     "OPERON_TOOLS": "off",
     "OPERON_STRUCTURE": "off",
+    "OPERON_STRUCTURE_READ": "off",
     "OPERON_SHORT_CONTEXT": "off",
     "OPERON_RUNNING_PLAN": "off",
     "OPERON_GIVE_UP_LINE": "off",
+    "OPERON_STUCK_MODEL": "",  # KAN-574: no step goes to a model the label does not name
+    "OPERON_ASK_USER": "off",  # KAN-575: nobody can answer a benchmark's question
+    "OPERON_BROWSER_PROFILE": "off",  # KAN-573: no task starts with the sign-ins another one left
     # KAN-496: no run records its traffic or sends headers to sites unless its own runner asks.
     "OPERON_BROWSER_HAR_DIR": "",
     "OPERON_BROWSER_EXTRA_HEADERS": "",
+    # KAN-550: a benchmark has its own cost cap, step limit and timeout; a normal task's limits are off.
+    "OPERON_MAX_TASK_USD": "0",
+    "OPERON_MAX_TASK_MINUTES": "0",
+    "OPERON_MAX_STEP_SECONDS": "0",
 }
 # What differs by kind of run: the names of the backend and model settings, and the desktop-only file roots.
 _KIND_PREFIX = {"desktop": "OPERON_DESKTOP", "browser": "OPERON_BROWSER"}
@@ -192,6 +207,441 @@ def run_cost(run_id: str | None, runs_root: str | Path | None = None) -> float:
     return total
 
 
+# KAN-521: every cost number of a run, saved per task for later use. One bucket per run, per model and per kind of call.
+# ``output_tokens`` excludes thinking: ``thoughts_tokens`` is kept apart (the dashboard's output columns add them).
+# ``input_tokens`` is as the provider reports it (Gemini and OpenAI count cache reads in it, Anthropic does not).
+# A token field that no call reported is None, never 0; such a call is counted in ``calls_without_tokens``.
+# ``calls`` counts billed requests: a usage file's ``request_count``. A file without one (an older Operon) may hold
+# several, so it counts as 1 and once in ``calls_without_count``: ``calls`` is then at least that many.
+USAGE_KINDS = ("acting", "done_check", "intent_check", "planner", "other")
+USAGE_TOKEN_SOURCES = {"input_tokens": "input_tokens", "output_tokens": "output_tokens",
+                       "thoughts_tokens": "thoughts_tokens", "cache_read_tokens": "cache_read_input_tokens",
+                       "cache_write_tokens": "cache_creation_input_tokens"}
+USAGE_COUNTS = ("calls", "unpriced_calls", "calls_without_tokens", "calls_without_count")
+_ACTING_FILES = ("computer_use_usage.json", "model_usage.json", "combined_usage.json", "perception_usage.json",
+                 "policy_usage.json")
+PRICE_FIELDS = ("input", "output", "cache_read", "cache_write")
+MAX_USAGE_MODELS = 16  # a report is data: no more model names than this are kept, the rest are "other"
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+# Prices per million tokens, generated from models.yaml like osworld_models.json (python -m operon.models.catalog --write).
+PRICES_FILE = Path(__file__).with_name("model_prices.json")
+
+
+def _amount(value: Any) -> float | None:
+    """A finite number from 0 up, else None (unknown)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return value if 0 <= value <= 1e15 else None  # NaN and infinity fail the comparison
+
+
+def _model_key(name: Any) -> str:
+    return name if isinstance(name, str) and _MODEL_ID_RE.fullmatch(name) else "other"
+
+
+# KAN-543: a model call that may have been billed and returned no usage. ``lost_calls`` is in a bucket or a row only
+# when its run recorded it, so a missing field means "not recorded", never 0.
+RETRY_OUTCOMES = ("lost", "no usage", "refused", "cut_off", "unusable")
+MAX_RETRY_ROWS = 50
+_RETRY_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_RETRY_REASON_RE = re.compile(r"[A-Za-z0-9_ ]{1,60}")
+
+
+def clean_retries(value: Any) -> list[dict[str, Any]]:
+    """The attempts that gave no answer, rebuilt from known keys and plain values (at most ``MAX_RETRY_ROWS``)."""
+    rows: list[dict[str, Any]] = []
+    for item in value if isinstance(value, list) else []:
+        if len(rows) >= MAX_RETRY_ROWS:
+            break
+        if not isinstance(item, dict) or item.get("outcome") not in RETRY_OUTCOMES:
+            continue
+        at, reason, step = item.get("at"), item.get("reason"), _amount(item.get("step"))
+        rows.append({"step": None if step is None else int(step),
+                     "at": at if isinstance(at, str) and _RETRY_AT_RE.fullmatch(at) else None,
+                     "waited_s": _amount(item.get("waited_s")),
+                     "reason": reason if isinstance(reason, str) and _RETRY_REASON_RE.fullmatch(reason) else None,
+                     "outcome": item["outcome"]})
+    return rows
+
+
+def clean_lost(row: dict[str, Any]) -> dict[str, Any]:
+    """The lost-call fields a report's row has, cleaned; a field it lacks stays absent."""
+    clean: dict[str, Any] = {}
+    if (count := _amount(row.get("lost_calls"))) is not None:
+        clean["lost_calls"] = int(count)
+    if "lost_call_max_usd" in row:
+        clean["lost_call_max_usd"] = _amount(row["lost_call_max_usd"])
+    if "model_retries" in row:
+        clean["model_retries"] = clean_retries(row["model_retries"])
+    return clean
+
+
+def run_lost(runs_root: str | Path | None, *run_ids: str | None) -> dict[str, Any]:
+    """A task row's ``lost_calls``, ``lost_call_max_usd`` and ``model_retries``, from the usage and ``*_retries.json``
+    files of its runs; empty when nothing recorded them. Import-free, like ``run_cost``."""
+    count, most, retries, recorded = 0, None, [], False
+    for run_id in run_ids:
+        if not run_id or runs_root is None:
+            continue
+        run_dir = Path(runs_root) / run_id
+        for path in sorted(run_dir.glob("step_*/*_usage.json")) + [run_dir / "planner_usage.json"]:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                lost, cost = _amount(payload.get("lost_calls")), _amount(payload.get("lost_call_max_usd"))
+            except (OSError, ValueError, AttributeError):
+                continue
+            if lost is not None:
+                recorded, count = True, count + int(lost)
+            if cost is not None:
+                most = (most or 0.0) + cost
+        for path in sorted(run_dir.glob("step_*/*_retries.json"),
+                           key=lambda p: (len(p.parent.name), p.parent.name)):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                step = payload.get("step")
+                rows = [{**r, "step": step} for r in payload["retries"] if isinstance(r, dict)]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            recorded = True
+            retries.extend(rows)
+    if not recorded:
+        return {}
+    return {"lost_calls": count, "lost_call_max_usd": None if most is None else round(most, 6),
+            "model_retries": clean_retries(retries)}
+
+
+def capped_cost(row: dict[str, Any]) -> float:
+    """What a task counts against a spending cap: its known cost and the most its lost calls can have cost. Never
+    a report's ``cost_usd``, which holds only what is known."""
+    return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
+
+
+def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a ``budget_stop`` adds when lost calls counted against the cap: the most they can have cost and how many
+    there were. Empty when none did. ``spent_usd`` beside it stays the known spend."""
+    most = sum(_amount(r.get("lost_call_max_usd")) or 0.0 for r in rows)
+    if not most:
+        return {}
+    return {"lost_call_max_usd": round(most, 6), "lost_calls": int(sum(_amount(r.get("lost_calls")) or 0 for r in rows))}
+
+
+def lost_words(stop: dict[str, Any]) -> str:
+    """The words after a "spent $X" message for what counted against the cap beside the known spend: the most the lost
+    calls can have cost (``lost_stop``) and a runner's reserve for cut-off tasks. Empty without either."""
+    total, parts = 0.0, []
+    for money, number, one in (("lost_call_max_usd", "lost_calls", "lost call"),
+                               ("reserve_usd", "reserved_count", "cut-off task or run")):
+        most, count = _amount(stop.get(money)), _amount(stop.get(number))
+        if not most:
+            continue
+        total += most
+        many = one.replace("call", "calls") if one == "lost call" else "cut-off tasks or runs"
+        parts.append(many if count is None else f"{int(count)} {one if count == 1 else many}")
+    return f" plus up to ${total:.2f} counted for {' and '.join(parts)}" if parts else ""
+
+
+def lost_summary(results: list[dict[str, Any]]) -> dict[str, int]:
+    """``{"lost_calls": n}`` over the rows that recorded it; empty when none did."""
+    counts = [n for r in results if (n := _amount(r.get("lost_calls"))) is not None]
+    return {"lost_calls": int(sum(counts))} if counts else {}
+
+
+# KAN-544: a task row's ``timing``: only times, seconds, counts and None, so a public report can carry it.
+TIMING_TIMES = ("started_at", "finished_at", "error_at")
+TIMING_SECONDS = ("setup_s", "operon_s", "grade_s", "model_call_s", "wait_s", "error_after_s")
+TIMING_COUNTS = ("model_calls", "retries", "timeouts", "rate_limits", "error_step")
+CALL_FIELDS = ("model_calls", "model_call_s", "retries", "timeouts", "rate_limits", "wait_s")
+
+
+def utc_text(seconds: float | None = None) -> str:
+    """A time as ``YYYY-MM-DDTHH:MM:SSZ`` (UTC); now without ``seconds``."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def clean_timing(value: Any) -> dict[str, Any] | None:
+    """A ``timing`` rebuilt from known keys, times and numbers; None when ``value`` is not one."""
+    if not isinstance(value, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key in TIMING_TIMES:
+        at = value.get(key)
+        clean[key] = at if isinstance(at, str) and _RETRY_AT_RE.fullmatch(at) else None
+    for key in TIMING_SECONDS:
+        number = _amount(value.get(key))
+        clean[key] = None if number is None else round(float(number), 1)
+    for key in TIMING_COUNTS:
+        number = _amount(value.get(key))
+        clean[key] = None if number is None else int(number)
+    return clean
+
+
+def _count_calls(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
+    calls: list[dict[str, Any]] = []
+    recorded = False
+    for run_id in run_ids:
+        if not run_id or runs_root is None:
+            continue
+        try:
+            text = (Path(runs_root) / run_id / "model_calls.jsonl").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        recorded = True
+        for line in text.split("\n"):  # not splitlines(), as in read_steps
+            try:
+                call = json.loads(line)
+            except (ValueError, RecursionError):  # also a line nested too deep to read
+                continue
+            if isinstance(call, dict) and isinstance(call.get("outcome"), str):
+                calls.append(call)
+    if not recorded:
+        return dict.fromkeys(CALL_FIELDS)
+    return {"model_calls": len(calls),
+            "model_call_s": round(float(sum(_amount(c.get("seconds")) or 0.0 for c in calls)), 1),
+            "retries": sum((_amount(c.get("attempt")) or 0) > 1 for c in calls),
+            "timeouts": sum(c["outcome"] == "timeout" for c in calls),
+            "rate_limits": sum(c["outcome"] == "rate_limit" for c in calls),
+            "wait_s": round(float(sum(_amount(c.get("wait_s")) or 0.0 for c in calls)), 1)}
+
+
+def _last_step(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> int | None:
+    numbers = [int(p.name[5:]) for run_id in run_ids if run_id and runs_root is not None
+               for p in (Path(runs_root) / run_id).glob("step_*") if p.name[5:].isdecimal() and p.is_dir()]
+    return max(numbers, default=None)
+
+
+def call_counts(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> dict[str, Any]:
+    """The model calls of these runs, from their ``model_calls.jsonl``; every count is None when no run has the file
+    (not recorded, never 0) or it cannot be counted. A broken line is skipped. Never raises."""
+    try:
+        return _count_calls(runs_root, run_ids)
+    except Exception as exc:  # a timing bug must never cost a task its row or its price
+        print(f"warning: the model calls could not be counted: {type(exc).__name__}", file=sys.stderr)
+        return dict.fromkeys(CALL_FIELDS)
+
+
+def last_step(runs_root: str | Path | None, run_ids: Iterable[str | None]) -> int | None:
+    """The highest ``step_N`` folder number of these runs; None when there is none. Never raises."""
+    try:
+        return _last_step(runs_root, run_ids)
+    except Exception as exc:  # as in call_counts
+        print(f"warning: the last step could not be read: {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
+def task_timing(runs_root: str | Path | None, run_ids: Iterable[str | None], *, started: float | None,
+                finished: float | None = None, setup_s: float | None = None, operon_s: float | None = None,
+                grade_s: float | None = None, error_at: float | None = None) -> dict[str, Any]:
+    """A task row's ``timing``. ``started``, ``finished`` (now without it) and ``error_at`` are ``time.time()``
+    values; ``error_at`` is when the runner saw a bench error or a timeout, None for a task with neither. A phase that
+    did not happen, or that the runner does not have, is None. Never raises: every field is None instead."""
+    try:
+        return _timing_of(runs_root, list(run_ids), started, finished, setup_s, operon_s, grade_s, error_at)
+    except Exception as exc:  # as in call_counts
+        print(f"warning: a task's timing could not be worked out: {type(exc).__name__}", file=sys.stderr)
+        return dict.fromkeys((*TIMING_TIMES, *TIMING_SECONDS, *TIMING_COUNTS))
+
+
+def _timing_of(runs_root: str | Path | None, ids: list[str | None], started: float | None, finished: float | None,
+               setup_s: float | None, operon_s: float | None, grade_s: float | None,
+               error_at: float | None) -> dict[str, Any]:
+    seen = error_at is not None
+    return {"started_at": None if started is None else utc_text(started),
+            "finished_at": utc_text(finished),
+            "setup_s": None if setup_s is None else round(setup_s, 1),
+            "operon_s": None if operon_s is None else round(operon_s, 1),
+            "grade_s": None if grade_s is None else round(grade_s, 1),
+            **call_counts(runs_root, ids),
+            "error_at": utc_text(error_at) if seen else None,
+            "error_step": last_step(runs_root, ids) if seen else None,
+            "error_after_s": round(max(0.0, error_at - started), 1) if seen and started is not None else None}
+
+
+def _empty_bucket() -> dict[str, Any]:
+    return {"calls": 0, **dict.fromkeys(USAGE_TOKEN_SOURCES), "cost_usd": None, "unpriced_calls": 0,
+            "calls_without_tokens": 0, "calls_without_count": 0}
+
+
+def _add_bucket(into: dict[str, Any], bucket: dict[str, Any]) -> None:
+    for field, value in bucket.items():
+        if field == "cost_usd" and not bucket.get("calls"):
+            continue  # the $0 of no calls must not turn unknown costs into $0
+        if field == "lost_calls":  # in a bucket only once it was recorded
+            into[field] = into.get(field, 0) + value
+        elif field in into and value is not None:
+            into[field] = value if into[field] is None else into[field] + value
+
+
+def _clean_bucket(value: Any) -> dict[str, Any] | None:
+    """One bucket rebuilt from known keys and finite non-negative numbers; None without a call count."""
+    if not isinstance(value, dict) or _amount(value.get("calls")) is None:
+        return None
+    bucket: dict[str, Any] = {}
+    for field in (*USAGE_COUNTS, *USAGE_TOKEN_SOURCES):
+        number = _amount(value.get(field))
+        bucket[field] = None if number is None else int(number)
+    cost = _amount(value.get("cost_usd"))
+    bucket["cost_usd"] = None if cost is None else round(float(cost), 8)
+    if (lost := _amount(value.get("lost_calls"))) is not None:
+        bucket["lost_calls"] = int(lost)
+    return bucket
+
+
+def _new_usage() -> dict[str, Any]:
+    return {**_empty_bucket(), "by_model": {}, "by_kind": {}}
+
+
+def _add_to(table: dict[str, dict[str, Any]], name: str, bucket: dict[str, Any]) -> None:
+    if name not in table and len(table) >= MAX_USAGE_MODELS:
+        name = "other"
+    _add_bucket(table.setdefault(name, _empty_bucket()), bucket)
+
+
+def _rounded(usage: dict[str, Any]) -> dict[str, Any]:
+    for bucket in (usage, *usage["by_model"].values(), *usage["by_kind"].values()):
+        if bucket["cost_usd"] is not None:
+            bucket["cost_usd"] = round(float(bucket["cost_usd"]), 8)
+    return usage
+
+
+def clean_usage(value: Any) -> dict[str, Any] | None:
+    """A task's ``usage`` read from a report, which is data from an artifact: known keys, finite non-negative numbers,
+    plain model ids (capped in count) and the fixed kinds. None when it is not one. A clean value stays the same."""
+    total = _clean_bucket(value)
+    if total is None:
+        return None
+    usage: dict[str, Any] = {**total, "by_model": {}, "by_kind": {}}
+    for group in ("by_model", "by_kind"):
+        rows = value.get(group)
+        for name, row in (rows.items() if isinstance(rows, dict) else ()):
+            if (bucket := _clean_bucket(row)) is not None:
+                key = _model_key(name) if group == "by_model" else name if name in USAGE_KINDS else "other"
+                _add_to(usage[group], key, bucket)
+    return _rounded(usage)
+
+
+def merge_usage(usages: list[dict[str, Any] | None]) -> dict[str, Any] | None:
+    """The sum of several ``usage`` values (runs or tasks); None when there is none."""
+    known = [u for u in usages if u is not None]
+    if not known:
+        return None
+    total = _new_usage()
+    for usage in known:
+        _add_bucket(total, {k: v for k, v in usage.items() if k not in ("by_model", "by_kind")})
+        for group in ("by_model", "by_kind"):
+            for name, bucket in usage[group].items():
+                _add_to(total[group], name, bucket)
+    if not total["calls"] and any(u["cost_usd"] is not None for u in known):
+        total["cost_usd"] = 0.0
+    return _rounded(total)
+
+
+def usage_kind(filename: str) -> str:
+    """What a usage file's call was for, by the file's name (as operon.api.run_usage reads them)."""
+    if filename == "planner_usage.json" or filename.startswith("subtask_planner_"):
+        return "planner"
+    if filename in ("done_check_usage.json", "intent_check_usage.json"):
+        return filename.removesuffix("_usage.json")
+    return "acting" if filename in _ACTING_FILES else "other"
+
+
+def _call_bucket(payload: Any) -> tuple[str, dict[str, Any]] | None:
+    """(model, bucket) of one usage file's content; None for one ``run_cost`` cannot read either. A call with no
+    estimated cost has an unknown one (None), not $0. The file's requests share its cost and token state."""
+    try:
+        raw_cost = payload.get("estimated_cost_usd")
+        cost = None if raw_cost is None else float(raw_cost or 0.0)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    tokens: dict[str, int | None] = {}
+    for field, source in USAGE_TOKEN_SOURCES.items():
+        number = _amount(payload.get(source))
+        tokens[field] = None if number is None else int(number)
+    count = _amount(payload.get("request_count"))
+    requests = int(count) if count is not None and count >= 1 else None
+    calls = requests or 1
+    bucket = {"calls": calls, **tokens, "cost_usd": cost,
+              "unpriced_calls": calls if raw_cost is None and any(tokens.values()) else 0,
+              "calls_without_tokens": calls if all(v is None for v in tokens.values()) else 0,
+              "calls_without_count": int(requests is None)}
+    if (lost := _amount(payload.get("lost_calls"))) is not None:
+        bucket["lost_calls"] = int(lost)
+    return _model_key(payload.get("model")), bucket
+
+
+def _add_call(usage: dict[str, Any], kind: str, payload: Any) -> None:
+    if (call := _call_bucket(payload)) is None:
+        return
+    model, bucket = call
+    _add_bucket(usage, bucket)
+    _add_to(usage["by_model"], model, bucket)
+    _add_to(usage["by_kind"], kind, bucket)
+
+
+def call_usage(record: Any) -> dict[str, Any]:
+    """The ``usage`` of one acting step from its usage record, for a runner with no run folder (grounding).
+    A step with no record counts as one call, with its tokens, cost and request count unknown."""
+    usage = _new_usage()
+    fields = ("model", "estimated_cost_usd", "request_count", "lost_calls", *USAGE_TOKEN_SOURCES.values())
+    _add_call(usage, "acting", {k: getattr(record, k, None) for k in fields})
+    return _rounded(usage)
+
+
+def run_usage(run_id: str | None, runs_root: str | Path | None = None) -> dict[str, Any] | None:
+    """The tokens, calls and USD of a run, from the same files as ``run_cost``, whose total ``cost_usd`` equals
+    (KAN-521). None when there is no run; ``cost_usd`` is None when no call has a price. Unreadable files are left
+    out (``run_usage_gaps`` counts them). Import-free."""
+    if not run_id or runs_root is None:
+        return None
+    run_dir = Path(runs_root) / run_id
+    if not run_dir.is_dir():
+        return None
+    usage = _new_usage()
+    for path in sorted(run_dir.glob("step_*/*_usage.json")) + [run_dir / "planner_usage.json"]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        _add_call(usage, usage_kind(path.name), payload)
+    if not usage["calls"]:
+        usage["cost_usd"] = 0.0
+    return _rounded(usage)
+
+
+def run_prices(results: list[dict[str, Any]], started_at: str) -> dict[str, Any]:
+    """The list prices of the models a report's tasks called, on the day the run started (USD per million tokens), so
+    its token counts can be priced again later. None for a model the price file does not have."""
+    day = f"{started_at[:4]}-{started_at[4:6]}-{started_at[6:8]}"
+    models = sorted({name for r in results if (usage := r.get("usage")) for name in usage["by_model"]} - {"other"})
+    if not models:
+        return {}
+    try:
+        table = json.loads(PRICES_FILE.read_text(encoding="utf-8"))["models"]
+    except (OSError, ValueError, KeyError):
+        table = {}
+    prices: dict[str, Any] = {}
+    for model in models:
+        entry = table.get(model.lower())
+        if entry and (later := entry.get("later")) and day >= later["from"]:
+            entry = later
+        prices[model] = {**{k: entry.get(k) for k in PRICE_FIELDS}, "on": day} if entry else None
+    return prices
+
+
+def clean_prices(value: Any) -> dict[str, Any] | None:
+    """A report's ``prices`` rebuilt like ``clean_usage``; None when it has none."""
+    if not isinstance(value, dict):
+        return None
+    prices: dict[str, Any] = {}
+    for model, row in list(value.items())[:MAX_USAGE_MODELS]:
+        if _model_key(model) == "other":
+            continue
+        day = row.get("on") if isinstance(row, dict) else None
+        if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            prices[model] = {**{k: _amount(row.get(k)) for k in PRICE_FIELDS}, "on": day}
+        else:
+            prices[model] = None
+    return prices
+
+
 def _no_model_call(step: Path, name: str) -> bool:
     """The step's ``<name>_prompt.txt`` says no model call was made (approved calls replayed), so its
     saved answer has, rightly, no usage file."""
@@ -250,14 +700,17 @@ def wait_for_desktop(url: str, *, min_bytes: int = 200_000, timeout_s: float = 1
     return False
 
 
-def write_task_log(logs_dir: str | None, task_id: str, header: str, stdout: str, stderr: str) -> str | None:
-    """Save one task's Operon output to ``<logs_dir>/<task id>.log``; None if unset or unwritable."""
+def write_task_log(logs_dir: str | None, task_id: str, header: str, stdout: str, stderr: str,
+                   started: float | None = None) -> str | None:
+    """Save one task's Operon output to ``<logs_dir>/<task id>.log``; None if unset or unwritable. ``started`` (a
+    ``time.time()``) is noted under ``header``, on a ``===`` line that readers of the log skip."""
     if not logs_dir:
         return None
     path = Path(logs_dir) / f"{task_id}.log"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        body = f"{header}\n\n=== stdout ===\n{stdout}\n\n=== stderr ===\n{stderr}\n"
+        when = "" if started is None else f"=== started_at {utc_text(started)}\n"
+        body = f"{header}\n{when}\n=== stdout ===\n{stdout}\n\n=== stderr ===\n{stderr}\n"
         path.write_text(body, encoding="utf-8", errors="replace")
     except OSError as exc:
         print(f"warning: could not write {path}: {exc}", file=sys.stderr)
@@ -325,6 +778,22 @@ def run_loop_flag(run_id: str | None, runs_root: str | Path | None = None) -> di
     return flag
 
 
+def run_error_at(error_at: float | None, ended: float, run_id: str | None, runs_root: str | Path | None,
+                 *, passed: bool = False) -> float | None:
+    """A row's ``timing.error_at``: what the runner saw itself (a bench error, a timeout), else ``ended``, when
+    ``operon run`` did, for a failed task whose run saved a failure that is not the model's (KAN-544): Operon ends by
+    itself then, so nothing is raised. ``failure_cause.not_the_models_cause`` says which those are."""
+    if error_at is not None or passed:
+        return error_at
+    try:
+        state_cause, detail = run_failure(run_id, runs_root)
+        ours = not_the_models_cause(run_cause(*run_state(run_id, runs_root), state_cause), detail)
+    except Exception as exc:  # as in call_counts
+        print(f"warning: the run's failure could not be judged for its timing: {type(exc).__name__}", file=sys.stderr)
+        return None
+    return ended if ours else None
+
+
 def failure_cause(*, passed: bool, bench_error: bool, timed_out: bool, run_status: str | None,
                   stop_reason: str | None, state_cause: str | None) -> str | None:
     """The one cause for a non-passing task (evals.failure_cause.bench_cause, which needs no Operon install)."""
@@ -337,27 +806,91 @@ def error_result(task: dict[str, str], note: str, error: str, *, seconds: int = 
     """The result of a task that raised before it could be scored (score 0)."""
     return {"domain": task["domain"], "id": task["id"], "score": 0.0, "passed": False, "run_id": run_id,
             "cost_usd": round(cost_usd, 4), "seconds": seconds, "note": note, "log": log, "status": "error",
-            "stop_reason": None, "run_status": None, "error": error, "failure_cause": "bench_error"}
+            "stop_reason": None, "run_status": None, "error": error, "failure_cause": "bench_error", "usage": None}
+
+
+def _run_folders(runs_root: str) -> set[str]:
+    """The folders of ``runs_root`` in which a run made a step or a plan."""
+    root = Path(runs_root)
+    if not root.is_dir():
+        return set()
+    return {p.name for p in root.iterdir() if p.is_dir() and (any(p.glob("step_*")) or (p / "planner_usage.json").is_file())}
+
+
+# KAN-543: what evals.stopped_cost reads to keep the cost of a task whose process was killed.
+STOPPED_NOTE = "now_running.json"
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """``text`` as ``path``, whole or not at all: a kill in the middle leaves the file as it was."""
+    partial = path.with_name(f".{path.name}.tmp")
+    partial.write_text(text, encoding="utf-8")
+    os.replace(partial, path)
+
+
+def stopped_row(runs_root: str, new: list[str], row: dict[str, Any], seconds: int,
+                started: float | None = None) -> dict[str, Any]:
+    """The row of a task that was cut off: the benchmark's own ``row`` with what the run folders ``new`` spent."""
+    gaps = [run_usage_gaps(run_id, runs_root) for run_id in new]
+    now = time.time()
+    return {**row, "timing": task_timing(runs_root, new, started=now - seconds if started is None else started,
+                                         finished=now, error_at=now), "run_id": new[-1], "error": "stopped", "cut_off": True, "seconds": seconds,
+            "cost_usd": round(sum(run_cost(run_id, runs_root) for run_id in new), 4),
+            "usage": merge_usage([run_usage(run_id, runs_root) for run_id in new]),
+            **run_lost(runs_root, *new),
+            "steps": sum(p.is_dir() for run_id in new for p in (Path(runs_root) / run_id).glob("step_*")),
+            **{k: sum(g[k] for g in gaps) for k in gaps[0]}}
+
+
+@contextlib.contextmanager
+def record_stopped_task(runs_root: str, results: list[dict[str, Any]], row: Callable[[str], dict[str, Any]],
+                        report: Path | None = None) -> Iterator[None]:
+    """A task cut off by Ctrl+C or another ``BaseException`` still gets a row, with what its runs spent so far and
+    the step folders they made (KAN-521); the exception goes on, so the run stays incomplete. ``row(run_id)`` makes the benchmark's own row. The
+    row is marked ``cut_off``: it was never finished, so a graded score leaves it out.
+
+    A signal that kills the process (SIGKILL, or SIGTERM with no handler) runs none of this. So, given the ``report``
+    the run saves beside ``runs_root``, a note of the task is written first, from which ``evals.stopped_cost`` adds
+    the row afterwards (KAN-543): the workflow runs it in a step of its own, also after a cancel."""
+    before, started, wall = _run_folders(runs_root), time.monotonic(), time.time()
+    if report:
+        try:
+            Path(runs_root).mkdir(parents=True, exist_ok=True)
+            write_atomically(Path(runs_root) / STOPPED_NOTE, json.dumps(
+                {"report": report.name, "rows": len(results), "before": sorted(before), "started": wall,
+                 "row": row("")}))
+        except OSError as exc:
+            print(f"warning: the note of the running task could not be written, so a killed process would lose its "
+                  f"cost: {exc}", file=sys.stderr)
+    try:
+        yield
+    except BaseException:
+        new = sorted(_run_folders(runs_root) - before)
+        if new:
+            results.append(stopped_row(runs_root, new, row(new[-1]), round(time.monotonic() - started), wall))
+        raise
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(1 for r in results if r["passed"])
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+    n = len(finished)
+    passed = sum(1 for r in finished if r["passed"])
     by_domain: dict[str, list[int]] = {}
-    for r in results:
+    for r in finished:
         row = by_domain.setdefault(r["domain"], [0, 0])
         row[0] += int(r["passed"])
         row[1] += 1
-    errors = sum(1 for r in results if r.get("status") == "error")
-    timed_out = sum(1 for r in results if r.get("status") == "timed_out")
+    errors = sum(1 for r in finished if r.get("status") == "error")
+    timed_out = sum(1 for r in finished if r.get("status") == "timed_out")
     return {"tasks": n, "passed": passed, "errors": errors, "timed_out": timed_out,
-            "by_cause": by_cause(r.get("failure_cause") for r in results if not r["passed"]),
-            "success_rate": round(passed / n, 3) if n else 0.0,
-            "mean_seconds": round(sum(r.get("seconds", 0) for r in results) / n, 2) if n else 0.0,
+            "by_cause": by_cause(r.get("failure_cause") for r in finished if not r["passed"]),
+            "success_rate": round(passed / n, 3) if n else None if results else 0.0,
+            "mean_seconds": round(sum(r.get("seconds", 0) for r in finished) / n, 2) if n else None if results else 0.0,
             "cost_usd": round(sum(r["cost_usd"] for r in results), 4),
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files", 0) for r in results),
+            **lost_summary(results),
             "by_domain": {d: f"{p}/{t}" for d, (p, t) in sorted(by_domain.items())}}
 
 
@@ -466,13 +999,18 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     timed_out, ran, score = False, False, 0.0
     exit_code = 0
     log = None
+    setup_s = operon_s = grade_s = error_at = None
+    operon_ended = wall_started
+    mark = started  # when the running phase began
     try:
         observation = env.reset(task_config=config)
         if spec.none_reset_is_error and observation is None:
             raise RuntimeError(f"{spec.environment.upper()} reset returned no observation")
         address = url()
-        wait_for_desktop(address, min_bytes=spec.desktop_min_bytes)
+        if spec.desktop_min_bytes:  # 0: no desktop to wait for (evals.sanity's browser tasks)
+            wait_for_desktop(address, min_bytes=spec.desktop_min_bytes)
         phase = "operon"
+        setup_s, mark = time.monotonic() - mark, time.monotonic()
         try:
             ran = True
             done = run(operon_command(spec, task["instruction"], max_steps, python), env=task_env(address),
@@ -487,24 +1025,36 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
             out_text, err_text = partial
             run_id = parse_run_id("".join(partial))
             timed_out = True
+            error_at = time.time()
             note = f"operon timed out after {timeout_s:.0f}s"
-        log = write_task_log(logs_dir, task["id"], note, out_text, err_text)
+        operon_s, operon_ended = time.monotonic() - mark, time.time()
+        log = write_task_log(logs_dir, task["id"], note, out_text, err_text, wall_started)
         run_id = run_id or find_run_since(runs_root, wall_started)
         if needs_state and runs_root:
             why = broke_off(None if we_stopped() else exit_code, timed_out, run_state(run_id, runs_root)[0])
             if why:  # the task log holds what it printed; stderr may hold a secret, so none of it is quoted here
                 raise RuntimeError(f"{why}; {SEE_TASK_LOG}")
         phase = "evaluate"
+        mark = time.monotonic()
         if before_evaluate and not timed_out:
             before_evaluate(run_id)
         time.sleep(settle_s)  # let the apps flush their state to disk before the checker reads it
         score = float(env.evaluate())  # the benchmark's own evaluator decides
+        grade_s = time.monotonic() - mark
     except Exception as exc:  # one task's failure must not stop the others
+        error_at = error_at or time.time()
+        spent_s = time.monotonic() - mark
+        if phase == "reset":
+            setup_s = spent_s
+        elif phase == "operon" and operon_s is None:
+            operon_s = spent_s
+        elif phase == "evaluate":
+            grade_s = spent_s
         error = f"{type(exc).__name__}: {exc}"[:300]
         note = f"{phase} error: {error}"
         score = 0.0
         if ran and not log:
-            log = write_task_log(logs_dir, task["id"], note, out_text, err_text)
+            log = write_task_log(logs_dir, task["id"], note, out_text, err_text, wall_started)
     if ran:
         run_id = run_id or find_run_since(runs_root, wall_started)
     run_status, stop_reason = run_state(run_id, runs_root)
@@ -516,11 +1066,14 @@ def run_one(spec: BenchSpec, env: Any, task: dict[str, str], config: dict[str, A
     status = "error" if error else "passed" if score >= 1.0 else "timed_out" if timed_out else "failed"
     return {"domain": task["domain"], "id": task["id"], "score": score, "passed": passed,
             "run_id": run_id, "cost_usd": round(run_cost(run_id, runs_root), 4),
-            "seconds": round(time.monotonic() - started),
+            "seconds": round(time.monotonic() - started), "usage": run_usage(run_id, runs_root),
             "note": note, "log": log, "status": status, "stop_reason": stop_reason, "run_status": run_status,
             "error": error or (None if passed else state_detail), "failure_cause": cause,
             **run_usage_gaps(run_id, runs_root), "done_checks": run_done_checks(run_id, runs_root),
-            "loop_flag": run_loop_flag(run_id, runs_root)}
+            "loop_flag": run_loop_flag(run_id, runs_root), **run_lost(runs_root, run_id),
+            "timing": task_timing(runs_root, [run_id], started=wall_started, setup_s=setup_s, operon_s=operon_s,
+                                  grade_s=grade_s,
+                                  error_at=run_error_at(error_at, operon_ended, run_id, runs_root, passed=passed))}
 
 
 def read_steps(run_dir: Path) -> list[dict[str, Any]]:
@@ -671,11 +1224,11 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     planned = len(tasks)
     stopped: dict[str, Any] | None = None
 
-    def save(complete: bool = False) -> dict[str, Any]:
+    def save(complete: bool = False, *, ended: bool = False) -> dict[str, Any]:
         hybrid = spec.hybrid and args.hybrid == "on"
         running_plan = spec.planning and args.running_plan == "on"
         planner = args.planner if spec.planning else ""
-        name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model, "Gemini")
+        name = MODEL_LABELS.get(args.model) or GEMINI_LABELS.get(args.gemini_model or DEFAULT_GEMINI_MODEL, "Gemini")
         report = {"benchmark": spec.benchmark, "harness": "thin", "auto_confirm": True,
                   "started_at": started_at, "git_sha": git_sha, "version": checkout_version(),
                   "model": args.model, "model_id": model_id, "done_check": done_check,
@@ -685,34 +1238,43 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                   + (" · running plan" if running_plan else "")
                   + (f" · planner {PLANNER_MODELS[planner]}" if planner else "")
                   + (" · done check" if done_check else ""),
-                  "summary": summarize(results), "results": results,
+                  "summary": summarize(results), "results": results, "prices": run_prices(results, started_at),
                   # KAN-287: the dashboard flags a run that did not finish its planned tasks (live_bench's fields).
-                  "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped}
+                  "tasks_planned": planned, "suite_size": suite_size, "complete": complete, "budget_stop": stopped,
+                  "finished_at": utc_text() if ended else None}
         if amend:
             amend(report)
-        target.write_text(json.dumps(report, indent=1), encoding="utf-8")
+        write_atomically(target, json.dumps(report, indent=1))
         return report
 
     finished = False  # True only when the loop ends by itself or at the cap; a crash or Ctrl+C leaves it False
     try:
+        save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
-                print(f"cost cap ${args.max_cost_usd} reached; stopping before {task['id']}")
-                stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(spent, 6), "tasks_run": len(results),
-                           "tasks_planned": planned}
+                known, lost = round(sum(r["cost_usd"] for r in results), 6), lost_stop(results)
+                print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{lost_words(lost)}; "
+                      f"stopping before {task['id']}")
+                stopped = {"limit_usd": args.max_cost_usd, "spent_usd": known, "tasks_run": len(results),
+                           "tasks_planned": planned, **lost}
                 break
             if stop_before and stop_before(task):
                 break
-            started = time.monotonic()
-            try:
-                result = run_task(env, task, runs_root=str(out / f"{spec.prog}-runs"),
-                                  logs_dir=str(out / f"{spec.prog}-logs"))
-            except Exception as exc:  # keep going with the next task
-                error = f"{type(exc).__name__}: {exc}"[:300]
-                result = error_result(task, f"setup error: {error}", error, seconds=round(time.monotonic() - started))
+            started, wall = time.monotonic(), time.time()
+            runs_root = str(out / f"{spec.prog}-runs")
+            with record_stopped_task(runs_root, results, lambda run_id: error_result(task, "stopped", "stopped",
+                                                                                     run_id=run_id), target):
+                try:
+                    result = run_task(env, task, runs_root=runs_root, logs_dir=str(out / f"{spec.prog}-logs"))
+                except Exception as exc:  # keep going with the next task
+                    error = f"{type(exc).__name__}: {exc}"[:300]
+                    result = error_result(task, f"setup error: {error}", error,
+                                          seconds=round(time.monotonic() - started))
+                    result["timing"] = task_timing(None, [], started=wall, setup_s=time.monotonic() - started,
+                                                   error_at=time.time())
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
-            spent += result["cost_usd"]
+            spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished scores
             label = ("ERROR" if result.get("status") == "error" else "TIMEOUT" if result.get("status") == "timed_out"
@@ -720,7 +1282,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
             print(f"{label} {task['domain']} {task['id'][:8]} ${result['cost_usd']:.3f} {result['seconds']}s")
         finished = True
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
         if after_run:
             after_run(results, out, git_sha)
         close = getattr(env, "close", None)

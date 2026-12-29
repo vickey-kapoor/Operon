@@ -2,6 +2,7 @@
 
     operon run "task"               run a task here, in this process, and print a report
     operon run --request "task"     send the task to a running API and follow it
+    operon run --after RUN_ID "now also do this"   follow up on a run that has ended
     operon serve                    start the API
 
 Both ``run`` forms start the task through the front door (``operon.api.frontdoor.begin_run``,
@@ -62,6 +63,9 @@ class LocalClient:
 
     async def decline(self, run_id: str, note: str | None, question: str | None = None) -> dict[str, Any]:
         return await self._fd.decline(run_id, note, question)
+
+    async def answer(self, run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
+        return await self._fd.answer(run_id, text, question)
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._fd.take_over(run_id)
@@ -146,7 +150,9 @@ def _refusal(response: Any) -> tuple[Any, bool]:
 
 
 def _run_id(path: str) -> str:
-    """The run a ``/app/api/runs`` path is about; empty for a start."""
+    """The run a ``/app/api/runs`` path is about; empty for a start or another path."""
+    if not path.startswith("/app/api/runs"):
+        return ""
     return path.removeprefix("/app/api/runs").strip("/").split("/")[0]
 
 
@@ -251,6 +257,15 @@ class RemoteClient:
     async def status(self, run_id: str) -> dict[str, Any]:
         return await self._call("GET", f"/app/api/runs/{run_id}")
 
+    async def schedules(self) -> dict[str, Any]:
+        return await self._call("GET", "/app/api/schedules")
+
+    async def add_schedule(self, body: dict[str, Any]) -> dict[str, Any]:
+        return await self._call("POST", "/app/api/schedules", body)
+
+    async def remove_schedule(self, schedule_id: str) -> dict[str, Any]:
+        return await self._call("DELETE", f"/app/api/schedules/{schedule_id}")
+
     async def resume_interrupted(self, run_id: str) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/resume-interrupted")
 
@@ -269,6 +284,10 @@ class RemoteClient:
         if note and question is not None:  # only words name their question; an older server takes no such field
             body["question"] = question
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/decline", body)
+
+    async def answer(self, run_id: str, text: str, question: str | None = None) -> dict[str, Any]:
+        body = {"text": text} if question is None else {"text": text, "question": question}
+        return await self._driving_call("POST", f"/app/api/runs/{run_id}/answer", body)
 
     async def take_over(self, run_id: str) -> dict[str, Any]:
         return await self._driving_call("POST", f"/app/api/runs/{run_id}/takeover")
@@ -351,10 +370,11 @@ async def drive(
         waiting = status.get("waiting")
         if waiting is not None and waiting["kind"] == "asking":
             waiting = None  # KAN-473: the question is still being written, so follow the run until it is there
-        if (waiting is not None and waiting["kind"] == "needs_you" and auto_confirmed < _MAX_AUTO_CONFIRMS
+        if (waiting is not None and waiting["kind"] in {"needs_you", "question"} and auto_confirmed < _MAX_AUTO_CONFIRMS
                 and get_settings().auto_confirm):
             # OPERON_AUTO_CONFIRM (benchmark runs, nobody can click Resume): the model's own
-            # "require confirmation" pause is answered yes. Gates ("approval") are never answered here.
+            # "require confirmation" pause is answered yes, and its question gets no answer (KAN-575). Gates
+            # ("approval") are never answered here.
             auto_confirmed += 1
             out(f"Auto-confirming (OPERON_AUTO_CONFIRM): {waiting['reason']}")
             status = await _approve(client, run_id, waiting, out)
@@ -363,7 +383,10 @@ async def drive(
             if not interactive:
                 if leave_paused:
                     out(f"Waiting for you: {waiting['reason']}")
-                    out("Left paused: approve it through the API, or run again in a terminal.")
+                    if waiting["kind"] == "interrupted":  # KAN-558: a yes is refused until it is resumed
+                        out(f"Left paused: resume it with `operon resume {run_id} --request`, or in the Run room.")
+                    else:
+                        out("Left paused: approve it through the API, or run again in a terminal.")
                     page = getattr(client, "base_url", None)
                     if page:
                         out(f"Run {run_id} is on {page}")
@@ -414,6 +437,7 @@ async def _answered(client, run_id: str, waiting: dict[str, Any], send, out) -> 
 
 
 _MAX_PLAN_STEPS = 8  # the server's limit (running_plan.MAX_STEPS)
+_MAX_ANSWER = 1000  # the server's limit (frontdoor.MESSAGE_MAX)
 
 
 async def _edit_plan(
@@ -480,6 +504,16 @@ async def _answer(
         if reply.lower() in {"s", "stop"}:
             return await client.stop(run_id)
         return await client.hand_back(run_id, reply or None)
+    if kind == "question":
+        return await _answer_question(client, run_id, waiting, ask, out)
+    if kind == "interrupted":  # KAN-558: only a resume answers it, and only when asked for
+        out(waiting["reason"])
+        reply = (await asyncio.to_thread(ask, "[r] resume from the current screen / [s] stop: ")).strip().lower()
+        if reply in {"r", "resume"}:
+            return await _answered(client, run_id, waiting, client.resume_interrupted(run_id), out)
+        if reply in {"s", "stop"}:
+            return await client.stop(run_id)
+        return await client.status(run_id)  # still interrupted: asked again
     # A gate's reason already says what it wants ("Approval needed ...", "Blocked by policy ...").
     out(waiting["reason"] if kind == "approval" else f"Operon needs you: {waiting['reason']}")
     reply = (await asyncio.to_thread(
@@ -493,6 +527,27 @@ async def _answer(
     if low in {"t", "take over", "takeover"}:
         return await client.take_over(run_id)
     return await _decline(client, run_id, None if low in {"n", "no"} else reply, waiting, out)
+
+
+async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
+    """The model's own question (KAN-575): words answer it, and nothing is approved."""
+    out(f"Operon has a question: {waiting['reason']}")
+    out("Don't type a password or code here; use /take and type it on screen.")
+    reply = (await asyncio.to_thread(
+        ask, "Type your answer / Enter to continue without one / /take to take over / /stop to stop: "
+    )).strip()
+    low = reply.lower()
+    if not reply:
+        return await _approve(client, run_id, waiting, out)
+    if low == "/stop":  # slash words only: "s" or "stop" may be the answer itself
+        return await client.stop(run_id)
+    if low == "/take":
+        return await client.take_over(run_id)
+    if len(reply) > _MAX_ANSWER:
+        out(f"An answer is at most {_MAX_ANSWER} characters.")
+        return await client.status(run_id)  # still waiting: it is asked again
+    send = client.answer(run_id, reply, question=waiting.get("question"))
+    return await _answered(client, run_id, waiting, send, out)
 
 
 # ── commands ─────────────────────────────────────────────────────────────────
@@ -523,6 +578,8 @@ def _payload(args: argparse.Namespace) -> dict[str, Any]:
         payload["headless"] = True
     if getattr(args, "review_plan", False):
         payload["review_plan"] = True
+    if getattr(args, "after", None):
+        payload["follow_up_of"] = args.after
     return payload
 
 
@@ -657,13 +714,21 @@ async def _run(args: argparse.Namespace) -> int:
         if errors:
             print("Invalid Operon configuration:\n  - " + "\n  - ".join(errors), file=sys.stderr)
             return 1
+        from operon.store.cleanup import retention_sweep
+
+        # KAN-552: without `operon serve` nothing else expires old screens.
+        retention_sweep(get_settings(), keep_run_folders=True)
         client = LocalClient()
     interrupts = _Interrupts()
     previous = signal.signal(signal.SIGINT, interrupts)
     try:
+        payload = _payload(args)
+        if getattr(args, "after", None) and not args.desktop:
+            # A follow-up runs where the earlier run did.
+            payload["environment"] = (await client.status(args.after))["environment"]
         code, _ = await drive(
             client,
-            _payload(args),
+            payload,
             ask=input,
             interactive=sys.stdin.isatty(),
             interrupts=interrupts,
@@ -756,6 +821,9 @@ def _serve(args: argparse.Namespace) -> int:
     else:
         print("Authentication is off")
     _configure_server_logging(args.log_level)
+    from operon.core.runtime import current_runtime
+
+    current_runtime().api_port = args.port  # KAN-557: the phone port must not take it
     uvicorn.run("operon.api.server:app", host=args.host, port=args.port, log_level=args.log_level)
     return 0
 
@@ -823,6 +891,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--api", default=None, help=f"API address for --request (default $OPERON_API_URL or {_DEFAULT_API})")
     run.add_argument("--api-key", default=None, help="API key for --request (default: API_KEYS, else .var/api-key)")
     run.add_argument("--api-key-file", default=None, help="file holding the API key for --request (used when --api-key is not given)")
+    run.add_argument("--after", metavar="RUN_ID", default=None,
+                     help="follow up on this ended run: Operon is told what it did, then does the new task")
     run.add_argument("--desktop", action="store_true", help="run on the desktop instead of in the browser")
     run.add_argument("--env", default=None, help="desktop run environment (default $OPERON_ENVIRONMENT, else live; see `operon envs`)")
     run.add_argument("--url", default=None, help="page to open first (browser)")
@@ -863,13 +933,21 @@ def build_parser() -> argparse.ArgumentParser:
                          help="start Operon's window when you sign in to Windows (Windows only); changes only that setting and exits")
     app_cmd.set_defaults(func=_app)
 
-    from operon import browser_profile_command, keys_command, secrets_command
+    from operon import (
+        browser_profile_command,
+        keys_command,
+        remote_command,
+        schedule_command,
+        secrets_command,
+    )
     from operon.environments import cli as environments_cli
     from operon.environments import guest
 
     secrets_command.add_parser(sub)
     keys_command.add_parser(sub)
     browser_profile_command.add_parser(sub)
+    remote_command.add_parser(sub)
+    schedule_command.add_parser(sub)
     environments_cli.add_parser(sub)
     guest.add_parser(sub)
     return parser
@@ -903,6 +981,21 @@ def _console_logging(command: str) -> None:
 
         ensure_installed()  # KAN-257: every record gets run_tag, as for `operon serve`
         logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(run_tag)s%(message)s")
+        if command in ("run", "resume"):
+            _keep_run_log_warnings()
+
+
+def _keep_run_log_warnings() -> None:
+    """KAN-544: operon's loggers pass warnings on to each run's operon.log; the console still shows errors only."""
+    import logging
+
+    def console(record: logging.LogRecord) -> bool:
+        ours = record.name == "operon" or record.name.startswith("operon.")
+        return not ours or record.levelno >= logging.ERROR
+
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(console)
+    logging.getLogger("operon").setLevel(logging.WARNING)
 
 
 def main(argv: list[str] | None = None) -> int:

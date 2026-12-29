@@ -429,6 +429,10 @@ def test_file_roots_are_kept():
             {"operon_version": "0.2.0", "OPERON_HARNESS_PROFILE": "thin"},
             id="test_the_operon_version_is_not_a_recordable_setting",
         ),
+        pytest.param(
+            {"prompt_fingerprint": "0123456789abcdef", "OPERON_HARNESS_PROFILE": "thin"},
+            id="test_the_prompt_fingerprint_is_not_a_recordable_setting",
+        ),
     ],
 )
 def test_a_derived_value_is_not_a_recordable_setting(settings):
@@ -858,7 +862,8 @@ def test_record_refuses_a_run_with_the_done_check_on(tmp_path):
         rp.record_run(run_dir, task="t", mode="desktop")
 
 
-@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER", "OPERON_INTENT_CHECK", "OPERON_SUBTASK_PLANNER"])
+@pytest.mark.parametrize("name", ["OPERON_DONE_CHECK", "OPERON_PLANNER", "OPERON_INTENT_CHECK", "OPERON_SUBTASK_PLANNER",
+                                  "OPERON_LESSONS"])
 def test_replay_refuses_a_recording_that_would_make_a_paid_call_before_any_client_is_built(
         tmp_path, monkeypatch, name):
     from operon.clients.gemini import GeminiHttpClient
@@ -1157,3 +1162,12 @@ def test_a_dialog_stopped_success_replays_as_far_as_it_got(tmp_path, executed):
     _collect_executed(result.model_dump(mode="json"), found)
     assert found == wanted
     assert "type" not in [done.action_type for done in found]
+
+
+def test_a_replay_has_no_task_limits(tmp_path):
+    """KAN-550: a replay relied on having no dollar or time limit, so it asks for none."""
+    with rp.loop_environment({"OPERON_DESKTOP_PLATFORM": "windows"}):
+        run = asyncio.run(rp.run_turns(TURNS, mode="desktop", intent="Type hello in Notepad and save",
+                                       width=1280, height=800, root=tmp_path, max_steps=10))
+    state = json.loads((run.run_dir / "state.json").read_text(encoding="utf-8"))
+    assert [state[k] for k in ("max_cost_usd", "max_minutes", "max_step_seconds")] == [None, None, None]

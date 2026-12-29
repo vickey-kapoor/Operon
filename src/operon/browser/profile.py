@@ -1,7 +1,7 @@
 """Operon's own persistent browser profile (KAN-406).
 
-One folder, ``<runtime root>/browser-profile``, kept between batch-mode browser runs when
-``OPERON_BROWSER_PROFILE`` is on, so a site the person signed in to stays signed in. It is owner-only
+One folder, ``<runtime root>/browser-profile``, kept between browser runs unless
+``OPERON_BROWSER_PROFILE`` is off, so a site the person signed in to stays signed in. It is owner-only
 and never a system browser's user-data folder. A profile can be open in one Chromium at a time, so
 the person's sign-in window and each run take :class:`ProfileLock` first: whoever cannot take it does
 not touch the profile.
@@ -12,8 +12,8 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
+from operon.core.file_lock import FileLock
 from operon.core.paths import browser_profile_dir, runtime_dir
 
 # Where everyday browsers keep the person's own profile, relative to the home folder. Operon refuses
@@ -90,66 +90,12 @@ def _lock_path() -> Path:
     return runtime_dir() / "browser-profile.lock"
 
 
-class ProfileLock:
+class ProfileLock(FileLock):
     """A cross-process lock on the profile, held while one Chromium has it open.
 
     ``try_acquire`` never waits: it returns False when another run or the sign-in window holds it.
     The operating system drops the lock if the holder dies, so a crash never leaves the profile stuck.
     """
 
-    def __init__(self) -> None:
-        self._handle: Any = None
-
-    @property
-    def held(self) -> bool:
-        return self._handle is not None
-
-    def try_acquire(self) -> bool:
-        if self._handle is not None:
-            return True
-        path = _lock_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-        handle = os.fdopen(fd, "r+b", buffering=0)
-        try:
-            if sys.platform != "win32":
-                os.chmod(path, 0o600)
-            if sys.platform == "win32":
-                import msvcrt
-
-                if os.fstat(fd).st_size == 0:
-                    handle.write(b"x")
-                handle.seek(0)
-                try:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                except OSError:
-                    handle.close()
-                    return False  # held by another holder
-            else:
-                import fcntl
-
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    handle.close()
-                    return False  # held by another holder
-        except BaseException:
-            handle.close()
-            raise
-        self._handle = handle
-        return True
-
-    def release(self) -> None:
-        handle, self._handle = self._handle, None
-        if handle is None:
-            return
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
-        finally:
-            handle.close()
+    def _path(self) -> Path:
+        return _lock_path()

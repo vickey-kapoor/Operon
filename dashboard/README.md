@@ -1,88 +1,119 @@
 # Operon eval dashboard
 
-Shows the live benchmark results on one narrow page with three tabs. Each tab opens with a one-sentence
-headline built from the stored data (a fixed template, no model call, so it updates after every imported run).
-Finer views start closed. The address keeps your place (`#results`, `#cost`, `#nightly`, or one test such as
-`#osworld/osworld`), so the browser's Back works; old tab names still lead to the new tabs.
+Shows the live benchmark results on one narrow page with two tabs, Results and Cost. Only paid runs of five
+benchmarks are on it (KAN-543): OSWorld-Verified (25-task and full-list runs), OSWorld 2.0, Online-Mind2Web,
+WebArena-Verified and ScreenSpot-Pro. Runs of the in-house suites and of WebGames stay in the database and the API,
+but are on no tab; the page reads them only to share a workflow run's VM time. Finer views start closed. The address
+keeps your place (`#results`, `#cost`, or one test such as `#osworld/osworld`), so the browser's Back works; old tab
+names and removed pages lead to Results.
 
-**Results** lists six public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
-grounding run), OSWorld 2.0, Online-Mind2Web, WebArena-Verified and WebGames. The headline comes from the first one with a
-score. A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one.
-A run that is flagged, partial, ungraded or all errors is never shown as a score or compared, and a benchmark with
-nothing else says why. The same holds for a ScreenSpot-Pro run with fewer than 100 samples per set or with zoom on
-(its page still lists it, marked "small run" or "zoom"). ScreenSpot-Pro leaves errored samples out, as the official
-rate does. Below them, "Older in-house tests" has one row per other environment and suite (parts of OSWorld's full
-list have their own section, "OSWorld full list, in parts", and no judge check), and "Compare
-models" has the thin-against-full run plan (score, 95% range and Improved / Regressed / No clear change against
-the previous run of that cell; choose a cell for the flipped tasks; `summary.score_range` and `summary.change`,
-KAN-60, docs/evaluation.md), pass rate by suite, totals per configuration and cost against success.
+**Results** lists five public benchmarks in this order: OSWorld-Verified, ScreenSpot-Pro (the `pro` set of a
+grounding run), Online-Mind2Web, WebArena-Verified and OSWorld 2.0, as columns "Latest main run", "Passed" and "Run
+cost". A row shows the newest run that has a score; on the same day a pixels-only run comes before a hybrid one. A
+score more than 45 days old says how old it is, a sample shows one block per task, and OSWorld 2.0 shows the 44.4%
+goal until it has a score.
 
-A benchmark or suite row opens its page: every run (flagged ones listed with their reason and no bar), the tasks
-to fix with the likely cause (the judge's or grader's reason, or how the run ended), and, closed, the trend
-(pass rate, speed, steps, cost), how runs end, pass rate by category, tasks side by side and, for in-house
-tests, the judge's agreement with hand labels. A run opens to its tasks, screenshots and traces.
+OSWorld-Verified is scored from the full list of 360 tasks, run in parts. Parts of the same setup, task list and
+OSWorld version make one pass; a part that runs a task again that did not end in error starts a new pass. A task counts once, and a task
+with no score yet counts as not passed. A pass is the score once at least 90% of its tasks have one; until then the
+row shows the runs of 25 tasks. A pass with a part flagged for anything else (tools on, no price, a cost cap) is no
+score either, and its line says why. If the task results cannot be loaded, the parts are not added up.
 
-**Cost** starts with the monthly bill, which is what Operon is charged (see [Monthly bill](#monthly-bill)). Below
-it is what test runs used by our own count, by month (UTC), flagged and partial runs, grounding evals and judge
-checks included. Closed: every bill, every test run with its spend by model and task, and more spend charts
-(this month's pace, running total, per run, by model, cache hit rate, priciest tasks, wasted spend, by suite).
+A run that is flagged, partial, ungraded or all errors is never shown as a score or compared. A small run (a partial
+one, or ScreenSpot-Pro with fewer than 100 samples per set) is shown as "4 of 5" marked "sample" where there is no
+score. A run in which every task broke down says so. ScreenSpot-Pro with zoom on is listed, marked "zoom", but is no
+score. ScreenSpot-Pro leaves errored samples out, as the official rate does. Under the list, "Compare models by score
+and cost" has one table per benchmark (OSWorld-Verified full list and 25 tasks, ScreenSpot-Pro), one row per model
+(its newest main run that is a score, pixels only before hybrid; other runs are named under the table) and the models
+not run yet.
 
-**Nightly check** says whether the free nightly check is good, shows the last seven nights, and keeps its charts
-closed.
+All dates and times are Chicago time, and a month is a Chicago month.
 
-The pages show Gemini runs, Gemini 3.8 Flash and Gemini 4 Carbon runs, and runs of every OSWorld model profile
-(Claude Sonnet 5.5, Opus 5.5 and Fable 5.2; GPT, GPT-6.2 Sol and GPT-6.3 Astra; KAN-168, KAN-361), each as its own
-configuration. OSWorld 2.0 runs (KAN-497) under other step or task cost limits are their own configuration.
+A benchmark row opens its page on its main run: **What this run cost** (total, cost per passed task, then the model,
+the grader where there is one, the Google VM, its network and disk, the GitHub machine), then **Score**, then the
+rest, closed: failed tasks, tasks with no score, the parts of a full-list pass and the smaller or earlier runs. A small
+sample has a table of every task, and ScreenSpot-Pro a table of every run. A run in a table opens to its own panel
+(cost first, then its tasks, screenshots and traces). A part that was not saved reads "Not logged", never $0, and the
+total then ends in "+" ("$0.12+"), as does a run with lost calls and a GPT run that did not record lost calls
+(its cost count was too low), unless the run is in `run_lost_calls` (see [Lost model calls](#lost-model-calls)). What
+its lost calls cost then shows as its own row ("Three lost answers (API)") and is part of the run's total, its cost per
+passed task and the Model column of the parts and runs tables. The VM's cost is its time
+at list price, without credits, until `cloud_run_costs` has what Google billed for it (KAN-545); the network line is $0.00 from Google's last report and the disk ($15 a month, one
+constant in `app.js`) is not in any run's total. The older OSWorld runs' Azure Linux VM is priced the same way ($0.096 an hour list price), and
+its page shows no Google network or disk lines; an Azure machine of unknown size stays "Not logged". Modes that never
+use the VM (ScreenSpot-Pro, Online-Mind2Web, WebArena) cost $0 there, and one workflow run's VM is shared among its
+runs by the time their tasks ran.
+
+The OSWorld full-list page also has the score by app, out of every listed task, and "What to fix first". Two files
+served with the page hold what the database does not: `data-files/osworld-list.json` (tasks per app for each OSWorld
+commit; a test keeps it equal to `evals/osworld_full.json`) and `data-files/run-reviews.json`, a person's review of a
+pass's failures, keyed by its sorted workflow run ids. After a later part is added, the review still shows and says
+which parts it read. A pass with no review shows no reasons.
+
+Three OSWorld 25-task runs whose files are gone are kept from notes (`evals/osworld_from_notes.json`), marked "from
+notes": they are scores and can stand in the compare tables, but have no tasks and are never a baseline.
+
+**Filling in past runs.** Actions > "Save run results to dashboard" > Run workflow, tick `fill_history` (free, starts no
+test run). It stores the noted runs and makes a `run_costs` row for every stored run of this repository that has none,
+from GitHub's record of the run and its jobs. It is safe to repeat.
+
+**Cost** shows one month's bill against its cap, with a month picker when two or more are stored, and a page each
+for Model APIs and Cloud (see [Monthly bill](#monthly-bill)). It does not count test runs.
+
+The pages show Gemini runs (3.6 Flash and older as plain "Gemini"), Gemini 3.5 Flash-Lite, 3.8 Flash and 4 Carbon runs, and runs of every OSWorld model profile
+(Claude Sonnet 5.5, Opus 5.5, Fable 5.2 and Haiku 5.5; GPT, GPT-6.2 Sol, GPT-6.3 Astra and GPT-6 Luna; KAN-168, KAN-361), each as its own
+configuration (older Claude runs saved with a model id and no profile count as that model's). OSWorld 2.0 runs (KAN-497) under other step or task cost limits are their own configuration.
 Online-Mind2Web runs (KAN-263: 25 fixed tasks on live sites, graded by the benchmark's own WebJudge; a run the
 grader did not score, or left any task without a label, is imported flagged, for its spend only) and
 WebArena-Verified runs (KAN-496: 25 fixed tasks on one site, the shop admin, graded by its official checker in the
 run's own job; a run with any task the checker gave no verdict for is imported flagged, for its spend only) can use
 the same model profiles. One site (shop admin) only: compares only roughly with published scores over all 812
-tasks. WebGames runs (KAN-483: 52 fixed browser puzzles, passed only by naming the password a solved page shows, so
-no grader) can use them too. Earlier runs of any other model still in the database count only toward spend on the Cost tab.
+tasks. Earlier runs of any other model still in the database are not shown.
 
-- `index.html`, `app.js`, `style.css`: the page. Plain JS and inline SVG charts, no build step.
+- `index.html`, `app.js`, `style.css`: the page. Plain JS, no build step.
+- `data-files/`: the OSWorld task counts and the run reviews the OSWorld page reads (see above).
 - `models.js`: the model display names (`PROFILE_NAMES`, `GEMINI_NAMES`), generated from `src/operon/agent/backends/model_adapter/models.yaml` by `python -m operon.models.catalog --write`; do not edit it by hand (KAN-377).
 - `api/runs.js` (`GET /api/runs`): every run with its summary and config.
 - `api/report.js` (`GET /api/report?key=<run key>`): one run with its per-task results.
-- `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task and cost views.
-- `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost.
-- `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The Nightly check tab draws one small chart per number, with a marker between nights that merged PRs.
-- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config, not the database. `server/bill.js` reads and checks it.
+- `api/tasks.js` (`GET /api/tasks`): every task result of every run, slimmed for the task views.
+- `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
+- `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
+- `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
+- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud and Azure items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays when that month's billed records start after day 1.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
 
-Set `MONTHLY_BUDGET_USD` in the Vercel project's environment variables to see how
-much of the monthly budget this month's test runs use (the first line under "More spend charts"). Without it
-that line shows spend and pace only.
-
-"What test runs used" counts what benchmark runs, grounding evals and judge checks spent. It
-leaves out spend outside them: local runs, the Azure desktop VM, and GPU VM hours
-while idle. The bill at the top of the Cost tab has what Operon is charged; each provider's billing page is the source.
-
 ## Monthly bill
 
-The **Cost** tab starts with what Operon is charged: one month at a time (newest first) with its total against
-the month's cap, the Model APIs, Cloud and Other totals and, under "Every bill", every cost with how sure the
-number is, month by month. It is not the same as "What test runs used", which is our own count. Monthly plans such
-as Claude or Grok are not included.
+The **Cost** tab shows what Operon is charged, one month at a time (newest first; a list picks another when two or
+more are stored): the total against the month's cap, then Model APIs, Cloud and Other. Model APIs and Cloud open a page
+of their own (`#cost/models`, `#cost/cloud`) with each item, what it is made of and a note. It does not count test
+runs: what one run cost is on its page under Results. Monthly plans such as Claude or Grok are not included.
 
-The numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
+Google Cloud and Azure amounts come from their billed records when the database has them (KAN-545, `cloud_costs`);
+the other numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
 50,000 reads a month). Create the store, connect it to the `operon-evals` project so the environment variable
 `GLOBAL_CONFIG` holds its connection string (`https://global-config.vercel.com/<id>?token=<token>`), and redeploy.
 The token is a secret. **This repository is public: real amounts, item names and notes never go in it**, only in
 the store.
 
-Each month is one key, `bill_YYYY-MM` (other keys are ignored). The numbers below are made up:
+Each month is one key, `bill_YYYY-MM`. `api/runcosts.js` reads the key `run_lost_calls` of the same store (see
+[Lost model calls](#lost-model-calls)); other keys are ignored. The numbers below are made up:
 
 ```json
 {
   "month": "2026-12",
   "updated_at": "2026-12-25T03:00:00Z",
   "cap_usd": 100,
+  "note": "Example sentence under the rows of the Cost page.",
+  "group_notes": {"Model APIs": "Example sentence under the total of the Model APIs page."},
   "items": [
-    {"group": "Model APIs", "item": "Example model", "usd": 12.34, "basis": "billed", "counted": true, "note": "From the example invoice"},
+    {"group": "Model APIs", "item": "Example model", "usd": 12.34, "basis": "billed", "counted": true, "note": "From the example invoice",
+     "title": "Example model, from Example Inc",
+     "lines": [{"name": "Example job", "note": "Example line note", "usd": 10.00}, {"name": "Example other job", "usd": 2.34}],
+     "detail": {"title": "What the Example model cost was for",
+                "lines": [{"name": "Example run", "usd": 12.00}, {"name": "Example rest", "usd": 0.34, "explained": false}]}},
     {"group": "Cloud", "item": "Example cloud", "usd": null, "basis": "unknown", "counted": true}
   ]
 }
@@ -96,8 +127,31 @@ A month is left out whole, and the page says why, when it breaks any of these ru
 - `usd` is a number (negative for a refund) or `null` when not known, never missing.
 - `basis` is `billed`, `estimated`, `from you`, `free plan` or `unknown`; `unknown` needs `usd` `null`.
 - `counted` is `true` or `false` (`false` is shown but left out of the totals); `note` is text or absent.
+- Optional: the month's `note` is text, and `group_notes` gives a text to a group (it replaces the sentence under
+  that page's total). An item's `title` is its heading on the group page (else `item`).
+- Optional: `lines` is a non-empty list of `{name, note?, usd}` with no name twice, `usd` a number or `null`. When the
+  item and every line have an amount, they must add up to it within 0.005 for each line plus one (rounding); the page
+  says how far the rounded lines are off.
+- Optional: `detail` is `{title, lines}`, a closed section under the item. Its lines are like `lines`, with an optional
+  `explained` (`false` leaves the line out of the "explained" sum; default `true`), and must add up within 0.01.
 
-A cost with `usd` `null` shows as "Unknown", is named under the total and is never counted as $0.
+A cost with `usd` `null` shows as "Not logged", is named under the total and is never counted as $0.
+
+## Lost model calls
+
+A call Operon gave up on can still be billed. When a paid run has been compared with the provider's own usage report,
+the difference goes in the same store as the bill, in the key `run_lost_calls`. The numbers below are made up:
+
+```json
+{"updated_at": "2026-12-27T06:00:00Z",
+ "runs": {"77": {"usd": 1.23, "count": 2, "note": "Example sentence"}, "78": {"usd": 0, "count": 0}}}
+```
+
+A key of `runs` is the GitHub workflow run id. `usd` is what the run's lost calls cost (a number, 0 or more), `count`
+how many there were (a whole number), both 0 when nothing was missing, and `note` optional text. A bad entry is skipped
+and the server log names its run id. For a run with an entry, the page shows the cost as its own row, adds it to the
+totals, and no longer marks the model cost as too low for lost calls; other gaps still do. When one workflow run holds
+several GPT runs, the entry is ignored, as it cannot be split.
 
 ## Access
 
@@ -109,7 +163,6 @@ protection turned off everything is public, screenshots included, so keep it on.
 The local `npm run dev` server listens on 127.0.0.1 only.
 
 The page also reads the bill storage, and the bill amounts are behind the same Vercel login, so keep protection on.
-`MONTHLY_BUDGET_USD` (test run spend) and each month's `cap_usd` (the monthly bill) are separate settings.
 
 The page only reads the database, so give Vercel a read-only role rather than the
 owner connection string the importer uses. In the Neon SQL editor:
@@ -123,7 +176,7 @@ GRANT SELECT ON bench_runs, bench_task_results TO dashboard_ro;
 GRANT SELECT ON judge_checks TO dashboard_ro;
 ```
 
-The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist. Until the table exists the Nightly check tab says there is no check yet.
+The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist.
 
 Then add a Vercel environment variable `DASHBOARD_DATABASE_URL` with that role's
 connection string and publish again (see Deploy on Vercel). The API reads it before `DATABASE_URL`, which the
@@ -131,6 +184,13 @@ Neon integration manages (it holds the owner role and Vercel won't let you edit 
 The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes.
 
 ## Data
+
+Cost numbers (KAN-521): a run's model cost is in `bench_runs.summary`, with `by_model`, token sums and
+`unpriced_calls`. A run's page on Results reads the table `run_costs` too (KAN-543), one row per paid workflow
+run, report or not, the sanity test too (mode `sanity`: a cost, never a result) (machine time, estimated VM
+cost (Google's billed one is in `cloud_run_costs`, KAN-545), model cost of its reports and `model_cost_gaps`, why that cost may be too low). The importer grants `SELECT` on
+`run_costs` to `dashboard_ro` itself. Kept for later use and not shown yet: `bench_task_results.usage` (tokens, calls
+and USD of a task by model and kind of call; the page's routes do not send it).
 
 Results live in a Neon Postgres database connected to the Vercel project. Runs
 are in two tables, created by the importer if missing:
@@ -142,11 +202,10 @@ are in two tables, created by the importer if missing:
   Deleting a run deletes its tasks.
 
 Grounding evals (`evals.grounding`) are stored as runs with mode and suite
-`grounding` and no task rows: the Cost tab counts them and Results shows their
-ScreenSpot-Pro set.
+`grounding` and no task rows: Results shows their ScreenSpot-Pro set.
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
-every "Run Operon on test tasks (paid)" run (manual batch or `/bench` comment), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
+every "Run Operon on test tasks (paid)" run (a batch started by hand), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
 "Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs

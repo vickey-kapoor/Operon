@@ -15,6 +15,8 @@ Experimental: used only through a registry profile with ``adapter: openai_native
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -24,6 +26,15 @@ from typing import Any, Literal
 
 from operon.agent.actions.translation import build_policy_decision, calls_run
 from operon.agent.app_catalog import launch_targets
+from operon.agent.ask_user import (
+    ASK_USER,
+    ASKED,
+    ASKED_MIXED,
+    OPENAI_TOOL,
+    ask_user_instruction,
+    ask_user_on,
+    question_action,
+)
 from operon.agent.backends.base import (
     AgentBackend,
     BackendCompatibilityError,
@@ -39,6 +50,7 @@ from operon.agent.backends.model_adapter.actions import (
     to_payload,
 )
 from operon.agent.backends.model_adapter.backend import (
+    ADVISORY_HEADING,
     INVALID_PREFIX,
     _stop,
     _without_images,
@@ -47,7 +59,10 @@ from operon.agent.backends.model_adapter.formats.base import PromptContext
 from operon.agent.backends.model_adapter.images import SentImage, prepare_image
 from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.agent.backends.model_adapter.transports import ModelTransportError
+from operon.agent.follow_up import earlier_task_note
 from operon.agent.give_up_line import give_up_instruction, says_gave_up
+from operon.agent.perception.smart_capture import LABEL, ExtraImage
+from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
     plan_prompt_text,
@@ -74,12 +89,13 @@ from operon.core.secret_text import (
 )
 from operon.core.settings import get_settings
 from operon.core.text_parts import join_text_parts
+from operon.core.untrusted import mark_focus_titles
 from operon.models.capture import CaptureFrame
 from operon.models.logs import ModelDebugArtifacts
 from operon.models.perception import PageHint, ScreenPerception
 from operon.models.policy import ActionType, PolicyDecision
 from operon.models.state import AgentState
-from operon.models.usage import ModelUsage
+from operon.models.usage import ModelUsage, merge_usage
 from operon.store.background_writer import bg_writer
 
 logger = logging.getLogger(__name__)
@@ -94,7 +110,15 @@ _DONE_RULE = (
 )
 
 
+def _instructions() -> str:
+    return f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}{ask_user_instruction()}"
+
+
 def _custom_tools(environment: str) -> list[dict[str, Any]]:
+    return [*_environment_tools(environment), *([OPENAI_TOOL] if ask_user_on() else [])]
+
+
+def _environment_tools(environment: str) -> list[dict[str, Any]]:
     if environment == "desktop":
         return [{
             "type": "function",
@@ -118,6 +142,17 @@ def _custom_tools(environment: str) -> list[dict[str, Any]]:
             "additionalProperties": False,
         },
     }]
+
+
+def _saved_call(usage_path: Path, retries_path: Path) -> tuple[ModelUsage | None, list[dict[str, Any]]]:
+    """The usage and attempts an earlier call saved in this step's folder; nothing for a file that is not there
+    or cannot be read."""
+    usage, retries = None, []
+    with contextlib.suppress(OSError, ValueError):
+        usage = ModelUsage.model_validate_json(usage_path.read_text(encoding="utf-8"))
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        retries = list(json.loads(retries_path.read_text(encoding="utf-8"))["retries"])
+    return usage, retries
 
 
 def computer_actions(call: dict[str, Any]) -> list[NeutralAction]:
@@ -238,6 +273,8 @@ class _Conversation:
     pending: list[dict[str, Any]] = field(default_factory=list)
     acknowledged_actions: int = 0
     invalid: str | None = None
+    # What the last reply's calls hear when one of them asked the person a question (KAN-575).
+    asked: str | None = None
     not_executed_reason: str | None = None
     not_executed_ran: int = 0  # actions of the turn that did run before a page dialog stopped it
     not_executed_part_ran: bool = False  # the dialog's action ran at least in part (KAN-472)
@@ -279,6 +316,18 @@ class OpenAIComputerUseBackend(AgentBackend):
         # Runs where the human resumed with a correction rather than an approval.
         self._corrected: set[str] = set()
 
+    def prompt_texts(self) -> dict[str, str]:
+        return {
+            "template": self._task_template,
+            "environment_rules": PromptContext.environment_rules(self.environment),
+            "instructions": _instructions(),
+            "continue": _CONTINUE,
+            "hints_heading": ADVISORY_HEADING,
+            "task_suffix": task_suffix(get_settings()),
+            "plan": plan_prompt_text(running_plan_on(), None),
+            "tools": tool_text([{"type": "computer"}, *_custom_tools(self.environment)]),
+        }
+
     @property
     def model_label(self) -> str | None:
         return self.profile.name or None
@@ -291,6 +340,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         step_dir.mkdir(parents=True, exist_ok=True)
         prompt_path, raw_path = step_dir / "model_prompt.json", step_dir / "model_raw.json"
         parsed_path, usage_path = step_dir / "model_parsed.json", step_dir / "model_usage.json"
+        retries_path = step_dir / "model_retries.json"
 
         conv = self._runs.setdefault(state.run_id, _Conversation())
         if conv.held_payload is not None and state.run_id in self._corrected:
@@ -350,12 +400,50 @@ class OpenAIComputerUseBackend(AgentBackend):
         # What the last turn's calls came to, recorded on its history entry once the request succeeds.
         outcome = self._outcome(conv, state) if conv.pending else ""
         input_items, advice = await self._input(conv, state, image, outcome, restart=restart)
+        input_items = _with_step_images(input_items, self.step_images_for(state.run_id, screenshot.artifact_path))
         tools = [{"type": "computer"}, *_custom_tools(self.environment)]
         # Instructions do not carry over through previous_response_id, so send them every turn.
-        instructions = f"You operate a computer to complete a task. {_DONE_RULE}{give_up_instruction()}"
+        instructions = _instructions()
         bg_writer.enqueue(prompt_path, saved_json({"input": _without_images(input_items), "tools": tools}, indent=2))
+        # A step cancelled while perceiving did not count, so the next one uses this folder again: keep what that
+        # call spent and add to it (KAN-543).
+        await bg_writer.flush()
+        earlier_usage, earlier_retries = _saved_call(usage_path, retries_path)
+
+        def record_call() -> ModelDebugArtifacts:
+            """Save what the call spent and every attempt that gave no answer, also when it failed (KAN-543)."""
+            usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
+            usage = usage if isinstance(usage, ModelUsage) else None
+            new_retries = self.client.latest_attempts() if hasattr(self.client, "latest_attempts") else []
+            retries = [*earlier_retries, *new_retries]
+            if usage is not None:
+                usage = merge_usage(earlier_usage, usage) or usage
+                bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
+            else:
+                usage = earlier_usage
+            if new_retries:
+                number = step_dir.name.removeprefix("step_")
+                bg_writer.enqueue(retries_path, json.dumps(
+                    {"run_id": state.run_id, "step": int(number) if number.isdigit() else None, "retries": retries},
+                    indent=2))
+            return ModelDebugArtifacts(
+                prompt_artifact_path=str(prompt_path),
+                raw_response_artifact_path=str(raw_path),
+                parsed_artifact_path=str(parsed_path),
+                usage_artifact_path=str(usage_path),
+                usage=usage,
+                model_retries=retries,
+            )
+
+        async def save_so_far() -> None:
+            # Before a call is asked again: a process killed at its deadline keeps what it lost until then.
+            record_call()
+            await bg_writer.flush()
+
+        tracked = {"before_retry": save_so_far} if hasattr(self.client, "latest_attempts") else {}
         try:
             response = await self.client.create(
+                **tracked,
                 input_items=input_items,
                 tools=tools,
                 previous_response_id=None if restart else conv.previous_response_id,
@@ -364,7 +452,14 @@ class OpenAIComputerUseBackend(AgentBackend):
         except ModelTransportError as exc:
             # The conversation is left as it was, so a later step answers the same calls.
             restore_hints(self._hints, saved_hints)
+            failed = record_call()
+            if failed.usage is not None or failed.model_retries:
+                self._last_debug = failed
             raise BackendCompatibilityError(str(exc)) from exc
+        except asyncio.CancelledError:
+            record_call()
+            raise
+        called = record_call()
         conv.held_checks, conv.not_executed_reason = [], None
         conv.not_executed_ran, conv.not_executed_part_ran = 0, False
         bg_writer.enqueue(raw_path, saved_json(response, indent=2))
@@ -389,12 +484,24 @@ class OpenAIComputerUseBackend(AgentBackend):
             ]
         )
         conv.pending, conv.invalid = calls, None
+        asked = next(
+            (c for c in calls if ask_user_on() and c.get("type") == "function_call" and c.get("name") == ASK_USER), None
+        )
+        conv.asked = None if asked is None else (ASKED_MIXED if len(calls) > 1 else ASKED)
         conv.action_ends = []
         actions: list[NeutralAction] = []
         checks: list[dict[str, Any]] = []
         decision: PolicyDecision | None = None
         try:
-            for call in calls:
+            if asked is not None:
+                # KAN-575: nothing else of this reply runs, so its safety checks are never held or acknowledged.
+                decision = build_policy_decision({
+                    "action": question_action(_arguments(asked)),
+                    "rationale": text or "",
+                    "confidence": 0.7,
+                    "active_subgoal": "ask the person",
+                })
+            for call in [] if asked is not None else calls:
                 if call.get("type") == "computer_call":
                     checks.extend(call.get("pending_safety_checks") or [])
                     actions.extend(computer_actions(call))
@@ -473,16 +580,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             "screen": [screenshot.width, screenshot.height],
             "decision": decision.model_dump(mode="json"),
         }))
-        usage = self.client.latest_usage() if hasattr(self.client, "latest_usage") else None
-        if isinstance(usage, ModelUsage):
-            bg_writer.enqueue(usage_path, usage.model_dump_json(indent=2))
-        self._last_debug = ModelDebugArtifacts(
-            prompt_artifact_path=str(prompt_path),
-            raw_response_artifact_path=str(raw_path),
-            parsed_artifact_path=str(parsed_path),
-            usage_artifact_path=str(usage_path),
-            usage=usage if isinstance(usage, ModelUsage) else None,
-        )
+        self._last_debug = called
         return perception
 
     async def choose_action(self, state: AgentState, perception: ScreenPerception) -> PolicyDecision:
@@ -547,7 +645,7 @@ class OpenAIComputerUseBackend(AgentBackend):
         if first:
             task = self._task_template.format(
                 intent=state.intent, environment_rules=PromptContext.environment_rules(self.environment)
-            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state)
+            ) + task_suffix(get_settings()) + plan_prompt_text(running_plan_on(), state) + earlier_task_note(state)
             summary = last = ""
             if restart:
                 history = list(conv.history)
@@ -578,13 +676,19 @@ class OpenAIComputerUseBackend(AgentBackend):
             else:
                 items.append({"type": "function_call_output", "call_id": call.get("call_id"), "output": outcome})
         extra = "\n\n".join(p for p in ((outcome if outcome != "OK" else ""), notes) if p)
-        if extra:
-            items.append({"role": "user", "content": [{"type": "input_text", "text": extra}]})
+        content: list[dict[str, Any]] = [{"type": "input_text", "text": extra}] if extra else []
+        if conv.asked and not any(call.get("type") == "computer_call" for call in conv.pending):
+            # KAN-575: the person may have changed the screen while answering, and no call output shows it.
+            content.append(screenshot_part)
+        if content:
+            items.append({"role": "user", "content": content})
         return items, advice
 
     def _outcome(self, conv: _Conversation, state: AgentState) -> str:
         if conv.invalid:
             return f"Error: those actions could not be run ({conv.invalid}), so nothing ran."
+        if conv.asked:
+            return conv.asked
         if conv.not_executed_reason:
             reason = conv.not_executed_reason
             ran = calls_run(conv.action_ends, conv.not_executed_ran)
@@ -604,7 +708,7 @@ class OpenAIComputerUseBackend(AgentBackend):
             executed = state.action_history[-1]
             if not executed.success:
                 ran = calls_run(conv.action_ends, executed.batch_failed_index or 0)
-                return ran_first(ran, f"Error: {executed.detail or 'the action failed'}")
+                return ran_first(ran, f"Error: {mark_focus_titles(executed.detail or '') or 'the action failed'}")
         return "OK"
 
     async def _notes(self, run_id: str) -> tuple[str, str]:
@@ -617,8 +721,20 @@ class OpenAIComputerUseBackend(AgentBackend):
                 pass
         hints = self._hints.pop(run_id, None) or self._hints.pop("", None) or []
         if hints:
-            parts.append("Advisory hints:\n" + "\n".join(f"- {h}" for h, _ in hints))
+            parts.append(ADVISORY_HEADING + "\n".join(f"- {h}" for h, _ in hints))
         return "\n".join(parts), kept_advice(hints)
+
+
+def _with_step_images(items: list[dict[str, Any]], images: list[ExtraImage]) -> list[dict[str, Any]]:
+    """The request's input with the step's extra pictures (KAN-571) after the screenshot; ``items`` itself when
+    there are none. They join the last user message, or one of their own after the call outputs."""
+    if not images:
+        return items
+    extra: list[dict[str, Any]] = [{"type": "input_text", "text": LABEL}]
+    extra += [{"type": "input_image", "image_url": i.data_url} for i in images]
+    if items and items[-1].get("role") == "user":
+        return [*items[:-1], {**items[-1], "content": [*items[-1]["content"], *extra]}]
+    return [*items, {"role": "user", "content": extra}]
 
 
 def _safety_question(checks: list[dict[str, Any]], actions: list[NeutralAction]) -> str:
@@ -639,6 +755,14 @@ def _named_for_person(action: NeutralAction) -> str:
     args = json.dumps(json.loads(saved_json(action.args or {})), ensure_ascii=False)
     shown = args if len(args) <= 500 else f"{args[:500]}... ({len(args) - 500} more characters)"
     return f"{action.name} {shown}{holding_phrase(list(action.held))}"
+
+
+def _arguments(call: dict[str, Any]) -> Any:
+    """A function call's arguments; None when they are not valid JSON."""
+    try:
+        return json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return None
 
 
 def _function_action(call: dict[str, Any]) -> NeutralAction:

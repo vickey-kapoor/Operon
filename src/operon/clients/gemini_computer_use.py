@@ -6,21 +6,51 @@ import json
 import logging
 import mimetypes
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from operon.clients.retry import RetrySchedule, google_retry_delay, pause
+from operon.core.model_calls import ModelCallAttempt, Outcome, status_outcome
 from operon.core.settings import gemini_safety_settings, get_settings
 from operon.core.text_parts import join_text_parts
 from operon.models.usage import ModelUsage, estimate_usage_cost
 
 logger = logging.getLogger(__name__)
 
+# KAN-574: the model the calls of this context go to, in place of the client's own. Context-local, so runs that
+# share one client are not affected.
+_model_override: ContextVar[str | None] = ContextVar("gemini_computer_use_model_override", default=None)
+
+
+@contextmanager
+def use_model(model: str | None) -> Iterator[None]:
+    """Send this context's calls to ``model``; None changes nothing."""
+    if model is None:
+        yield
+        return
+    token = _model_override.set(model)
+    try:
+        yield
+    finally:
+        _model_override.reset(token)
+
+
+def current_model_override() -> str | None:
+    return _model_override.get()
+
 
 class GeminiComputerUseError(RuntimeError):
     """Raised when the Computer Use client cannot complete a request."""
+
+    def __init__(self, message: str, *, status: int | None = None, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP status, when the API answered with an error
+        self.timed_out = timed_out  # no answer in time: the request may still be billed
 
 
 class GeminiPromptBlockedError(GeminiComputerUseError):
@@ -94,6 +124,15 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         self._client: httpx.AsyncClient | None = None
         self._last_usage: ModelUsage | None = None
 
+    @property
+    def model(self) -> str:
+        """The model of the next call: the client's own, unless ``use_model`` names another here."""
+        return _model_override.get() or self._model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._model = value
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
@@ -134,7 +173,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         if self.function_declarations:
             tools.append({"functionDeclarations": self.function_declarations})
         generation_config: dict[str, Any] = {"temperature": 0}
-        if self.thinking_level and not self.model.startswith("gemini-2"):
+        # A Gemini 2 setting is a token budget, not a level: never pass it on to a model named by ``use_model``.
+        if self.thinking_level and not any(m.startswith("gemini-2") for m in (self.model, self._model)):
             generation_config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
         payload: dict[str, Any] = {
             "contents": contents,
@@ -213,7 +253,10 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
         payload_bytes = json.dumps(payload).encode("utf-8")
         last_error: GeminiComputerUseError | None = None
 
+        attempt = 0
         while True:
+            attempt += 1
+            call = ModelCallAttempt("gemini", self.model, attempt)
             try:
                 # Hard timeout: a slow-drip response never trips httpx's per-read timeout.
                 response = await asyncio.wait_for(
@@ -228,7 +271,8 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     detail = response.text
                     retryable = response.status_code == 408 or response.status_code == 429 or 500 <= response.status_code < 600
                     last_error = GeminiComputerUseError(
-                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}"
+                        f"Gemini Computer Use HTTP error {response.status_code}: {detail}",
+                        status=response.status_code,
                     )
                     delay = (
                         schedule.next_delay(
@@ -239,6 +283,7 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                         if retryable
                         else None
                     )
+                    call.record(status_outcome(response.status_code), status=response.status_code, wait_s=delay)
                     if delay is None:
                         raise last_error
                     logger.warning(
@@ -248,16 +293,21 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                     )
                 else:
                     try:
-                        return response.json()
+                        body = response.json()
                     except ValueError as exc:
+                        call.record("unusable", status=200)
                         raise GeminiComputerUseError(
                             f"Gemini Computer Use returned a response that is not JSON: {exc}"
                         ) from exc
+                    call.record(self._reply_outcome(body), status=200)
+                    return body
             except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
                 last_error = GeminiComputerUseError(
-                    f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds."
+                    f"Gemini Computer Use request timed out after {self.timeout_seconds} seconds.",
+                    timed_out=True,
                 )
                 delay = schedule.next_delay()
+                call.record("timeout", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Gemini Computer Use request after timeout in %.1fs.", delay)
@@ -266,10 +316,24 @@ class GeminiComputerUseHttpClient(GeminiComputerUseClient):
                 # reset surfaces as RemoteProtocolError or ReadError) are retryable.
                 last_error = GeminiComputerUseError(f"Gemini Computer Use connection failed: {exc!r}")
                 delay = schedule.next_delay()
+                call.record("connection", wait_s=delay)
                 if delay is None:
                     raise last_error from exc
                 logger.warning("Retrying Gemini Computer Use request after connection error in %.1fs.", delay)
+            except BaseException as exc:  # a cancel, or an error nothing above names
+                call.failed(exc)
+                raise
             await pause(delay)
+
+    def _reply_outcome(self, body: dict[str, Any]) -> Outcome:
+        """Whether a reply can be read; ``generate_turn`` reads it again and raises what is wrong with it."""
+        try:
+            self._normalize_response(body)
+        except GeminiPromptBlockedError:
+            return "refused"
+        except Exception:
+            return "unusable"
+        return "ok"
 
     @staticmethod
     def _normalize_response(payload: dict[str, Any]) -> dict[str, Any]:

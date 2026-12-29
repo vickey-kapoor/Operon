@@ -1,0 +1,235 @@
+"""The one place that decides what state a run is in, for every view of it (KAN-580).
+
+A saved "running" status only says what the run was doing when it was last saved. Whether
+anything still runs it is judged here from evidence (this process, the owner file, when the
+state was saved), so the list, the header and the report always say the same.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from operon.agent.failure_cause import cause_from_state
+from operon.core.paths import safe_run_dir
+from operon.core.runtime import current_runtime
+from operon.core.settings import get_settings
+from operon.models.common import RunFailureCause, RunStatus
+from operon.store import owner as run_owner
+from operon.store.checkpoints import is_interrupted
+
+# A run with no owner file, saved more recently than this, may still be running.
+ABANDONED_AFTER_S = 120.0
+
+
+class RunState(StrEnum):
+    WORKING = "working"
+    NEEDS_YOU = "needs_you"
+    FINISHED = "finished"
+    COULDNT_FINISH = "couldnt_finish"
+    STOPPED = "stopped"
+    NEVER_STARTED = "never_started"
+
+
+LABELS = {
+    RunState.WORKING: "Working",
+    RunState.NEEDS_YOU: "Needs you",
+    RunState.FINISHED: "Finished",
+    RunState.COULDNT_FINISH: "Couldn't finish",
+    RunState.STOPPED: "Stopped",
+    RunState.NEVER_STARTED: "Never started",
+}
+OVER = frozenset({RunState.FINISHED, RunState.COULDNT_FINISH, RunState.STOPPED, RunState.NEVER_STARTED})
+_IN_FLIGHT = frozenset({RunStatus.PENDING, RunStatus.RUNNING})
+
+_CLOSED_EARLY = ("Operon closed before this task was done", "Start it again to finish it.")
+# A dead run is flagged for a resume only when the server next starts (OPERON_CHECKPOINTS).
+_RESTART_TO_RESUME = "Restart Operon to resume it, or start it again."
+_OTHER = ("Operon couldn't finish this task", "Try again, or word the task differently.")
+_OTHER_DETAILS = "Details are in the report below."
+# What went wrong and what to try, by failure cause. A cause not listed claims nothing: ``_OTHER``.
+_FAILURES: dict[str, tuple[str, str]] = {
+    RunFailureCause.MAX_STEPS.value: (
+        "Operon ran out of steps",
+        "It used all {n} steps before the task was done. Try again with a higher limit in Settings, "
+        "or split the task into smaller ones."),
+    RunFailureCause.MODEL_GAVE_UP.value: (
+        "Operon gave up on this task", "Try again with more detail, or name another site."),
+    RunFailureCause.MODEL_ONLY_TALKED.value: (
+        "Operon answered in words and took no action", "Try again and say what to open or do first."),
+    RunFailureCause.API_ERROR.value: (
+        "Operon couldn't get an answer from the AI model",
+        "Check the internet connection and the model's API key, then try again."),
+    RunFailureCause.ENVIRONMENT_ERROR.value: (
+        "The computer Operon was using stopped answering", "Wait a few minutes, then try again."),
+    RunFailureCause.MODEL_BLOCKED.value: (
+        "The AI model refused to go on", "Try again with the task worded differently."),
+    RunFailureCause.PERCEPTION_FAILED.value: (
+        "Operon couldn't read the screen",
+        "Try again. If it happens again, check that the page or app is open."),
+    RunFailureCause.RUN_CRASHED.value: (
+        "Operon hit an error of its own", "Try again."),
+    RunFailureCause.COST_LIMIT.value: (
+        "This task reached its dollar limit",
+        "It stopped before the task was done. Raise the limit (setting OPERON_MAX_TASK_USD) "
+        "or split the task into smaller ones."),
+    # One cause for two limits (the whole task, one step), so the words fit both.
+    RunFailureCause.TIME_LIMIT.value: (
+        "This task reached a time limit",
+        "It stopped before the task was done because the task, or one step of it, took too long. Raise that "
+        "limit (setting OPERON_MAX_TASK_MINUTES or OPERON_MAX_STEP_SECONDS) or split the task into smaller ones."),
+    RunFailureCause.INTERRUPTED.value: _CLOSED_EARLY,
+}
+# What the report below also holds, said only when the run saved its own words (``failure_detail``).
+_SEE_BELOW: dict[str, str] = {
+    RunFailureCause.MODEL_GAVE_UP.value: "What it said is in the report below.",
+    RunFailureCause.RUN_CRASHED.value: "The exact error is in the report below.",
+    RunFailureCause.TIME_LIMIT.value: "The exact limit is in the report below.",
+}
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What the disk and this process say about a pending or running run."""
+
+    running: bool = True
+    nothing_done: bool = False  # no step folder holds anything
+    free: bool = False  # and it is known to have cost nothing
+
+
+def being_stepped(run_dir: Path, run_id: str) -> bool:
+    """Whether something runs this run, from evidence rather than age alone."""
+    runtime = current_runtime()
+    context = runtime.peek_run(run_id)  # peek: a read must not create a context
+    if context is not None:
+        task = context.auto_run_task
+        if context.created_here or (task is not None and not task.done()):
+            return True
+    owner = run_owner.read(run_dir)
+    if owner is not None:
+        return run_owner.owner_alive(owner)
+    # No owner file (the usual case: OPERON_CHECKPOINTS is off). Another live process may be
+    # stepping the run, so say "Working" when we cannot tell: it is abandoned only when it was
+    # last saved before this server started, and not just now.
+    try:
+        saved = (run_dir / "state.json").stat().st_mtime
+    except OSError:
+        return True
+    return not (saved < runtime.started_at and time.time() - saved > ABANDONED_AFTER_S)
+
+
+def _nothing_done(run_dir: Path) -> bool:
+    try:
+        return not any(step.is_dir() and any(step.iterdir()) for step in run_dir.glob("step_*"))
+    except OSError:
+        return False  # cannot tell: claim nothing
+
+
+def gather(
+    record: Any, root_dir: Any, *, environment: str | None = None,
+    cost_of: Callable[[str], float | None] | None = None,
+) -> Evidence:
+    """Read the disk for a pending or running run. Blocking: call it from a worker thread."""
+    if record.status not in _IN_FLIGHT or root_dir is None:  # a run kept only in memory is running
+        return Evidence()
+    try:
+        run_dir = safe_run_dir(root_dir, record.run_id)
+    except ValueError:
+        return Evidence()
+    if being_stepped(run_dir, record.run_id):
+        return Evidence()
+    nothing = record.step_count == 0 and _nothing_done(run_dir)
+    # Only a browser run is free for sure: a desktop machine can cost money.
+    free = nothing and environment == "browser" and cost_of is not None and cost_of(record.run_id) == 0
+    return Evidence(running=False, nothing_done=nothing, free=free)
+
+
+def _cut_off_before_a_step(record: Any) -> bool:
+    """Flagged by a restart, with no step taken and not waiting for the person: a resume starts it."""
+    return (is_interrupted(record) and record.step_count == 0
+            and getattr(record, "interrupted_from", None) in _IN_FLIGHT)
+
+
+def state_of(record: Any, evidence: Evidence) -> RunState:
+    if record.status is RunStatus.SUCCEEDED:
+        return RunState.FINISHED
+    if record.status is RunStatus.FAILED:
+        return RunState.COULDNT_FINISH
+    if record.status is RunStatus.CANCELLED:
+        return RunState.STOPPED
+    if record.status is RunStatus.WAITING_FOR_USER:
+        return RunState.NEVER_STARTED if _cut_off_before_a_step(record) else RunState.NEEDS_YOU
+    if evidence.running:
+        return RunState.WORKING
+    return RunState.NEVER_STARTED if record.step_count == 0 else RunState.COULDNT_FINISH
+
+
+def _note(
+    state: RunState, record: Any, evidence: Evidence, done_checked: bool | None, has_picture: bool,
+) -> dict[str, str] | None:
+    if state is RunState.FINISHED:
+        if done_checked is True:
+            text = "A separate check agreed the task was done."
+        elif done_checked is False:
+            text = "Nothing double-checked it" + (", so compare it with the picture." if has_picture else ".")
+        else:
+            text = "No check was saved for this task."
+        return {"title": "Finished", "text": text}
+    if state is RunState.STOPPED:
+        by_person = getattr(record, "stopped_by_person", False)
+        return {
+            "title": "You stopped this task" if by_person else "This task was stopped",
+            "text": "What Operon did before that is still listed below." if record.step_count
+            else "Operon had not taken a step yet.",
+        }
+    if state is RunState.NEVER_STARTED:
+        if record.status is RunStatus.WAITING_FOR_USER:  # flagged, so its disk was not read
+            way = "Press Resume to start it." if get_settings().checkpoints else "Start it again as a new task."
+            return {"title": "This task never started",
+                    "text": f"Operon closed before the first step was finished. {way}"}
+        if not evidence.nothing_done:
+            text = "Operon closed before the first step was finished."
+        elif evidence.free:
+            text = "Operon closed before the first step. Nothing was done and it cost nothing."
+        else:
+            text = "Operon closed before the first step. Nothing was done."
+        if get_settings().checkpoints:
+            text = f"{text} {_RESTART_TO_RESUME}"
+        return {"title": "This task never started", "text": text}
+    if state is RunState.COULDNT_FINISH:
+        if record.status in _IN_FLIGHT:
+            title, text = _CLOSED_EARLY
+            if get_settings().checkpoints:
+                text = _RESTART_TO_RESUME
+        else:
+            cause = cause_from_state(record.status, record.stop_reason, getattr(record, "failure_cause", None))
+            title, text = _FAILURES.get(cause or "", _OTHER)
+            detail = getattr(record, "failure_detail", None)
+            if cause in _FAILURES:
+                below = _SEE_BELOW.get(cause) if detail else None
+            else:  # the report also words a bare stop reason
+                below = _OTHER_DETAILS if detail or record.stop_reason else None
+            if below:
+                text = f"{text} {below}"
+        return {"title": title, "text": text.replace("{n}", str(record.max_steps))}
+    return None
+
+
+def state_fields(
+    record: Any, evidence: Evidence, *, done_checked: bool | None = None,
+    last_step: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The four keys a run's status and report carry. ``last_step`` is the step feed's last row."""
+    state = state_of(record, evidence)
+    has_picture = bool(last_step and last_step.get("screenshot_url"))
+    return {
+        "state": state.value,
+        "state_label": LABELS[state],
+        "state_note": _note(state, record, evidence, done_checked, has_picture),
+        # A flagged run that never started can still be resumed or stopped, so it is not over.
+        "over": state in OVER and record.status is not RunStatus.WAITING_FOR_USER,
+    }

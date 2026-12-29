@@ -23,6 +23,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from operon.agent import control as _control
+from operon.browser.manager import NO_LIVE_PAGE_MESSAGE, NoLivePageError
 from operon.core.runtime import StreamState, current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
 
@@ -175,8 +176,15 @@ async def _handle_control(msg: dict) -> None:
         if not await _active_run_in_takeover():
             publish_event({"type": "control_ack", "action": "inject_input", "error": "take control of the run first"})
             return
-        manager = _stream().browser_manager
-        if manager is not None:
+        stream = _stream()
+        manager = stream.browser_manager
+        # The manager shows the shared browser executor's page. A run with an executor of its own
+        # (parallel, or desktop) is not in that picture, so nothing may be typed into it.
+        own = getattr(stream.active_loop, "executor", None)
+        shared = stream.browser_executor
+        try:
+            if manager is None or (own is not None and shared is not None and own is not shared):
+                raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
             await manager.inject_input(
                 x_ratio=float(msg.get("x_ratio", 0.0)),
                 y_ratio=float(msg.get("y_ratio", 0.0)),
@@ -186,6 +194,11 @@ async def _handle_control(msg: dict) -> None:
                 button=msg.get("button", "left"),
                 delta_y=int(msg.get("delta_y", 300)),
             )
+        except NoLivePageError as exc:  # say so: the person must not think it went through
+            publish_event({"type": "control_ack", "action": "inject_input", "error": error_for_api(exc)})
+            refollow = getattr(own if own is not None else shared, "refollow_live_view", None)
+            if refollow is not None and stream.active_run_id is not None:
+                refollow(stream.active_run_id)  # so that trying again works
 
     elif msg_type == "set_confidence_threshold":
         raw = float(msg.get("threshold", 0.0))

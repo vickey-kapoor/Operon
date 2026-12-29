@@ -13,6 +13,7 @@ import base64
 import logging
 import secrets
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ import httpx
 
 from operon.agent.perception.fresh_look import PEEK_REQUEST_TIMEOUT_S
 from operon.core.paths import desktop_artifacts_dir
+from operon.core.secret_text import mark_private_step, note_step_frame
 from operon.core.vault import SecretError, redact, resolve_text, secret_endpoint_ok
 from operon.environments.base import EnvironmentUnavailableError, request_may_have_run
 from operon.environments.guest import FILE_FIELDS
@@ -119,6 +121,16 @@ class RemoteDesktopExecutor:
         # (a stop, a trust gate). A callable cannot cross to the guest, so batches are
         # split here and each child goes to the guest on its own.
         self.batch_child_check = None
+
+    def reconnect(self, base_url: str, token: str, *, trusted_host: str | None = None) -> None:
+        """Drive a replacement machine from now on (KAN-607). The values filled in from the vault are
+        kept, so later replies of their runs are still masked. The old client is only dropped: it
+        cannot be closed from the thread that calls this."""
+        self.base_url = base_url.rstrip("/")
+        self._headers = {"Authorization": f"Bearer {token}"}
+        self._trusted_host = trusted_host
+        self._client = None
+        self._close_when_done.clear()  # those apps were on the old machine
 
     # ── transport ────────────────────────────────────────────────
 
@@ -253,6 +265,7 @@ class RemoteDesktopExecutor:
                         outputs, artifact_path,
                     )
             result = await self._execute_one(child)
+            note_step_frame(result.artifact_path)  # KAN-552
             outputs.extend(result.tool_outputs or [])
             artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")
@@ -321,6 +334,8 @@ class RemoteDesktopExecutor:
         try:
             data = response.json()
             result = dict(data["result"])
+            if data.get("private_screen") is True:  # KAN-552: an older guest sends none
+                mark_private_step()
             if "cuts" in data:  # an older guest cuts itself and sends none
                 result = resolve_cuts(result, data["cuts"], cut_token, lambda text: redact(text, known))
             if known:
@@ -444,6 +459,32 @@ def _batch_failed(
 def _log_task_error(task: asyncio.Task) -> None:
     if not task.cancelled() and task.exception() is not None:
         logger.warning("guest set_current_run_id failed: %s", task.exception())
+
+
+# KAN-607: a busy guest may not answer at once (its executor can block its event loop), hence several tries.
+_PROBE_TRIES = 3
+_PROBE_TIMEOUT_S = 10.0
+_PROBE_PAUSE_S = 2.0
+
+
+def probe_guest(base_url: str, token: str, *, transport: httpx.BaseTransport | None = None,
+                sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Whether a started guest still answers ``/health``; False only when every try fails."""
+    with httpx.Client(base_url=base_url, headers={"Authorization": f"Bearer {token}"}, timeout=_PROBE_TIMEOUT_S,
+                      transport=transport, trust_env=False) as client:
+        for attempt in range(_PROBE_TRIES):
+            if attempt:
+                sleep(_PROBE_PAUSE_S)
+            try:
+                response = client.get("/health")
+            except httpx.HTTPError as exc:
+                reason = type(exc).__name__
+            else:
+                if response.status_code == 200:
+                    return True
+                reason = f"HTTP {response.status_code}"
+            logger.warning("guest health check failed (%s), try %d of %d", reason, attempt + 1, _PROBE_TRIES)
+    return False
 
 
 def wait_for_guest(base_url: str, token: str, *, timeout_s: float = 120.0, interval_s: float = 1.0,

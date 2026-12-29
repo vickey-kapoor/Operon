@@ -4,7 +4,7 @@ import io
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from PIL import Image
@@ -63,7 +63,9 @@ def _install_fake_playwright(monkeypatch: pytest.MonkeyPatch):
         on=Mock(),
     )
     context = SimpleNamespace(page=page, new_page=AsyncMock(return_value=page), close=AsyncMock())
-    browser = SimpleNamespace(new_context=AsyncMock(return_value=context), close=AsyncMock())
+    browser = SimpleNamespace(
+        new_context=AsyncMock(return_value=context), close=AsyncMock(), is_connected=Mock(return_value=True)
+    )
     chromium = SimpleNamespace(launch=AsyncMock(return_value=browser), executable_path=r"C:\playwright\chrome.exe")
     playwright = SimpleNamespace(browser=browser, chromium=chromium, stop=AsyncMock())
     manager = SimpleNamespace(start=AsyncMock(return_value=playwright))
@@ -177,9 +179,9 @@ async def test_bring_browser_to_foreground_retries_until_success(tmp_path: Path)
         attempts["count"] += 1
         return attempts["count"] >= 3
 
-    executor._focus_browser_window = lambda _pid=None: fake_focus()
+    executor._focus_browser_window = lambda _pid: fake_focus()
 
-    await executor._bring_browser_to_foreground()
+    await executor._bring_browser_to_foreground(4321)
 
     assert attempts["count"] == 3
 
@@ -187,12 +189,63 @@ async def test_bring_browser_to_foreground_retries_until_success(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_bring_browser_to_foreground_uses_app_activate_fallback(tmp_path: Path) -> None:
     executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False)
-    executor._focus_browser_window = lambda _pid=None: False
+    executor._focus_browser_window = lambda _pid: False
     executor._app_activate_browser_window = Mock(return_value=True)
 
-    await executor._bring_browser_to_foreground()
+    await executor._bring_browser_to_foreground(4321)
 
-    executor._app_activate_browser_window.assert_called_once()
+    executor._app_activate_browser_window.assert_called_once_with(4321)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_browser_pid_leaves_every_window_alone(tmp_path: Path) -> None:
+    """KAN-547: with no pid the window search matched every Chromium-based app (ChatGPT, VS Code, Chrome)."""
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=False)
+    executor._focus_browser_window = Mock(return_value=True)
+    executor._app_activate_browser_window = Mock(return_value=True)
+
+    await executor._bring_browser_to_foreground(None)
+
+    executor._focus_browser_window.assert_not_called()
+    executor._app_activate_browser_window.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "default_headless", "requested", "safe_mode", "takes_focus"),
+    [
+        ("observable", True, None, False, False),  # what the Run room sends
+        ("observable", False, None, False, False),  # observable is always hidden, whatever BROWSER_HEADLESS says
+        ("observable", False, False, False, False),
+        ("batch", True, None, False, False),  # None means the default, not "visible"
+        ("batch", False, True, False, False),
+        ("batch", False, False, True, False),  # test-safe mode hides every browser
+        ("batch", False, None, False, True),
+        ("batch", True, False, False, True),
+    ],
+)
+async def test_only_a_visible_browser_is_brought_to_the_front(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    default_headless: bool,
+    requested: bool | None,
+    safe_mode: bool,
+    takes_focus: bool,
+) -> None:
+    """KAN-547: starting a hidden run pulled the person's other apps to the front."""
+    monkeypatch.setenv("OPERON_TEST_SAFE_MODE", str(safe_mode).lower())
+    executor = NativeBrowserExecutor(artifact_dir=tmp_path, headless=default_headless)
+    executor._bring_browser_to_foreground = AsyncMock()
+    executor.set_current_run_id("run-1")
+    executor.configure_run("run-1", headless=requested, mode=mode)
+    executor._sessions["run-1"] = SimpleNamespace(browser_pid=4321)
+    executor._fresh_session_run_id = "run-1"
+
+    await executor.focus_window()
+    await executor._foreground_if_fresh_session()
+
+    assert executor._bring_browser_to_foreground.await_count == (2 if takes_focus else 0)
 
 
 def test_recorded_video_path_prefers_finalized_session_name(tmp_path: Path) -> None:
@@ -469,11 +522,37 @@ async def test_observable_mode_launches_browser_once_then_reuses(
 
 
 @pytest.mark.asyncio
+async def test_a_dead_shared_browser_is_replaced_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared browser that crashed or was closed is cleaned up and started again (KAN-604)."""
+    playwright, executor = _headed_browser(monkeypatch, tmp_path)
+    executor._disconnect_live_view = AsyncMock()
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
+    executor.configure_run("run-obs-1", mode="observable")
+    await executor._ensure_session("run-obs-1")
+    dead_browser, dead_driver = executor._obs_browser, executor._obs_playwright
+    dead_browser.is_connected = MagicMock(return_value=False)
+
+    executor.configure_run("run-obs-2", mode="observable")
+    await executor._ensure_session("run-obs-2")
+
+    assert playwright.chromium.launch.call_count == 2
+    dead_browser.close.assert_awaited_once()
+    dead_driver.stop.assert_awaited_once()
+    # The live view is still connected to the dead browser's port until told otherwise.
+    executor._disconnect_live_view.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_observable_mode_close_session_keeps_browser_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closing an observable session must close the context but NOT the browser or playwright."""
     _, executor = _headed_browser(monkeypatch, tmp_path)
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
 
     executor.configure_run("run-obs", mode="observable")
     session = await executor._ensure_session("run-obs")
@@ -508,6 +587,8 @@ async def test_aclose_tears_down_persistent_observable_browser(
 ) -> None:
     """aclose() (the server-shutdown hook) must release the shared observable browser."""
     _, executor = _headed_browser(monkeypatch, tmp_path)
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
 
     executor.configure_run("run-obs", mode="observable")
     await executor._ensure_session("run-obs")

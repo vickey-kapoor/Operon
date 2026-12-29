@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import logging
 import os
 import zipfile
 
@@ -20,6 +22,7 @@ from evals.grounding import (
     stratified,
     v2_samples,
 )
+from operon.core.model_calls import ModelCallAttempt
 from operon.models.policy import ActionType, AgentAction, PolicyDecision
 
 
@@ -206,12 +209,13 @@ def test_kan_401_grounding_pins_the_gemini_endpoint(monkeypatch) -> None:
     assert factory._client.api_base_url == GEMINI_API_BASE_URL
 
 
-@pytest.mark.parametrize(("argv", "setting"), [
-    (["--model", "gemini-3.5-flash"], None),
-    ([], "gemini-3.5-flash"),
-    ([], None),
+@pytest.mark.parametrize(("argv", "setting", "model"), [
+    (["--model", "gemini-3.5-flash"], None, "gemini-3.6-flash"),
+    ([], "gemini-3.5-flash", "gemini-3.6-flash"),
+    ([], None, "gemini-3.5-flash-lite"),
 ])
-async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_path, monkeypatch, argv, setting) -> None:
+async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_path, monkeypatch, argv, setting,
+                                                                          model) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPERON_BROWSER_MODEL", raising=False)
     if setting:
@@ -232,7 +236,7 @@ async def test_kan_510_the_old_model_name_runs_and_is_reported_as_3_6_flash(tmp_
     assert await grounding.run(args, dataset=FakeDataset(samples)) == 0
 
     (saved,) = (tmp_path / "out").glob("grounding-*.json")
-    assert asked == ["gemini-3.6-flash"] and json.loads(saved.read_text())["model"] == "gemini-3.6-flash"
+    assert asked == [model] and json.loads(saved.read_text())["model"] == model
 
 
 @pytest.mark.parametrize("flags", [[], ["--json"]])
@@ -271,3 +275,112 @@ async def test_kan_515_no_score_wins_over_the_budget_exit_code(tmp_path, monkeyp
     monkeypatch.setattr(grounding, "run_samples", stopped_at_the_cap)
     args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
     assert await grounding.run(args, make_backend=lambda s: FakeBackend(s, None), dataset=FakeDataset(samples)) == 1
+
+
+async def test_kan_543_a_killed_grounding_run_leaves_its_spend_and_no_score(tmp_path, monkeypatch) -> None:
+    """The report is saved every SAVE_EVERY samples; a kill leaves the last one, which is imported for its cost only."""
+    from evals.dashboard import prepare
+
+    monkeypatch.chdir(tmp_path)
+    usage = type("Usage", (), {"estimated_cost_usd": 0.01, "input_tokens": 100, "output_tokens": 5,
+                               "thoughts_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})()
+    samples = [Sample(f"s{i}", "v2-web", "30,30", "a.png", (10, 10, 50, 50), "text", "web") for i in range(25)]
+    args = grounding.build_parser().parse_args(["--per-set", "25", "--out-dir", str(tmp_path / "out"), "--set", "v2-web",
+                                                "--concurrency", "1"])
+    saved: list[dict] = []
+
+    class Killed(BaseException):
+        pass
+
+    def backend(sample):
+        [path] = (tmp_path / "out").glob("grounding-*.json")
+        saved.append(json.loads(path.read_text(encoding="utf-8")))
+        if len(saved) == 24:
+            raise Killed  # nothing after this writes the report, as with a SIGKILL
+        return FakeBackend(sample, usage)
+
+    with pytest.raises(Killed):
+        await grounding.run(args, make_backend=backend, dataset=FakeDataset(samples))
+
+    assert (saved[0]["complete"], saved[0]["samples_planned"], saved[0]["samples"]) == (False, 25, [])
+    last = saved[-1]
+    assert last["complete"] is False and len(last["samples"]) == 20 and last["summary"]["cost_usd"] == 0.2
+    stored = prepare(last, {})
+    assert stored["config"]["flagged"] == "incomplete: the run ended after 20 of 25 samples"
+    assert stored["summary"]["success_rate"] is None and stored["summary"]["incomplete"] is True
+    assert stored["summary"]["cost_usd"] == 0.2
+
+
+class CallingBackend(FakeBackend):
+    """A ``FakeBackend`` whose answer is one recorded model call, as the real client records it."""
+
+    async def choose_action(self, state, perception):
+        ModelCallAttempt("gemini", "gemini-3.5-flash-lite", 1).record("ok")
+        return await super().choose_action(state, perception)
+
+
+async def test_kan_544_the_report_counts_the_model_calls_and_the_dashboard_keeps_them(tmp_path, monkeypatch) -> None:
+    from evals.dashboard import prepare
+
+    monkeypatch.chdir(tmp_path)
+    samples = [Sample(f"s{i}", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app") for i in range(3)]
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
+
+    await grounding.run(args, make_backend=lambda s: CallingBackend(s, None), dataset=FakeDataset(samples))
+
+    (path,) = (tmp_path / "out").glob("grounding-*.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    timing = report["timing"]
+    assert (timing["model_calls"], timing["retries"], timing["timeouts"], timing["error_at"]) == (3, 0, 0, None)
+    assert timing["finished_at"] == report["finished_at"] is not None and timing["started_at"]
+    report["timing"]["note"] = "sample text"
+    assert prepare(report, {})["summary"]["timing"] == {k: v for k, v in timing.items() if k != "note"}
+
+
+@pytest.mark.parametrize("crash", [KeyboardInterrupt, asyncio.CancelledError, MemoryError])
+async def test_kan_544_a_crashed_or_cancelled_run_says_when_it_ended(tmp_path, monkeypatch, crash) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
+    samples = [Sample("s", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app")]
+
+    async def crashed(*a, **k):
+        raise crash
+
+    monkeypatch.setattr(grounding, "run_samples", crashed)
+    with pytest.raises(crash):
+        await grounding.run(args, make_backend=lambda s: FakeBackend(s, None), dataset=FakeDataset(samples))
+
+    (path,) = (tmp_path / "out").glob("grounding-*.json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["complete"] is False and report["finished_at"] and report["timing"]["error_at"]
+
+
+async def test_kan_544_operon_warnings_still_reach_stderr_in_a_script_without_logging(tmp_path, monkeypatch,
+                                                                                    capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])  # as the script has it; put back after the test
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out")])
+    samples = [Sample("s", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app")]
+
+    class Logging(FakeBackend):
+        async def choose_action(self, state, perception):
+            logging.getLogger("operon.clients.test").warning("made-up warning")
+            logging.getLogger("operon.clients.test").error("made-up error")
+            return await super().choose_action(state, perception)
+
+    await grounding.run(args, make_backend=lambda s: Logging(s, None), dataset=FakeDataset(samples))
+
+    err = capsys.readouterr().err
+    assert "made-up warning" in err and "made-up error" in err
+
+
+async def test_kan_544_the_call_file_is_in_no_sample_folder(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = grounding.build_parser().parse_args(["--set", "pro", "--out-dir", str(tmp_path / "out"), "--keep"])
+    samples = [Sample("calls", "pro", "30,30", "x.png", (10, 10, 50, 50), "text", "app")]  # an id from the dataset
+
+    await grounding.run(args, make_backend=lambda s: CallingBackend(s, None), dataset=FakeDataset(samples))
+
+    (kept,) = (tmp_path / ".var" / "grounding").iterdir()
+    assert [p.name for p in (kept / "calls").iterdir()] == ["screen.png"]
+    assert (kept / "model_calls.jsonl").is_file()

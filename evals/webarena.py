@@ -41,18 +41,30 @@ from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_MODELS,
     MODEL_LABELS,
+    _amount,
+    capped_cost,
     check_model_flags,
     checkout_commit,
     checkout_version,
     cost_cap,
     current_gemini_model,
     find_run_since,
+    lost_stop,
+    lost_words,
     new_run_folder,
     parse_run_id,
+    record_stopped_task,
     run_cost,
+    run_error_at,
     run_failure,
+    run_lost,
+    run_prices,
     run_state,
+    run_usage,
     run_usage_gaps,
+    task_timing,
+    utc_text,
+    write_atomically,
     write_task_log,
 )
 from evals.failure_cause import (
@@ -456,7 +468,13 @@ def site_error_result(task: dict[str, Any], why: str, seconds: int) -> dict[str,
     return {**_result_base(task), "run_id": None, "status": "site_error", "stop_reason": None, "run_status": None,
             "failure_cause": "bench_error", "error": why, "cost_usd": 0.0, "seconds": seconds, "steps": 0,
             "passed": None, "score": None, "ungraded": True, "grade_note": f"the site was not ready: {why}",
-            "steps_without_usage": 0, "unreadable_usage_files": 0}
+            "steps_without_usage": 0, "unreadable_usage_files": 0, "usage": None}
+
+
+def stopped_result(task: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """The row of a task cut off before the checker saw it (``record_stopped_task`` fills in what it spent)."""
+    return {**site_error_result(task, "stopped", 0), "run_id": run_id, "status": "error",
+            "grade_note": "the run was stopped during this task"}
 
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, checker_python: str,
@@ -466,12 +484,14 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
     of the task is recorded in its result; Ctrl+C still propagates. The site and the private folder are removed."""
     site = site or Site()
     task_id = str(task["task_id"])
-    started = time.monotonic()
+    started, began = time.monotonic(), time.time()
     private: Path | None = None
     try:
         why = site.start()
+        setup_s = time.monotonic() - started
         if why is not None:
-            return site_error_result(task, why, round(time.monotonic() - started))
+            return {**site_error_result(task, why, round(setup_s)),
+                    "timing": task_timing(None, [], started=began, setup_s=setup_s, error_at=time.time())}
         wall = time.time()
         runs_root = str(out / "runs")
         Path(runs_root).mkdir(parents=True, exist_ok=True)
@@ -494,8 +514,9 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             timed_out = True
         except Exception as exc:  # one task's failure must not stop the others
             error = scrub(f"{type(exc).__name__}: {exc}")[:300]
+        ended, grade_s = time.time(), None
         write_task_log(str(out / "logs"), task_id, f"timed_out={timed_out} error={error}",
-                       scrub(out_text), scrub(err_text))
+                       scrub(out_text), scrub(err_text), began)
         run_id = run_id or find_run_since(runs_root, wall)
         run_status, stop_reason = run_state(run_id, runs_root)
         state_cause, state_detail = run_failure(run_id, runs_root)
@@ -521,13 +542,19 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             verdict = {"passed": None, "score": None, "ungraded": True,
                        "grade_note": "the network log was not written, so the task was not graded"}
         else:
+            checked = time.monotonic()
             try:
                 verdict = run_checker(task["task_id"], answer, har, private, checker_python,
                                       out / "eval" / task_id, run)
             except Exception as exc:  # a checker crash leaves the task ungraded, not failed
                 verdict = {"passed": None, "score": None, "ungraded": True,
                            "grade_note": f"the checker could not be run ({type(exc).__name__})"}
+            grade_s = time.monotonic() - checked
         passed = verdict["passed"]
+        # A task left without a verdict broke on our side, when Operon ended or when its grading did.
+        error_at = run_error_at(ended if error or timed_out else None, ended, run_id, runs_root, passed=passed is True)
+        if error_at is None and passed is None:
+            error_at = time.time()
         cause = (ours or "bench_error" if passed is None else
                  bench_cause(passed=passed, bench_error=False, run_status=run_status, stop_reason=stop_reason,
                              state_cause=state_cause, timed_out=timed_out))
@@ -536,7 +563,10 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
                 "run_status": run_status, "failure_cause": cause, "error": error or state_detail,
                 "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
                 "steps": len(m.read_steps(run_dir)) if run_dir else 0, **verdict,
-                **run_usage_gaps(run_id, runs_root)}
+                **run_usage_gaps(run_id, runs_root), "usage": run_usage(run_id, runs_root),
+                **run_lost(runs_root, run_id),
+                "timing": task_timing(runs_root, [run_id], started=began, setup_s=setup_s, operon_s=ended - wall,
+                                      grade_s=grade_s, error_at=error_at)}
     finally:
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)
@@ -546,15 +576,17 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
-    n = len(results)
-    passed = sum(r.get("passed") is True for r in results)
-    ungraded = [r["task_id"] for r in results if r.get("ungraded")]
-    rate = None if ungraded else round(passed / n, 3) if n else 0.0  # no score while a task is ungraded
+    finished = [r for r in results if not r.get("cut_off")]  # a task cut off mid-run is in neither side of the rate
+    n = len(finished)
+    passed = sum(r.get("passed") is True for r in finished)
+    ungraded = [r["task_id"] for r in finished if r.get("ungraded")]
+    # no score while a finished task is ungraded, or when every task was cut off
+    rate = None if ungraded or (results and not n) else round(passed / n, 3) if n else 0.0
     return {**m.summarize(results), "passed": passed, "success_rate": rate,
-            "by_type": {k: {"tasks": sum(r["task_type"] == k for r in results),
-                            "passed": sum(r["task_type"] == k and r.get("passed") is True for r in results)}
+            "by_type": {k: {"tasks": sum(r["task_type"] == k for r in finished),
+                            "passed": sum(r["task_type"] == k and r.get("passed") is True for r in finished)}
                         for k in TYPE_QUOTA},
-            "by_cause": by_cause(r.get("failure_cause") for r in results if r.get("passed") is not True),
+            "by_cause": by_cause(r.get("failure_cause") for r in finished if r.get("passed") is not True),
             "ungraded": ungraded}
 
 
@@ -598,7 +630,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
     results: list[dict[str, Any]] = []
     state = {"budget_stop": False, "graded": False}
 
-    def save(complete: bool = False) -> None:
+    def save(complete: bool = False, *, ended: bool = False) -> None:
         report = {"benchmark": BENCHMARK, "harness": "thin", "auto_confirm": True, "started_at": started_at,
                   "git_sha": git_sha, "version": checkout_version(), "model": args.model, "model_id": model_id,
                   "run_uid": run_uid,
@@ -609,21 +641,27 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                   "budget_stop": state["budget_stop"], "graded": state["graded"],
                   "grader": {"name": "webarena-verified", "version": CHECKER_VERSION,
                              "evaluator_checksum": EVALUATOR_CHECKSUM, "data_checksum": DATA_CHECKSUM},
-                  "note": NOTE, "summary": summarize(results), "results": results}
-        target.write_text(scrub(json.dumps(report, indent=1)), encoding="utf-8")
+                  "note": NOTE, "summary": summarize(results), "results": results,
+                  "prices": run_prices(results, started_at), "finished_at": utc_text() if ended else None}
+        write_atomically(target, scrub(json.dumps(report, indent=1)))
 
     spent, infra_failures, finished = 0.0, 0, False
     try:
+        save()  # before the first task: a killed process leaves a report to add its cost to (KAN-543)
         for task in tasks:
             if cap and spent >= cap:
                 state["budget_stop"] = True
-                print(f"::warning::cost cap ${cap:.2f} reached after ${spent:.2f}; stopping before task {task['task_id']}")
+                lost = lost_stop(results)
+                known = sum(_amount(r.get("cost_usd")) or 0.0 for r in results)
+                print(f"::warning::cost cap ${cap:.2f} reached after ${known:.2f}{lost_words(lost)}; "
+                      f"stopping before task {task['task_id']}")
                 break
-            result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
-                                       checker_python=args.checker_python, python=args.operon_python,
-                                       model=args.model, gemini_model=args.gemini_model,
-                                       gemini_base_url=args.gemini_base_url, site=site, run=run)
-            spent += result["cost_usd"]
+            with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
+                result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
+                                 checker_python=args.checker_python, python=args.operon_python,
+                                 model=args.model, gemini_model=args.gemini_model,
+                                 gemini_base_url=args.gemini_base_url, site=site, run=run)
+            spent += capped_cost(result)
             state["graded"] = state["graded"] or result["passed"] is not None
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work
@@ -639,7 +677,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
             finished = True
         finished = finished or state["budget_stop"]
     finally:
-        save(complete=finished)
+        save(complete=finished, ended=True)
         if args.videos:  # the video caption reads "level": give it the task type
             m.save_task_videos([{**r, "level": r["task_type"]} for r in results], out, args.operon_python,
                                videos_dir=base / "videos")

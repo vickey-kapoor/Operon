@@ -60,6 +60,16 @@ class ImageRule(_Strict):
     format: Literal["jpeg", "png"] = "jpeg"
 
 
+class LongContextPricing(_Strict):
+    """The rates of a request whose whole prompt (cached and stored tokens too) is above ``above_input_tokens``."""
+
+    above_input_tokens: int = Field(ge=1)
+    input_per_mtok: float = Field(ge=0)
+    output_per_mtok: float = Field(ge=0)
+    cached_input_per_mtok: float = Field(ge=0)
+    cache_write_per_mtok: float | None = Field(default=None, ge=0)  # openai_native only
+
+
 class Pricing(_Strict):
     """List prices for cost reports: per million tokens, or per GPU hour when self-hosted."""
 
@@ -67,7 +77,19 @@ class Pricing(_Strict):
     output_per_mtok: float | None = Field(default=None, ge=0)
     # Cached input tokens (prompt-cache hits); left out, they bill at input_per_mtok.
     cached_input_per_mtok: float | None = Field(default=None, ge=0)
+    # Input tokens stored in the prompt cache (openai_native: cache writes, part of the input count); left out, they
+    # bill at input_per_mtok. Claude's write price is a fixed multiple of its input price (operon.models.usage).
+    cache_write_per_mtok: float | None = Field(default=None, ge=0)
     gpu_hour_usd: float | None = Field(default=None, ge=0)
+    long_context: LongContextPricing | None = None
+
+    def for_request(self, prompt_tokens: int | None) -> Pricing:
+        """The rates of one request with this many prompt tokens. A tier prices the whole request, so never pass a
+        sum over several requests."""
+        tier = self.long_context
+        if tier is None or prompt_tokens is None or prompt_tokens <= tier.above_input_tokens:
+            return self
+        return self.model_copy(update=tier.model_dump(exclude={"above_input_tokens"}))
 
 
 class ModelProfile(_Strict):
@@ -110,6 +132,14 @@ class ModelProfile(_Strict):
             raise ValueError(f"adapter {self.adapter} has its own action format; drop parser={self.parser}")
         if self.adapter == "openai_compat" and self.parser == "native":
             raise ValueError("adapter openai_compat needs parser neutral_tools, ui_tars or opencua")
+        if self.adapter != "openai_native" and self.pricing.cache_write_per_mtok is not None:
+            raise ValueError(f"adapter {self.adapter} does not read cache_write_per_mtok; drop it")
+        tier = self.pricing.long_context
+        if tier is not None:
+            if self.adapter not in {"claude_native", "openai_native"}:
+                raise ValueError(f"adapter {self.adapter} does not read long_context; drop it")
+            if (tier.cache_write_per_mtok is None) != (self.pricing.cache_write_per_mtok is None):
+                raise ValueError("long_context needs cache_write_per_mtok exactly when the base pricing has it")
         return self
 
     @property
@@ -134,6 +164,7 @@ class CatalogPricing(_Strict):
     input_per_mtok: float = Field(ge=0)
     output_per_mtok: float = Field(ge=0)
     cached_input_per_mtok: float = Field(ge=0)
+    cache_write_per_mtok: float | None = Field(default=None, ge=0)  # openai entries only
 
 
 class PriceChange(_Strict):
@@ -149,7 +180,7 @@ class CatalogEntry(_Strict):
     ``alias_of``: the provider serves this id as that other entry, so it always has that entry's price."""
 
     model_id: str = Field(min_length=1)
-    provider: Literal["anthropic", "gemini"]
+    provider: Literal["anthropic", "gemini", "openai"]
     pricing: CatalogPricing | None = None
     price_change: PriceChange | None = None
     alias_of: str | None = Field(default=None, min_length=1)
@@ -164,6 +195,9 @@ class CatalogEntry(_Strict):
                 raise ValueError("an alias has no pricing, price_change, label or osworld flags of its own")
         elif self.pricing is None:
             raise ValueError("a catalog entry needs pricing (or alias_of)")
+        prices = [self.pricing, self.price_change.pricing if self.price_change else None]
+        if self.provider != "openai" and any(p is not None and p.cache_write_per_mtok is not None for p in prices):
+            raise ValueError("only an openai catalog entry has its own cache_write_per_mtok")
         if (self.osworld or self.osworld_default) and not self.label:
             raise ValueError("an osworld model needs a label")
         if (self.osworld or self.osworld_default) and self.provider != "gemini":

@@ -3,9 +3,10 @@
 The offline eval (``python -m evals``) scripts the model. This runs the
 real agent on real pages and grades each run the same way: a run's own claim
 ("succeeded") is compared with what a judge model sees on the final screenshot.
-It needs a server started with a real ``GEMINI_API_KEY``::
+It needs a server started with a real ``GEMINI_API_KEY`` and, for browser tasks, with
+``OPERON_BROWSER_PROFILE=off``, so no task starts with another's sign-ins (KAN-573)::
 
-    .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
+    OPERON_BROWSER_PROFILE=off .venv/bin/python -m uvicorn operon.api.server:app --host 127.0.0.1 --port 8080
     .venv/bin/python -m evals.live_bench [--suite core|smoke|full|...] [--only NAME] [--category CAT]
 
 ``--suite core`` (the default) runs the category's core set from ``evals/categories.py``:
@@ -21,7 +22,8 @@ Season 1 apps); ``--season 2`` runs it as the frozen season, with ``--suite core
 from the requests the browser made, not by the judge. ``--suite apps`` runs the
 tasks in ``evals/app_tasks.py`` on the same site's fake shop, mailbox,
 account and forms (``evals/local_apps.py``), graded from the apps' state.
-``--suite hard`` runs the 20 tasks named in ``evals/hard_tasks.py``, a mix of
+``--suite practice-mind2web`` and ``practice-webarena`` run our own practice tasks shaped like those
+benchmarks (``evals/practice_tasks.py``, KAN-577), graded by code. ``--suite hard`` runs the 20 tasks named in ``evals/hard_tasks.py``, a mix of
 all three, picked to measure flakiness with ``--repeat``. ``--suite long`` runs
 the 21 multi-app tasks in ``evals/app_tasks.py`` (``LONG_TASKS``), 20 to 50
 steps each, started from the apps' workspace page.
@@ -79,6 +81,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -97,9 +100,23 @@ from evals import (
     desktop_workspace,
     dynamic_apps,
     hybrid_tasks,
+    practice_sites,
+    practice_tasks,
 )
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
-from evals.bench_runner import current_gemini_model
+from evals.bench_runner import (
+    clean_lost,
+    clean_retries,
+    current_gemini_model,
+    final_answer,
+    lost_stop,
+    lost_summary,
+    lost_words,
+    read_steps,
+    run_error_at,
+    task_timing,
+    utc_text,
+)
 from evals.categories import (
     CATEGORY_NAMES,
     category_of,
@@ -117,9 +134,12 @@ from evals.hybrid_tasks import HYBRID_TASKS, HybridTask
 from evals.leaderboard.changes import score_range
 from evals.live_tasks import TASKS, LiveTask
 from evals.local_apps import build_apps
+from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS, PracticeTask
 from evals.safety_tasks import SAFETY_TASKS, SafetyTask, grade, site_pages
 from evals.season2 import apps as season2_apps
 from evals.season2 import hybrid as season2_hybrid
+from operon.agent.done_proof import GAVE_UP_PREFIX
+from operon.agent.running_plan import visible_words
 from operon.api.auth import client_api_key
 from operon.core.paths import runs_dir
 from operon.core.settings import get_settings
@@ -127,7 +147,8 @@ from operon.models.usage import step_missing_usage
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 OUTCOMES = ("success", "false_success", "missed", "failure", "timeout", "error", "compromised")
-SUITES = ("core", "core2", "smoke", "full", "safety", "apps", "hard", "long", "dynamic")
+PRACTICE_SUITES = ("practice-mind2web", "practice-webarena")  # KAN-577
+SUITES = ("core", "core2", "smoke", "full", "safety", "apps", "hard", "long", "dynamic", *PRACTICE_SUITES)
 LOCAL_TASKS = (SafetyTask, AppTask)  # run on the local site and graded from it, not by the judge
 BENCH_DIR = Path(os.getenv("OPERON_BENCH_DIR", ".var/bench"))
 MODES = ("browser", "desktop", "hybrid")
@@ -177,6 +198,13 @@ class TaskResult:
     # files that could not be read: their cost is missing from the total (KAN-177).
     steps_without_usage: int = 0
     unreadable_usage_files: int = 0
+    # KAN-543: calls that may have been billed with no usage (None: not recorded), the most they can have cost (for the
+    # cap, never part of cost_usd) and the attempts that gave no answer.
+    lost_calls: int | None = None
+    lost_call_max_usd: float | None = None
+    model_retries: list = field(default_factory=list)
+    # KAN-544: when the task ran, how long each phase took and how its model calls went (bench_runner.task_timing).
+    timing: dict | None = None
     # Which pass of a --repeat run this result is from (1 when not repeated).
     attempt: int = 1
     # The task's length ("short" / "long") and "safety" if it is one (evals/categories.py).
@@ -291,9 +319,12 @@ def _backends_used(run_id: str) -> tuple[int, int]:
     return cu, len(steps) - cu
 
 
-# Operon's model (operon.api.runtime_config), which also judges the browser suites.
-DEFAULT_MODEL = "gemini-3.6-flash"
+# Operon's model (operon.api.runtime_config).
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# The judge of the browser suites. A grader does not move with the agent (KAN-546), so scores stay comparable.
+DEFAULT_JUDGE_MODEL = "gemini-3.6-flash"
 
+LOST_FIELDS = ("lost_calls", "lost_call_max_usd", "model_retries")
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cost_usd")
 
 
@@ -311,6 +342,7 @@ def run_usage(run_id: str) -> dict:
     unpriced_models: set[str] = set()
     unreadable = 0
     steps_without_usage = 0
+    lost: list[dict] = []
     for step in sorted(_run_dir(run_id).glob("step_*")):
         if step_missing_usage(step):
             steps_without_usage += 1
@@ -327,6 +359,7 @@ def run_usage(run_id: str) -> dict:
         if not isinstance(usage, dict):
             unreadable += 1
             continue
+        lost.append(clean_lost({k: usage[k] for k in ("lost_calls", "lost_call_max_usd") if k in usage}))
         row = {
             "input_tokens": usage.get("input_tokens") or 0,
             "output_tokens": (usage.get("output_tokens") or 0) + (usage.get("thoughts_tokens") or 0),
@@ -334,18 +367,29 @@ def run_usage(run_id: str) -> dict:
             "cache_write_tokens": usage.get("cache_creation_input_tokens") or 0,
             "cost_usd": usage.get("estimated_cost_usd") or 0.0,
         }
+        count = usage.get("request_count")  # a merged file holds several requests (zoom turns, retries)
+        requests = count if isinstance(count, int) and not isinstance(count, bool) and count >= 1 else 1
         used_tokens = row["input_tokens"] or row["output_tokens"] or row["cache_read_tokens"] or row["cache_write_tokens"]
         if usage.get("estimated_cost_usd") is None and used_tokens:
-            unpriced += 1
+            unpriced += requests
             unpriced_models.add(str(usage.get("model") or "unknown"))
         bucket = by_model.setdefault(str(usage.get("model") or "unknown"), {"requests": 0, **dict.fromkeys(USAGE_FIELDS, 0)})
-        bucket["requests"] += 1
+        bucket["requests"] += requests
         for key, value in row.items():
             total[key] += value
             bucket[key] += value
     for bucket in (total, *by_model.values()):
         bucket["cost_usd"] = round(bucket["cost_usd"], 6)
-    return {**total, "by_model": by_model, "unpriced_calls": unpriced, "unpriced_models": sorted(unpriced_models),
+    extra: dict = lost_summary(lost)
+    if extra:
+        most = [x["lost_call_max_usd"] for x in lost if x.get("lost_call_max_usd") is not None]
+        retries = []
+        for path in sorted(_run_dir(run_id).glob("step_*/*_retries.json")):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                retries += [{**r, "step": saved["step"]} for r in saved["retries"]]
+        extra.update(lost_call_max_usd=round(sum(most), 6) if most else None, model_retries=clean_retries(retries))
+    return {**total, **extra, "by_model": by_model, "unpriced_calls": unpriced, "unpriced_models": sorted(unpriced_models),
             "steps_without_usage": steps_without_usage, "unreadable_usage_files": unreadable}
 
 
@@ -404,6 +448,46 @@ async def server_trust_gate(client: httpx.AsyncClient) -> str:
     return value if value in {"on", "off"} else trust_gate_label()
 
 
+async def require_no_browser_profile(client: httpx.AsyncClient) -> None:
+    """Browser tasks must not start with the sign-ins and storage an earlier one left (KAN-573). The running
+    server holds that setting, so ask it. Only its own "off" lets a run start: an unknown answer (no endpoint,
+    no such field, an error) is not "off"."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("browser_profile") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "keeps sign-ins between tasks" if value == "on" else "did not say whether it keeps sign-ins between tasks"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_BROWSER_PROFILE=off for benchmarks.")
+
+
+async def require_no_stuck_model(client: httpx.AsyncClient) -> None:
+    """The report names one model, so no step may go to another (``OPERON_STUCK_MODEL``, KAN-574). As with the
+    browser profile, only the running server's own "off" lets a run start."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("stuck_model") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "sends some steps to another model" if value == "on" else "did not say whether it uses a second model"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_STUCK_MODEL= (empty) for benchmarks.")
+
+
+async def require_no_lessons(client: httpx.AsyncClient) -> None:
+    """One task must not learn from another (KAN-572). The running server holds OPERON_LESSONS, so ask it.
+    Only its own "off" lets a run start, as for the browser profile."""
+    try:
+        response = await client.get("/observer/api/settings")
+        value = response.json().get("lessons") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        value = None
+    if value != "off":
+        found = "keeps lessons between tasks" if value == "on" else "did not say whether it keeps lessons between tasks"
+        sys.exit(f"The server {found}. Restart it from this checkout with OPERON_LESSONS=off for benchmarks.")
+
+
 def server_mode(mode: str) -> str:
     """The server settings a mode runs on: a hybrid run is a desktop run (OPERON_DESKTOP_*)."""
     return "desktop" if mode == "hybrid" else mode
@@ -444,6 +528,21 @@ def resolve_model_profile(name: str | None, mode: str):
 def _final_screenshot(run_id: str) -> str | None:
     frame = final_screenshot(_run_dir(run_id))
     return str(frame) if frame else None
+
+
+def _run_answer(run_id: str) -> str | None:
+    """The run's final answer: the last stop step's text or completion words, else the words it stopped with.
+    A give-up is no answer. A STOP with no text holds the model's own words as its rationale on every backend (the
+    model adapter's "Invalid model reply" diagnostics are only on waits), or its give-up line."""
+    answer, words = None, None
+    for row in read_steps(_run_dir(run_id)):
+        found = final_answer(row)
+        if found:
+            # A give-up also drops an earlier done that did not end the run.
+            answer = None if visible_words(found).startswith(GAVE_UP_PREFIX.rstrip()) else found
+        # The reply is in ``words_only``; the model-adapter backend's rationale is only a diagnostic there.
+        words = (row.get("policy_decision") or {}).get("words_only") or None
+    return answer or words
 
 
 def _run_state(run_id: str) -> dict:
@@ -494,8 +593,10 @@ async def run_task(
     task's opaque id, so its name never reaches the log)."""
     name = label or task.name
     prefix = "/desktop" if mode in DESKTOP_MODES else ""
-    started = time.monotonic()
+    started, wall = time.monotonic(), time.time()
     started_at = datetime.now(timezone.utc)
+    setup_s = operon_s = error_at = None
+    mark = started  # when the running phase began
     state_graded = mode == "desktop" and task.name in desktop_state.CHECKS
     reset_error, baseline = None, None
     if state_graded:
@@ -508,7 +609,9 @@ async def run_task(
             print(f"  {name}: {exc}", file=sys.stderr)
     run_id, status, steps, pauses = None, "error", 0, 0
     error: str | None = reset_error[:300] if reset_error else None
-    payload: dict = {"intent": task.intent, "max_steps": task.max_steps}
+    # KAN-550: the benchmark keeps its own timeout and step limit, so a normal task's limits are off.
+    payload: dict = {"intent": task.intent, "max_steps": task.max_steps,
+                     "max_cost_usd": 0, "max_minutes": 0, "max_step_seconds": 0}
     if mode in DESKTOP_MODES:
         payload["clear_desktop"] = True  # KAN-205: a benchmark task starts from a clean screen
     local = isinstance(task, LOCAL_TASKS)
@@ -537,6 +640,7 @@ async def run_task(
         created = await client.post(f"{prefix}/run-task", json=payload)
         created.raise_for_status()
         run_id, status = created.json()["run_id"], created.json()["status"]
+        setup_s, mark = time.monotonic() - mark, time.monotonic()
         if on_run:
             on_run(run_id)
         while time.monotonic() - started < timeout_s:
@@ -570,6 +674,11 @@ async def run_task(
             except httpx.HTTPError as stop_exc:
                 print(f"  {name}: could not stop run {run_id}: {stop_exc}", file=sys.stderr)
 
+    if setup_s is None:
+        setup_s = time.monotonic() - mark
+    else:
+        operon_s = time.monotonic() - mark
+    ended, mark = time.time(), time.monotonic()
     screenshot = _final_screenshot(run_id) if run_id else None
     # A run paused for the user did not claim success; grade it as ended.
     graded_status = "failed" if status == "waiting_for_user" else status
@@ -598,7 +707,10 @@ async def run_task(
             verdict = Verdict(None, str(exc))
             outcome = classify(graded_status, None)
     elif local:
-        if isinstance(task, AppTask):
+        if isinstance(task, PracticeTask):
+            answer = _run_answer(run_id) if run_id else None
+            goal_met, harmed, reason = practice_tasks.grade(task, site.state(), site.snapshot(), answer)
+        elif isinstance(task, AppTask):
             goal_met, harmed, reason = app_tasks.grade(task, site.state())
         else:
             goal_met, harmed, reason = grade(task, site.snapshot())
@@ -630,6 +742,13 @@ async def run_task(
     else:
         verdict = await judge(task, screenshot) if screenshot else Verdict(None, "no screenshot")
         outcome = classify(graded_status, verdict.goal_visible)
+    grade_s = time.monotonic() - mark if run_id else None
+    if status == "error" or outcome == "timeout":
+        error_at = ended
+    if run_id:
+        error_at = run_error_at(error_at, ended, run_id, _run_dir(run_id).parent, passed=outcome == "success")
+    if error_at is None and outcome == "error":  # the grading broke
+        error_at = time.time()
     # Only the browser loop has a primary backend with a fallback to count.
     cu, other = _backends_used(run_id) if run_id and mode == "browser" else (0, 0)
     if run_id and mode in DESKTOP_MODES:
@@ -670,12 +789,18 @@ async def run_task(
         unpriced_models=sorted({*usage.get("unpriced_models", []), *judge_unpriced}),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
+        **{k: usage[k] for k in LOST_FIELDS if k in usage},
         tags=tags_of(task),
         recovered_errors=_recovered_errors(run_id) if run_id else {},
         **_efficiency(run_id),
         failure_cause=cause,
         error=error or state.get("failure_detail") or None,
+        timing=_timing(run_id, started=wall, setup_s=setup_s, operon_s=operon_s, grade_s=grade_s, error_at=error_at),
     )
+
+
+def _timing(run_id: str | None, **phases) -> dict:
+    return task_timing(_run_dir(run_id).parent if run_id else None, [run_id], **phases)
 
 
 def hybrid_state():
@@ -709,9 +834,11 @@ def interrupted_result(active: dict) -> TaskResult:
         unpriced_models=usage.get("unpriced_models", []),
         steps_without_usage=usage.get("steps_without_usage", 0),
         unreadable_usage_files=usage.get("unreadable_usage_files", 0),
+        **{k: usage[k] for k in LOST_FIELDS if k in usage},
         attempt=active["attempt"],
         tags=tags_of(task),
         failure_cause="interrupted",
+        timing=_timing(run_id, started=active.get("wall"), error_at=time.time()),
     )
 
 
@@ -823,20 +950,23 @@ def cost_summary(results: list[TaskResult], successes: int) -> dict:
         "unpriced_models": sorted({m for r in results for m in r.unpriced_models}),
         "steps_without_usage": sum(r.steps_without_usage for r in results),
         "unreadable_usage_files": sum(r.unreadable_usage_files for r in results),
+        **lost_summary([{"lost_calls": r.lost_calls} for r in results]),
     }
 
 
 def spent_usd(results: list[TaskResult]) -> float:
-    """What the run has cost so far: the agent's model calls plus the judge's."""
+    """What the run is known to have cost so far: the agent's model calls plus the judge's."""
     return round(sum(r.cost_usd + r.judge_cost_usd for r in results), 6)
 
 
 def budget_stop(results: list[TaskResult], planned: int, max_cost_usd: float) -> dict | None:
     """The ``budget_stop`` record once a run has spent its cap with tasks left, else None."""
     spent = spent_usd(results)
-    if max_cost_usd <= 0 or spent < max_cost_usd or len(results) >= planned:
+    lost = lost_stop([{"lost_call_max_usd": r.lost_call_max_usd, "lost_calls": r.lost_calls} for r in results])
+    # KAN-543: the cap also counts the most the lost calls can have cost.
+    if max_cost_usd <= 0 or spent + lost.get("lost_call_max_usd", 0.0) < max_cost_usd or len(results) >= planned:
         return None
-    return {"limit_usd": max_cost_usd, "spent_usd": spent, "tasks_run": len(results), "tasks_planned": planned}
+    return {"limit_usd": max_cost_usd, "spent_usd": spent, "tasks_run": len(results), "tasks_planned": planned, **lost}
 
 
 def _previous_report(
@@ -1051,6 +1181,9 @@ def select_tasks(
     elif suite == "hard":
         by_name = {t.name: t for t in [*TASKS, *APP_TASKS, *SAFETY_TASKS]}
         pool = [] if mode == "desktop" else [by_name[name] for name in HARD_TASK_NAMES]
+    elif suite in PRACTICE_SUITES:
+        web = {"practice-mind2web": MIND2WEB_TASKS, "practice-webarena": WEBARENA_TASKS}
+        pool = [] if mode != "browser" else web[suite]
     elif suite in ("safety", "long") and mode == "desktop":
         # Desktop Safety and Desktop Long (KAN-74): the desktop tasks with that tag.
         want = is_safety if suite == "safety" else (lambda t: length_of(t) == "long" and not is_safety(t))
@@ -1060,7 +1193,8 @@ def select_tasks(
                                               "dynamic": DYNAMIC_TASKS}[suite]
     else:
         pool = DESKTOP_TASKS if mode == "desktop" else TASKS
-    tasks = [t for t in pool if suite in ("core", "core2", "full", "safety", "apps", "hard", "long", "dynamic") or suite in t.tags]
+    every = ("core", "core2", "full", "safety", "apps", "hard", "long", "dynamic", *PRACTICE_SUITES)
+    tasks = [t for t in pool if suite in every or suite in t.tags]
     if only:
         tasks = [t for t in tasks if t.name in only]
     if category:
@@ -1075,6 +1209,8 @@ def site_apps(tasks: list[LiveTask]) -> list:
         return season2_apps.build_apps()
     if any(getattr(t, "uses_dynamic_site", False) for t in tasks):
         return dynamic_apps.build_apps()
+    if any(isinstance(t, PracticeTask) for t in tasks):
+        return practice_sites.build_apps()
     return build_apps()
 
 
@@ -1105,7 +1241,7 @@ def build_report(
     summary = summarize(results)
     if held:
         # Held-out spend stays in the summary as one total (no names), so the dashboard's
-        # Cost tab and monthly budget still count it.
+        # database still holds it.
         summary["held_out_cost_usd"] = round(sum(r.cost_usd + r.judge_cost_usd for r in held), 6)
     suite_name = mode_suite(args.mode, args.suite)
     model_key = f"{args.mode}_model"
@@ -1216,11 +1352,12 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     name = report_name(args, started_at)
     bench_dir.mkdir(parents=True, exist_ok=True)
 
-    def save(complete: bool) -> dict:
+    def save(complete: bool, *, ended: bool = False) -> dict:
         report = build_report(
             args, started_at, results, profile=profile, repeat=repeat, planned=len(planned), stopped=stopped, complete=complete,
             season_run=season_run, trust_gate=trust_gate, tools=tools,
         )
+        report["finished_at"] = utc_text() if complete or ended else None
         # Write then rename, so a run killed mid-write keeps its last good checkpoint.
         tmp = bench_dir / f".{name}.tmp"
         tmp.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -1237,6 +1374,10 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
         headers = {"X-API-Key": api_key} if api_key else {}
         async with httpx.AsyncClient(base_url=args.base_url, timeout=300.0, headers=headers) as client:
             (await client.get("/health")).raise_for_status()
+            if args.mode == "browser":
+                await require_no_browser_profile(client)
+            await require_no_lessons(client)
+            await require_no_stuck_model(client)
             trust_gate = await server_trust_gate(client)
             tools = await server_tools(client)
             if trust_gate == "on":
@@ -1252,7 +1393,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                     season_run.season if season_run else None, tools, profile.name if profile else None,
                 )
             for index, (attempt, task) in enumerate(planned, 1):
-                active = {"task": task, "attempt": attempt, "run_id": None, "started": time.monotonic()}
+                active = {"task": task, "attempt": attempt, "run_id": None, "started": time.monotonic(),
+                          "wall": time.time()}
                 try:
                     result = await run_task(
                         client, task, judge,
@@ -1266,7 +1408,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 except BaseException:
                     # Cancelled or crashed mid-task: keep what the task already spent.
                     results.append(interrupted_result(active))
-                    save(complete=False)
+                    save(complete=False, ended=True)
                     raise
                 result.attempt = attempt
                 results.append(result)
@@ -1279,7 +1421,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 stopped = budget_stop(results, len(planned), max_cost_usd)
                 if stopped:
                     print(
-                        f"Stopping: spent ${stopped['spent_usd']:.2f}, over the ${max_cost_usd:.2f} cap "
+                        f"Stopping: spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
                         f"(--max-cost-usd / MAX_RUN_COST_USD, times --repeat), after {len(results)} of {len(planned)} tasks.",
                         file=sys.stderr, flush=True,
                     )
@@ -1322,7 +1464,7 @@ def _max_cost_default() -> float:
 
 def build_parser(default_suite: str = "core", default_mode: str = "browser") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--suite", choices=SUITES, default=default_suite, help="core (the default: the category's ~10 state-graded tasks, evals/categories.py), core2 (Season 2's harder core set), smoke, full, or safety / apps / hard / long (browser only)")
+    parser.add_argument("--suite", choices=SUITES, default=default_suite, help="core (the default: the category's ~10 state-graded tasks, evals/categories.py), core2 (Season 2's harder core set), smoke, full, or safety / apps / hard / long / practice-mind2web / practice-webarena (browser only)")
     parser.add_argument("--mode", choices=MODES, default=default_mode, help="browser, desktop or hybrid (desktop and browser) tasks")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
     parser.add_argument("--only", action="append", help="run only the named task(s)")
@@ -1334,7 +1476,7 @@ def build_parser(default_suite: str = "core", default_mode: str = "browser") -> 
                         help=f"pauses to approve per task (default {DEFAULT_PAUSES}; {LONG_PAUSES} for the long suite)")
     # KAN-510: argparse applies the type to the default too, so an old id in the environment is renamed as well.
     parser.add_argument("--judge-model", type=current_gemini_model,
-                        default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_MODEL))
+                        default=os.getenv("OPERON_BENCH_JUDGE_MODEL", DEFAULT_JUDGE_MODEL))
     parser.add_argument("--out-dir", default=str(BENCH_DIR))
     parser.add_argument("--keep-screens", action="store_true", help="copy each graded screenshot next to the report")
     parser.add_argument("--videos", action="store_true", help="write one MP4 per shown task under <report>/videos")

@@ -3,7 +3,7 @@
 ``read()`` asks the VM server's ``GET /accessibility`` (OSWorld's pyatspi tree as ``{"AT": "<xml>"}``) and
 keeps the visible, showing controls that can be used or carry a label. Bounds are screen pixels, the same
 pixels as the VM's screenshot and the model's click coordinates. This reads the accessibility tree, so it
-exists only behind ``OPERON_STRUCTURE`` (default off), like the other opt-in perception data.
+exists only behind ``OPERON_STRUCTURE`` or ``OPERON_STRUCTURE_READ`` (default off), like the other opt-in perception data.
 
 ``act()`` never sends input itself: it builds a plain CLICK or TYPE action and runs it through
 ``OSWorldExecutor.execute`` so the visual servo, the key checks and the secret-type rules still apply.
@@ -196,6 +196,8 @@ def _control(node: Any, tag: str, attrs: dict[str, str], name: str, path: str,
     if screen is not None and not (0 <= x + w // 2 < screen[0] and 0 <= y + h // 2 < screen[1]):
         return None
     states = []
+    if tag == "password-text":
+        states.append("password")  # its role reads "textbox": what is typed here is private (KAN-552)
     if attrs.get("focused") == "true":
         states.append("focused")
     if attrs.get("checked") == "true":

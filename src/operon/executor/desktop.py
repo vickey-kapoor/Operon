@@ -22,6 +22,7 @@ from uuid import uuid4
 import mss
 import mss.tools
 import pyperclip
+from PIL import Image
 
 from operon.agent.app_catalog import APP_LAUNCH_TARGETS
 from operon.agent.perception.change_note import ChangeNoteBuffer
@@ -34,6 +35,8 @@ from operon.agent.perception.screen_diff import (
     reset_click_candidates,
 )
 from operon.agent.perception.settle import signature_from_rgb
+from operon.agent.perception.smart_capture import SmallFrameBuffer
+from operon.agent.structure import structure_enabled
 from operon.agent.structure.backend import StructureBackend
 from operon.core.held_keys import (
     held_key_pyautogui,
@@ -52,6 +55,10 @@ from operon.core.key_names import (
 )
 from operon.core.launch_env import launch_env as _launch_env
 from operon.core.paths import desktop_artifacts_dir, safe_run_dir
+from operon.core.secret_text import (
+    note_step_frame,
+    register_typed_secret,
+)
 from operon.core.settings import get_settings
 from operon.core.vault import SecretError, redact, resolve_for_type
 from operon.executor import dpi, screen_grab, sendinput
@@ -761,6 +768,7 @@ class DesktopExecutor(Executor):
         self._type_interval = type_interval
         self._post_action_delay = post_action_delay
         self._change_notes = ChangeNoteBuffer()
+        self._small_frames = SmallFrameBuffer()
         self._post_launch_delay = post_launch_delay
         self._current_run_id: str | None = None
         self._launched_processes: dict[str, list[subprocess.Popen]] = {}
@@ -806,8 +814,8 @@ class DesktopExecutor(Executor):
 
     @property
     def structure_backend(self) -> StructureBackend | None:
-        """The Windows UI Automation backend (KAN-275), only when OPERON_STRUCTURE is on and on Windows."""
-        if not get_settings().structure or sys.platform != "win32":
+        """The Windows UI Automation backend (KAN-275), only when a structure switch is on and on Windows."""
+        if not structure_enabled() or sys.platform != "win32":
             return None
         if self._structure_backend is None:
             from operon.executor.windows_uia import WindowsUiaBackend
@@ -1112,21 +1120,27 @@ class DesktopExecutor(Executor):
 
     async def settle_now(self, fallback_delay: float, *, min_s: float | None = None) -> None:
         """Wait for the screen to settle (OPERON_SETTLE_DETECT), else sleep ``fallback_delay``."""
-        await self._change_notes.settle(self._grab_signature, fallback_delay, min_s=min_s)
+        await self._small_frames.settle(self._change_notes.settle, self._grab_signature, fallback_delay, min_s=min_s)
+
+    def pop_small_frames(self) -> list[bytes]:
+        """The small frames of a moving screen since the last call (OPERON_SMART_CAPTURE)."""
+        return self._small_frames.pop()
 
     def pop_change_note(self) -> str | None:
         """The change notes collected since the last call (OPERON_CHANGE_NOTE), or None."""
         return self._change_notes.pop()
 
-    async def _grab_signature(self) -> bytes | None:
-        """One small grayscale frame of the screen, for settle detection."""
-        return await asyncio.to_thread(self._grab_signature_sync)
+    async def _grab_signature(self, keep: Callable[[Image.Image], None] | None = None) -> bytes | None:
+        """One small grayscale frame of the screen, for settle detection; ``keep`` also gets the grabbed image."""
+        return await asyncio.to_thread(self._grab_signature_sync, keep)
 
-    def _grab_signature_sync(self) -> bytes | None:
+    def _grab_signature_sync(self, keep: Callable[[Image.Image], None] | None = None) -> bytes | None:
         try:
             with _mss() as sct:
                 monitor = _foreground_monitor() or sct.monitors[1]
                 shot = screen_grab.grab_rgb(sct, monitor)
+                if keep is not None:
+                    keep(Image.frombytes("RGB", shot.size, bytes(shot.rgb)))
                 return signature_from_rgb(bytes(shot.rgb), shot.size)
         except Exception as exc:  # settle falls back to a plain sleep
             logger.debug("settle: screen grab failed: %s", exc)
@@ -1530,6 +1544,8 @@ class DesktopExecutor(Executor):
             if action.clear_before_typing:
                 await asyncio.to_thread(pyautogui.hotkey, 'ctrl', 'a')
                 await asyncio.sleep(0.05)
+            if await self._focus_needs_masking():
+                register_typed_secret(text)  # KAN-553: masks records only
             if secret_values:
                 # A secret never touches the clipboard (history, cloud sync, READ_CLIPBOARD).
                 self._secrets_used.setdefault(self._current_run_id or "", set()).update(secret_values)
@@ -1572,6 +1588,17 @@ class DesktopExecutor(Executor):
         if sys.platform != "win32":
             raise SecretError("this desktop cannot type a secret without the clipboard")
         await asyncio.to_thread(sendinput.type_unicode, text)
+
+    async def _focus_needs_masking(self) -> bool:
+        """Whether the focused field is a password field. Records only (KAN-553): never what is typed."""
+        if sys.platform != "win32":
+            return False
+        from operon.executor.windows_uia import focus_needs_masking
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(focus_needs_masking), 3.0)
+        except TimeoutError:  # a hung app must not hold up the type
+            return False
 
     async def _enter_text(self, text: str) -> None:
         """Put ``text`` into the focused field. Clipboard-paste avoids character-ordering
@@ -1927,6 +1954,7 @@ class DesktopExecutor(Executor):
                     **batch_blocked_fields(child_action, blocked, index),
                 )
             result = await self.execute(child_action)
+            note_step_frame(result.artifact_path)  # KAN-552
             completed.append(f"{child_action.action_type.value}:{'ok' if result.success else 'failed'}")
             if not result.success:
                 return ExecutedAction(

@@ -330,6 +330,7 @@ def _start_loop(created: AgentState, **options) -> AgentLoop:
     run_store = Mock()
     run_store.root_dir = None
     run_store.create_run = Mock(return_value=created)
+    run_store.save_state = AsyncMock()
 
     executor = Mock()
     executor.reset_desktop = AsyncMock()
@@ -364,6 +365,7 @@ async def test_agent_loop_start_run_delegates_to_store_only() -> None:
         benchmark=None,
         mode="batch",
         max_steps=25,
+        from_phone=False,
     )
     loop.executor.configure_run.assert_called_once_with("run-3", headless=True, mode="batch")
     assert response.run_id == "run-3"

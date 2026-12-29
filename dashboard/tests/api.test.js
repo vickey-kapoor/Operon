@@ -20,7 +20,7 @@ beforeEach(() => {
   answer = () => ({ rows: [] });
   process.env.DASHBOARD_DATABASE_URL = READ_ONLY_URL;
   process.env.DATABASE_URL = OWNER_URL;
-  delete process.env.MONTHLY_BUDGET_USD;
+delete process.env.GLOBAL_CONFIG; // the lost-call store is tested in lostcalls.test.js
   pg.Pool.prototype.query = async function fakeQuery(sql, params) {
     calls.push({ sql, params, connectionString: this.options.connectionString });
     return answer(sql, params);
@@ -50,13 +50,12 @@ function database(rowsFor) {
   answer = (sql, params) => (/to_regclass/.test(sql) ? { rows: [{ ok: true }] } : rowsFor(sql, params));
 }
 
-test("runs: lists every run with the budget and the newest import time", async () => {
-  process.env.MONTHLY_BUDGET_USD = "100";
+test("runs: lists every run with the newest import time", async () => {
   const runs = [{ key: "a", suite: "osworld" }, { key: "b", suite: "grounding" }];
   database((sql) => (/max\(imported_at\)/.test(sql) ? { rows: [{ at: "2026-12-01T00:00:00Z" }] } : { rows: runs }));
   const { status, body, headers } = await call("runs");
   assert.equal(status, 200);
-  assert.deepEqual(body, { generated_at: "2026-12-01T00:00:00Z", budget_usd: 100, runs });
+  assert.deepEqual(body, { generated_at: "2026-12-01T00:00:00Z", runs });
   assert.match(headers["Cache-Control"], /private/);
 });
 
@@ -64,7 +63,7 @@ test("runs: before the first import the list is empty and no data query runs", a
   answer = () => ({ rows: [{ ok: false }] });
   const { status, body } = await call("runs");
   assert.equal(status, 200);
-  assert.deepEqual(body, { generated_at: null, budget_usd: null, runs: [] });
+  assert.deepEqual(body, { generated_at: null, runs: [] });
   assert.equal(calls.length, 1);
 });
 
@@ -76,6 +75,13 @@ test("report: returns the run with its task results in order", async () => {
   assert.deepEqual(body.results, [{ task: "t1" }, { task: "t2" }]);
   assert.deepEqual(calls[0].params, ["k1"]); // the key is a bound parameter, never pasted into the SQL
   assert.ok(!calls[0].sql.includes("k1"));
+});
+
+test("report: a task's token columns are sent with its result, and never its usage", async () => {
+  database((sql) => (/bench_runs/.test(sql) ? { rows: [{ key: "k1" }] } : { rows: [] }));
+  await call("report", "/api/report?key=k1");
+  assert.match(calls[1].sql, /jsonb_strip_nulls\(jsonb_build_object\('input_tokens', input_tokens, 'output_tokens', output_tokens\)\)/);
+  assert.ok(!/usage/.test(calls[1].sql));
 });
 
 test("report: a missing key is 400 and an unknown run is 404", async () => {
@@ -104,6 +110,18 @@ test("freescore: sends only the two summary blocks of each scorecard", async () 
   assert.match(sql, /'replays', scorecard->'replays'/);
 });
 
+test("runcosts: sends the rows without the jobs, and an empty list before the table exists", async () => {
+  const runs = [{ run_id: "77", vm_cost_usd: null }];
+  database(() => ({ rows: runs }));
+  assert.deepEqual((await call("runcosts")).body, { runs, lost: {} });
+  const sql = calls.at(-1).sql;
+  assert.match(sql, /run_id::text AS run_id/);
+  assert.match(sql, /model_cost_gaps/);
+  assert.ok(!/\bjobs\b/.test(sql), sql);
+  answer = () => ({ rows: [{ ok: false }] });
+  assert.deepEqual((await call("runcosts")).body, { runs: [], lost: {} });
+});
+
 test("a database error is a 500 with a plain message and no detail", async () => {
   const log = console.error;
   console.error = () => {};
@@ -121,7 +139,7 @@ test("a database error is a 500 with a plain message and no detail", async () =>
 
 test("every route reads through the read-only connection string, ahead of the owner's", async () => {
   database(() => ({ rows: [{ key: "k", at: null }] }));
-  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["report", "/api/report?key=k"]]) {
+  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
   assert.ok(calls.length >= 5);
@@ -130,7 +148,7 @@ test("every route reads through the read-only connection string, ahead of the ow
 
 test("no route sends anything but a SELECT", async () => {
   database(() => ({ rows: [{ key: "k", at: null }] }));
-  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["report", "/api/report?key=k"]]) {
+  for (const [route, url] of [["runs"], ["tasks"], ["judge"], ["freescore"], ["runcosts"], ["report", "/api/report?key=k"]]) {
     await call(route, url);
   }
   for (const c of calls) {
@@ -164,4 +182,10 @@ test("no route builds its own connection or runs a write statement", () => {
     assert.ok(!WRITE.test(withoutComments(text)), `${file} has a write statement`);
     assert.ok(/server\/db\.js/.test(text), `${file} does not use server/db.js`);
   }
+});
+
+test("tasks: says which attempts were cut off, so the page leaves them out of the pass rate", async () => {
+  database(() => ({ rows: [] }));
+  assert.equal((await call("tasks")).status, 200);
+  assert.ok(calls.some((c) => /\(result->>'cut_off'\) = 'true' AS cut_off/.test(c.sql)));
 });

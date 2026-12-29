@@ -73,6 +73,7 @@ async def test_starting_a_run_waits_for_another_runs_step() -> None:
 
     loop, timeline = _bare_loop(), []
     await _record_steps(loop, timeline)
+    loop.run_store.save_state = AsyncMock()
     loop.run_store.create_run = Mock(
         return_value=SimpleNamespace(run_id="b", status=RunStatus.PENDING, intent="x", step_count=0, mode=None)
     )

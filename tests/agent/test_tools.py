@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import subprocess
 import sys
 import time
@@ -251,7 +252,12 @@ async def test_http_get_returns_status_and_body_and_does_not_follow_redirects(mo
     _resolve_to(monkeypatch, "93.184.216.34")
     runner = ToolRunner(("http_get",))
     ok = await runner.run("http_get", {"url": "https://api.example/a"})
-    assert ok.output == "status: 200\ncontent-type: text/plain\n\nhello"
+    mark = re.search(r'id="([0-9a-f]{16})"', ok.output)
+    assert mark
+    assert ok.output == (
+        f'status: 200\n<untrusted_web_content id="{mark[1]}">\ncontent-type: text/plain\n\nhello\n'
+        f'</untrusted_web_content id="{mark[1]}">'
+    )
     moved = await runner.run("http_get", {"url": "https://api.example/moved"})
     assert "status: 302" in moved.output and "location: https://elsewhere.example/" in moved.output
     assert not (await runner.run("http_get", {"url": "file:///etc/passwd"})).ok
@@ -561,6 +567,20 @@ async def _dialog_turn(tmp_path: Path, names: list[str]):
     return backend, client, state
 
 
+class _Marked:
+    """Equals exactly ``text`` between the two marks of one untrusted id (KAN-570)."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __eq__(self, other: object) -> bool:
+        pattern = rf'<untrusted_content id="([0-9a-f]{{16}})">\n{re.escape(self.text)}\n</untrusted_content id="\1">'
+        return isinstance(other, str) and re.fullmatch(pattern, other) is not None
+
+    def __repr__(self) -> str:
+        return f"marked {self.text!r}"
+
+
 def _responses(client: ScriptedClient) -> list[dict]:
     return [p["function_response"]["response"] for p in client.turns[-1][-1]["parts"] if "function_response" in p]
 
@@ -579,7 +599,7 @@ async def test_tools_run_before_a_page_dialog_keep_their_results(tmp_path: Path,
 
     await backend.perceive(_frame(tmp_path, "3.png"), state.model_copy(update={"action_history": history}))
 
-    expected = [{"output": "A"}, {}, {"output": "B"}]
+    expected = [{"output": _Marked("A")}, {}, {"output": _Marked("B")}]
     assert _responses(client) == expected[: len(names)]
 
 
@@ -590,7 +610,7 @@ async def test_a_declined_dialog_keeps_the_result_of_the_tool_that_ran(tmp_path:
     await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": [_ran("A")]}))
 
     assert _responses(client) == [
-        {"output": "A"}, {"error": "the person declined"}, {"error": "Not run: the person declined"}
+        {"output": _Marked("A")}, {"error": "the person declined"}, {"error": "Not run: the person declined"}
     ]
 
 
@@ -604,7 +624,7 @@ async def test_actions_from_before_the_conversation_do_not_answer_its_calls(tmp_
 
     await backend.perceive(_frame(tmp_path, "2.png"), state.model_copy(update={"action_history": [_ran("old"), _ran("new")]}))
 
-    assert _responses(client) == [{"output": "new"}]
+    assert _responses(client) == [{"output": _Marked("new")}]
 
 
 async def test_each_tool_call_is_answered_with_its_own_output(tmp_path: Path) -> None:
@@ -618,9 +638,9 @@ async def test_each_tool_call_is_answered_with_its_own_output(tmp_path: Path) ->
     assert "read_file(path)" in first_turn[0]["parts"][0]["text"]  # the skill notes are in the prompt
     assert "run_shell(" not in first_turn[0]["parts"][0]["text"]
     assert [r["name"] for r in responses] == ["read_file", "click_at", "list_dir"]
-    assert responses[0]["response"] == {"output": "a,b"}
+    assert responses[0]["response"] == {"output": _Marked("a,b")}
     assert responses[1]["response"] == {}
-    assert responses[2]["response"] == {"error": "list_dir failed"}
+    assert responses[2]["response"] == {"error": _Marked("list_dir failed")}
 
 
 async def test_a_tool_call_after_a_failed_click_is_answered_as_not_run(tmp_path: Path) -> None:
@@ -632,7 +652,7 @@ async def test_a_tool_call_after_a_failed_click_is_answered_as_not_run(tmp_path:
         tool_outputs=[ToolOutput(tool="read_file", ok=True, output="a,b")],
     )
     _, (_, responses) = await _answers(tmp_path, executed)
-    assert responses[0]["response"] == {"output": "a,b"}
+    assert responses[0]["response"] == {"output": _Marked("a,b")}
     assert responses[2]["response"] == {
         "error": "Not run: Partly executed: the first 1 action(s) of the turn DID run and must not be repeated. "
         "Batch failed on click: missed"

@@ -15,7 +15,10 @@ from operon.agent.structure.registry import backend_of
 from operon.agent.structure.runner import ControlRef, StructureRunner, control_action
 from operon.agent.tools import summary
 from operon.agent.tools.runner import ToolRunner
-from operon.core.secret_text import cut_without_fragment
+from operon.core.secret_text import (
+    cut_without_fragment,
+    note_step_frame,
+)
 from operon.executor.batch_detail import (
     batch_blocked_fields,
     batch_failure_fields,
@@ -34,12 +37,15 @@ def _has_tool(action: AgentAction) -> bool:
 
 class ToolExecutor:
     def __init__(
-        self, inner: Any, tools: tuple[str, ...], structure_tools: bool = False, runner: Any = None
+        self, inner: Any, tools: tuple[str, ...], structure_tools: bool = False, runner: Any = None,
+        read_only: bool = False,
     ) -> None:
         # Set through __dict__: __setattr__ below forwards everything else to ``inner``.
         self.__dict__["inner"] = inner
         self.__dict__["runner"] = runner if runner is not None else ToolRunner(tools)
-        # KAN-270: read_controls / act_on_controls, only when OPERON_STRUCTURE is on. The
+        # KAN-562: reading only (OPERON_STRUCTURE_READ), so act_on_controls is refused.
+        self.__dict__["structure_read_only"] = read_only
+        # KAN-270: read_controls / act_on_controls, only when a structure switch is on. The
         # backend is looked up on the wrapped executor at each call.
         self.__dict__["structure_runner"] = (
             StructureRunner(lambda: backend_of(self.__dict__["inner"])) if structure_tools else None
@@ -99,6 +105,8 @@ class ToolExecutor:
         runner = self.__dict__["structure_runner"]
         if runner is None or action.action_type is not ActionType.TOOL or action.tool != structure.ACT_ON_CONTROLS:
             return []
+        if self.__dict__["structure_read_only"]:
+            return []  # the call is refused, so there is no control to judge
         return [control_action(ref) for ref in runner.referenced(run_id, action.tool_args)]
 
     async def _control_gate(self, ref: ControlRef) -> str | None:
@@ -110,7 +118,15 @@ class ToolExecutor:
 
     async def _run_tool(self, action: AgentAction) -> ExecutedAction:
         runner = self.__dict__["structure_runner"]
-        if runner is not None and action.tool in structure.STRUCTURE_TOOL_NAMES:
+        if self.__dict__["structure_read_only"] and action.tool == structure.ACT_ON_CONTROLS:
+            # KAN-562: never reaches the backend, so nothing can act by name.
+            result = ToolOutput(
+                tool=action.tool, ok=False,
+                output=f"{action.tool} refused: controls can only be read. Use the normal pixel actions.",
+            )
+            name = action.tool
+            artifact_path = None
+        elif runner is not None and action.tool in structure.STRUCTURE_TOOL_NAMES:
             backend = backend_of(self.inner)
             if backend is not None:
                 backend.last_artifact_path = None
@@ -178,6 +194,7 @@ class ToolExecutor:
             result = await self.execute(child)
             if outermost:
                 self._mark_child(None)
+            note_step_frame(result.artifact_path)  # KAN-552
             outputs.extend(result.tool_outputs or [])
             artifact_path = result.artifact_path  # KAN-416: never an earlier child's older screen
             done.append(f"{child.action_type.value}:{'ok' if result.success else 'failed'}")

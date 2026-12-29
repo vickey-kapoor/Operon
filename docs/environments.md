@@ -22,6 +22,9 @@ Code: `src/operon/environments/` (`base.py` is the interface, `registry.py` the 
 | `operon envs` | Lists every environment, whether it is ready here, and which one is selected |
 | `operon envs --try <name>` | Smoke test: starts it, takes one screenshot through it (saved under `.var/env-try/`), closes it. No model calls. Free for a sandbox or container. A billed environment (`azure-vm`, and `windows365` with `OPERON_W365_POWER=true`) starts a machine that costs money: it prints the cost and refuses unless you add `--yes` |
 
+If a started guest machine stops answering (or the Azure ssh tunnel has closed), the next new desktop task
+stops it and starts another; a stop or a resume never does.
+
 An unknown name is refused at startup, and a provider whose `check()` fails stops the
 desktop loop from being built, with the missing pieces in the error.
 
@@ -41,7 +44,7 @@ alone unless the request asks. The live desktop and hybrid benchmarks send `"cle
 | `live` | built | This machine's own screen, mouse and keyboard (today's behavior and the default). `OPERON_DESKTOP_PLATFORM=linux` still switches it to an X11 Linux desktop, as in the Linux container. |
 | `windows-sandbox` | built, being tried on a real PC | A clean, throwaway Windows on a Windows 10/11 Pro PC, wiped on close (below) |
 | `linux-container` | built, being tried on a real PC | A Linux (XFCE) desktop in a Docker container on this machine (below) |
-| `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, and by `python -m evals.osworld_full` and the "Run OSWorld full list, one part (own VM)" workflow (OSWorld 2.0 has its own, `osworld-v2-bench.yml`), see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). The five-task sanity test (`sanity.yml`), the one exception to public benchmarks only, also uses it, on OSWorld's docker desktop. Vision-only: screenshots in, pyautogui input out |
+| `osworld` | built (KAN-169) | An OSWorld task VM reached at `OPERON_OSWORLD_URL`; used by `python -m evals.osworld` and the "Run OSWorld test tasks (own VM)" workflow, and by `python -m evals.osworld_full` and the "Run OSWorld full list, one part (own VM)" workflow (OSWorld 2.0 has its own, `osworld-v2-bench.yml`), see `docs/osworld-runner.md` (25 fixed OSWorld-Verified tasks, scored by OSWorld). The sanity test (`sanity.yml`; 15 tasks of our own, started by hand after Vickey's OK), the one exception to public benchmarks only, also uses it, on OSWorld's docker desktop on the same Google Cloud VM. Vision-only: screenshots in, pyautogui input out |
 | `waa` | built (KAN-184), not yet run against a real WAA VM | A Windows Agent Arena task VM (Windows 11) reached at `OPERON_WAA_URL`; the OSWorld executor with a Windows guest (below); benchmark runs are started with `waa-bench.yml`. Vision-only: screenshots in, pyautogui input out |
 | `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
@@ -122,7 +125,7 @@ Nothing changes unless `OPERON_ENVIRONMENT=waa`. It has not yet run against a re
   whatever the host runs on.
 - Vision-only. The OSWorld tool runner and structure backend are Linux-only, so `check()` refuses to start (and
   `operon envs` shows it not ready) while `OPERON_TOOLS` is on (it is on by default: set `OPERON_TOOLS=off`) or
-  `OPERON_STRUCTURE` is on.
+  `OPERON_STRUCTURE` or `OPERON_STRUCTURE_READ` is on.
 - Input scripts run with `python -c` (WAA's interpreter), not `python3`. Text pyautogui cannot type (non-ASCII, and `<`)
   is typed with `SendInput` Unicode key events, one UTF-16 unit at a time; no clipboard, and an error fails the step.
 - `launch_app` runs `cmd /c start "" <app>` for an app in the Windows catalog.
@@ -153,7 +156,11 @@ printer, microphone and camera redirection are off. Everything inside is wiped o
 
 Limits: one sandbox at a time (a Windows rule); the Microsoft Store Python cannot be shared,
 so use Python from python.org; screen recordings stay inside the sandbox. Settings:
-`OPERON_SANDBOX_MEMORY_MB` (4096), `OPERON_SANDBOX_START_TIMEOUT` (240 seconds). Once the sandbox has run its logon command the guest gets at least 150 more seconds to report ready, even if the budget is used up. If the sandbox closes before the guest is up (a busy or low-memory PC), the start is retried once, so the worst case is about two budgets plus up to 90 s waiting for the closing sandbox between them, and up to 90 s waiting for any earlier sandbox before the first try.
+`OPERON_SANDBOX_MEMORY_MB` (unset: 2048 on a PC with under 12 GB, else 4096; set a number to override), `OPERON_SANDBOX_START_TIMEOUT` (240 seconds). Once the sandbox has run its logon command the guest gets at least 150 more seconds to report ready, even if the budget is used up. If the sandbox closes before the guest is up (a busy or low-memory PC), the start is retried once, so the worst case is about two budgets plus up to 90 s waiting for the closing sandbox between them, and up to 90 s waiting for any earlier sandbox before the first try.
+
+The sandbox has no Notepad or other Store apps, and no sign-ins. To try it for free on your PC,
+run `operon envs --try windows-sandbox`: it starts the sandbox, takes one screenshot and closes
+it, with no model calls.
 
 ## Linux desktop container (`linux-container`)
 
@@ -304,6 +311,7 @@ renamed into place when complete (Linux limits one command argument to about 128
 
 With `OPERON_STRUCTURE=on` the same wrapper also gives the model `read_controls` and `act_on_controls` on the
 VM (`environments/osworld_structure.py`, see `docs/structure-tools.md`), even when `OPERON_TOOLS` is off.
+`OPERON_STRUCTURE_READ=on` gives `read_controls` alone.
 
 ## Writing a provider
 
@@ -320,9 +328,9 @@ instead: it owns the token, the wait for the guest and `build_executor()`. Overr
 
 ## Checkpoints and resume
 
-Run state is saved to `state.json` as a run goes. With `OPERON_CHECKPOINTS=on`, starting the API
+Run state is saved to `state.json` as a run goes. With `OPERON_CHECKPOINTS` on (the default), starting the API
 marks runs the last process left in flight as interrupted instead of stranding them, and
-`operon runs --interrupted` lists them. `operon resume <run_id>` (or
+`operon runs --interrupted` and the Run room's home page list them. `operon resume <run_id>` (or
 `POST /run/{id}/resume-interrupted`) continues one from the current screen. A restart cannot
 bring back the browser page, a sandbox's open apps or the model's conversation, so the model gets
 the task, the saved actions and a fresh screenshot. For a sandbox or container environment,
@@ -331,7 +339,7 @@ Nothing resumes automatically: a desktop run would take the mouse.
 
 ## Linux accessibility backend (KAN-272)
 
-With `OPERON_STRUCTURE=on`, `LinuxDesktopExecutor` exposes a structure backend
+With `OPERON_STRUCTURE=on` or `OPERON_STRUCTURE_READ=on`, `LinuxDesktopExecutor` exposes a structure backend
 (`LinuxAtspiBackend`, `src/operon/executor/atspi_backend.py`) that reads and acts on the Linux
 accessibility tree (AT-SPI). It runs `atspi_helper.py` with the system `/usr/bin/python3`
 (python3-gi and gir1.2-atspi-2.0; the project venv cannot import `gi`), with a 10 s limit per call.

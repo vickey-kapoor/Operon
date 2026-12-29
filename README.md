@@ -24,7 +24,7 @@ failure and its fix. It is not a consumer product.
 
 - **Pixels by default.** Every GUI action targets screen coordinates, so the same agent drives web
   pages, native Windows apps and a Linux desktop.
-- **Gemini computer use.** Runs use Gemini 3.6 Flash by default, which has computer use built in.
+- **Gemini computer use.** Runs use Gemini 3.5 Flash-Lite by default, which has computer use built in.
   Claude, OpenAI and open-weight models can be switched on instead ([configuration](docs/configuration.md)).
 - **One thin harness.** The model makes every decision and its own "done" ends the run; no rules,
   guards or retries replace its action (the earlier Full harness was removed, KAN-183).
@@ -112,25 +112,31 @@ desktop apps instead of the browser (it moves your real mouse and keyboard); `op
 machines a desktop run can use ([environments](docs/environments.md)). More in the
 [API guide](docs/api.md#operon-run-and-the-run-api).
 
-**The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task, pick
-browser or desktop and a permission mode, press Send, and watch the run with a live view. Each run has its own address
-(`/app/runs/<id>`) that reopens after a reload, and past runs sit in a sidebar. `operon open --run RUN_ID` opens one run.
-The page is served from loopback only. The command passes your API key to the page in the address fragment (never printed,
+**Later or every week (KAN-556):** `operon schedule add "Read me the news" --at "2027-01-04 08:00" --weekly` (or tick
+**Run it later** under **Options** in the Run room). It runs only while `operon serve` or `operon app` is running.
+
+**The Run room (KAN-389):** with `operon serve` running, `operon open` opens a local page in your browser where you type a task,
+press Start, and watch the run with a live view. **Options** picks a hidden browser or the desktop, when Operon asks you
+first, the plan first, files or a folder, and a later time. Each run has its own address (`/app/runs/<id>`) that reopens
+after a reload, and your tasks are listed down the left (behind **Your tasks** in a narrow window). `operon open --run RUN_ID`
+opens one run.
+The page is served from loopback only. The command passes your access key (the API key) to the page in the address fragment (never printed,
 never sent to the server), and the page keeps it in the browser and removes it from the address at once. Without it, the page asks you
-to paste the key (the `API_KEYS` setting, or the generated `.var/api-key` file).
-Tick **Show me the plan first** to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
+to paste the access key (one from the `API_KEYS` setting, or the generated `.var/api-key` file).
+Tick **Show me the plan first** (under **Options**) to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
 a new one, or start with it. OKing the plan approves no action. `operon run --review-plan` asks the same in the terminal.
-The **Control** button above the live view takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the
-live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Hand back** resumes the run.
+The **Take control** button at the top of a running task takes over the run (KAN-392): on a browser run your clicks, keys and scroll on the
+live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Give back control** resumes the run.
 
 **Its own window (KAN-405):** `operon app` starts the API on loopback in the same process and shows the Run room in a small window
 (pywebview, which uses Edge WebView2 on Windows 11, so no second browser engine). Closing the window stops the server. Needs the
 optional extra: `pip install operon-agent[app]`. `--port N` picks the port; `--start-with-windows on|off` adds or removes the one
 "Operon" value under `HKCU\...\Run` (Windows only, off by default). A start with Windows runs outside the checkout, so its `.env` is not found: store the model key with `operon keys set`. `operon serve` and `operon run` are unchanged.
 
-To stay signed in between browser runs, set `OPERON_BROWSER_PROFILE=on` and sign in once with
-`operon browser-profile open`: Operon keeps a profile of its own, never your everyday Chrome
-profile ([configuration](docs/configuration.md)).
+Browser runs stay signed in between tasks: sign in once with `operon browser-profile open`. Operon
+keeps a profile of its own, never your everyday Chrome profile. A kept sign-in also means a task
+tricked by a web page could act as you there, so sign in only where you accept that, or set
+`OPERON_BROWSER_PROFILE=off` ([configuration](docs/configuration.md)).
 
 Or, with `operon serve` running, give it a task over HTTP:
 
@@ -153,8 +159,8 @@ curl -X POST http://127.0.0.1:8080/run-task \
 ## OSWorld result
 
 On a fixed 25-task subset of [OSWorld-Verified](https://os-world.github.io/), Operon completed
-**21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $3 of
-model credits.
+**21 of 25 (84%)**, scored by OSWorld's own checkers rather than by Operon, for about $1.50 of
+model credits (an estimate: the run was recorded as about $3 at a price Google no longer charged).
 
 ![Operon on OSWorld-Verified: Gemini 21, GPT 21, Claude Sonnet 5.5 20 of 25](docs/assets/osworld-three-models.svg)
 
@@ -212,7 +218,7 @@ releases). They remain in the git history.
 | [Secrets](docs/secrets.md) | Model keys in Credential Manager and the secrets vault |
 | [Logging](docs/logging.md) | What each run records and where |
 | [HTTP API](docs/api.md) | Routes for browser and desktop runs, the live stream, auth |
-| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, `/bench grounding` and batch commands (paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only, except the five-task sanity test, `sanity.yml`), cost caps, dashboard |
+| [Evaluation](docs/evaluation.md) | Latest results, benchmark suites, batch cells (paid runs are OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames, grounding and Windows Agent Arena only, except our own 15-task sanity test, `sanity.yml`, on the Google Cloud VM, started by hand after Vickey's OK), cost caps, dashboard |
 | [Architecture](docs/architecture.md) | The control loop, backends, policy, verification and recovery |
 | [Cost](docs/cost.md) | What a run costs and how to cut it |
 | [Real check](docs/real-check.md) | The "Real check:" line every pull request needs: a free, real run of the change |
@@ -237,8 +243,8 @@ flowchart LR
 Also run `mypy` before a PR. Every code change follows the pipeline: Claude (Opus) plans, a Sonnet coder writes the
 code, Codex's clean review of the head is the independent review for an ordinary PR, and a real $0 run of the change is linked in the PR
 (a one-file bug fix may use the light pipeline, where Claude writes the fix itself; the real $0
-check still runs). A needs-vickey PR also gets a verifier of any model and a Fable review before it is merged.
-The step list is in [CLAUDE.md](CLAUDE.md#dev-workflow-claude-plans-haiku-scans-sonnet-codes).
+check still runs). A needs-vickey PR that touches paid runs, costs or the merge check also gets a verifier and a Fable review before it is merged.
+The step list is in the [pipeline skill](.claude/skills/pipeline/SKILL.md).
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions and how to report agent failures.
 
 ## License

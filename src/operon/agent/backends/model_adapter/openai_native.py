@@ -69,6 +69,7 @@ from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
+    plan_ends_task,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -549,7 +550,9 @@ class OpenAIComputerUseBackend(AgentBackend):
         if decision is None:
             ended = not calls and response.get("status") in (None, "completed")
             # A give-up in words ends the run even before the model has acted (KAN-524).
-            if (_has_acted(state) and not is_plan_only(text)) or (ended and says_gave_up(text)):
+            # A reply that is only a plan is a done only when it finished cleanly and holds the answer (KAN-627).
+            answered = not is_plan_only(text) or (ended and plan_ends_task(text))
+            if (_has_acted(state) and answered) or (ended and says_gave_up(text)):
                 # This reply's words are the answer itself, so they are kept whole, as Gemini's and Claude's are.
                 decision = _stop(text or "", None, limit=FINAL_WORDS_LIMIT)
             else:

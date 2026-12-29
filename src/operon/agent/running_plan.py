@@ -6,12 +6,15 @@ never enforces the plan and never changes the model's action: the plan is the mo
 planner. Two lines of it are read: the ANSWER line joins the final message for the done proof and done check,
 and the "[>]" (doing now) step joins the stated reason the trust gate reads, which can only ask for approval,
 never allow. Done and future steps stay notes; no policy, perception or progress code reads the plan.
+One ending rule reads it too (:func:`plan_ends_task`, KAN-627): a reply that is only a plan, with an ANSWER
+and no step still to do, is a done.
 """
 
 from __future__ import annotations
 
 import re
 
+from operon.agent.done_proof import GAVE_UP_PREFIX
 from operon.core.running_plan_switch import running_plan_on
 from operon.core.secret_text import cut_without_fragment
 from operon.models.plan import PlanStatus, PlanStep, RunningPlan
@@ -29,6 +32,8 @@ __all__ = ["PlanStatus", "PlanStep", "RunningPlan"]
 _HEADER = re.compile(r"^\s*(?:[-*>#]+(?:\s+\**)?)?PLAN\**\s*:\**\s*$", re.IGNORECASE)
 _STEP = re.compile(r"^\s*(?:[-*]\s+)?\[\s*(?:([xX>])\s*)?\]\s*(.*)$")
 _ANSWER = re.compile(r"^\s*(?:[-*]\s+)?\**ANSWER\**\s*:\**\s*(.*)$", re.IGNORECASE)
+# An open checkbox inside a step's own text ("[x] a [ ] b"): maybe a joined step still to do (KAN-627).
+_OPEN_BOX = re.compile(r"\[\s*\]")
 
 
 def clip_plan_text(text: str, limit: int) -> str:
@@ -88,11 +93,11 @@ def _split_trailer(s: str) -> list[str]:
     return [s] if cut is None else [s[: cut[0]], s[cut[1]:]]
 
 
-def _split_end(s: str) -> list[str]:
+def _split_end(s: str, spaced_answer: bool = True) -> list[str]:
     """Split once where the block's last item ends: the earlier of a sentence end and a "Tool call:" trailer."""
     cuts: list[tuple[int, int]] = []
     sentence = _SENTENCE_END.search(s)
-    if sentence is not None:
+    if sentence is not None and (spaced_answer or not s[sentence.end():].lstrip("*").upper().startswith("ANSWER")):
         cuts.append((sentence.start(), sentence.end()))
     trailer = _tool_call_cut(s)
     if trailer is not None:
@@ -103,14 +108,30 @@ def _split_end(s: str) -> list[str]:
     return [s[:start], s[end:]]
 
 
-def _split_marks(s: str) -> list[str]:
-    """``s`` cut before each checkbox and ANSWER that follows whitespace (the whitespace goes)."""
+def _stuck_answer(s: str) -> int | None:
+    """Where the first "ANSWER:" stuck to the word before it starts ("the heightANSWER: 3"), or None (KAN-627).
+    Only that exact capital word after a small letter, a digit or ".!?)": quoted or bracketed text stays whole."""
+    at = s.find("ANSWER:")
+    while at != -1:
+        before = s[at - 1] if at > 0 else " "
+        if (before.isalnum() and not before.isupper()) or before in ".!?)":
+            return at
+        at = s.find("ANSWER:", at + 1)
+    return None
+
+
+def _split_marks(s: str, spaced_answer: bool = True) -> list[str]:
+    """``s`` cut before each checkbox and ANSWER that follows whitespace (the whitespace goes), and before a
+    stuck "ANSWER:". ``spaced_answer=False`` leaves an ANSWER after whitespace where it is."""
     cuts: list[int] = []
     pos = 0
     while (hit := _MARK.search(s, pos)) is not None:
-        if hit.start() > 0 and s[hit.start() - 1].isspace():
+        if hit.start() > 0 and s[hit.start() - 1].isspace() and (spaced_answer or s[hit.start()] == "["):
             cuts.append(hit.start())
         pos = hit.start() + 1
+    stuck = _stuck_answer(s)
+    if stuck is not None:
+        cuts = sorted([*cuts, stuck])
     pieces: list[str] = []
     prev = 0
     for cut in cuts:
@@ -136,7 +157,14 @@ def _lines(text: str) -> list[str]:
     return [_bound_gaps(line) for line in text.splitlines()]
 
 
-def _split_inline(lines: list[str]) -> list[str]:
+def _split_step(line: str) -> list[str]:
+    """A step line with its joined "Tool call:" trailer and a stuck ANSWER on lines of their own."""
+    step, *trailer = _split_trailer(line)
+    stuck = _stuck_answer(step)
+    return [step, *trailer] if stuck is None else [step[:stuck], step[stuck:], *trailer]
+
+
+def _split_inline(lines: list[str], spaced_answer: bool = True) -> list[str]:
     """Some clients join a turn's text parts with spaces, so a block can arrive on one line
     ("PLAN: [x] a [>] b ANSWER: c"): break such a line before its header's body, each checkbox and ANSWER."""
     out: list[str] = []
@@ -148,14 +176,16 @@ def _split_inline(lines: list[str]) -> list[str]:
             continue
         head = _INLINE_HEADER.match(line)
         if head is None:
-            if _STEP.match(line) or _ANSWER.match(line):
-                out.extend(_split_trailer(line))  # a joined "Tool call:" trailer is not part of the step
+            if _STEP.match(line):
+                out.extend(_split_step(line))  # a joined "Tool call:" trailer is not part of the step
+            elif _ANSWER.match(line):
+                out.extend(_split_trailer(line))
             else:
                 out.append(line)
             continue
         out.append(head.group(1))
-        pieces = _split_marks(line[head.end():])
-        tail = _split_end(pieces[-1])
+        pieces = _split_marks(line[head.end():], spaced_answer)
+        tail = _split_end(pieces[-1], spaced_answer)
         out.extend(pieces[:-1] + tail)
     return out
 
@@ -284,8 +314,28 @@ def with_plan_answer(said: str | None, plan_answer: str | None) -> str | None:
 
 
 def is_plan_only(text: str | None) -> bool:
-    """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done."""
+    """Whether a reply is nothing but the model's PLAN block (flag on): it says nothing about being done,
+    unless :func:`plan_ends_task` reads a finished plan with its answer."""
     return bool(text and text.strip()) and not visible_words(text).strip() and running_plan_on()
+
+
+def plan_ends_task(text: str | None) -> bool:
+    """Whether a reply that is only a plan is a done (KAN-627): its last block has an ANSWER that is not a
+    give-up, and no step is still "[ ]". In a one-line block an "ANSWER:" after a space may be part of a step
+    ("Type ANSWER: 42 in the box"), so it is not read as the answer here."""
+    if not text or not is_plan_only(text):
+        return False
+    lines = _split_inline(_lines(text), spaced_answer=False)
+    for start in reversed([i for i, line in enumerate(lines) if line and _HEADER.match(line)]):
+        plan = _read_block(lines, start + 1)
+        if plan is None:
+            continue
+        if not plan.answer or plan.answer.startswith(GAVE_UP_PREFIX.rstrip()):
+            return False
+        # Every later line, not ``plan.steps``: that drops an empty "[ ]" and the steps past MAX_STEPS.
+        steps = (_STEP.match(lines[i]) for i in range(start + 1, len(lines)))
+        return all(step is None or (step.group(1) and not _OPEN_BOX.search(step.group(2))) for step in steps)
+    return False
 
 
 _MARKS = {"done": "[x]", "now": "[>]", "todo": "[ ]"}

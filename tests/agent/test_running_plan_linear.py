@@ -34,7 +34,7 @@ _CODE = (
     "worst = 0.0\n"
     "for text in forms:\n"
     "    for call in (\n"
-    "        rp.parse_plan_block, rp.strip_plan_block, rp.visible_words, rp.saved_words, rp.is_plan_only,\n"
+    "        rp.parse_plan_block, rp.strip_plan_block, rp.visible_words, rp.saved_words, rp.is_plan_only, rp.plan_ends_task,\n"
     "        lambda t: rp.cut_keeping_plan(t, 1000),\n"
     "    ):\n"
     "        start = time.process_time()\n"
@@ -54,6 +54,7 @@ _SHAPES = [
     "*", "-", "#", ">", "[", "]", ":", "x", " ", "\t", "\u00a0",
     "*-#>[]:", "** ", "- * ", "[ ]", "[x] ", "ANSWER:", "PLAN:", ". ", ".  A", " Tool call:", "\x0b\x0c",
     " " * 60 + "[", " " * 64 + "[ ]", " " * 63 + "x", " " * 65 + "[",
+    "aANSWER:", "a ANSWER:", "[ ] ", "a[ ",
 ]
 # Kept at 200 KB and 1 s: the old code (PR #540, e8b118a and e3045be) takes only 0.3 to 0.8 s of CPU on 100 KB of
 # this one. Every other shape that failed there takes over 2 s on 100 KB, four times the 0.5 s bar.

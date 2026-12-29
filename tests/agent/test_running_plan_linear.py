@@ -54,7 +54,7 @@ _SHAPES = [
     "*", "-", "#", ">", "[", "]", ":", "x", " ", "\t", "\u00a0",
     "*-#>[]:", "** ", "- * ", "[ ]", "[x] ", "ANSWER:", "PLAN:", ". ", ".  A", " Tool call:", "\x0b\x0c",
     " " * 60 + "[", " " * 64 + "[ ]", " " * 63 + "x", " " * 65 + "[",
-    "aANSWER:", "a ANSWER:", "[ ] ",
+    "aANSWER:", "a ANSWER:", "[ ] ", "a[ ",
 ]
 # Kept at 200 KB and 1 s: the old code (PR #540, e8b118a and e3045be) takes only 0.3 to 0.8 s of CPU on 100 KB of
 # this one. Every other shape that failed there takes over 2 s on 100 KB, four times the 0.5 s bar.

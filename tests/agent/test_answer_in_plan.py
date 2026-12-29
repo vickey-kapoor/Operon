@@ -279,6 +279,9 @@ _NOT_DONE = {
     "a step left": f"PLAN:\n[x] a\n[ ] b\nANSWER: {SENTENCE}",
     "an empty step left": f"PLAN:\n[x] a\n[ ] \nANSWER: {SENTENCE}",
     "ninth step left": f"{_NINE}[ ] one more\nANSWER: {SENTENCE}",
+    "open box mid-line": "PLAN:\n[x] a [ ] b\nANSWER: 3",
+    "open box joined": "PLAN:\n[x] a[ ] b\nANSWER: 3",
+    "empty box mid-line": "PLAN:\n[x] a [] b\nANSWER: 3",
     "step after the answer": f"PLAN:\n[x] aANSWER: {SENTENCE}\n[ ] b",
     "last block has no answer": f"PLAN:\n[x] a\nANSWER: {SENTENCE}\n\nPLAN:\n[x] a\n[>] b",
     "gave up": f"PLAN:\n[x] a\nANSWER: {GAVE_UP_PREFIX}the page is gone",
@@ -320,6 +323,10 @@ async def test_with_the_flag_off_the_reply_is_done_as_before(tmp_path: Path, mon
 def test_nothing_changes_when_the_planner_owns_the_plan() -> None:
     with planner_owns_plan_scope(True):
         assert not running_plan.plan_ends_task(STUCK) and not is_plan_only(STUCK)
+
+
+def test_a_box_in_the_answer_itself_does_not_keep_the_task_open() -> None:
+    assert running_plan.plan_ends_task("PLAN:\n[x] a\n[x] b\nANSWER: tick the [ ] box")
 
 
 # --- reading a stuck answer --------------------------------------------------------------------

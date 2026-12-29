@@ -32,6 +32,8 @@ __all__ = ["PlanStatus", "PlanStep", "RunningPlan"]
 _HEADER = re.compile(r"^\s*(?:[-*>#]+(?:\s+\**)?)?PLAN\**\s*:\**\s*$", re.IGNORECASE)
 _STEP = re.compile(r"^\s*(?:[-*]\s+)?\[\s*(?:([xX>])\s*)?\]\s*(.*)$")
 _ANSWER = re.compile(r"^\s*(?:[-*]\s+)?\**ANSWER\**\s*:\**\s*(.*)$", re.IGNORECASE)
+# An open checkbox inside a step's own text ("[x] a [ ] b"): maybe a joined step still to do (KAN-627).
+_OPEN_BOX = re.compile(r"\[\s*\]")
 
 
 def clip_plan_text(text: str, limit: int) -> str:
@@ -332,7 +334,7 @@ def plan_ends_task(text: str | None) -> bool:
             return False
         # Every later line, not ``plan.steps``: that drops an empty "[ ]" and the steps past MAX_STEPS.
         steps = (_STEP.match(lines[i]) for i in range(start + 1, len(lines)))
-        return all(step is None or step.group(1) for step in steps)
+        return all(step is None or (step.group(1) and not _OPEN_BOX.search(step.group(2))) for step in steps)
     return False
 
 

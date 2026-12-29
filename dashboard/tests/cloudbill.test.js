@@ -6,12 +6,13 @@ import pg from "pg";
 import bill from "../api/bill.js";
 import runcosts from "../api/runcosts.js";
 
-const real = { fetch: globalThis.fetch, error: console.error, query: pg.Pool.prototype.query, env: { ...process.env } };
+const real = { fetch: globalThis.fetch, error: console.error, query: pg.Pool.prototype.query, env: { ...process.env }, now: Date.now };
 let typed; // the Global Config items
 let tables; // which tables exist
 let cloud; // rows of cloud_costs, grouped as the route asks
 let others;
 let logged;
+let today; // what Date.now() says
 let fail;
 let failOn; // a pattern: only queries matching it fail
 
@@ -21,6 +22,8 @@ beforeEach(() => {
   cloud = [];
   others = [];
   logged = [];
+  today = "2026-12-27T12:00:00Z";
+  Date.now = () => Date.parse(today);
   fail = false;
   failOn = null;
   process.env.GLOBAL_CONFIG = "https://global-config.example.invalid/ecfg_example?token=made-up";
@@ -41,6 +44,7 @@ afterEach(() => {
   console.error = real.error;
   pg.Pool.prototype.query = real.query;
   process.env = { ...real.env };
+  Date.now = real.now;
 });
 
 async function call(handler) {
@@ -200,6 +204,7 @@ test("records that start after day 1 still show in a month with no typed amount 
   cloud = [row("google", "Compute Engine", 1, { first_day: "2026-12-09" })];
   const [month] = (await call(bill)).body.months;
   assert.deepEqual(month.items.map((i) => [i.item, i.usd]), [["Example model", 3], ["Google Cloud", 1]]);
+  assert.match(month.items[1].note, / Not all days are in yet\.$/);
 });
 
 test("records that start before the month's first day are not a part of it", async () => {
@@ -238,12 +243,14 @@ test("the normal lag of a few days still replaces the typed amount, and one day 
 });
 
 test("a finished month needs its last day", async () => {
+  today = "2027-01-20T12:00:00Z";
   const later = { fetched_at: "2027-01-20T10:11:00Z" };
   kept(await google([row("google", "Compute Engine", 1, { ...later, last_day: "2026-12-30" })]));
   replaced(await google([row("google", "Compute Engine", 1, { ...later, last_day: "2026-12-31" })]));
 });
 
 test("in the month's first days, before any day is due, the typed amount stays", async () => {
+  today = "2026-12-03T12:00:00Z";
   kept(await google([row("google", "Compute Engine", 1, { last_day: "2026-12-02", fetched_at: "2026-12-03T10:11:00Z" })]));
 });
 
@@ -253,4 +260,26 @@ test("the route asks the database for each group's distinct UTC usage days", asy
   pg.Pool.prototype.query = async (sql) => { asked.push(sql); return answer(sql); };
   await call(bill);
   assert.match(asked.join(" "), /array_agg\(DISTINCT to_char\(usage_start AT TIME ZONE 'UTC', 'YYYY-MM-DD'\)\) AS days/);
+});
+
+test("a daily job that stopped does not leave a part of the month passing as complete", async () => {
+  const stale = row("google", "Compute Engine", 1, { last_day: "2026-12-07", fetched_at: "2026-12-10T10:11:00Z" });
+  today = "2026-12-10T12:00:00Z";
+  replaced(await google([stale]));
+  today = "2026-12-27T12:00:00Z";
+  kept(await google([stale]));
+});
+
+test("complete records with nothing typed do not say days are missing", async () => {
+  cloud = [row("google", "Compute Engine", 1)];
+  const [month] = (await call(bill)).body.months;
+  assert.ok(!month.items[0].note.includes("Not all days"), month.items[0].note);
+});
+
+test("a note on a typed amount does not move the month's updated_at, a billed item does", async () => {
+  typed = { "bill_2026-12": december() };
+  cloud = [row("google", "Compute Engine", 1, { last_day: "2026-12-03" })];
+  assert.equal((await call(bill)).body.months[0].updated_at, "2026-12-10T00:00:00Z");
+  cloud.push(row("azure", "Storage", 2));
+  assert.equal((await call(bill)).body.months[0].updated_at, "2026-12-27T10:11:00Z");
 });

@@ -390,8 +390,9 @@ A day it gets is replaced; a stored day it does not get is kept. Only projects i
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
 in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
 a month's typed items stay, with a note saying why, until that provider's records hold every UTC day from the 1st through
-the month's last day, or through 3 days before its newest fetch if that is earlier (the export fills in late and can
-leave holes). A month with nothing typed shows the billed item at once.
+the month's last day, or through 3 days before today if that is earlier (the export fills in late and can leave holes,
+and a stopped daily job must not make a part of a month pass). A month with nothing typed shows the billed item at once,
+with "Not all days are in yet." while its records are not complete by the same rule.
 `cloud_run_costs` holds each run's billed share of the Google VM, only while all of it is known: the export reaches a day
 past the run and has the core and RAM rows of every hour it was on, `run_costs` knows its VM time, and no other run of
 unknown VM time may have shared an hour. Otherwise the figure is removed and the site shows the estimate. An hour's whole VM bill is split among its recorded runs,

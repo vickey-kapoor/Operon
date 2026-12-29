@@ -222,6 +222,7 @@ async def run(args: argparse.Namespace, make_backend=None) -> int:
     model = current_gemini_model(args.model or os.getenv("OPERON_BROWSER_MODEL") or DEFAULT_MODEL)
     effort = args.effort or os.getenv("OPERON_BROWSER_THINKING", "low") or None
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    make_backend = make_backend or grounding.BackendFactory(model, effort)  # refuses a model with no price
     out_dir = Path(args.out_dir or grounding.BENCH_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"practice-screens-{started_at}.json"
@@ -251,7 +252,7 @@ async def run(args: argparse.Namespace, make_backend=None) -> int:
     ensure_console_tag()  # the scope's operon handler would else silence warnings in this script
     with run_log_scope("practice-screens", folder):
         results, stopped = await grounding.run_samples(
-            picked, _Screens(folder), make_backend or grounding.BackendFactory(model, effort), folder,
+            picked, _Screens(folder), make_backend, folder,
             concurrency=args.concurrency, max_cost_usd=cap, on_result=progress)
     summary = save(results, stopped, complete=True)
     print()

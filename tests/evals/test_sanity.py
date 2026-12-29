@@ -393,6 +393,14 @@ def test_a_table_of_passes_exits_zero(tmp_path: Path, capsys) -> None:
     assert "may be higher" not in out
 
 
+def test_kan_513_the_tables_total_says_the_gap(tmp_path: Path, capsys) -> None:
+    rows = [row(t["id"]) for t in s.TASKS]
+    rows[0] = {**rows[0], "cost_usd": 0.0, "unpriced_calls": 1}
+    write_report(tmp_path / "gemini", "", rows)
+    assert s.main(["table", str(tmp_path), "--models", "gemini"]) == 0
+    assert "Total cost: $0.140 known, 1 task's cost not recorded" in capsys.readouterr().out
+
+
 def test_a_table_names_every_fail_skip_and_gap(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-not-to-be-shown")
     write_report(tmp_path / "gemini", "", [row("typing"), failed("button", cause="max_steps"),

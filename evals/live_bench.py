@@ -111,12 +111,14 @@ from evals.bench_runner import (
     current_gemini_model,
     final_answer,
     is_unpriced,
+    known_cost_text,
     lost_stop,
     lost_summary,
     lost_words,
     read_steps,
     run_error_at,
     task_timing,
+    total_cost_text,
     utc_text,
 )
 from evals.categories import (
@@ -1062,11 +1064,14 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
     )
     if "cost_usd" in summary:
         per_success = summary["cost_per_success_usd"]
+        missing = sum(is_unpriced(vars(r)) for r in results)
+        known = " known" if missing else ""
         judge = (COST_NOT_RECORDED if any(r.judge_cost_unknown or r.judge_unpriced_calls for r in results)
                  else f"${summary['judge_cost_usd']:.4f}")
         lines.append(
-            f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_task_usd']:.4f} per task, "
-            + (f"${per_success:.4f} per success" if per_success is not None else "no successes")
+            f"cost {known_cost_text(summary['cost_usd'], missing)} "
+            f"(${summary['cost_per_task_usd']:.4f}{known} per task, "
+            + (f"${per_success:.4f}{known} per success" if per_success is not None else "no successes")
             + f") · judge {judge} · tokens in {summary['input_tokens']}, "
             f"cache read {summary['cache_read_tokens']}, cache write {summary['cache_write_tokens']}, "
             f"out {summary['output_tokens']}"
@@ -1435,7 +1440,7 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
                 stopped = budget_stop(results, len(planned), max_cost_usd)
                 if stopped:
                     print(
-                        f"Stopping: spent ${stopped['spent_usd']:.2f}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
+                        f"Stopping: spent {total_cost_text(map(vars, results), stopped['spent_usd'], 2)}{lost_words(stopped)}, over the ${max_cost_usd:.2f} cap "
                         f"(--max-cost-usd / MAX_RUN_COST_USD, times --repeat), after {len(results)} of {len(planned)} tasks.",
                         file=sys.stderr, flush=True,
                     )

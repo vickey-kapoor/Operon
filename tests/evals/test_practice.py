@@ -370,6 +370,19 @@ async def test_a_killed_screens_run_keeps_its_spend_and_its_model_calls(tmp_path
     assert scopes == [folder] * 3  # model_calls.jsonl goes into the log scope's folder
 
 
+def test_kan_513_the_screens_run_refuses_a_model_with_no_price(tmp_path, monkeypatch) -> None:
+    def never(*args, **kwargs):
+        raise AssertionError("nothing may render or call a model")
+
+    monkeypatch.delenv("MAX_RUN_COST_USD", raising=False)
+    monkeypatch.setattr(practice_screens, "generate", never)
+    monkeypatch.setattr(practice_screens, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(grounding, "run_samples", never)
+    with pytest.raises(SystemExit, match=r"'no-such-model'.*Nothing ran\.$"):
+        practice_screens.main(["run", "--model", "no-such-model", "--out-dir", str(tmp_path / "out")])
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_the_screens_and_desktop_help_say_the_cap_can_be_passed(capsys) -> None:
     for main, sentence in ((practice_screens.main, "calls in flight can go over it"),
                            (practice_desktop.main, "A task is not stopped midway")):

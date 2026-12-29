@@ -505,6 +505,13 @@ def _cost_cell(row: dict[str, Any]) -> str:
     return f"charged {unknown}" if unknown else bench_runner.cost_text(row, 4)
 
 
+def _total_cost(data: dict[str, Any], digits: int) -> str:
+    """The run's cost as printed. A turn charged its reserve has no known cost, so the reserve is not in the figure
+    given as known (KAN-513)."""
+    charged = sum(row["cost_usd"] for row in data["results"] if charged_text(row))
+    return bench_runner.total_cost_text(data["results"], data["summary"]["cost_usd"] - charged, digits, "turn")
+
+
 def label(model: str) -> str:
     return MODELS[model] or bench_runner.DEFAULT_GEMINI_MODEL
 
@@ -567,11 +574,10 @@ def write_report(out: Path) -> dict[str, Any]:
         parts.append(f'<p>{said}{charged}</p>')
         return "".join(parts) + page_report.media(turn_folder(out, task, model)) + "</td>"
 
-    total = data["summary"]["cost_usd"]
     missing = data["summary"]["missing_turns"]
     intro = ("Nine tasks done in the Run room by a headless browser with three live models. This is a UI test, "
              "not a model contest: one try per task is too little to name a winner. "
-             f"Cost of the run: ${total:.3f}.")
+             f"Cost of the run: {_total_cost(data, 3)}.")
     if data["dry_run"]:
         intro = "DRY RUN with a local stand-in: no model was called and nothing was spent. " + intro
     if missing:
@@ -589,7 +595,7 @@ def table(data: dict[str, Any]) -> str:
     for row in data["results"]:
         lines.append(f"| {row['task']} | {row['model_profile']} | {row['page']} | {row['model_verdict']} | "
                      f"{_cost_cell(row)} |")
-    lines.append(f"\nTotal cost: ${data['summary']['cost_usd']:.4f}" + ("" if data["complete"] else " (incomplete)"))
+    lines.append(f"\nTotal cost: {_total_cost(data, 4)}" + ("" if data["complete"] else " (incomplete)"))
     return "\n".join(lines)
 
 

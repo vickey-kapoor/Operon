@@ -742,7 +742,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
             return False
         known = sum(row["cost_usd"] for row in results)
         lost = {**bench_runner.lost_stop(results), **reserved(sum(cut_off(row) for row in results))}
-        print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{bench_runner.lost_words(lost)}; "
+        print(f"cost cap ${args.max_cost_usd} reached after {bench_runner.total_cost_text(results, known, 2)}{bench_runner.lost_words(lost)}; "
               f"stopping before {task['id']}")
         stopped = {"limit_usd": args.max_cost_usd, "spent_usd": round(known, 6), "tasks_run": len(results),
                    "tasks_planned": len(tasks), **lost}
@@ -988,12 +988,12 @@ def table(folder: Path, names: list[str], level: str = "", through: str = "",
         lines.append(f"{len(every) - len(reports)} report(s) of the other arm (planner or not) are not in this table.")
     if notes:
         lines += ["", *notes]
-    lines += ["", f"Total cost: ${total:.3f}"]
+    rows = [row for report in every for row in report["results"]]
+    lines += ["", f"Total cost: {bench_runner.total_cost_text(rows, total, 3)}"]
     if uncounted:
         lines.append(f"Some calls could not be counted ({uncounted} steps had no usage data), so the cost may be more.")
     elif bad or killed_runs(folder) or any(may_cost_more(r) for r in every):
         lines.append("A run or task was cut off, so some calls may not be counted and the real cost may be higher.")
-    rows = [row for report in every for row in report["results"]]
     if count := bench_runner.lost_summary(rows).get("lost_calls"):
         most = bench_runner.lost_stop(rows).get("lost_call_max_usd")
         lines.append(f"{count} model call(s) may have been billed and returned no usage, so the real cost may be higher"

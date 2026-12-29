@@ -64,6 +64,7 @@ from evals.bench_runner import (
     run_usage,
     run_usage_gaps,
     task_timing,
+    total_cost_text,
     utc_text,
     write_atomically,
     write_task_log,
@@ -654,7 +655,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser, run: Runn
                 state["budget_stop"] = True
                 lost = lost_stop(results)
                 known = sum(_amount(r.get("cost_usd")) or 0.0 for r in results)
-                print(f"::warning::cost cap ${cap:.2f} reached after ${known:.2f}{lost_words(lost)}; "
+                print(f"::warning::cost cap ${cap:.2f} reached after {total_cost_text(results, known, 2)}{lost_words(lost)}; "
                       f"stopping before task {task['task_id']}")
                 break
             with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):

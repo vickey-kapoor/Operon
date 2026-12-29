@@ -232,6 +232,25 @@ def cost_text(row: dict[str, Any], digits: int = 3) -> str:
     return COST_NOT_RECORDED if is_unpriced(row) else f"${known:.{digits}f}"
 
 
+def known_cost_text(known: float, missing: int, digits: int = 4, noun: str = "task") -> str:
+    """A total as it is printed: the plain figure, or with the gap said when ``missing`` rows have no recorded cost."""
+    if not missing:
+        return f"${known:.{digits}f}"
+    owners = f"{noun}'s" if missing == 1 else f"{noun}s'"
+    return f"${known:.{digits}f} known, {missing} {owners} cost not recorded"
+
+
+def total_cost_text(rows: Iterable[dict[str, Any]], known: float, digits: int = 4, noun: str = "task") -> str:
+    """``known_cost_text`` for a total over result ``rows`` (KAN-513)."""
+    return known_cost_text(known, sum(map(is_unpriced, rows)), digits, noun)
+
+
+def unpriced_summary(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """A summary's gap key: ``tasks_without_cost``, only when some row's cost is not recorded (KAN-513)."""
+    missing = sum(map(is_unpriced, rows))
+    return {"tasks_without_cost": missing} if missing else {}
+
+
 # KAN-521: every cost number of a run, saved per task for later use. One bucket per run, per model and per kind of call.
 # ``output_tokens`` excludes thinking: ``thoughts_tokens`` is kept apart (the dashboard's output columns add them).
 # ``input_tokens`` is as the provider reports it (Gemini and OpenAI count cache reads in it, Anthropic does not).
@@ -915,7 +934,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             # KAN-177: calls run_cost could not count; evals/dashboard.py flags a run with any.
             "steps_without_usage": sum(r.get("steps_without_usage", 0) for r in results),
             "unreadable_usage_files": sum(r.get("unreadable_usage_files", 0) for r in results),
-            **lost_summary(results),
+            **lost_summary(results), **unpriced_summary(results),
             "by_domain": {d: f"{p}/{t}" for d, (p, t) in sorted(by_domain.items())}}
 
 
@@ -1278,7 +1297,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
         for task in tasks:
             if args.max_cost_usd and (spent >= args.max_cost_usd or round(spent + reserve_usd, 6) > args.max_cost_usd):
                 known, lost = round(sum(r["cost_usd"] for r in results), 6), lost_stop(results)
-                print(f"cost cap ${args.max_cost_usd} reached after ${known:.2f}{lost_words(lost)}; "
+                print(f"cost cap ${args.max_cost_usd} reached after {total_cost_text(results, known, 2)}{lost_words(lost)}; "
                       f"stopping before {task['id']}")
                 stopped = {"limit_usd": args.max_cost_usd, "spent_usd": known, "tasks_run": len(results),
                            "tasks_planned": planned, **lost}

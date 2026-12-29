@@ -40,7 +40,7 @@ def load_run_replay(run_id: str, root_dir: str | Path | None = None) -> list[Run
         raise FileNotFoundError(f"Run log not found: {log_path}")
 
     entries: list[RunLogEntry] = []
-    for line in log_path.read_text(encoding="utf-8").splitlines():
+    for line in log_path.read_text(encoding="utf-8").split("\n"):  # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
         if line.strip():
             entries.append(_parse_run_log_entry(line))
     return entries

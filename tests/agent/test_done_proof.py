@@ -18,6 +18,7 @@ from operon.agent.done_proof import (
     LoggedAction,
     check_done,
     iter_runs,
+    load_rows,
     main,
     read_run,
     unproven_note,
@@ -26,7 +27,10 @@ from operon.agent.subtask_planner import REPORTED_REASON
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
+from operon.models.verification import VerificationResult, VerificationStatus
+from operon.store.run_logger import append_step_log
 from tests.fixtures.batches import batch, failed_batch, stopped_batch, untyped
+from tests.fixtures.step_rows import step_row
 
 
 def _row(
@@ -2046,3 +2050,26 @@ def test_a_key_press_that_failed_after_its_click_proves_only_the_click(tmp_path:
     assert clicked is not None and clicked.findings == ()
     saved = read_run(_write(tmp_path / "save", [row, _done(2, "I saved the file.")]))
     assert saved is not None and saved.findings != ()
+
+
+def _log_a_done_with_an_odd_line_mark(run_dir: Path) -> str:
+    mark = "Saved one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.STOP, text=mark)
+    row = step_row(ExecutedAction(action=action, success=True, detail=mark))
+    passed = VerificationResult(
+        status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=True, reason="done"
+    )
+    append_step_log(run_dir / "run.jsonl", row.model_copy(update={"verification_result": passed}))
+    return mark
+
+
+def test_load_rows_keeps_a_row_whose_text_holds_an_odd_line_mark(tmp_path: Path) -> None:
+    mark = _log_a_done_with_an_odd_line_mark(tmp_path)
+    [row] = load_rows(tmp_path / "run.jsonl")
+    assert row["executed_action"]["detail"] == mark
+
+
+def test_read_run_reads_a_row_whose_text_holds_an_odd_line_mark(tmp_path: Path) -> None:
+    _log_a_done_with_an_odd_line_mark(tmp_path)
+    proof = read_run(tmp_path)
+    assert proof is not None

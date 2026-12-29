@@ -550,7 +550,7 @@ def load_rows(run_log: Path) -> list[Any]:
     except FileNotFoundError:
         return []
     rows: list[Any] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
         try:
             rows.append(json.loads(line)) if line.strip() else None
         except json.JSONDecodeError:
@@ -583,7 +583,7 @@ def read_run(run_dir: Path) -> DoneProof | None:
     actions: list[LoggedAction] = []
     done_message: str | None = None
     done_step: int | None = None
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(), as in load_rows
         if not line.strip():
             continue
         row = json.loads(line)

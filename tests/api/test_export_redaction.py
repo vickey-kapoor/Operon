@@ -18,9 +18,12 @@ from operon.core import vault
 from operon.core.secret_text import saved_json
 from operon.models.capture import CaptureFrame
 from operon.models.common import RunStatus
-from operon.models.policy import ActionType
+from operon.models.execution import ExecutedAction
+from operon.models.policy import ActionType, AgentAction
 from operon.models.state import AgentState
 from operon.store.background_writer import bg_writer
+from operon.store.private_screens import log_rows
+from operon.store.run_logger import append_step_log
 from tests.agent.test_kan426_saved_files import (
     BACKENDS,
     _Responses,
@@ -28,6 +31,7 @@ from tests.agent.test_kan426_saved_files import (
     _step,
     _unreadable,
 )
+from tests.fixtures.step_rows import step_row
 
 RUN_ID = "run-clean"
 VAULT_VALUE = "hunter2-vault-value-XYZ"
@@ -394,3 +398,17 @@ def test_no_export_carries_the_owner_file(run: Path, tmp_path: Path, how: str) -
         if how != "raw":
             dropped = json.loads(archive.read("export_manifest.json"))["dropped"]
             assert any(row["file"].endswith("owner.json") for row in dropped)
+
+
+def test_a_secret_step_is_still_found_when_its_row_holds_an_odd_line_mark(tmp_path: Path) -> None:
+    """KAN-503: the row was cut in two and lost, so with the vault entry since deleted the images shipped."""
+    mark = "one\u2028two\u2029three\x85four"
+    run_dir = tmp_path / "run"
+    (run_dir / "step_1").mkdir(parents=True)
+    Image.new("RGB", (4, 4)).save(run_dir / "step_1" / "after.png")
+    action = AgentAction(action_type=ActionType.TYPE, text="{{secret:gone}}")
+    append_step_log(run_dir / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    write_clean_zip(run_dir, tmp_path / "out.zip")
+    assert "step_1/after.png" not in zipfile.ZipFile(tmp_path / "out.zip").namelist()
+    assert [row["step_index"] for row in log_rows(run_dir)] == [1]
+    assert effective_secret_steps(run_dir, stored=[]) == {1}

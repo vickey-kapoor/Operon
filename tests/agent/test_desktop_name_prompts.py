@@ -138,7 +138,8 @@ def test_the_built_backends_keep_their_wording_elsewhere(monkeypatch, environmen
 
 # KAN-615: the tool notes are the same on every machine, so they name no one desktop's apps.
 def test_the_tool_notes_fit_windows_and_linux() -> None:
-    notes = {name: (prompts_dir() / "tools" / f"{name}.md").read_text(encoding="utf-8") for name in ("list_dir", "run_shell")}
+    notes = {name: (prompts_dir() / "tools" / f"{name}.md").read_text(encoding="utf-8") for name in ("list_dir", "run_shell", "write_file")}
     assert "File Explorer" not in notes["list_dir"] and "a file manager" in notes["list_dir"]
     assert 'on Windows run_shell(command="Get-ChildItem Documents/photos' in notes["run_shell"]
     assert 'on Linux run_shell(command="ls -l Documents/photos")' in notes["run_shell"]
+    assert "Notepad" not in notes["write_file"] and "edit it in a text editor" in notes["write_file"]

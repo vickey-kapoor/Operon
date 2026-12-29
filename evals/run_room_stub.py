@@ -27,7 +27,7 @@ NOTE = "Please give the price in euros"
 KEEP = "Keep the old booking, do not delete it"
 PROPOSE_AGAIN = "propose the next action again"  # Operon's words for an action the person has just OK'd
 FORM = ("Robin Example", "Is the shop open on Sunday?")
-QUESTION = "Please sign in for me: press Take control, type your password, then give control back."
+QUESTION = "Please sign in for me: press Take over, type your password, then hand back."
 
 
 def move(kind: str, words: str = "", **args: Any) -> Move:

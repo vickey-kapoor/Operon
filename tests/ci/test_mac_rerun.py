@@ -22,6 +22,7 @@ mr = load_script("mac_rerun")
 REPO = "o/r"
 SHA = "a" * 40
 NEW = "b" * 40
+ROOM = "Run room tasks (Mac)"
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 
 
@@ -39,6 +40,9 @@ class GitHub:
         self.pulls = {"feat": SHA}
         self.refs = {"main": SHA, "feat": SHA}
         self.jobs: dict[int, dict[str, Any]] = {}
+        self.room: dict[int, dict[str, Any]] = {}  # a run's "Run room tasks (Mac)" job, only for the runs listed
+        self.more: list[dict[str, Any]] = []  # other jobs of every run
+        self.other_notes: dict[int, str] = {}  # a job id -> a note that differs from ``notes``
         self.notes = mr.DROPPED_NOTE + " even after multiple attempts"
         self.posts: list[list[str]] = []
         self.gets: list[str] = []
@@ -76,11 +80,16 @@ class GitHub:
             assert re.search(r"created=%3E%3D\d{4}-\d\d-\d\dT", path), path
             return {"workflow_runs": self.runs if path.endswith("&page=1") else []}
         if found := re.search(r"/actions/runs/(\d+)/jobs\?filter=latest", path):
-            return {"jobs": [{"id": 9999, "name": "Lint", "conclusion": "success"}, self.job(int(found[1]))]}
+            run_id = int(found[1])
+            jobs = [{"id": 9999, "name": "Lint", "conclusion": "success"}, self.job(run_id), *self.more]
+            if run_id in self.room:
+                jobs.append({"id": run_id * 10 + 1, "name": ROOM, "conclusion": "cancelled", "runner_id": 0,
+                             "steps": [], **self.room[run_id]})
+            return {"jobs": jobs}
         if found := re.search(r"/actions/runs/(\d+)$", path):
             return next(run for run in self.runs if run["id"] == int(found[1]))
-        if "/check-runs/" in path:
-            return [{"message": self.notes}]
+        if found := re.search(r"/check-runs/(\d+)/", path):
+            return [{"message": self.other_notes.get(int(found[1]), self.notes)}]
         if "/pulls?" in path:
             branch = unquote(path.split("head=o:")[1].split("&")[0])
             sha = self.pulls.get(branch)
@@ -221,6 +230,74 @@ def test_each_reason_to_leave_a_run_alone(monkeypatch: pytest.MonkeyPatch, capsy
     for name, value in setup.items():
         setattr(github, name, value)
     _leave(monkeypatch, capsys, github, reason)
+
+
+# ---------- KAN-603: the second Mac job, "Run room tasks (Mac)" ----------
+
+GREEN = {"conclusion": "success", "runner_id": 5, "steps": [{}]}
+
+
+def test_the_room_job_name_is_the_one_ci_gives_its_mac_leg() -> None:
+    job = CI["jobs"]["run-room-tasks"]
+    (mac,) = [row for row in job["strategy"]["matrix"]["include"] if row["os"].startswith("macos")]
+    assert job["name"].replace("${{ matrix.system }}", mac["system"]) == ROOM == mr.ROOM_JOB_NAME
+    assert mr.JOB_NAMES == (mr.JOB_NAME, mr.ROOM_JOB_NAME)
+
+
+def test_a_dropped_room_job_alone_is_re_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    github = GitHub(_run())
+    github.jobs, github.room = {1: GREEN}, {1: {}}
+    assert [r.run_id for r in _sweep(monkeypatch, github)] == [1]
+    assert github.reruns() == ["repos/o/r/actions/jobs/11/rerun"]
+
+
+def test_both_mac_jobs_dropped_are_re_run_in_one_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    github = GitHub(_run())
+    github.room = {1: {}}
+    assert [r.run_id for r in _sweep(monkeypatch, github)] == [1]
+    assert github.posts == [["repos/o/r/actions/runs/1/rerun-failed-jobs"]]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"name": "Run room tasks (Linux)", "conclusion": "failure"}, {"name": "Lint", "conclusion": "cancelled"},
+     {"name": "Type check", "conclusion": None}],
+)
+def test_beside_another_bad_job_only_one_mac_job_is_re_run(
+    monkeypatch: pytest.MonkeyPatch, other: dict[str, Any]
+) -> None:
+    """Re-running all failed jobs would re-run the real failure too: one dropped job now, the next sweep the other."""
+    github = GitHub(_run())
+    github.room, github.more = {1: {}}, [{"id": 5, "runner_id": 3, "steps": [{}], **other}]
+    assert len(_sweep(monkeypatch, github)) == 1
+    assert github.reruns() == ["repos/o/r/actions/jobs/10/rerun"]
+
+
+@pytest.mark.parametrize(
+    "room", [{"conclusion": "failure", "runner_id": 5, "steps": [{}]}, {"runner_id": 5}],
+)
+def test_a_room_job_that_really_failed_is_never_re_run(monkeypatch: pytest.MonkeyPatch, room: dict[str, Any]) -> None:
+    github = GitHub(_run())
+    github.room = {1: room}
+    _sweep(monkeypatch, github)
+    assert github.reruns() == ["repos/o/r/actions/jobs/10/rerun"]  # the test job's drop only
+    github = GitHub(_run())
+    github.jobs, github.room = {1: GREEN}, {1: room}
+    assert _sweep(monkeypatch, github) == [] and github.posts == []
+
+
+def test_a_room_job_cancelled_by_a_newer_push_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    github = GitHub(_run())
+    github.jobs, github.room, github.other_notes = {1: GREEN}, {1: {}}, {11: "Canceling since a newer request"}
+    assert _sweep(monkeypatch, github) == [] and github.posts == []
+
+
+def test_two_dropped_jobs_keep_the_attempt_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    github = GitHub(_run(attempt=4))
+    github.room = {1: {}}
+    _leave(monkeypatch, capsys, github, "attempt 4: re-run it by hand")
 
 
 def test_green_and_unfinished_runs_are_not_looked_at(monkeypatch: pytest.MonkeyPatch) -> None:

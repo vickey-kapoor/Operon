@@ -142,6 +142,7 @@ STUB_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
   *"/jobs?"*) [ -z "${STUB_FAIL_JOBS:-}" ] || exit 1; jq -r "${@: -1}" "$STUB_JOBS" ;;
+  *"/check-runs/${STUB_OTHER_ID:-none}/annotations"*) printf 'Canceling since a newer request\\n' ;;
   *"/annotations"*) [ -z "${STUB_FAIL_NOTES:-}" ] || exit 1; printf '%s\\n' "$STUB_NOTES" ;;
   "api repos/"*) printf '%s\\n' "$STUB_MAIN_SHA" ;;
   "issue list"*) printf '%s' "$STUB_OPEN" ;;
@@ -172,6 +173,7 @@ def _run_report(tmp_path: Path, results: str, main_sha: str, open_issues: str = 
         "RUN_ID": "1",
         "RUN_ATTEMPT": "1",
         "MAC_RESULT": "success",
+        "ROOM_RESULT": "success",
         "MAC_MAX_ATTEMPTS": REPORT["env"]["MAC_MAX_ATTEMPTS"],
         **extra,
     }
@@ -307,6 +309,74 @@ def test_a_cancelled_job_that_is_not_the_mac_one_is_reported_without_asking_abou
     calls = _run_report(tmp_path, "cancelled success", "abc123")
     assert not any("/jobs?" in c for c in calls)
     assert any("Tests failed on main" in c for c in calls)
+
+
+ROOM_NAME = "Run room tasks (Mac)"
+
+
+def _room_report(tmp_path: Path, results: str, *, mac: str = "success", room: str = "cancelled",
+                 others: tuple[dict[str, Any], ...] = (), **extra: str) -> list[str]:
+    """KAN-603: the second Mac job. ``mac`` and ``room`` are the two needs results; a bad one is a drop."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    dropped = {"conclusion": "cancelled", "runner_id": 0, "steps": []}
+    listed = [{"id": 54, "name": "Lint", "conclusion": "success"}, {"id": 90, "name": "Nightly report", "conclusion": None}]
+    listed += [{"id": 55, "name": MAC_NAME, **dropped}] if mac != "success" else []
+    listed += [{"id": 56, "name": ROOM_NAME, **dropped}] if room != "success" else []
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps({"jobs": [*listed, *others]}), encoding="utf-8")
+    env = {"MAC_RESULT": mac, "ROOM_RESULT": room, "STUB_JOBS": str(jobs), "STUB_NOTES": NOTE, **extra}  # extra wins
+    return _run_report(tmp_path, results, "abc123", "7\n", **env)
+
+
+@needs_bash
+@needs_jq
+@pytest.mark.parametrize(
+    ("results", "mac", "room"),
+    [("success cancelled success", "success", "cancelled"), ("cancelled abandoned", "cancelled", "abandoned"),
+     ("success cancelled", "cancelled", "success")],
+)
+def test_dropped_run_room_mac_job_only_warns(tmp_path: Path, results: str, mac: str, room: str) -> None:
+    assert _writes_to_issues(_room_report(tmp_path, results, mac=mac, room=room)) == []
+    assert "::warning::No Mac was available" in (tmp_path / "stdout.txt").read_text(encoding="utf-8")
+
+
+@needs_bash
+@needs_jq
+def test_both_mac_jobs_dropped_on_the_last_attempt_get_the_no_mac_issue(tmp_path: Path) -> None:
+    (comment,) = _writes_to_issues(
+        _room_report(tmp_path, "cancelled cancelled", mac="cancelled", RUN_ATTEMPT="4"))
+    assert comment.startswith("issue comment 7")
+    assert "no Mac for the Mac tests" in (tmp_path / "body.md").read_text(encoding="utf-8")
+
+
+@needs_bash
+@needs_jq
+@pytest.mark.parametrize(
+    "case",
+    [
+        # Another leg of the matrix failed: the needs result alone cannot show it, the job list does.
+        {"results": "success failure", "room": "failure",
+         "others": ({"id": 57, "name": "Run room tasks (Linux)", "conclusion": "failure"},)},
+        {"results": "failure cancelled", "room": "cancelled"},  # and something else in the run
+        {"results": "success failure", "room": "failure", "others": (
+            {"id": 56, "name": ROOM_NAME, "conclusion": "failure", "runner_id": 4, "steps": [{}]},), "listed": False},
+        {"results": "success cancelled", "room": "cancelled", "extra": {"STUB_OTHER_ID": "56"}},
+        {"results": "cancelled cancelled", "mac": "cancelled", "room": "cancelled", "extra": {"STUB_OTHER_ID": "56"}},
+    ],
+)
+def test_a_run_room_failure_is_still_reported(tmp_path: Path, case: dict[str, Any]) -> None:
+    room = case["room"] if case.get("listed", True) else "success"
+    calls = _room_report(tmp_path, case["results"], mac=case.get("mac", "success"), room=room,
+                         others=case.get("others", ()), **{"ROOM_RESULT": case["room"], **case.get("extra", {})})
+    (write,) = _writes_to_issues(calls)
+    assert write.startswith("issue comment 7")
+    assert "Job results:" in (tmp_path / "body.md").read_text(encoding="utf-8")
+
+
+def test_the_report_names_the_room_job_the_re_run_script_names() -> None:
+    script = load_script("mac_rerun")
+    assert REPORT["env"]["ROOM_RESULT"] == "${{ needs.run-room-tasks.result }}"
+    assert f'.name == "{script.ROOM_JOB_NAME}"' in REPORT["steps"][0]["run"]
 
 
 def test_the_report_and_the_re_run_script_agree() -> None:

@@ -738,8 +738,9 @@ jobs:
     #   flaky test; the issue keeps both links.
     # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
     #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
-    # - A Mac job that GitHub dropped for want of a free Mac, with nothing else wrong, is not a failure:
-    #   mac-rerun.yml re-runs it. After the last attempt it gets its own issue. Any doubt reports as a failure.
+    # - Mac jobs (Test, Run room tasks) that GitHub dropped for want of a free Mac, with nothing else wrong, are
+    #   not a failure: mac-rerun.yml re-runs them. After the last attempt they get their own issue. Any doubt
+    #   reports as a failure.
     name: Nightly report
     needs: [test, test-windows, test-macos, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, run-room-tasks, run-room-report, live-server, evals]
     if: >-
@@ -754,7 +755,7 @@ jobs:
       contents: read
       issues: write
       actions: read  # KAN-247: download the scorecards of this run and the last scheduled one
-      checks: read  # the Mac job's annotation says whether GitHub dropped it
+      checks: read  # a Mac job's annotation says whether GitHub dropped it
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -765,6 +766,7 @@ jobs:
       RUN_ID: ${{ github.run_id }}
       RUN_ATTEMPT: ${{ github.run_attempt }}
       MAC_RESULT: ${{ needs.test-macos.result }}
+      ROOM_RESULT: ${{ needs.run-room-tasks.result }}  # the whole matrix: the job list says which leg
       MAC_MAX_ATTEMPTS: "4"  # MAX_ATTEMPTS in scripts/mac_rerun.py
     steps:
       - name: Open, update or close the nightly-failure issue
@@ -791,24 +793,37 @@ jobs:
               *) failed=yes; all_success=no; bad=$((bad + 1)) ;;
             esac
           done
-          # True only when GitHub dropped this attempt's Mac job; an error or anything unexpected is false.
+          test_bad=0
+          if [ "$MAC_RESULT" != success ] && [ "$MAC_RESULT" != skipped ]; then test_bad=1; fi
+          room_bad=0
+          if [ "$ROOM_RESULT" != success ] && [ "$ROOM_RESULT" != skipped ]; then room_bad=1; fi
+          # True only when every job of this attempt that did not pass is a Mac job GitHub dropped, and each bad
+          # Mac result has one; an error or anything unexpected is false.
           mac_dropped() {
-            local id notes
-            id=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.name == "Test (macOS, Python 3.14)" and .conclusion == "cancelled" and .runner_id == 0 and .steps == []) | .id') || return 1
-            [[ "$id" =~ ^[0-9]+$ ]] || return 1
-            notes=$(gh api "repos/$REPO/check-runs/$id/annotations?per_page=100" --jq '.[].message') || return 1
-            grep -q "The job was not acquired by Runner of type hosted" <<< "$notes"
+            local listed id name notes found_test=0 found_room=0
+            listed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | if (.name == "Test (macOS, Python 3.14)" or .name == "Run room tasks (Mac)") and .conclusion == "cancelled" and .runner_id == 0 and .steps == [] then "\(.id) \(.name)" else "0 other" end') || return 1
+            while read -r id name; do
+              case "$name" in
+                "Test (macOS, Python 3.14)") found_test=1 ;;
+                "Run room tasks (Mac)") found_room=1 ;;
+                *) return 1 ;;
+              esac
+              [[ "$id" =~ ^[0-9]+$ ]] || return 1
+              notes=$(gh api "repos/$REPO/check-runs/$id/annotations?per_page=100" --jq '.[].message') || return 1
+              grep -q "The job was not acquired by Runner of type hosted" <<< "$notes" || return 1
+            done <<< "$listed"
+            [ "$found_test" = "$test_bad" ] && [ "$found_room" = "$room_bad" ]
           }
           no_mac=no
-          if [ "$bad" = 1 ] && [ "$MAC_RESULT" != success ] && [ "$MAC_RESULT" != skipped ] && mac_dropped; then
+          if [ "$bad" -gt 0 ] && [ "$bad" = "$((test_bad + room_bad))" ] && mac_dropped; then
             no_mac=yes
           fi
           printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
           if [ "$no_mac" = yes ]; then
             if [ "$RUN_ATTEMPT" -lt "$MAC_MAX_ATTEMPTS" ]; then
-              echo "::warning::No Mac was available for the Mac tests (attempt $RUN_ATTEMPT of $MAC_MAX_ATTEMPTS): the job will be re-run."
+              echo "::warning::No Mac was available for the Mac tests (attempt $RUN_ATTEMPT of $MAC_MAX_ATTEMPTS): the dropped jobs will be re-run."
             else
-              printf '\nGitHub had no Mac for the Mac tests on attempt %s. It is not re-run automatically any more: re-run that job by hand.\n' "$RUN_ATTEMPT" >> body.md
+              printf '\nGitHub had no Mac for the Mac tests on attempt %s. It is not re-run automatically any more: re-run the dropped jobs by hand.\n' "$RUN_ATTEMPT" >> body.md
               if [ -n "$existing" ]; then
                 gh issue comment "$existing" --repo "$REPO" --body-file body.md
               else
@@ -889,7 +904,7 @@ jobs:
           retention-days: 30
 
       - name: Free score, comment the line when it is not the same
-        # A re-run of the Mac job re-runs this job: comment once a night.
+        # A re-run of a Mac job re-runs this job: comment once a night.
         if: github.event_name == 'schedule' && github.run_attempt == 1
         continue-on-error: true
         timeout-minutes: 2

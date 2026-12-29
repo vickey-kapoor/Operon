@@ -1,8 +1,8 @@
-"""Re-run the macOS test job when GitHub dropped it because no Mac was free.
+"""Re-run the macOS jobs of CI that GitHub dropped because no Mac was free.
 
 A dropped job ends "cancelled" with no runner and no steps, and its check run says it was not acquired. A job
-cancelled by a newer push looks the same except for that note, so the note decides. Only that one job is re-run
-(GitHub also re-runs the jobs that need it), and only in the newest run of its concurrency group: re-running an
+cancelled by a newer push looks the same except for that note, so the note decides. Only dropped jobs are re-run
+(GitHub also re-runs the jobs that need them; see ``dropped_jobs`` for two at once), and only in the newest run of its concurrency group: re-running an
 older run would cancel the newer one (ci.yml has cancel-in-progress).
 
 A run started or re-run with GITHUB_TOKEN fires no ``workflow_run`` event, so this script waits for what it
@@ -30,6 +30,8 @@ import gate_common
 WORKFLOW = "ci.yml"
 GATE_WORKFLOW = "pr-gate.yml"
 JOB_NAME = "Test (macOS, Python 3.14)"
+ROOM_JOB_NAME = "Run room tasks (Mac)"  # KAN-603: the Mac leg of the run-room-tasks matrix
+JOB_NAMES = (JOB_NAME, ROOM_JOB_NAME)
 DROPPED_NOTE = "The job was not acquired by Runner of type hosted"
 # A run is re-run only while its attempt is below this (re-runs by hand count). ci.yml's nightly report holds the
 # same number as MAC_MAX_ATTEMPTS; a test keeps the two equal.
@@ -173,13 +175,8 @@ def stale_head(repo: str, run: dict[str, Any]) -> str | None:
     return None if tip == sha else "the branch has a newer commit"
 
 
-def dropped_job(repo: str, run_id: int) -> tuple[int | None, str]:
-    """The id of the run's dropped Mac job, or None and why it is not one."""
-    jobs = read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100", "jobs")
-    mac = [job for job in jobs if job.get("name") == JOB_NAME]
-    if len(mac) != 1:
-        return None, "it has no Mac job"
-    job = mac[0]
+def dropped_id(repo: str, job: dict[str, Any]) -> tuple[int | None, str]:
+    """The id of a Mac job that GitHub dropped, or None and why it was not dropped."""
     if job.get("conclusion") != "cancelled":
         return None, f"the Mac job ended {job.get('conclusion')}, not dropped"
     if job.get("runner_id") != 0 or job.get("steps") != []:
@@ -195,8 +192,40 @@ def dropped_job(repo: str, run_id: int) -> tuple[int | None, str]:
     return job_id, "dropped"
 
 
-def consider(repo: str, run: dict[str, Any], runs: list[dict[str, Any]]) -> tuple[int | None, str]:
-    """The job to re-run, or None and the reason to leave this run alone."""
+class Target(NamedTuple):
+    path: str  # what to post to
+    label: str  # what that re-runs, for the log
+
+
+def dropped_jobs(repo: str, run_id: int) -> tuple[Target | None, str]:
+    """What re-runs the run's dropped Mac jobs, or None and why nothing does.
+
+    Two drops with nothing else wrong share one attempt (all failed jobs). Beside any other job that did not
+    pass, that would re-run a real failure too, so only one dropped job is re-run; the next sweep looks again.
+    """
+    jobs = read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100", "jobs")
+    mac = [job for job in jobs if job.get("name") in JOB_NAMES]
+    if not mac or len({job["name"] for job in mac}) != len(mac):
+        return None, "it has no Mac job"
+    dropped: list[int] = []
+    reasons: list[str] = []
+    for job in sorted(mac, key=lambda job: job.get("conclusion") == "success"):  # a bad job gives the reason
+        job_id, why = dropped_id(repo, job)
+        if job_id is None:
+            reasons.append(why)
+        else:
+            dropped.append(job_id)
+    if not dropped:
+        return None, reasons[0]
+    others_passed = all(job.get("conclusion") in ("success", "skipped") for job in jobs if job.get("id") not in dropped)
+    if len(dropped) > 1 and others_passed:
+        label = "jobs " + " and ".join(map(str, dropped))
+        return Target(f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs", label), "dropped"
+    return Target(f"repos/{repo}/actions/jobs/{dropped[0]}/rerun", f"job {dropped[0]}"), "dropped"
+
+
+def consider(repo: str, run: dict[str, Any], runs: list[dict[str, Any]]) -> tuple[Target | None, str]:
+    """What to re-run, or None and the reason to leave this run alone."""
     if _head_repo(run) != repo:
         return None, "it comes from a fork"
     if group_of(run) is None:
@@ -207,15 +236,15 @@ def consider(repo: str, run: dict[str, Any], runs: list[dict[str, Any]]) -> tupl
     attempt = gate_common.positive_id(run.get("run_attempt"))
     if attempt is None:
         raise Unreadable("the run has no attempt number")
-    job_id, why = dropped_job(repo, run["id"])
-    if job_id is None:
+    target, why = dropped_jobs(repo, run["id"])
+    if target is None:
         return None, why
     if attempt >= MAX_ATTEMPTS:
         return None, f"the Mac job was dropped, but this was attempt {attempt}: re-run it by hand"
     stale = stale_head(repo, run)
     if stale:
         return None, stale
-    return job_id, "dropped"
+    return target, "dropped"
 
 
 def still_current(repo: str, run: dict[str, Any], now: datetime) -> str | None:
@@ -253,25 +282,25 @@ def sweep(repo: str, now: datetime, dry_run: bool, in_flight: Collection[int] = 
             continue
         name = f"run {run['id']} ({run.get('event')}, {run.get('head_branch')}, attempt {run.get('run_attempt')})"
         try:
-            job_id, why = consider(repo, run, runs)
-            if job_id is not None:
+            target, why = consider(repo, run, runs)
+            if target is not None:
                 why = still_current(repo, run, now) or why
                 if why != "dropped":
-                    job_id = None
+                    target = None
         except Unreadable as exc:
             tell(run["id"], f"{name}: skipped, could not read: {exc}")
             continue
-        if job_id is None:
+        if target is None:
             tell(run["id"], f"{name}: left alone, {why}")
             continue
         if dry_run:
-            tell(run["id"], f"{name}: would re-run job {job_id}")
-        elif not post(f"repos/{repo}/actions/jobs/{job_id}/rerun"):
-            tell(run["id"], f"{name}: the re-run of job {job_id} was refused or failed")
+            tell(run["id"], f"{name}: would re-run {target.label}")
+        elif not post(target.path):
+            tell(run["id"], f"{name}: the re-run of {target.label} was refused or failed")
             fine = False
             continue
         else:
-            tell(run["id"], f"{name}: re-ran job {job_id}")
+            tell(run["id"], f"{name}: re-ran {target.label}")
         wakes = run.get("event") == "pull_request" or (group_of(run) or ("",))[0] == "dispatch"
         done.append(Rerun(run["id"], run["run_attempt"], wakes))
     return done, fine

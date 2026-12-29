@@ -35,7 +35,7 @@ const ctx = {
   given: { files: [], folder: null }, renderGiven: () => {}, renderOptions: () => {},
   currentRunId: "run-a",
   lastRun: { done: false },
-  control: { queue: Promise.resolve(), busy: false },
+  control: { queue: Promise.resolve(), busy: false }, setText: (node, words) => { node.textContent = words; }, renderFollowHint() {},
   answered: null,
   stepLog: null,
   $: (id) => fields[id] || (fields[id] = field()),

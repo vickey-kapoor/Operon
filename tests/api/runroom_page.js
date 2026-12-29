@@ -34,6 +34,7 @@ function page(room, options) {
       get hidden() { return "hidden" in attrs; },
       set hidden(v) { if (v) attrs.hidden = ""; else delete attrs.hidden; },
       get src() { return attrs.src || ""; }, set src(v) { attrs.src = String(v); },
+      get href() { return attrs.href || ""; }, set href(v) { attrs.href = String(v); },
       setAttribute(k, v) { if (k === "class") node.className = v; else attrs[k] = String(v); },
       getAttribute(k) { return k in attrs ? attrs[k] : null; },
       removeAttribute(k) { delete attrs[k]; },
@@ -147,13 +148,14 @@ function page(room, options) {
   function fire(node, type, extra) {
     const ev = Object.assign({ type, target: node, button: 0, defaultPrevented: false,
       preventDefault() { this.defaultPrevented = true; } }, extra);
-    for (let n = node; n; n = n.parentNode) (n.on[type] || []).forEach((fn) => fn(ev));
+    for (let n = node; n; n = n.parentNode) { ev.currentTarget = n; (n.on[type] || []).forEach((fn) => fn(ev)); }
     (doc.on[type] || []).forEach((fn) => fn(ev));
     return ev;
   }
 
   const server = { run: null, posts: [], fetched: [], others: [], fail: null };
   const timers = [];
+  const held = [];
   let made = 0;
   function reply(path, method, body) {
     if (method !== "GET") {
@@ -161,6 +163,7 @@ function page(room, options) {
       return server.fail || [200, {}];
     }
     if (path === "/app/api/runs/r1") return [200, server.run];
+    if (path === "/app/api/runs/gone") return [404, { detail: "no such task" }];
     if (path === "/app/api/runs/r1/report") return [200, { run_id: "r1", state: server.run.state, cost_usd: 0.04,
       summary_card: { done: [], values: [], checked: [], could_not: [], final_answer: "" } }];
     if (path.startsWith("/app/api/runs?")) return [200, { runs: server.others }];
@@ -174,7 +177,10 @@ function page(room, options) {
       return Promise.resolve({ ok: true, status: 200, blob: () => Promise.resolve({}) });
     }
     const [status, body] = reply(path, method, init && init.body ? JSON.parse(init.body) : undefined);
-    return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
+    const answer = { ok: status < 400, status, json: () => Promise.resolve(body) };
+    // A test may hold what was sent: it stays on its way until the test calls release().
+    if (method !== "GET" && server.hold) return new Promise((r) => held.push(() => r(answer)));
+    return Promise.resolve(answer);
   }
 
   const window = {
@@ -213,6 +219,7 @@ function page(room, options) {
 
   const api = {
     $, doc, server, watchers, fire, settle, all,
+    async release() { held.splice(0).forEach((go) => go()); await settle(); },
     async open(run) {
       server.run = run;
       vm.runInContext(fs.readFileSync(room + "/runroom.js", "utf8"), context);

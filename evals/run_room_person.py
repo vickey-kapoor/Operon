@@ -1,6 +1,6 @@
 """The person at the Run room page for one live turn (``evals.run_room_live``, KAN-603), in a headless Chromium.
 
-It acts on what the page shows (an approval, a question, a plan, Take control), never on a step number, because a live
+It acts on what the page shows (an approval, a question, a plan, Take over), never on a step number, because a live
 model may take another path. It collects what was wrong with the page (``problems``) and whether the task ever reached
 the moment it is about (``missed``). It judges the page only; whether the model solved the task is the runner's.
 """
@@ -71,7 +71,7 @@ class Person:
         page = self.page
         page.on("console", lambda msg: self.problem(f"console error: {msg.text}") if msg.type == "error" else None)
         page.on("pageerror", lambda exc: self.problem(f"page error: {exc}"))
-        page.on("dialog", lambda dialog: dialog.accept())  # "Stop this run?": a person says OK
+        page.on("dialog", lambda dialog: dialog.accept())  # the page's alert when something failed: a person says OK
         page.on("response", self.responses.append)
 
         def requested(request: Any) -> None:

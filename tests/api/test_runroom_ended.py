@@ -84,7 +84,7 @@ const ctx = {
   currentRunId: "r1", lastRun: null, stepLog: null, view: { picked: null, you: null }, recentRuns: [],
   navigate: (to) => went.push(to), showPicture() {}, syncRow: () => false, renderSidebar() {}, renderRunFiles() {},
   renderPlan() {}, renderTail() {}, updateLiveView() {}, updateControl() {}, showHeldNote() {},
-  inControl: () => false, followUpSending: false, control: { was: false },
+  inControl: () => false, boxSending: false, control: { was: false },
 };
 ctx.newStepLog = () => { ctx.stepLog = { rows: {}, order: [], asked: {} }; };
 ctx.mergeSteps = (steps) => steps.forEach((s) => {

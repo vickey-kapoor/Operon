@@ -444,3 +444,119 @@ def test_an_ended_task_opens_at_its_top_and_one_that_ends_while_watched_shows_it
   out.watched = watched.$("talk").scrollTop;
 """)
     assert out == {"opened": 0, "watched": 250}
+
+
+def test_the_message_box_has_one_focus_ring_around_the_whole_box() -> None:
+    css = (ROOM / "runroom.css").read_text(encoding="utf-8")
+    assert ".composer-row:focus-within:has(.composer-input:focus) { border-color: transparent; outline: 2px solid" in css
+    assert ".run .composer-input:focus-visible { outline: none; }" in css
+
+
+def test_tab_stays_in_the_larger_picture_unless_the_person_drives_it(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  await p.click("expand");
+  out.alone = [];
+  for (const shiftKey of [false, true]) {
+    out.alone.push([p.fire(p.doc.activeElement, "keydown", { key: "Tab", shiftKey }).defaultPrevented, p.focused()]);
+  }
+  const d = await open(run({ in_takeover: true, live_view: true }));
+  await d.click("expand");
+  await d.key("Tab", { shiftKey: true });                 // from Close, back round to the run's keyboard
+  out.round = d.focused();
+  const sent = d.server.posts.length;
+  await d.key("Tab");                                     // the run's own key, though it is the last stop
+  out.driving = [d.focused(), d.server.posts.length > sent];
+""")
+    assert out["alone"] == [[True, "large-close"], [True, "large-close"]]
+    assert out["round"] == "live-keys" and out["driving"] == ["live-keys", True]
+
+
+def test_escape_closes_what_is_on_top_first(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  const look = () => [p.$("app").classList.contains("history"), !p.$("settings-panel").hidden, !p.$("stop-ask").hidden];
+  await p.click("stop-run");
+  await p.click("history-btn");
+  await p.click("settings-btn");
+  out.all = look();
+  await p.click("history-btn");
+  out.open = look();
+  out.after = [];
+  for (let i = 0; i < 3; i++) { await p.key("Escape"); out.after.push(look()); }
+""")
+    assert out["open"] == [True, True, True]
+    assert out["after"] == [[False, True, True], [False, False, True], [False, False, False]]
+
+
+def test_the_next_task_does_not_keep_the_last_ones_marks(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const look = (p) => [p.$("frame").classList.contains("needs-you"), p.$("frame").classList.contains("in-control"),
+    p.$("live-box").classList.contains("in-control"), p.$("run-plan").open];
+  out.marks = [];
+  for (const first of [asks({}, { plan: { steps: [{ text: "Look" }] } }), run({ in_takeover: true })]) {
+    const p = page(ROOM);
+    p.server.others = [{ run_id: "gone", intent: "Old", state: "finished", state_label: "Finished", over: true }];
+    await p.open(first);
+    p.$("run-plan").open = true;
+    const before = look(p);
+    await p.click("history-btn");
+    await p.click(p.all(p.$("recent")).find((n) => n.tag === "a" && n.href === "/app/runs/gone"));
+    out.marks.push([before, look(p), p.shown("headline-text")]);
+  }
+""")
+    (asked, after_asked, title), (held, after_held, _) = out["marks"]
+    assert asked[0] is True and held[1:3] == [True, True] and asked[3] is True
+    assert after_asked == after_held == [False, False, False, False]
+    assert title == "This task is not here"
+
+
+def test_send_stays_off_while_what_the_box_sent_is_on_its_way(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const during = async (p, after) => {
+    await p.poll(after);
+    const off = p.$("message-send").disabled;
+    const sent = p.server.posts.length;
+    p.fire(p.$("composer"), "submit");                    // Enter
+    await p.settle();
+    const again = p.server.posts.length - sent;
+    p.server.hold = false;
+    await p.release();
+    return [off, again, p.$("message-send").disabled];
+  };
+  for (const [name, first, after] of [["message", run(), run()], ["answer", asks({ kind: "question" }), asks({ kind: "question" })],
+    ["decline", asks(), asks()], ["handback", run({ in_takeover: true }), run({ in_takeover: true })]]) {
+    const p = await open(first);
+    await p.type("words");
+    p.server.hold = true;
+    await p.send();
+    out[name] = await during(p, after);
+  }
+  const b = await open(asks());                           // the card's own button
+  await b.type("words");
+  b.server.hold = true;
+  await b.click(b.button("Yes"));
+  out.card = await during(b, asks());
+  const h = await open(run({ in_takeover: true }));      // the Hand back button takes the words
+  await h.type("words");
+  h.server.hold = true;
+  await h.click("control-btn");
+  out.button = await during(h, run({ in_takeover: true }));
+""")
+    for how in ("message", "answer", "decline", "handback", "card", "button"):
+        assert out[how] == [True, 0, False], how
+
+
+def test_the_keyboard_moves_on_when_what_had_it_is_gone(tmp_path: Path) -> None:
+    out = _play(tmp_path, r"""
+  const p = await open(run());
+  await p.click("expand");
+  p.fire(p.$("live-toggle"), "click");                    // Hide picture: the opener goes with it
+  out.larger = p.focused();
+  const q = await open(run());
+  q.$("control-btn").focus();
+  await q.poll(asks({ kind: "plan" }, { plan: { steps: [{ text: "Look" }] } }));
+  out.plan = [q.$("control-btn").hidden, q.focused()];
+""")
+    assert out["larger"] == "message-input"
+    assert out["plan"] == [True, "message-input"]

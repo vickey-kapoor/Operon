@@ -845,8 +845,9 @@
   // A modal dialog still lets Tab step out to the browser itself: wrap it at both ends.
   function wrapTab(ev) {
     if (ev.key !== "Tab") return;
-    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("a[href], input, button:not(:disabled)"))
-      .filter(function (node) { return node.getClientRects().length > 0; }); // not a hidden one
+    var stops = Array.prototype.slice.call(ev.currentTarget.querySelectorAll("a[href], input, button:not(:disabled), textarea"))
+      // not a hidden one, nor a text area that Tab skips
+      .filter(function (node) { return node.getClientRects().length > 0 && !(node.tagName === "TEXTAREA" && node.tabIndex < 0); });
     var edge = ev.shiftKey ? stops[0] : stops[stops.length - 1];
     if (document.activeElement !== edge) return;
     ev.preventDefault();
@@ -1506,7 +1507,8 @@
     if (run.in_takeover && !run.done && !run.over && !control.was) { quitReplay(false); view.picked = null; }
     showPicture(); // before updateControl: the live box has to be on screen to take the keyboard
     updateControl(run);
-    if (endsNow) keepFocus(held);
+    // A task that ends, or a plan check that takes "Take over" away, passes the keyboard on.
+    if (endsNow || (held === $("control-btn") && held.hidden)) keepFocus(held);
     // A new line never pulls anyone away from a picked step or from what they scrolled up to read.
     if (!view.picked) {
       if (down && !settled) talkToEnd();
@@ -1542,6 +1544,10 @@
     $("run-ask").hidden = false;
     $("talk").scrollTop = 0;
     $("stage").classList.remove("blank");
+    $("frame").classList.remove("needs-you");
+    $("frame").classList.remove("in-control");
+    $("live-box").classList.remove("in-control");
+    $("run-plan").open = false;
     $("shots").textContent = "";
     $("run-plan").hidden = true;
     $("steps-fold").hidden = true;
@@ -2186,6 +2192,7 @@
     $("frame").appendChild($("stage"));
     showPicture();
     opener.focus();
+    keepFocus(opener); // hidden by now: on to the message box
   }
 
   function closeLarge() {
@@ -2203,6 +2210,8 @@
       if (drivesLive() && document.activeElement === $("live-keys")) ev.preventDefault();
     });
     $("large").addEventListener("close", restoreStage);
+    // Tab in the live view is the run's while the person drives it; its own handler has taken it by now.
+    $("large").addEventListener("keydown", function (ev) { if (!ev.defaultPrevented) wrapTab(ev); });
   }
 
   // ---- approve, steer and stop (KAN-391) ----
@@ -2299,6 +2308,7 @@
     var pressed = document.activeElement;
     var had = btns.indexOf(pressed) >= 0;
     btns.forEach(function (b) { b.disabled = true; });
+    boxSending = $("message-send").disabled = true;
     api("/app/api/runs/" + encodeURIComponent(run.run_id) + "/" + path, { method: "POST", body: body }).then(function () {
       answered = { runId: run.run_id, text: text, step: run.step_count, question: run.waiting && run.waiting.question };
       if (stepLog) {
@@ -2307,10 +2317,12 @@
         stepLog.tail.appendChild(el("p", "answered-line", text));
       }
       if (accepted) accepted();
+      boxDone();
       if (had) $("message-input").focus();
       refreshNow();
     }).catch(function (e) {
       btns.forEach(function (b) { b.disabled = false; });
+      boxDone();
       if (had) pressed.focus();
       if (e && e.status === 401) return;
       if (noGoodAnswer(e)) {
@@ -2551,6 +2563,14 @@
   var boxFor = null;   // the purpose the box last showed
   var draftFor = null; // the purpose the words now in it were typed for
   var heldShown = false;
+  // Something from the box, or an answer to the card above it, is on its way: Send stays off, whatever a poll draws.
+  var boxSending = false;
+
+  // An ended run is not polled again, and the open run may have changed meanwhile: set its box here.
+  function boxDone() {
+    boxSending = false;
+    if (lastRun) setComposer(lastRun);
+  }
 
   function boxPurpose(run) {
     if (!run) return "message";
@@ -2573,7 +2593,7 @@
     // KAN-554: after a run ends, the same box takes a follow-up task.
     $("composer").hidden = dead;
     input.disabled = dead;
-    $("message-send").disabled = dead || followUpSending;
+    $("message-send").disabled = dead || boxSending;
     var purpose = boxPurpose(run);
     var was = boxFor;
     var words = dead ? "This task has ended. Start a new one from the home page." : BOX_WORDS[purpose.split("|")[0]][0];
@@ -2598,7 +2618,6 @@
   // Words from the box that the server has taken: shown in the conversation, and the box is emptied of them.
   function sentFromBox(runId, text) {
     return function () {
-      $("message-send").disabled = false;
       if (runId !== currentRunId) return;
       say(runId, text);
       var input = $("message-input");
@@ -2637,7 +2656,7 @@
     ev.preventDefault();
     var input = $("message-input");
     var text = input.value.trim();
-    if (!text || !currentRunId || input.disabled) return;
+    if (!text || !currentRunId || input.disabled || boxSending) return;
     var purpose = boxPurpose(lastRun);
     var kind = purpose.split("|")[0];
     // Enter must not send words typed for something else, or turn a message into a new task by itself.
@@ -2655,7 +2674,7 @@
     }
     var note = $("message-note");
     var runId = currentRunId;
-    send.disabled = true;
+    boxSending = send.disabled = true;
     api("/app/api/runs/" + encodeURIComponent(runId) + "/message", { method: "POST", body: { note: text } }).then(function () {
       sentFromBox(runId, text)();
       note.textContent = "Sent. Operon will read it on its next step.";
@@ -2666,37 +2685,29 @@
         ? "Operon gave no good answer; your message may have arrived. Check the run before you send it again."
         : e.detail || "Could not send the message.";
       note.hidden = false;
-    }).then(function () { if (lastRun && !lastRun.done && !lastRun.over) send.disabled = false; });
+    }).then(boxDone);
   }
 
   // A new run that is told what the ended one did (KAN-554).
-  var followUpSending = false;
-
-  // The open run may not be the one followed, and an ended run is not polled again: set its box here.
-  function followUpSendingDone() {
-    followUpSending = false;
-    if (lastRun) setComposer(lastRun);
-  }
-
+  // The open run may not be the one followed by the time the server answers: each branch below checks.
   function startFollowUp(text) {
-    if (followUpSending) return;
+    if (boxSending) return;
     var after = currentRunId;
     var note = $("message-note");
     var body = { intent: text, environment: lastRun.environment, max_steps: settings.maxSteps, follow_up_of: after };
     if (settings.mode) body.permission_mode = settings.mode;
     var choice = followChoice();
     if (choice) body.model = followModelId(choice); // picked by name, also when it is the default
-    followUpSending = true;
+    boxSending = true;
     $("message-send").disabled = true;
     note.hidden = true;
     api("/app/api/runs", { method: "POST", body: body }).then(function (run) {
-      followUpSendingDone();
+      boxDone();
       refreshRuns();
       if (currentRunId === after) navigate("/app/runs/" + encodeURIComponent(run.run_id));
     }).catch(function (e) {
-      followUpSendingDone();
+      boxDone();
       if (currentRunId !== after) return;
-      $("message-send").disabled = false;
       if (e && e.status === 401) return;
       note.textContent = noGoodAnswer(e)
         ? "Operon didn't answer, and the task may have started. Look for it in the list before you press Send again."
@@ -3495,6 +3506,7 @@
     var had = document.activeElement === $("control-btn");
     control.busy = true;
     $("control-btn").disabled = true;
+    if (handing) boxSending = $("message-send").disabled = true; // the box's words go with it
     controlError("");
     // Hand back only after queued clicks and keys have been sent: /input is refused once the person is no longer in control.
     var ready = Promise.resolve();
@@ -3517,6 +3529,7 @@
         : e.detail || "Could not change who has control.");
     }).then(function () {
       control.busy = false;
+      if (handing) boxDone();
       // A button turned off loses the keyboard: it gets it back.
       if (had) { $("control-btn").disabled = false; $("control-btn").focus(); }
       refreshNow();
@@ -3834,11 +3847,12 @@
       if (ev.defaultPrevented || $("large").open) return;
       if (ev.key === "Escape" && $("folder-panel").open) { closePicker(); return; }
       if (ev.key !== "Escape" || !$("connect").hidden) return;
-      if (stopAsked) { keepGoing(); return; }
-      if (replay.key) { quitReplay(true); return; }
+      // The topmost thing goes first: the list over the page, Settings, and only then what is on the task.
       if ($("app").classList.contains("history")) { closeHistory(); return; }
       if (!isWide() && !$("sidebar").hidden) { setSidebar(false); $("sidebar-toggle").focus(); return; }
-      toggleSettings(false, true);
+      if (!$("settings-panel").hidden) { toggleSettings(false, true); return; }
+      if (stopAsked) { keepGoing(); return; }
+      if (replay.key) quitReplay(true);
     });
 
     // connect panel

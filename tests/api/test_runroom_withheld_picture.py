@@ -41,7 +41,7 @@ const nodes = {}, fetches = [], revoked = [];
 let made = 0, note = "";
 const ctx = {
   stepLog: { order: [], rows: {} }, view: { picked: null }, lastRun: null, drivesLive: () => false, inControl: () => false,
-  wantShot() {}, replayWait() {}, quitReplay() {}, live: { on: true, ws: null, objectUrl: null, shotPath: null, shotToken: 0 }, control: {},
+  wantShot() {}, replayWait() {}, quitReplay() {}, keepFocus() {}, live: { on: true, ws: null, objectUrl: null, shotPath: null, shotToken: 0 }, control: {},
   currentRunId: "r1",
   $: (id) => nodes[id] || (nodes[id] = node()),
   el: () => node(), document: { activeElement: null },

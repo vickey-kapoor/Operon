@@ -103,7 +103,7 @@ function between(a, b) {
 const code = between("  function toggleControl(noteText)", "  function sendInput(body)");
 const els = {};
 const mk = (o) => Object.assign({ value: "", disabled: false, hidden: false, textContent: "" }, o);
-["message-input", "control-btn", "control-error"].forEach((id) => { els[id] = mk({}); });
+["message-input", "message-send", "control-btn", "control-error"].forEach((id) => { els[id] = mk({}); });
 const pending = [], said = [];
 const ctx = {
   currentRunId: "r1",
@@ -115,7 +115,7 @@ const ctx = {
   controlError() {},
   flushPointer() {},
   api() { return new Promise((res, rej) => pending.push({ res, rej })); },
-  refreshNow() {},
+  refreshNow() {}, boxDone() {},
   window: { alert() {} },
   encodeURIComponent,
 };

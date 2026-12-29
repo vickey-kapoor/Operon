@@ -56,7 +56,7 @@ const ctx = {
   $: (id) => (id === "live-img" ? img : id === "live-keys" ? keys : id === "control-error" ? err : btn),
   api(url, opts) { sent.push({ url, body: opts.body }); return Promise.resolve(); },
   encodeURIComponent,
-  refreshNow() {},
+  refreshNow() {}, boxDone() {},
   document: { activeElement: null },
   setTimeout(fn, ms) { const id = nextTimer++; timers.push({ id, fn, ms, cleared: false }); return id; },
   clearTimeout(id) { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },

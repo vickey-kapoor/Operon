@@ -41,7 +41,7 @@ function el(tag, cls, text) {
 }
 function all(n) { return n.children.flatMap((c) => [c, ...all(c)]); }
 
-const els = {};
+const els = { "message-send": { disabled: false } };
 ["interrupted", "interrupted-list", "interrupted-error"].forEach((id) => { els[id] = el("div"); });
 const calls = [], went = [], alerts = [];
 let listed = [], answer;
@@ -49,7 +49,7 @@ const ctx = {
   el, $: (id) => els[id], document: { activeElement: null }, stepLog: { tail: el("div"), approvalSig: "" }, currentRunId: null,
   getKey: () => "k", encodeURIComponent,
   navigate: (to) => went.push(to),
-  refreshNow() {}, refreshRuns() {},
+  refreshNow() {}, refreshRuns() {}, boxDone() {},
   window: { alert: (t) => alerts.push(t) },
   api(path, opts) {
     calls.push([(opts && opts.method) || "GET", path]);

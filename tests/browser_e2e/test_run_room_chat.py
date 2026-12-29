@@ -176,9 +176,17 @@ def test_the_history_and_the_larger_picture_work_from_the_keyboard(
             expand = page.locator("#expand")
             expand.press("Enter")
             expect(page.locator("#large #stage")).to_be_visible()
+            for _ in range(4):  # and in the larger picture
+                page.keyboard.press("Tab")
+                assert page.evaluate("document.getElementById('large').contains(document.activeElement)")
             page.keyboard.press("Escape")
             expect(page.locator("#large")).to_be_hidden()
             expect(expand).to_be_focused()
+
+            box = page.locator("#message-input")
+            box.focus()  # one ring, around the whole box
+            expect(box).to_have_css("outline-style", "none")
+            expect(page.locator(".composer-row")).to_have_css("outline-style", "solid")
         finally:
             browser.close()
 

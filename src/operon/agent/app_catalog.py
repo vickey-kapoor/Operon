@@ -143,11 +143,15 @@ WAA_APP_LAUNCH_TARGETS: dict[str, str] = {
 
 
 def desktop_platform() -> str:
-    """``OPERON_DESKTOP_PLATFORM``: ``linux`` drives a Linux (X11) desktop; anything
-    else, the default, is the Windows desktop."""
+    """``linux`` or ``windows``: the chosen environment's own ``platform()`` (KAN-621).
+    ``live`` follows ``OPERON_DESKTOP_PLATFORM``, as does an unknown environment name."""
     from operon.core.settings import get_settings
+    from operon.environments import get_provider
 
-    return get_settings().desktop_platform
+    try:
+        return get_provider().platform()
+    except ValueError:  # an unknown OPERON_ENVIRONMENT
+        return get_settings().desktop_platform
 
 
 def on_osworld_machine() -> bool:

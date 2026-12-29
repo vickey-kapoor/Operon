@@ -45,6 +45,7 @@ from operon.core.paths import safe_run_dir
 from operon.core.secret_text import Needles, clean_text, default_masker
 from operon.core.urls import site_of
 from operon.core.vault import SecretError
+from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
 from operon.store.approval_audit import read_events
@@ -60,6 +61,8 @@ SENT_BACK_LABEL = "Done not accepted"
 # A stop that ends the run (KAN-609): with words for the person, or without.
 ANSWERED_LABEL = "Gave the answer"
 ENDED_LABEL = "Ended the task"
+GAVE_UP_LABEL = "Gave up"  # KAN-622: by the saved cause, never by the words
+WAITING_LABEL = "Waiting for you"  # the Run room compares it
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _FIELD_ROLES = frozenset({
     "textbox", "text", "entry", "edit", "input", "textarea", "searchbox", "password", "password_text", "combobox",
@@ -78,7 +81,7 @@ _CLICKS = {
 _PLAIN = {
     ActionType.SELECT: "Chose an option",
     ActionType.WAIT: "Waited",
-    ActionType.WAIT_FOR_USER: "Waiting for you",
+    ActionType.WAIT_FOR_USER: WAITING_LABEL,
     ActionType.STOP: ENDED_LABEL,
     ActionType.LAUNCH_APP: "Opened an app",
     ActionType.READ_CLIPBOARD: "Read the clipboard",
@@ -281,7 +284,7 @@ def _label(
     describe a batch child, which has no ``executed`` of its own."""
     kind = ActionType(action.action_type.value)
     if kind in (ActionType.STOP, ActionType.WAIT_FOR_USER):
-        return _PLAIN[kind]  # never reworded: the Run room compares "Waiting for you"
+        return _PLAIN[kind]  # never reworded
     if kind is ActionType.BATCH:
         return _batch_label(action, controls, executed)
     skipped = False
@@ -474,12 +477,17 @@ def _stop_words(entry: Any, thought: str) -> str:
     return str(with_plan_answer(said, plan_answer) or said or "")
 
 
-def _stop_answer(ctx: FeedContext, entry: Any, thought: str) -> str:
-    """A stop's final answer, masked and whole: the model's words, else the executor's detail."""
+def _stop_answer(ctx: FeedContext, entry: Any, thought: str, handed_over: Any = False) -> str:
+    """A stop's final answer, masked and whole: the model's words. A hand-over with none says why
+    it paused, from the executor's detail."""
     executed = entry.executed_action
     if executed.action.action_type is not ActionType.STOP:
         return ""
-    raw = _stop_words(entry, thought) or getattr(executed, "detail", None) or ""
+    raw = _stop_words(entry, thought)
+    if handed_over:
+        raw = raw or getattr(executed, "detail", None) or ""
+    elif not raw.strip():
+        return ""
     return _mask(ctx, str(raw), ANSWER_LIMIT, keep_whitespace=True)
 
 
@@ -498,14 +506,20 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         and executed.action.action_type is ActionType.STOP
         and sent_back(getattr(entry, "verification_result", None))
     )
-    label = "Waiting for you" if handed_over else step_label(executed.action, ctx.controls, executed)
+    gave_up = (
+        not (handed_over or reported or rejected)
+        and executed.action.action_type is ActionType.STOP
+        and getattr(getattr(entry, "verification_result", None), "failure_category", None) is FailureCategory.MODEL_GAVE_UP
+    )
+    label = WAITING_LABEL if handed_over else step_label(executed.action, ctx.controls, executed)
     if reported:
         label = REPORTED_LABEL
     elif rejected:
         label = SENT_BACK_LABEL
-    answer = "" if reported or rejected else _stop_answer(ctx, entry, thought)
-    # The answer may be only the executor's own detail ("Acknowledged stop"): then the model gave none.
-    if answer.strip() and _stop_words(entry, thought).strip() and not handed_over:
+    answer = "" if reported or rejected else _stop_answer(ctx, entry, thought, handed_over)
+    if gave_up:
+        label = GAVE_UP_LABEL
+    elif answer.strip() and not handed_over:
         label = ANSWERED_LABEL
     if rejected:  # no answer line shows the stop's own words or the plan's ANSWER, and the thought is another text
         said = getattr(executed.action, "text", None)
@@ -521,6 +535,7 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
         "channel": channel,
         "thought": _mask(ctx, thought, 4000),
         "answer": answer,
+        "gave_up": gave_up,
         "tools": _tool_cards(ctx, entry),
         "screenshot_url": f"/app/api/runs/{ctx.run_id}/steps/{entry.step_index}/screenshot" if image else None,
         # The picture is the screen from before the step: it has no after-image to show.
@@ -537,6 +552,7 @@ def attempt_fields(ctx: FeedContext, attempt: Any) -> dict[str, Any]:
         "channel": channel,
         "thought": "",
         "answer": "",
+        "gave_up": False,
         "tools": [],
         "screenshot_url": None,
         "screen_before": False,

@@ -99,6 +99,35 @@ get_confidence_threshold = _control.get_confidence_threshold
 consume_override_hint = _control.consume_override_hint
 
 
+def _unwrapped(executor: Any) -> Any:
+    """The executor itself, not the tool wrapper around it (``executor/tools.py``)."""
+    from operon.executor.tools import ToolExecutor
+
+    return executor.inner if isinstance(executor, ToolExecutor) else executor
+
+
+def _run_executor() -> Any:
+    """The executor of the run on screen: its loop's own, else the shared browser executor."""
+    stream = _stream()
+    own = getattr(stream.active_loop, "executor", None)
+    return _unwrapped(own) if own is not None else stream.browser_executor
+
+
+def _live_page_is_on_screen() -> bool:
+    """Whether the browser manager's page belongs to the run on screen (KAN-614). It shows the
+    shared browser executor's page: not a parallel or desktop run's, and not an earlier run's
+    that is still open before the run on screen has opened its own."""
+    stream = _stream()
+    run_id = stream.active_run_id
+    if run_id is None:
+        return True  # No run on screen: the live view is just a browser.
+    executor, shared = _run_executor(), stream.browser_executor
+    if executor is not None and shared is not None and executor is not shared:
+        return False
+    no_other = getattr(executor, "no_other_session", None)
+    return no_other is None or no_other(run_id)
+
+
 def publish_event(event: dict[str, Any]) -> None:
     """Fan out a JSON step event to all connected WS clients."""
     for q in _stream().subscribers:
@@ -109,7 +138,10 @@ def publish_event(event: dict[str, Any]) -> None:
 
 
 def publish_frame(jpeg_bytes: bytes) -> None:
-    """Fan out a raw JPEG screenshot frame to all connected WS clients."""
+    """Fan out a raw JPEG frame of the manager's live page to all connected WS clients,
+    unless another run is on screen."""
+    if not _live_page_is_on_screen():
+        return
     for q in _stream().subscribers:
         try:
             q.put_nowait(jpeg_bytes)
@@ -166,6 +198,31 @@ async def _resume_active_run(*, approve_gated_action: bool = True, question: str
     )
 
 
+async def _input_to_run_page(msg: dict) -> None:
+    """Send input to the page of the run on screen. Its picture is then that page's own
+    screenshots (``_frame_pusher``). A desktop run takes input on the HTTP route only."""
+    stream = _stream()
+    run_id = stream.active_run_id
+    executor = _run_executor()
+    send = getattr(executor, "user_input", None)
+    if run_id is None or send is None or executor is stream.desktop_executor:
+        raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
+    input_type = msg.get("input_type", "click")
+    if input_type in ("click", "dblclick") and msg.get("button", "left") != "left":
+        raise ValueError("Only the left button can be used on this run's picture.")
+    delivered = await send(
+        run_id,
+        input_type=input_type,
+        x_ratio=float(msg.get("x_ratio", 0.0)),
+        y_ratio=float(msg.get("y_ratio", 0.0)),
+        text=msg.get("text", ""),
+        key=msg.get("key", ""),
+        delta_y=int(msg.get("delta_y", 300)),
+    )
+    if not delivered:  # it has no open page
+        raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
+
+
 async def _handle_control(msg: dict) -> None:
     msg_type = msg.get("type")
 
@@ -178,25 +235,24 @@ async def _handle_control(msg: dict) -> None:
             return
         stream = _stream()
         manager = stream.browser_manager
-        # The manager shows the shared browser executor's page. A run with an executor of its own
-        # (parallel, or desktop) is not in that picture, so nothing may be typed into it.
-        own = getattr(stream.active_loop, "executor", None)
-        shared = stream.browser_executor
         try:
-            if manager is None or not manager.showing_live_page or (own is not None and shared is not None and own is not shared):
-                raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
-            await manager.inject_input(
-                x_ratio=float(msg.get("x_ratio", 0.0)),
-                y_ratio=float(msg.get("y_ratio", 0.0)),
-                input_type=msg.get("input_type", "click"),
-                text=msg.get("text", ""),
-                key=msg.get("key", ""),
-                button=msg.get("button", "left"),
-                delta_y=int(msg.get("delta_y", 300)),
-            )
-        except NoLivePageError as exc:  # say so: the person must not think it went through
+            if manager is not None and manager.showing_live_page and _live_page_is_on_screen():
+                await manager.inject_input(
+                    x_ratio=float(msg.get("x_ratio", 0.0)),
+                    y_ratio=float(msg.get("y_ratio", 0.0)),
+                    input_type=msg.get("input_type", "click"),
+                    text=msg.get("text", ""),
+                    key=msg.get("key", ""),
+                    button=msg.get("button", "left"),
+                    delta_y=int(msg.get("delta_y", 300)),
+                )
+            else:
+                await _input_to_run_page(msg)
+        except (NoLivePageError, ValueError) as exc:  # say so: the person must not think it went through
             publish_event({"type": "control_ack", "action": "inject_input", "error": error_for_api(exc)})
-            refollow = getattr(own if own is not None else shared, "refollow_live_view", None)
+            if not isinstance(exc, NoLivePageError):
+                return
+            refollow = getattr(_run_executor(), "refollow_live_view", None)
             if refollow is not None and stream.active_run_id is not None:
                 refollow(stream.active_run_id)  # so that trying again works
 
@@ -281,11 +337,12 @@ async def _frame_pusher(q: asyncio.Queue) -> None:
                 continue
         # BrowserManager is driving frames via CDP events — nothing to do here. It stays
         # registered after its screencast stops, so ask whether it is driving now (KAN-606).
-        if stream.browser_manager is not None and stream.browser_manager.showing_live_page:
+        manager = stream.browser_manager
+        if manager is not None and manager.showing_live_page and _live_page_is_on_screen():
             continue
         # A parallel run owns its own loop and executor; prefer it over the shared one.
         browser = stream.browser_executor
-        own = getattr(stream.active_loop, "executor", None)
+        own = _unwrapped(getattr(stream.active_loop, "executor", None))
         if own is not None and own is not desktop and hasattr(own, "live_frame_png"):
             browser = own
         if run_id and browser and hasattr(browser, "live_frame_png"):
@@ -325,7 +382,7 @@ async def stream(ws: WebSocket) -> None:
     # Static pages may emit no further CDP frames after this client connects.
     # The manager clears its cached frame when stopping or changing the stream.
     manager = _stream().browser_manager
-    if manager is not None:
+    if manager is not None and _live_page_is_on_screen():
         frame = manager.latest_frame
         if frame is not None:
             q.put_nowait(frame)

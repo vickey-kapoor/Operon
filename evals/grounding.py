@@ -59,6 +59,7 @@ from evals.bench_runner import (
     lost_stop,
     lost_words,
     merge_usage,
+    require_price,
     run_prices,
     task_timing,
     write_atomically,
@@ -328,13 +329,7 @@ class BackendFactory:
     """One backend per sample (fresh conversation), sharing one HTTP client."""
 
     def __init__(self, model: str, effort: str | None) -> None:
-        from operon.models.catalog import catalog
-        from operon.models.usage import price_date
-
-        # KAN-513: a model with no price counts as $0, so the cost cap would never stop the run.
-        if catalog().price("gemini", model.strip().lower(), price_date()) is None:
-            sys.exit(f"No price for model {model!r}: its calls would count as $0 and the cost cap could not stop "
-                     "the run. Nothing ran.")
+        require_price(model)  # KAN-513
         self.model, self.effort = model, effort
         self._client: Any = None
 

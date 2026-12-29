@@ -586,8 +586,13 @@ def before(folder: Path) -> tuple[float, int]:
 
 def lost_before(folder: Path) -> dict[str, Any]:
     """``bench_runner.lost_stop`` of the rows of the reports already in ``folder`` (read by ``spent_before``)."""
-    return bench_runner.lost_stop([row for path in folder.rglob("sanity-*.json")
-                                   for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []])
+    return bench_runner.lost_stop(rows_before(folder))
+
+
+def rows_before(folder: Path) -> list[dict[str, Any]]:
+    """The task rows of the reports already in ``folder`` (read by ``spent_before``)."""
+    return [row for path in folder.rglob("sanity-*.json")
+            for row in json.loads(path.read_text(encoding="utf-8")).get("results") or []]
 
 
 def write_stopped_report(out: Path, args: argparse.Namespace, tasks: list[dict[str, str]], limit: float,
@@ -678,7 +683,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
         lost = lost_before(folder)
         known = total_before - lost.get("lost_call_max_usd", 0.0)
         lost.update(reserved(count))
-        print(f"::warning::{name}: ${known:.3f}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
+        print(f"::warning::{name}: {bench_runner.total_cost_text(rows_before(folder), known, 3)}{bench_runner.lost_words(lost)} of the ${total} cap is spent; "
               "nothing started")
         write_stopped_report(folder / arm, args, tasks, total, known, lost)
         return 0

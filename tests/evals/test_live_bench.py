@@ -724,3 +724,37 @@ async def test_runs_start_only_when_the_server_is_known_to_use_one_model(reply, 
         else:
             with pytest.raises(SystemExit, match="OPERON_STUCK_MODEL"):
                 await live_bench.require_no_stuck_model(client)
+
+
+@pytest.mark.parametrize(("argv", "setting"), [(["--judge-model", "no-such-judge"], None), ([], "no-such-judge")])
+@pytest.mark.parametrize(("suite", "mode"), [("smoke", "browser"), ("full", "browser")])
+def test_kan_513_a_judge_model_with_no_price_is_refused_before_anything_runs(tmp_path, monkeypatch, argv, setting,
+                                                                             suite, mode) -> None:
+    def never(*args, **kwargs):
+        raise AssertionError("nothing may run")
+
+    monkeypatch.delenv("OPERON_BENCH_JUDGE_MODEL", raising=False)
+    if setting:
+        monkeypatch.setenv("OPERON_BENCH_JUDGE_MODEL", setting)
+    monkeypatch.setattr(live_bench, "run_task", never)
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", never)
+
+    with pytest.raises(SystemExit, match=r"judge model 'no-such-judge'.*Nothing ran\.$"):
+        live_bench.main(["--out-dir", str(tmp_path / "out"), *argv], default_suite=suite, default_mode=mode)
+
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(("suite", "mode"), [("core", "desktop"), ("core", "hybrid"), ("core", "browser")])
+def test_kan_513_a_run_that_never_asks_the_judge_needs_no_judge_price(tmp_path, monkeypatch, suite, mode) -> None:
+    class Reached(Exception):
+        pass
+
+    def reached(*args, **kwargs):
+        raise Reached
+
+    monkeypatch.setattr(live_bench.httpx, "AsyncClient", reached)
+
+    with pytest.raises(Reached):
+        live_bench.main(["--out-dir", str(tmp_path), "--judge-model", "no-such-judge"],
+                        default_suite=suite, default_mode=mode)

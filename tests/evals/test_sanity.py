@@ -511,6 +511,13 @@ def test_the_cap_is_shared_between_models(tmp_path: Path, quick: None, monkeypat
     assert s.spent_before(tmp_path / "out") == pytest.approx(0.9)
 
 
+def test_kan_513_the_spent_cap_warning_says_the_gap(tmp_path: Path, quick: None, capsys) -> None:
+    write_report(tmp_path / "out" / "claude", "claude-haiku-5-5",
+                 [row("typing", cost_usd=0.9), row("button", cost_usd=0.0, unpriced_calls=1)])
+    s.main(run_args(tmp_path), env_factory=lambda repo: FakeDesktop(), run=operon()[0])
+    assert "$0.900 known, 1 task's cost not recorded of the $1.0 cap is spent" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("gap", [{"complete": False}, {"gap": "steps_without_usage"},
                                  {"gap": "unreadable_usage_files"}, None])
 def test_an_earlier_run_with_uncounted_calls_is_charged_the_reserve(tmp_path: Path, gap: dict | None) -> None:

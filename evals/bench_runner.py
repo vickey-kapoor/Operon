@@ -232,6 +232,16 @@ def cost_text(row: dict[str, Any], digits: int = 3) -> str:
     return COST_NOT_RECORDED if is_unpriced(row) else f"${known:.{digits}f}"
 
 
+def require_price(model: str, what: str = "model") -> None:
+    """Stop before any paid call when Operon has no price for ``model``: its calls would count as $0 (KAN-513)."""
+    from operon.models.catalog import catalog
+    from operon.models.usage import price_date
+
+    if catalog().price("gemini", model.strip().lower(), price_date()) is None:
+        sys.exit(f"No price for {what} {model!r}: its calls would count as $0 and the cost cap could not stop "
+                 "the run. Nothing ran.")
+
+
 def known_cost_text(known: float, missing: int, digits: int = 4, noun: str = "task") -> str:
     """A total as it is printed: the plain figure, or with the gap said when ``missing`` rows have no recorded cost."""
     if not missing:

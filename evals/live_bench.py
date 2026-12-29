@@ -116,6 +116,7 @@ from evals.bench_runner import (
     lost_summary,
     lost_words,
     read_steps,
+    require_price,
     run_error_at,
     task_timing,
     total_cost_text,
@@ -1348,6 +1349,11 @@ def report_name(args: argparse.Namespace, started_at: str) -> str:
     return f"{mode_suite(args.mode, args.suite)}-{started_at}.json"
 
 
+def uses_judge(task: LiveTask, mode: str) -> bool:
+    """Whether ``run_task`` asks the judge model about ``task``: every other task is graded from the site or machine."""
+    return not (isinstance(task, (HybridTask, *LOCAL_TASKS)) or (mode == "desktop" and task.name in desktop_state.CHECKS))
+
+
 async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     season_run = season_for(args)
     profile = resolve_model_profile(getattr(args, "model", None), args.mode)
@@ -1355,6 +1361,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
     if not tasks:
         print("No tasks match.", file=sys.stderr)
         return 2
+    if any(uses_judge(task, args.mode) for task in tasks):
+        require_price(args.judge_model, "judge model")  # its cost counts against the cap (KAN-513)
     started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     results: list[TaskResult] = []
     stopped = None

@@ -381,12 +381,17 @@ def call_cut_off(row: dict[str, Any]) -> bool:
             or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
 
 
+def add_cut_off_reserve(row: dict[str, Any]) -> None:
+    """Record on a row a call lost to a kill, as one that may have cost ``CUT_OFF_RESERVE_USD``: the cap and the
+    report count it, ``cost_usd`` does not. Call it once per row."""
+    row["lost_calls"] = int(_amount(row.get("lost_calls")) or 0) + 1
+    row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
+
+
 def charge_cut_off(row: dict[str, Any]) -> None:
-    """Record the call a cut-off task lost on its row, as a lost call that may have cost ``CUT_OFF_RESERVE_USD``: the
-    cap and the report count it, ``cost_usd`` does not. Once per row."""
+    """``add_cut_off_reserve`` on a task row whose call was cut off (``call_cut_off``)."""
     if call_cut_off(row):
-        row["lost_calls"] = int(_amount(row.get("lost_calls")) or 0) + 1
-        row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
+        add_cut_off_reserve(row)
 
 
 def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:

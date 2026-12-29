@@ -758,3 +758,34 @@ def test_kan_513_a_run_that_never_asks_the_judge_needs_no_judge_price(tmp_path, 
     with pytest.raises(Reached):
         live_bench.main(["--out-dir", str(tmp_path), "--judge-model", "no-such-judge"],
                         default_suite=suite, default_mode=mode)
+
+
+@pytest.mark.parametrize(("mode", "recorded", "want"), [
+    ("browser", None, (1, 0.25)),
+    ("browser", {"lost_calls": 1, "lost_call_max_usd": 1.0}, (2, 1.25)),
+    ("desktop", None, (None, None)),  # /desktop/step is synchronous: nothing is in flight between steps
+])
+async def test_kan_535_a_browser_task_stopped_at_its_time_limit_adds_the_reserve(tmp_path, monkeypatch, mode,
+                                                                                  recorded, want) -> None:
+    (tmp_path / "run-slow" / "step_1").mkdir(parents=True)
+    if recorded:
+        (tmp_path / "run-slow" / "step_1" / "policy_usage.json").write_text(json.dumps(recorded))
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+    monkeypatch.setattr(live_bench.desktop_state, "CHECKS", {})  # desktop: graded by the judge, no real probe
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(202, json={"run_id": "run-slow", "status": "running", "closed_count": 0})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=0, approve_pauses=0, mode=mode)
+
+    assert any(path.endswith("/stop") for path in calls) and result.outcome == "timeout"
+    assert (result.lost_calls, result.lost_call_max_usd) == want
+    stop = live_bench.budget_stop([result], 2, 0.2)
+    assert (stop is not None) is (want[1] is not None)
+    assert summarize([result]).get("lost_calls") == want[0]

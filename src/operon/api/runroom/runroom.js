@@ -942,12 +942,12 @@
     return pickedModel && offers(choice, pickedModel) ? pickedModel : usualModel(choice);
   }
 
-  // What a start or a schedule sends: nothing for the default, so an untouched request is as it always was.
+  // What a start or a schedule sends: the model shown, the default too, so a server restarted with another default
+  // cannot run the task on one the person was not shown. Nothing where no choice is shown.
   function sentModel(env) {
     // Not loaded, or the read failed: what was picked or saved is sent, so the server checks it, never another model.
     if (!server.modelChoice) return pickedModel || settings.model || "";
-    var id = taskModel(env);
-    return id && id !== choiceFor(env).default ? id : "";
+    return taskModel(env);
   }
 
   // Every model offered in either environment, once each.

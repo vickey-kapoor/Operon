@@ -1047,6 +1047,9 @@ class RunScratch:
     was_looping: bool = False
     stuck_reason: str | None = None
     strong_step: bool = False
+    # The model that answered the turn whose calls are running, when a stronger call makes that differ from
+    # what the usage or the run says; None otherwise.
+    answered_model: str | None = None
 
     def release_backend_state(self) -> None:
         """Reset the fields that go with the backend's conversation (``_release_backend_run_state``).
@@ -1066,6 +1069,7 @@ class RunScratch:
         self.was_looping = False
         self.stuck_reason = None
         self.strong_step = False
+        self.answered_model = None
         self.file_guard_blocked = False
 
 
@@ -3637,6 +3641,7 @@ class AgentLoop:
         scratch = self._peek(run_id)
         if not (callable(held) and held(run_id)):
             scratch.strong_step = False  # a new model turn, not a replay of the last one's calls
+            scratch.answered_model = None
         use(run_id, scratch.stuck_reason is not None)
 
     def _note_stronger_call(self, ctx: StepContext) -> None:
@@ -3652,6 +3657,7 @@ class AgentLoop:
         _trace("  3 STRONGER MODEL", f"model={entry['model']!r}  reason={entry['reason']}  fell_back={entry['fell_back']}")
         scratch.stuck_reason = None
         scratch.strong_step = True
+        scratch.answered_model = (ctx.state.model or "unknown") if call["fell_back"] else call["model"]
 
     def _watch_for_stuck(self, ctx: StepContext, progress_trace: ProgressTrace) -> None:
         """KAN-574: after two failed checks in a row, or a new loop, the next model turn goes to the stronger
@@ -4240,7 +4246,10 @@ class AgentLoop:
             progress_state=state.progress_state,
             progress_trace_artifact_path=ctx.progress_trace_artifact_path,
             failure=failure,
-            decision_source=self._decision_source(decision, policy_debug, perception_debug, run_model=state.model),
+            decision_source=self._decision_source(
+                decision, policy_debug, perception_debug, run_model=state.model,
+                answered=self._peek(ctx.run_id).answered_model,
+            ),
             visual_variance=executed_action.visual_variance,
             action_channels=channels,
             structure_problems=problems,
@@ -5318,7 +5327,8 @@ class AgentLoop:
                 verification_result=verification,
                 recovery_decision=recovery,
                 decision_source=self._decision_source(
-                    decision, policy_debug, perception_debug, run_model=state.model
+                    decision, policy_debug, perception_debug, run_model=state.model,
+                    answered=self._peek(record.run_id).answered_model,
                 ),
                 action_channels=handover,
                 running_plan=state.running_plan if plan_saved() else None,
@@ -5754,17 +5764,19 @@ class AgentLoop:
         perception_debug: ModelDebugArtifacts | None = None,
         *,
         run_model: str | None = None,
+        answered: str | None = None,
     ) -> str:
         """Who chose the step's action: ``[LLM] provider:model``.
 
-        The model comes from the call's reported usage, else the backend's own label;
+        ``answered`` is the model known to have answered (a stronger call was made): usage that names another
+        is a failed call's. The model comes from the call's reported usage, else the backend's own label;
         ``[LLM] unknown`` when neither says. Readers match the ``[LLM] `` prefix.
         A leftover ``rule_name`` is not a source: the full harness that set it is gone (KAN-194)."""
         for debug in (policy_debug, perception_debug):
             usage = debug.usage if debug is not None else None
-            if usage is not None:
+            if usage is not None and answered in (None, usage.model):
                 return f"[LLM] {usage.provider}:{usage.model}"
-        label = run_model or self._model_label()  # the run's own: the label of a shared backend may be another run's
+        label = answered or run_model or self._model_label()  # the run's own: the label of a shared backend may be another run's
         return f"[LLM] {label}" if label else "[LLM] unknown"
 
     async def _execute_action(

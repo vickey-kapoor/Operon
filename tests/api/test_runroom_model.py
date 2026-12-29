@@ -264,7 +264,7 @@ def _models(bodies: list[str]) -> list[str | None]:
     return [json.loads(body).get("model") for body in bodies]
 
 
-def test_options_offers_the_models_with_their_prices_and_sends_nothing_untouched(out: dict) -> None:
+def test_options_offers_the_models_with_their_prices(out: dict) -> None:
     hidden, box, button = out["first"]
     assert hidden is False and box["value"] == "lite" and button == "Options"
     assert box["options"] == [
@@ -272,10 +272,14 @@ def test_options_offers_the_models_with_their_prices_and_sends_nothing_untouched
         ["flash", "Flash, $0.75 in and $3.75 out per million tokens"],
         ["odd", "Odd, price not known"],
     ]
+
+
+def test_an_untouched_start_sends_the_default_the_page_shows(out: dict) -> None:
+    # Named, so a server restarted with another default cannot run it on a model the person was not shown.
     start, later = out["untouched"]
-    assert start == ['{"intent":"do it","environment":"browser","max_steps":25}']
+    assert start == ['{"intent":"do it","environment":"browser","max_steps":25,"model":"lite"}']
     assert later == ['{"intent":"do it","environment":"browser","max_steps":25,"at":"2999-01-04T08:00",'
-                     '"repeat":"once"}']
+                     '"repeat":"once","model":"lite"}']
 
 
 def test_a_pick_is_for_one_task_and_is_said_on_the_closed_button(out: dict) -> None:
@@ -283,11 +287,11 @@ def test_a_pick_is_for_one_task_and_is_said_on_the_closed_button(out: dict) -> N
     assert out["kept_on_refresh"] == [True, "flash"]  # not rebuilt
     assert out["switched"] == ["flash", ["big", "flash"]]  # offered there too: kept
     first, shown, second = out["started"]
-    assert _models(first) == ["flash"] and shown == "lite" and _models(second) == [None]
+    assert _models(first) == ["flash"] and shown == "lite" and _models(second) == ["lite"]
     scheduled, shown = out["scheduled"]
     assert _models(scheduled) == ["odd"] and shown == "lite"
     assert out["after_refusal"] == "flash" and out["opened_anew"] == "lite"
-    assert out["not_there"][0] == "big" and _models(out["not_there"][1]) == [None]
+    assert out["not_there"][0] == "big" and _models(out["not_there"][1]) == ["big"]
 
 
 def test_the_usual_model_is_saved_and_a_gone_one_is_never_sent(out: dict) -> None:
@@ -297,9 +301,9 @@ def test_the_usual_model_is_saved_and_a_gone_one_is_never_sent(out: dict) -> Non
     assert [value for value, _ in box["options"][1:]] == ["lite", "flash", "odd", "big"]
     assert out["saved"] == ["flash", "flash", "flash", "Options"]
     assert _models(out["usual_sent"]) == ["flash"] and _models(out["usual_desktop"]) == ["flash"]
-    assert out["usual_elsewhere"][0] == "lite" and _models(out["usual_elsewhere"][1]) == [None]
+    assert out["usual_elsewhere"][0] == "lite" and _models(out["usual_elsewhere"][1]) == ["lite"]
     value, hidden, words, shown, bodies = out["stale"]
-    assert (value, hidden, shown) == ("", False, "lite") and _models(bodies) == [None]
+    assert (value, hidden, shown) == ("", False, "lite") and _models(bodies) == ["lite"]
     assert words == "old-one is no longer offered, so the default is used."
 
 
@@ -333,7 +337,7 @@ def test_run_again_fills_the_model_of_that_task(out: dict) -> None:
     assert value == "flash" and "model" not in note.lower() and _models(bodies) == ["flash"]
     assert "The model was Flash; it is now Odd." in out["again_changed"]
     assert out["again_dropped_own"] == "odd" and out["again_dropped"] == "lite"
-    assert out["again_default"][0] == "lite" and _models(out["again_default"][1]) == [None]
+    assert out["again_default"][0] == "lite" and _models(out["again_default"][1]) == ["lite"]
     value, note = out["again_gone"]
     assert value == "lite" and "This task used Gone, which is no longer offered. Pick a model in Options." in note
     assert out["again_none"][0] == "lite" and "model" not in out["again_none"][1].lower()

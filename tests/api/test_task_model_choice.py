@@ -482,6 +482,25 @@ async def test_a_restarted_run_whose_model_is_gone_is_refused_and_can_be_stopped
     assert stopped.json()["model"]["offered"] is False
 
 
+async def test_a_websocket_resume_of_a_run_whose_model_is_gone_says_why_and_runs_no_step(monkeypatch, tmp_path) -> None:
+    run_id = await _paused_run(monkeypatch, tmp_path, default=UNOFFERED)
+    monkeypatch.delenv("OPERON_BROWSER_MODEL")
+    loop, fake = _build(monkeypatch, tmp_path)
+    events: list[dict] = []
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)
+    monkeypatch.setattr(current_runtime().stream, "active_run_id", run_id)
+    monkeypatch.setattr(current_runtime().stream, "active_loop", None)
+    before = (loop._run_dir(run_id) / "state.json").read_text(encoding="utf-8")
+
+    await ws_stream._handle_control({"type": "resume"})
+
+    with pytest.raises(task_model.ModelNotOfferedError) as refused:  # the words REST answers with
+        task_model.check_saved_model("browser", UNOFFERED)
+    assert events == [{"type": "control_ack", "action": "resume", "error": str(refused.value)}]
+    await bg_writer.flush()
+    assert (loop._run_dir(run_id) / "state.json").read_text(encoding="utf-8") == before and fake.models == []
+
+
 async def test_stepping_a_saved_browser_run_whose_model_is_gone_answers_409(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("OPERON_BROWSER_MODEL", UNOFFERED)
     loop, _ = _build(monkeypatch, tmp_path)

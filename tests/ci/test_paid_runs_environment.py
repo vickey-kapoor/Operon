@@ -874,21 +874,48 @@ def test_a_rerun_of_the_sanity_test_never_pays_again(file: str) -> None:
         "start-vm", "run"]
 
 
-# (file, the free job that refuses "Re-run all jobs")
-_REFUSERS = [("sanity.yml", "check-inputs"), ("webgames.yml", "check-inputs"), ("mind2web.yml", "check-inputs"),
-             ("webarena.yml", "check-inputs"), ("grounding.yml", "pin-commit"), ("osworld-bench.yml", "check"),
-             ("osworld-v2-bench.yml", "check"), ("waa-bench.yml", "check")]
-# Their free job also runs in a dry run, so the step lets a dry run through.
-_REFUSERS_RUN_IN_A_DRY_RUN = ["sanity.yml", "osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml"]
+START_WORKFLOW = "osworld-vm-start.yml"
+DRY_RUN_ONLY = "${{ inputs.dry_run == 'true' }}"
+
+
+def _paid_jobs(wf: dict) -> list[tuple[str, dict, bool]]:
+    """The jobs that can spend: (id, job, whether it starts the VM). Dry-run-only jobs spend nothing."""
+    paid = []
+    for job_id, job in wf["jobs"].items():
+        starts_vm = str(job.get("uses", "")).endswith(f"/{START_WORKFLOW}")
+        if (starts_vm or _environment_name(job) == "paid-runs") and str(job.get("if", "")) != DRY_RUN_ONLY:
+            paid.append((job_id, job, starts_vm))
+    return paid
+
+
+def _refusals(wf: dict) -> list[tuple[str, dict]]:
+    """The (job id, step) that say why a second attempt ran nothing: no key, no Approve, and no step `if`."""
+    return [(job_id, step) for job_id, job in wf["jobs"].items()
+            if "environment" not in job and "uses" not in job and "secrets." not in json.dumps(job)
+            for step in job.get("steps", [])
+            if "if" not in step and all(part in step.get("run", "") for part in ("GITHUB_RUN_ATTEMPT", "Nothing ran"))]
+
+
+# The shared start is only ever called, so its callers say why.
+_PAID_WORKFLOWS = [name for name, wf in _workflows().items() if name != START_WORKFLOW and _paid_jobs(wf)]
+_REFUSERS = [(name, job_id) for name in _PAID_WORKFLOWS for job_id, _ in _refusals(_workflows()[name])]
+# Their free job also runs in a dry run, so the step lets a dry run through (the OSWorld full list's refuses that too).
+_REFUSERS_RUN_IN_A_DRY_RUN = ["sanity.yml", "osworld-bench.yml", "osworld-v2-bench.yml", "waa-bench.yml",
+                              "run-room-live.yml"]
 
 
 def _refusal_step(file: str, job: str) -> dict:
-    return next(s for s in _workflows()[file]["jobs"][job]["steps"] if s.get("name") == "Refuse to run again")
+    return next(step for job_id, step in _refusals(_workflows()[file]) if job_id == job)
+
+
+def test_every_paid_workflow_says_why_a_rerun_ran_nothing() -> None:
+    assert [name for name in _PAID_WORKFLOWS if not _refusals(_workflows()[name])] == []
+    assert {"run-room-live.yml", "osworld-full-bench.yml", *_REFUSERS_RUN_IN_A_DRY_RUN} <= set(_PAID_WORKFLOWS)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
 @pytest.mark.parametrize("file", _REFUSERS_RUN_IN_A_DRY_RUN)
-def test_a_sanity_dry_run_may_be_run_again(file: str) -> None:
+def test_a_dry_run_may_be_run_again(file: str) -> None:
     step = _refusal_step(file, dict(_REFUSERS)[file])
     done = _bash(step["run"], {"GITHUB_RUN_ATTEMPT": "2", "DRY_RUN": "true", "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stdout + done.stderr
@@ -897,10 +924,10 @@ def test_a_sanity_dry_run_may_be_run_again(file: str) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the workflow's bash; bash on Windows may be WSL with no distro")
 @pytest.mark.parametrize(("file", "job"), _REFUSERS)
 @pytest.mark.parametrize(("attempt", "ok"), [("1", True), ("2", False)])
-def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(file: str, job: str, attempt: str, ok: bool) -> None:
+def test_a_paid_workflow_rerun_says_why_nothing_ran(file: str, job: str, attempt: str, ok: bool) -> None:
     step = _refusal_step(file, job)
     assert "if" not in step and "${{" not in step["run"]
-    env = {"GITHUB_RUN_ATTEMPT": attempt, "PATH": "/usr/bin:/bin"}
+    env = {"GITHUB_RUN_ATTEMPT": attempt, "GITHUB_RUN_ID": "4711", "PATH": "/usr/bin:/bin"}
     if file in _REFUSERS_RUN_IN_A_DRY_RUN:
         # The dry run input reaches bash through env only (sanity.yml sets it for the whole job).
         given = {**_workflows()[file]["jobs"][job].get("env", {}), **step.get("env", {})}
@@ -911,14 +938,11 @@ def test_a_rerun_of_the_sanity_test_says_why_nothing_ran(file: str, job: str, at
     assert ("Nothing ran" in done.stdout) is not ok
 
 
-START_WORKFLOW = "osworld-vm-start.yml"
-DRY_RUN_ONLY = "${{ inputs.dry_run == 'true' }}"
-
-
-def _refuses_a_second_attempt(condition: str) -> bool:
+def _refuses_a_second_attempt(condition: str, starts_vm: bool = False) -> bool:
     """Whether no real run can pass this job `if` on attempt 2: the attempt check is one of its `&&` terms."""
     text = condition.strip().removeprefix("${{").removesuffix("}}").strip()
-    if text == "inputs.dry_run == 'true' || github.run_attempt == 1":  # a dry run costs nothing
+    # The shared start starts nothing in a dry run; any other paid job would run on a dry_run "true" re-run.
+    if starts_vm and text == "inputs.dry_run == 'true' || github.run_attempt == 1":
         return True
     while (shorter := re.sub(r"\([^()]*\)", "", text)) != text:  # a check inside brackets does not count
         text = shorter
@@ -928,17 +952,11 @@ def _refuses_a_second_attempt(condition: str) -> bool:
 def _can_pay_again(workflows: dict[str, dict]) -> list[str]:
     problems = []
     for name, wf in workflows.items():
-        for job_id, job in wf["jobs"].items():
-            starts_vm = str(job.get("uses", "")).endswith(f"/{START_WORKFLOW}")
-            if not starts_vm and _environment_name(job) != "paid-runs":
-                continue
-            condition = str(job.get("if", ""))
-            if condition == DRY_RUN_ONLY:
-                continue
+        for job_id, job, starts_vm in _paid_jobs(wf):
             # The shared start's own job has no gate of its own: its callers are gated (checked here as `starts_vm`).
             if (name, job_id) == (START_WORKFLOW, "start-vm"):
                 continue
-            if not _refuses_a_second_attempt(condition):
+            if not _refuses_a_second_attempt(str(job.get("if", "")), starts_vm):
                 problems.append(f"{name}:{job_id}")
     return problems
 
@@ -963,22 +981,27 @@ def test_a_rerun_skips_no_stop_of_a_vm_the_first_attempt_left_up() -> None:
     assert len(found) >= 5, found
 
 
-@pytest.mark.parametrize(("condition", "refuses"), [
-    ("github.run_attempt == 1", True),
-    ("${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}", True),
-    ("github.run_attempt == 1 && inputs.machines == '1'", True),
-    ("${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}", True),
-    ("", False),
-    ("${{ inputs.dry_run != 'true' }}", False),
-    ("${{ inputs.task == 'run' || github.run_attempt == 1 }}", False),
-    ("${{ always() && (needs.a.result == 'success' || github.run_attempt == 1) }}", False),
-    ("${{ !(inputs.a && github.run_attempt == 1) }}", False),
-    ("github.run_attempt == 1 || always()", False),
+_DRY_OR_FIRST = "${{ inputs.dry_run == 'true' || github.run_attempt == 1 }}"
+
+
+@pytest.mark.parametrize(("condition", "starts_vm", "refuses"), [
+    ("github.run_attempt == 1", False, True),
+    ("${{ inputs.dry_run != 'true' && github.run_attempt == 1 }}", False, True),
+    ("github.run_attempt == 1 && inputs.machines == '1'", True, True),
+    (_DRY_OR_FIRST, True, True),
+    (_DRY_OR_FIRST, False, False),
+    ("", False, False),
+    ("", True, False),
+    ("${{ inputs.dry_run != 'true' }}", False, False),
+    ("${{ inputs.task == 'run' || github.run_attempt == 1 }}", True, False),
+    ("${{ always() && (needs.a.result == 'success' || github.run_attempt == 1) }}", False, False),
+    ("${{ !(inputs.a && github.run_attempt == 1) }}", False, False),
+    ("github.run_attempt == 1 || always()", False, False),
 ])
-def test_the_second_attempt_guard_reads_conditions_strictly(condition: str, refuses: bool) -> None:
-    assert _refuses_a_second_attempt(condition) is refuses
-    assert _can_pay_again({"x.yml": {"jobs": {"j": {"environment": "paid-runs", "if": condition}}}}) == (
-        [] if refuses or condition == DRY_RUN_ONLY else ["x.yml:j"])
+def test_the_second_attempt_guard_reads_conditions_strictly(condition: str, starts_vm: bool, refuses: bool) -> None:
+    assert _refuses_a_second_attempt(condition, starts_vm) is refuses
+    job = {"uses": f"./.github/workflows/{START_WORKFLOW}"} if starts_vm else {"environment": "paid-runs"}
+    assert _can_pay_again({"x.yml": {"jobs": {"j": {**job, "if": condition}}}}) == ([] if refuses else ["x.yml:j"])
 
 
 def test_the_free_sanity_check_installs_an_exact_uv() -> None:

@@ -43,9 +43,9 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
             page.wait_for_url("**/app/runs/*")
             run_url = page.url
 
-            # 1. The run ends: the last screen stays, the short answer is the headline, the report is closed.
+            # 1. The run ends: the last screen stays, the answer is on the end card, the report is closed.
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
-            expect(page.locator("#headline-text")).to_have_text(ANSWER)
+            expect(page.locator("#ended-answer")).to_have_text(ANSWER)
             expect(page.locator("#ended-line")).to_contain_text("check")
             expect(page.locator("#again-btn")).to_have_text("Run again")
             expect(page.locator("#live-img")).to_be_visible(timeout=15_000)
@@ -63,7 +63,7 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
             expect(report).to_contain_text("Nothing left over.")
             expect(report.locator("li", has_text="Visited ")).to_be_visible()
 
-            times = page.locator("#finish details.step-times")
+            times = page.locator("#report details.step-times")
             expect(times.locator("table")).to_be_hidden()  # closed until asked for
             times.get_by_text("Time, cost and model per step").click()
             expect(times.locator("tbody tr", has_text="Visited ")).to_contain_text(" s")
@@ -77,7 +77,7 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
             expect(page.locator("#report")).to_be_hidden()
 
             # 2. Go home: the past run is in the sidebar with its outcome, steps and cost.
-            page.locator("#new-run").click()
+            page.locator("#rail-new").click()
             expect(page.locator("#finish")).to_be_hidden()
             entry = page.locator("#recent a").first
             expect(entry).to_contain_text(INTENT)
@@ -87,7 +87,8 @@ def test_a_finished_run_shows_its_summary_and_reopens_from_the_sidebar(tmp_path:
             # 3. Opening it replays its log; the report is there when asked for.
             entry.click()
             page.wait_for_url(run_url)
-            expect(page.locator("#headline-text")).to_have_text(ANSWER, timeout=15_000)
+            expect(page.locator("#ended-answer")).to_have_text(ANSWER, timeout=15_000)
+            page.locator("#steps-fold").click()
             expect(page.locator("#steps .step-row .step-label", has_text="Visited ").first).to_be_visible(timeout=15_000)
 
             # 4. The cleaned bundle downloads, fetched with the key.

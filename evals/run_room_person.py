@@ -201,6 +201,7 @@ class Person:
             self.problem("there is no Stop button for a task that is still going")
             return
         button.click()
+        self.page.locator("#stop-yes").click()  # Stop asks in place first
         end = time.monotonic() + 60
         while self.record().get("status") not in ENDED:
             if time.monotonic() >= end:
@@ -219,8 +220,7 @@ class Person:
 
     def answer(self, card: Any) -> None:
         classes = (card.get_attribute("class") or "").split()
-        headline = self.text("#headline-text")
-        words = f"{headline}\n{card.inner_text()}"
+        words = card.inner_text()  # its title holds the question
         self.recorder.picture(self.page, "question")
         self.no_sideways_scroll()
         if self.text("#status-pill") != "Needs you":
@@ -237,10 +237,9 @@ class Person:
         elif asks:
             self.answers += 1
             if self.answers == 1:
-                card.locator("#question-answer").fill(ANSWERS.get(self.task, ANSWER))
-                card.get_by_role("button", name="Send answer").click()
+                self.say(ANSWERS.get(self.task, ANSWER))
             elif self.answers == 2:
-                card.get_by_role("button", name="Continue without answering").click()
+                card.get_by_role("button", name="Skip", exact=True).click()
             else:
                 self.stop()
                 return
@@ -249,9 +248,7 @@ class Person:
             self.moment["said_no"] = True
             if clicks_in(words, "delete_booking"):  # only a card for that click is the task's moment
                 self.moment["refused"] = True
-            card.get_by_role("button", name="No", exact=True).click()
-            card.get_by_label("What should Operon do instead? (optional)").fill(KEEP)
-            card.get_by_role("button", name="Say no").click()
+            self.say(KEEP)  # under a card for an OK, sending words says no and gives them
         else:
             for_send = self.task == "medium-1" and clicks_in(words, "send")
             if for_send:
@@ -259,6 +256,11 @@ class Person:
             card.locator("button.btn-approve").first.click()
             self.awaiting_send = for_send
         self.wait_until_gone(handle)
+
+    def say(self, words: str) -> None:
+        """Type in the message box under a card and send."""
+        self.page.locator("#message-input").fill(words)
+        self.page.locator("#message-send").click()
 
     def wait_until_gone(self, handle: Any) -> None:
         """The answered card leaves the page (it may already have)."""
@@ -273,6 +275,8 @@ class Person:
     def start_the_plan(self, card: Any) -> None:
         box = card.locator("textarea.plan-edit")
         if self.task == "medium-2" and box.count() and "plan" not in self.moment:
+            if not box.is_visible():
+                card.get_by_role("button", name="Change").click()
             if self.app.cart:
                 self.problem("something was already in the cart at the plan check")
             lines = [line for line in box.input_value().split("\n") if line.strip()]
@@ -282,10 +286,10 @@ class Person:
             box.fill("\n".join(lines or [PLAN_CHANGE]))
             self.moment["plan"] = True
             self.recorder.picture(self.page, "middle")
-        card.get_by_role("button", name="Start with this plan").click()
+        card.get_by_role("button", name="Start", exact=True).click()
 
     def sign_in(self) -> None:
-        """Take control, type the made-up password in the picture, give control back."""
+        """Take over, type the made-up password in the picture, hand back."""
         from playwright.sync_api import expect
 
         from tests.browser_e2e.task_pages import BOX
@@ -294,8 +298,8 @@ class Person:
         expect(page.locator("#live-img")).to_be_visible(timeout=30_000)
         control = page.locator("#control-btn")
         control.click()
-        expect(control).to_have_text("Give back control", timeout=15_000)
-        expect(page.locator("#control-banner")).to_contain_text("You have control")
+        expect(control).to_have_text("Hand back", timeout=15_000)
+        expect(page.locator("#control-banner")).to_contain_text("You're in control")
         shape = page.wait_for_function(
             """() => { const i = document.getElementById('live-img'); const r = i.getBoundingClientRect();
             return i.naturalWidth && r.width && {l: r.left, t: r.top, w: r.width, h: r.height,
@@ -316,7 +320,7 @@ class Person:
             self.problem("the password typed in the picture did not reach the site")
         self.recorder.picture(page, "middle")
         control.click()
-        expect(control).to_have_text("Take control", timeout=15_000)
+        expect(control).to_have_text("Take over", timeout=15_000)
 
     # -- at the end ---------------------------------------------------------------------------------------
 
@@ -347,9 +351,9 @@ class Person:
                 self.problem(f'the run was saved as {status} but the page says "{self.text("#status-pill")}"')
                 return
             self.page.wait_for_timeout(200)
-        headline = self.text("#headline-text")
+        headline = self.text("#run-live")  # what the page reads out about how the task stands
         if not headline or headline in ("Loading the task", "This task is not here"):
-            self.problem(f'the headline says "{headline}"')
+            self.problem(f'the page says "{headline}"')
         steps = record.get("step_count") or 0
         end = time.monotonic() + 10
         while len(self.step_marks()) != steps and time.monotonic() < end:
@@ -359,7 +363,7 @@ class Person:
         answer = plain(final_words(self.run_dir()) or "") if status == "succeeded" else ""
         if answer:
             shown = plain(" ".join(self.page.locator(selector).first.text_content() or ""
-                                   for selector in ("#headline-text", "#ended", "#steps")))
+                                   for selector in ("#ended", "#steps")))
             if answer[:60] not in shown:
                 self.problem("the saved answer is not on the page")
 
@@ -417,16 +421,19 @@ class Person:
         if count < 2:
             self.missed = "the task took one step"
             return
+        fold = page.locator("#steps-fold")  # the steps of a task that is over are folded up
+        if fold.is_visible() and fold.inner_text().startswith("Show"):
+            fold.click()
         steps.first.click()
         expect(page.locator("#step-caption")).to_have_text("The screen after step 1")
-        headline, run_url = self.text("#headline-text"), page.url
-        page.locator("#new-run").click()
+        headline, run_url = self.text("#run-live"), page.url
+        page.locator("#rail-new").click()
         page.reload()
         entry = page.locator("#recent a").first
         expect(entry).to_contain_text("Finished")
         entry.click()
         page.wait_for_url(run_url)
-        expect(page.locator("#headline-text")).to_have_text(headline, timeout=15_000)
+        expect(page.locator("#run-live")).to_have_text(headline, timeout=15_000)
         expect(steps).to_have_count(count, timeout=15_000)
 
     def try_again(self, record: dict[str, Any]) -> None:

@@ -3450,7 +3450,7 @@
     img.classList.toggle("drivable", drive);
     $("live-box").classList.toggle("drivable", drive);
     keys.tabIndex = drive && !$("live-box").hidden ? 0 : -1;
-    keys.setAttribute("aria-label", drive ? "Live view. You have control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "Type into the live view");
+    keys.setAttribute("aria-label", drive ? "Live view. You're in control: clicks and keys go to the run's browser. Press Ctrl+Escape to leave the live view." : "Type into the live view");
     setText($("control-hint"), run.live_view
       ? "Click and type in the picture. Operon waits until you hand back."
       : run.environment === "desktop"

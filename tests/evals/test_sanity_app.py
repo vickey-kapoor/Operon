@@ -44,7 +44,7 @@ class FakeElement:
     def inner_text(self) -> str:
         if self.css == "#status-pill":
             return self.page.pill or a.ENDINGS.get(self.page.status, "Working")
-        return "step 2" if self.css == "#step-counter" and self.page.counts else ""
+        return "Show 2 steps" if self.css == "#steps-fold" and self.page.counts else ""
 
     def evaluate(self, _script: str) -> int:
         return self.page.shown_bytes
@@ -57,7 +57,9 @@ class FakeElement:
             self.page.waits -= 1
             self.page.save("waiting_for_user" if self.page.waits else "running")
         if self.css == "#stop-run":
-            assert self.page.accepts, "Stop asks 'Stop this run?': nobody said OK"
+            self.page.asked = True
+        if self.css == "#stop-yes":
+            assert self.page.asked, "the page asks before it stops: Stop was not pressed"
             self.page.save("cancelled")
 
     def fill(self, value: str) -> None:
@@ -84,7 +86,7 @@ class FakePage:
         self.shown_bytes = frame if shown is None else shown
         self.typed: dict[str, str] = {}
         self.handlers: dict = {}
-        self.status, self.ticks, self.accepts = "", 0, False
+        self.status, self.ticks, self.asked = "", 0, False
         self.waits = waits
         self.url = f"http://127.0.0.1:1/app/runs/{RUN_ID}"
 
@@ -100,8 +102,7 @@ class FakePage:
         self.handlers[event] = handler
 
     def goto(self, url: str) -> None:
-        dialog = type("Dialog", (), {"accept": lambda _: setattr(self, "accepts", True)})()
-        self.handlers["dialog"](dialog)
+        pass
 
     def locator(self, css: str) -> FakeElement:
         return FakeElement(self, css)

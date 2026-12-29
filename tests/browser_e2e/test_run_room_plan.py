@@ -40,19 +40,21 @@ def test_edit_the_plan_then_start(tmp_path: Path, site, monkeypatch: pytest.Monk
 
             card = page.locator(".plan-review")
             expect(card).to_be_visible(timeout=30_000)
-            expect(page.locator("#headline-text")).to_have_text("Check the plan before Operon starts")
+            expect(page.locator("#ask-title")).to_have_text("Check the plan before Operon starts")
             expect(page.locator("#control-btn")).to_be_hidden()
             box = card.locator("textarea.plan-edit")
+            card.get_by_role("button", name="Change").click()
+            expect(box).to_be_focused()
             expect(box).to_have_value("Open the buttons page\nClick button B")
             assert model.turns == 1 and not list(tmp_path.glob("runs/*/step_1/after.png"))  # nothing ran
 
             box.fill(f"Open the buttons page\n{ADDED}")
             page.wait_for_timeout(3_500)  # two polls: the typed text stays
             expect(box).to_have_value(f"Open the buttons page\n{ADDED}")
-            card.get_by_role("button", name="Ask for a new plan").click()
-            expect(card.get_by_label("What should change?")).to_be_focused()
+            expect(card.get_by_role("button", name="Ask for a new plan")).to_be_visible()
+            expect(page.locator("#message-input")).to_have_attribute("placeholder", "Ask for a different plan")
             fits(page, "plan")
-            card.get_by_role("button", name="Start with this plan").click()
+            card.get_by_role("button", name="Start", exact=True).click()
 
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             assert ADDED in model.requests[1]  # the next request holds the edited line
@@ -78,7 +80,7 @@ def test_start_with_the_plan_as_it_is(tmp_path: Path, site, monkeypatch: pytest.
             _start(page, url)
             card = page.locator(".plan-review")
             expect(card).to_be_visible(timeout=30_000)
-            card.get_by_role("button", name="Start with this plan").click()
+            card.get_by_role("button", name="Start", exact=True).click()
             expect(page.locator("#status-pill")).to_have_text("Finished", timeout=60_000)
             assert model.turns == 3  # the held navigate ran with no second model call
         finally:

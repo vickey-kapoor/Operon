@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from operon.agent.app_catalog import LINUX, desktop_platform
+from operon.agent.app_catalog import LINUX
+from operon.core.settings import get_settings
 from operon.environments.base import EnvironmentProvider
 
 
@@ -17,7 +18,7 @@ class LiveDesktopProvider(EnvironmentProvider):
     summary = "This machine's own screen, mouse and keyboard (the default)."
 
     def platform(self) -> str:
-        return desktop_platform()
+        return get_settings().desktop_platform
 
     def build_executor(self):
         if self.platform() == LINUX:

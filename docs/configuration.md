@@ -67,7 +67,7 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_BROWSER_BACKEND` | `computer_use` | `computer_use` (Gemini computer use) or `model` (see above) |
 | `OPERON_DESKTOP_BACKEND` | `computer_use` | `computer_use` (Gemini computer use) or `model` (see above) |
 | `OPERON_ENVIRONMENT` | `live` | Where desktop runs happen (KAN-80). `live` is this machine's own screen; `operon envs` lists every environment and whether it can run here, and `operon run --env NAME` picks one for a single local run. `windows-sandbox` runs desktop tasks in a throwaway Windows Sandbox, `linux-container` in a Linux desktop in Docker, `dockur-windows` in Windows in a container (Linux host with KVM), `azure-vm` on an existing Azure VM (billed while started), `windows365` in a Windows 365 Cloud PC (experimental), `osworld` in an OSWorld task VM, `waa` in a Windows Agent Arena task VM (`OPERON_WAA_URL`, benchmark runs). See [environments.md](environments.md). |
-| `OPERON_DESKTOP_PLATFORM` | `windows` | `linux` drives an X11 desktop (Linux app catalog and prompt) |
+| `OPERON_DESKTOP_PLATFORM` | `windows` | Only the `live` environment follows it (`linux` drives an X11 desktop, with the Linux app catalog and prompt); every other environment has its own platform |
 | `OPERON_BENCHMARK` | `off` | Marks a benchmark run: `OPERON_CLICK_TEXT` and `OPERON_TRUST_CATEGORIES` then default to off |
 | `OPERON_SANDBOX_MEMORY_MB` / `OPERON_SANDBOX_START_TIMEOUT` | unset / `240` | Windows Sandbox memory in MB (unset: 2048 on a PC with under 12 GB, else 4096; set a number to override), and seconds to wait for its guest agent to start |
 | `OPERON_CONTAINER_IMAGE` / `OPERON_CONTAINER_START_TIMEOUT` / `OPERON_CONTAINER_CA_BUNDLE` | built from `docker/linux-desktop` / `120` / unset | Linux container: a prebuilt image instead of building one, seconds to wait for it, and a CA bundle for pip during the build behind a TLS-inspecting proxy |
@@ -84,7 +84,7 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_WAA_URL` | unset | Windows Agent Arena run environment (`OPERON_ENVIRONMENT=waa`, KAN-184): the task VM's server, e.g. `http://20.20.20.21:5000`. Vision-only: the environment refuses to start unless `OPERON_TOOLS=off` (tools are on by default) and `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` are off |
 | `OPERON_WAA_POST_ACTION_WAIT_S` | `2` (`0` = off) | Windows Agent Arena run environment: seconds to wait after each input action or app launch before the next screenshot (max `10`); same behaviour as `OPERON_OSWORLD_POST_ACTION_WAIT_S` |
 | `OPERON_GUEST_TOKEN` | unset | Inside a run environment only: the token `operon guest` requires (else `--token-file`) |
-| `OPERON_BROWSER_MODEL` / `OPERON_DESKTOP_MODEL` | `gemini-3.5-flash-lite` | Primary model |
+| `OPERON_BROWSER_MODEL` / `OPERON_DESKTOP_MODEL` | `gemini-3.5-flash-lite` | Primary model: the default, and a task can use another |
 | `OPERON_BROWSER_THINKING` / `OPERON_DESKTOP_THINKING` | `low` | Thinking level (Gemini 3 levels) |
 | `BROWSER_HEADLESS` | `false` | `true` runs Chromium headless; the default shows the browser window. Set `true` on servers and CI. |
 | `BROWSER_WIDTH` | `1920` | Browser viewport width |

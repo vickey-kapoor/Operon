@@ -35,6 +35,7 @@ const code = between("  function setText(", "  // ---- the API key")
   + between("  function setComposer(", "  function stopRun()")
   + between("  // A new run that is told what the ended one did", "  // The open run may not be the one followed")
   + between("  // ---- finished run", "  function loadReportOnce(")
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  // ---- live view ----", "  // ---- take control and hand back")
   + between("  function updateControl", "  // Hand back may carry");
 

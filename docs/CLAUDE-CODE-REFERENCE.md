@@ -45,6 +45,8 @@ Approve), `~/.operon` and a local `.env`.
   in the project. The story pickup (KAN-217) is retired (2026-12-11): stories are built in project threads.
 - Never drop or change a step of an approved plan without asking; if a run or step can't go as planned, stop and ask
   with options and a cost estimate.
+- **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
+  what's next, and ask for missing approvals before it runs out. The approval limits do not change.
 - One story at a time; a story waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
   label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.

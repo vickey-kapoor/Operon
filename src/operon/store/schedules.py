@@ -23,7 +23,7 @@ from operon.core.file_lock import FileLock
 from operon.core.paths import runtime_dir
 from operon.core.secret_text import default_masker
 from operon.core.vault import SecretError, mask_outside_placeholders
-from operon.models.common import MAX_INTENT_CHARS, StrictModel
+from operon.models.common import MAX_INTENT_CHARS, MAX_MODEL_CHARS, StrictModel
 
 MAX_SCHEDULES = 50
 _TIME_FORMAT = "%Y-%m-%dT%H:%M"
@@ -99,6 +99,7 @@ class Schedule(StrictModel):
     max_steps: int = Field(default=25, ge=1, le=200)
     max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)  # None = the setting
     repeat: str = Field(default="once", pattern=r"^(once|weekly)$")
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)  # None = the default then
     at: str
     next_at: str | None  # None: a once-only task that is done
     last_status: str | None = Field(default=None, pattern=r"^(started|missed|failed)$")
@@ -177,6 +178,7 @@ class ScheduleStore:
         permission_mode: str | None = None,
         max_steps: int = 25,
         max_cost_usd: float | None = None,
+        model: str | None = None,
     ) -> Schedule:
         intent = intent.strip()
         if not intent:
@@ -193,7 +195,7 @@ class ScheduleStore:
         entry = Schedule(
             id=uuid.uuid4().hex, intent=intent, environment=environment, start_url=start_url,
             permission_mode=permission_mode, max_steps=max_steps, max_cost_usd=max_cost_usd,
-            repeat=repeat, at=wall, next_at=next_at,
+            repeat=repeat, at=wall, next_at=next_at, model=model,
         )
         with self._locked():
             entries = self._load()

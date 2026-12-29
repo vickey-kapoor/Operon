@@ -24,6 +24,7 @@ function between(a, b) {
   return src.slice(i, j);
 }
 const code = between("  function setText(", "  // ---- the API key")
+  + between("  // ---- which model a task uses", "  // ---- options of a new task")
   + between("  function ApiError", "  function detailText")
   + between("  function setPill(", "  function setHeaderForHome")
   + between("  // A real cost under half a cent", "  function renderSidebar()")

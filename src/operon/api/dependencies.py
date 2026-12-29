@@ -36,6 +36,7 @@ from operon.api.runtime.tasks import (
 from operon.core.run_logging import run_scope_for_store
 from operon.core.secret_text import error_for_api
 from operon.models.common import RunResponse
+from operon.models.task_model import ModelNotOfferedError
 
 T = TypeVar("T")
 
@@ -59,6 +60,8 @@ async def step_or_fail(
     """
     try:
         return await call()
+    except ModelNotOfferedError as exc:  # KAN-625: a saved run's model is gone; nothing ran
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error_for_api(exc)) from exc
     except ValueError as exc:
         if not isinstance(exc, ValidationError):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_for_api(exc)) from exc

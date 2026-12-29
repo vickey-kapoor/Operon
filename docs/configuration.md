@@ -84,7 +84,7 @@ The default is `info`. Supported levels are `debug`, `info`, `warning`,
 | `OPERON_WAA_URL` | unset | Windows Agent Arena run environment (`OPERON_ENVIRONMENT=waa`, KAN-184): the task VM's server, e.g. `http://20.20.20.21:5000`. Vision-only: the environment refuses to start unless `OPERON_TOOLS=off` (tools are on by default) and `OPERON_STRUCTURE` and `OPERON_STRUCTURE_READ` are off |
 | `OPERON_WAA_POST_ACTION_WAIT_S` | `2` (`0` = off) | Windows Agent Arena run environment: seconds to wait after each input action or app launch before the next screenshot (max `10`); same behaviour as `OPERON_OSWORLD_POST_ACTION_WAIT_S` |
 | `OPERON_GUEST_TOKEN` | unset | Inside a run environment only: the token `operon guest` requires (else `--token-file`) |
-| `OPERON_BROWSER_MODEL` / `OPERON_DESKTOP_MODEL` | `gemini-3.5-flash-lite` | Primary model |
+| `OPERON_BROWSER_MODEL` / `OPERON_DESKTOP_MODEL` | `gemini-3.5-flash-lite` | Primary model: the default, and a task can use another |
 | `OPERON_BROWSER_THINKING` / `OPERON_DESKTOP_THINKING` | `low` | Thinking level (Gemini 3 levels) |
 | `BROWSER_HEADLESS` | `false` | `true` runs Chromium headless; the default shows the browser window. Set `true` on servers and CI. |
 | `BROWSER_WIDTH` | `1920` | Browser viewport width |

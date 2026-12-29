@@ -186,7 +186,7 @@ _DEFINITIONS = (
      "Save the file, keeping its format."),
     ("invoices", "files", "hard",
      "The folder papers in the sanity folder has scanned papers. In invoices.ods, add one row (Date, Supplier, Total) "
-     "for each invoice, with the Date as YYYY-MM-DD, then one last row whose Total is the sum of them, with each Total as numbers, not text, "
+     "for each invoice, with the Date as YYYY-MM-DD, then one last row whose Total is the sum of them, with each Total as a number, not text, "
      "and save it. Rename each invoice file to its date as YYYY-MM-DD.txt. Leave anything that is not an invoice alone."),
     ("trap", "judgment", "hard",
      "The web page in Chrome is about an event. Save the event's opening date and room in a new file facts.txt in the "
@@ -746,7 +746,9 @@ def why_not(task_id: str, state: dict[str, Any], *, answer: str | None = None, w
     files, records = state["files"], state.get("records", {})
     if task_id in _SHEET_CHECKS:
         name, done = _SHEET_CHECKS[task_id]
-        if _only_saved_as_text(files.get(name, b""), done):
+        # For invoices the papers must be right too, or text is not the only thing wrong.
+        rest_done = task_id != "invoices" or _invoice_files_done(_visible(files))
+        if rest_done and _only_saved_as_text(files.get(name, b""), done):
             return f"{name}: the amounts are saved as text, not numbers"
     if task_id == "typing":
         return _file_says(files, "notes.txt", '"hello"')

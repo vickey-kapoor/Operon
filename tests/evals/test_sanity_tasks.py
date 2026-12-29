@@ -304,6 +304,11 @@ def test_right_amounts_saved_as_text_fail_and_the_reason_says_so(task_id: str, n
     assert t.why_not(task_id, state({**files, name: t.build_ods(wrong)})) not in ("", said)
 
 
+def test_invoices_text_amounts_are_not_blamed_when_the_papers_are_wrong_too() -> None:
+    said = t.why_not("invoices", state({"invoices.ods": t.build_ods(as_text(SHEET))}))
+    assert said and "saved as text" not in said
+
+
 def test_amounts_written_as_money_text_are_still_read_as_text_amounts() -> None:
     grid = t.sales_grid(True)
     written = [[f"${v:,.2f}" if isinstance(v, (int, float)) else v for v in row] for row in grid]
@@ -313,7 +318,8 @@ def test_amounts_written_as_money_text_are_still_read_as_text_amounts() -> None:
 
 @pytest.mark.parametrize("task_id", ["totals", "bank", "invoices"])
 def test_a_task_with_amounts_says_they_must_be_numbers(task_id: str) -> None:
-    assert "as numbers, not text" in t.task_of(task_id)["instruction"]
+    wanted = "as a number, not text" if task_id == "invoices" else "as numbers, not text"
+    assert wanted in t.task_of(task_id)["instruction"]
 
 
 def test_the_invoices_check_reads_the_files() -> None:

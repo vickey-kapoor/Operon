@@ -187,7 +187,7 @@ The GitHub `DATABASE_URL` secret keeps the owner role, since the importer writes
 
 Cost numbers (KAN-521): a run's model cost is in `bench_runs.summary`, with `by_model`, token sums and
 `unpriced_calls`. A run's page on Results reads the table `run_costs` too (KAN-543), one row per paid workflow
-run, report or not, the sanity test too (mode `sanity`: a cost, never a result) (machine time, estimated VM
+run, report or not, the sanity test and the live Run room tasks too (modes `sanity` and `runroom`: a cost, never a result) (machine time, estimated VM
 cost (Google's billed one is in `cloud_run_costs`, KAN-545), model cost of its reports and `model_cost_gaps`, why that cost may be too low). The importer grants `SELECT` on
 `run_costs` to `dashboard_ro` itself. Kept for later use and not shown yet: `bench_task_results.usage` (tokens, calls
 and USD of a task by model and kind of call; the page's routes do not send it).
@@ -206,7 +206,7 @@ Grounding evals (`evals.grounding`) are stored as runs with mode and suite
 
 The **Save run results to dashboard** workflow (`.github/workflows/dashboard-data.yml`) runs after
 every "Run Operon on test tasks (paid)" run (a batch started by hand), and every engine run started by hand ("Run click-accuracy test (engine)", "Run OSWorld test tasks (own VM)", "Run Online-Mind2Web web tasks (engine)", "Run WebArena-Verified web tasks (engine)", "Run WebGames browser puzzles (engine)",
-"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)"; a Windows Agent Arena report is
+"Run OSWorld 2.0 test tasks (own VM)", "Run Windows Agent Arena test tasks (own VM)", "Run OSWorld full list, one part (own VM)", "Run our sanity tasks with the real models (paid)", "Run the Run room with live models (paid)"; a Windows Agent Arena report is
 not imported yet), cancelled ones included, and writes its reports to the database, using the
 `DATABASE_URL` repository secret. Importing a report again replaces it. Run the workflow by hand to import older workflow runs
 (`run_ids`; untick `screens` to leave their screenshots and traces out when the blob store is nearly full) or reports

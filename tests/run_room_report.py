@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import sys
+from collections.abc import Callable, Sequence
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -42,12 +43,13 @@ def system_name(platform: str = sys.platform) -> str:
 
 
 class Recorder:
-    """One task's pictures, video and outcome. Every method does nothing when no report folder is set."""
+    """One task's pictures, video and outcome. Every method does nothing when no report folder is set, by ``folder``
+    (the live run's) or by ``OPERON_RUN_ROOM_REPORT``."""
 
-    def __init__(self, task: str, width: int, *, private: tuple[str, ...] = ()) -> None:
+    def __init__(self, task: str, width: int, *, private: tuple[str, ...] = (), folder: Path | None = None) -> None:
         root = os.environ.get(ENV_VAR, "").strip()
         self.task, self.width, self.private = task, width, private
-        self.folder = Path(root) / system_name() / f"{task}-{width}" if root else None
+        self.folder = folder or (Path(root) / system_name() / f"{task}-{width}" if root else None)
         self.taken: list[str] = []
         if self.folder:
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -104,6 +106,12 @@ def _cell(entry: tuple[dict[str, Any], Path] | None) -> str:
     parts = [f'<td class="{css}"><p class="status">{escape(str(status))}</p>']
     if row.get("reason"):
         parts.append(f'<p class="reason">{escape(str(row["reason"]))}</p>')
+    return "".join(parts) + media(folder) + "</td>"
+
+
+def media(folder: Path) -> str:
+    """The pictures and the video saved in ``folder``."""
+    parts = []
     for name in PICTURES:
         picture = folder / f"{name}.jpg"
         if picture.is_file():
@@ -111,7 +119,7 @@ def _cell(entry: tuple[dict[str, Any], Path] | None) -> str:
                          f"<figcaption>{name}</figcaption></figure>")
     if (folder / VIDEO).is_file():
         parts.append(f'<video controls muted preload="metadata" src="{_data_url(folder / VIDEO, "video/webm")}"></video>')
-    return "".join(parts) + "</td>"
+    return "".join(parts)
 
 
 _HEAD = """<!doctype html>
@@ -125,25 +133,35 @@ th,td{border:1px solid #ccc;padding:8px;vertical-align:top;text-align:left}
 img,video{max-width:100%;border:1px solid #ddd}figure{margin:6px 0}
 .reason{font-family:monospace;font-size:12px;overflow-wrap:anywhere}
 </style></head><body><h1>Run room tasks</h1>
-<p>Nine tasks done in the Run room by a headless browser, with scripted model answers ($0).</p>
 """
+FREE_INTRO = "Nine tasks done in the Run room by a headless browser, with scripted model answers ($0)."
 
 
-def merge(source: Path, out: Path) -> None:
-    """Write one self-contained page with every task on every system. What is missing says "no result"."""
-    results = _read_results(source)
-    rows = [(task, WIDE) for task in TASKS] + [(task, PHONE) for task in ALSO_ON_A_PHONE]
+def merge(source: Path, out: Path, *, columns: Sequence[str] = SYSTEMS, intro: str = FREE_INTRO,
+          cell: Callable[[str, str, int], str] | None = None) -> None:
+    """Write one self-contained page with every task under every column. What is missing says "no result".
+
+    The free report's columns are the three systems and its cells are read from ``source``. The live run
+    (``evals.run_room_live``) gives its own columns and ``cell(column, task, width)``, at the wide size only."""
+    rows = [(task, WIDE) for task in TASKS]
+    if cell is None:
+        results = _read_results(source)
+        rows += [(task, PHONE) for task in ALSO_ON_A_PHONE]
+
+        def cell(column: str, task: str, width: int) -> str:
+            return _cell(results.get((column, task, width)))
+
     rows.sort(key=lambda row: (list(TASKS).index(row[0]), -row[1]))
-    body = [_HEAD]
+    body = [_HEAD, f"<p>{escape(intro)}</p>\n"]
     for level in ("Easy", "Medium", "Hard"):
         body.append(f"<h2>{level}</h2><table><tr><th>Task</th>"
-                    + "".join(f"<th>{system}</th>" for system in SYSTEMS) + "</tr>")
+                    + "".join(f"<th>{escape(column)}</th>" for column in columns) + "</tr>")
         for task, width in rows:
             if TASKS[task][0] != level:
                 continue
             phone = " (phone width)" if width == PHONE else ""
             body.append(f"<tr><th>{escape(TASKS[task][1])}{phone}</th>"
-                        + "".join(_cell(results.get((system, task, width))) for system in SYSTEMS) + "</tr>")
+                        + "".join(cell(column, task, width) for column in columns) + "</tr>")
         body.append("</table>")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(body) + "</body></html>\n", encoding="utf-8")

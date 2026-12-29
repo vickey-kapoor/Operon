@@ -434,26 +434,39 @@ def test_kan_515_a_replay_in_which_every_task_errored_fails(tmp_path: Path, caps
     assert ("::error::" in capsys.readouterr().out) is (code == 1)
 
 
+def test_kan_579_a_free_job_sets_up_a_hosted_runner_as_the_split_full_list_does() -> None:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    job = doc["jobs"]["setup-runner"]
+    assert job["runs-on"] == "ubuntu-latest" and "environment" not in job and "secrets." not in yaml.safe_dump(job)
+    assert job["permissions"] == {"contents": "read"}
+    full = yaml.safe_load((WORKFLOW.parent / "osworld-full-bench.yml").read_text(encoding="utf-8"))["jobs"]["split"]
+    setup = ("Install uv", "Set up the runner", "Set up OSWorld and Operon")
+    paid = [s for s in full["steps"] if s.get("name") in setup]
+    assert paid == [s for s in job["steps"] if s.get("name") in setup] and len(paid) == 3
+    assert "scripts/osworld-vm/setup-runner.sh" in doc[True]["pull_request"]["paths"]
+
+
 # --- which jobs a pull request runs (KAN-528) ----------------------------------------------------------------
 
-# path -> (probe, probe-v2, setup-v2-debian, setup-debian)
+# path -> (probe, probe-v2, setup-v2-debian, setup-debian, setup-runner)
 TABLE = {
-    ".github/workflows/osworld-free.yml": (True, True, True, True),
-    "evals/osworld_free.py": (True, True, True, True),
-    "evals/bench_runner.py": (True, True, True, True),
-    "evals/osworld_v2.py": (False, True, True, False),
-    "evals/osworld_v2_tasks.py": (False, True, True, False),
-    "evals/osworld_v2_demo_task.py": (False, True, False, False),
-    "evals/osworld_v2_demo_recording.json": (False, True, False, False),
-    "scripts/osworld-vm/setup-v2.sh": (False, True, True, False),
-    "scripts/osworld-vm/setup.sh": (False, False, False, True),
-    "scripts/osworld-vm/setup-full.sh": (False, False, False, True),
-    "evals/osworld_full.json": (False, False, False, True),
-    "infra/gcp/startup.sh": (False, False, True, True),
+    ".github/workflows/osworld-free.yml": (True, True, True, True, True),
+    "evals/osworld_free.py": (True, True, True, True, True),
+    "evals/bench_runner.py": (True, True, True, True, True),
+    "evals/osworld_v2.py": (False, True, True, False, False),
+    "evals/osworld_v2_tasks.py": (False, True, True, False, False),
+    "evals/osworld_v2_demo_task.py": (False, True, False, False, False),
+    "evals/osworld_v2_demo_recording.json": (False, True, False, False, False),
+    "scripts/osworld-vm/setup-v2.sh": (False, True, True, False, False),
+    "scripts/osworld-vm/setup.sh": (False, False, False, True, True),
+    "scripts/osworld-vm/setup-full.sh": (False, False, False, True, True),
+    "evals/osworld_full.json": (False, False, False, True, True),
+    "scripts/osworld-vm/setup-runner.sh": (False, False, False, False, True),
+    "infra/gcp/startup.sh": (False, False, True, True, False),
 }
-ALL = (True, True, True, True)
+ALL = (True, True, True, True, True)
 OUTPUTS = {"probe": "probe", "probe-v2": "probe_v2", "setup-v2-debian": "setup_v2_debian",
-           "setup-debian": "setup_debian"}
+           "setup-debian": "setup_debian", "setup-runner": "setup_runner"}
 
 FAKE_GH = """
 import json, os, subprocess, sys
@@ -510,7 +523,7 @@ def test_every_path_that_starts_the_workflow_is_in_the_map(tmp_path: Path) -> No
 
 
 def test_every_page_and_the_old_name_of_a_rename_count(tmp_path: Path) -> None:
-    assert _choose(tmp_path, ["infra/gcp/startup.sh"], ["evals/osworld_v2_demo_task.py"]) == (False, True, True, True)
+    assert _choose(tmp_path, ["infra/gcp/startup.sh"], ["evals/osworld_v2_demo_task.py"]) == (False, True, True, True, False)
     renamed = {"filename": "evals/moved.py", "previous_filename": "evals/osworld_free.py"}
     assert _choose(tmp_path, ["infra/gcp/startup.sh", renamed]) == ALL
 

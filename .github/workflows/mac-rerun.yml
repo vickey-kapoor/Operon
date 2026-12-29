@@ -1,6 +1,6 @@
 name: Re-run dropped Mac jobs
 
-# GitHub drops a macOS job when no Mac is free. This re-runs the dropped Mac jobs, up to 3 times (scripts/mac_rerun.py).
+# GitHub drops a macOS job when no Mac is free. This re-runs a dropped Mac job, one at a time, up to 3 times (scripts/mac_rerun.py).
 # Runs from main (workflow_run, schedule, workflow_dispatch use the default branch).
 # Checks out the default branch, never a PR head, never pull_request_target.
 # No secret but the workflow's own token.

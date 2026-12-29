@@ -201,17 +201,20 @@ def run_room(
             room = Room(url, model, app, site, recorder)
             room.watch(context.new_page())
             try:
-                yield room
-                room.common_checks()
-                recorder.picture(room.page, "end")
-                recorder.finish("passed")
+                try:
+                    yield room
+                    room.common_checks()
+                    recorder.picture(room.page, "end")
+                except BaseException:
+                    recorder.picture(room.page, "end")
+                    raise
+                finally:
+                    context.close()
+                    recorder.video(room.page)
             except BaseException as exc:
                 recorder.finish("failed", f"{type(exc).__name__}: {exc}")
-                recorder.picture(room.page, "end")
                 raise
-            finally:
-                context.close()
-                recorder.video(room.page)
+            recorder.finish("passed")  # only once the browser is closed and the video is kept
         finally:
             browser.close()
 

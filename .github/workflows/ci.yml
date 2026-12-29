@@ -739,7 +739,7 @@ jobs:
     # - No run reports for a head after a [skip ci] push, a newest run cancelled by hand, or a failed "Start
     #   tests on main" job; the nightly or the story pickup's main check (which starts a fresh run) covers it.
     # - Mac jobs (Test, Run room tasks) that GitHub dropped for want of a free Mac, with nothing else wrong, are
-    #   not a failure: mac-rerun.yml re-runs them. After the last attempt they get their own issue. Any doubt
+    #   not a failure: mac-rerun.yml re-runs them one at a time. After the last attempt they get their own issue. Any doubt
     #   reports as a failure.
     name: Nightly report
     needs: [test, test-windows, test-macos, desktop, desktop-windows, lint, terraform, workflow-lint, typecheck, browser-e2e, run-room-tasks, run-room-report, live-server, evals]
@@ -798,19 +798,31 @@ jobs:
           room_bad=0
           if [ "$ROOM_RESULT" != success ] && [ "$ROOM_RESULT" != skipped ]; then room_bad=1; fi
           # True only when every job of this attempt that did not pass is a Mac job GitHub dropped, and each bad
-          # Mac result has one; an error or anything unexpected is false.
+          # Mac result has one; an error or anything unexpected is false. A dropped job that a re-run left alone
+          # is listed again with a new id, the same times and no note, so the note of any copy of it counts.
           mac_dropped() {
-            local listed id name notes found_test=0 found_room=0
-            listed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | if (.name == "Test (macOS, Python 3.14)" or .name == "Run room tasks (Mac)") and .conclusion == "cancelled" and .runner_id == 0 and .steps == [] then "\(.id) \(.name)" else "0 other" end') || return 1
-            while read -r id name; do
+            local listed every notes id started completed name i s c n copies noted found_test=0 found_room=0
+            local shape='.conclusion == "cancelled" and .runner_id == 0 and .steps == []'
+            local row='"\(.id) \(.started_at) \(.completed_at) \(.name)"'
+            listed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | if (.name == "Test (macOS, Python 3.14)" or .name == "Run room tasks (Mac)") and '"$shape"' then '"$row"' else "0 0 0 other" end') || return 1
+            every=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" --jq ".jobs[] | select($shape) | $row") || return 1
+            while read -r id started completed name; do
               case "$name" in
                 "Test (macOS, Python 3.14)") found_test=1 ;;
                 "Run room tasks (Mac)") found_room=1 ;;
                 *) return 1 ;;
               esac
-              [[ "$id" =~ ^[0-9]+$ ]] || return 1
-              notes=$(gh api "repos/$REPO/check-runs/$id/annotations?per_page=100" --jq '.[].message') || return 1
-              grep -q "The job was not acquired by Runner of type hosted" <<< "$notes" || return 1
+              copies=$id
+              while read -r i s c n; do
+                if [ "$started" != null ] && [ "$s $c $n" = "$started $completed $name" ]; then copies="$copies $i"; fi
+              done <<< "$every"
+              noted=0
+              for i in $copies; do
+                [[ "$i" =~ ^[0-9]+$ ]] || return 1
+                notes=$(gh api "repos/$REPO/check-runs/$i/annotations?per_page=100" --jq '.[].message') || return 1
+                if grep -q "The job was not acquired by Runner of type hosted" <<< "$notes"; then noted=1; break; fi
+              done
+              [ "$noted" = 1 ] || return 1
             done <<< "$listed"
             [ "$found_test" = "$test_bad" ] && [ "$found_room" = "$room_bad" ]
           }
@@ -821,7 +833,7 @@ jobs:
           printf 'Run: %s\nStarted by: %s\nCommit: %s\n' "$RUN_URL" "$EVENT" "$RUN_SHA" > body.md
           if [ "$no_mac" = yes ]; then
             if [ "$RUN_ATTEMPT" -lt "$MAC_MAX_ATTEMPTS" ]; then
-              echo "::warning::No Mac was available for the Mac tests (attempt $RUN_ATTEMPT of $MAC_MAX_ATTEMPTS): the dropped jobs will be re-run."
+              echo "::warning::No Mac was available for the Mac tests (attempt $RUN_ATTEMPT of $MAC_MAX_ATTEMPTS): the dropped jobs will be re-run, one at a time."
             else
               printf '\nGitHub had no Mac for the Mac tests on attempt %s. It is not re-run automatically any more: re-run the dropped jobs by hand.\n' "$RUN_ATTEMPT" >> body.md
               if [ -n "$existing" ]; then

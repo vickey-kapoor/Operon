@@ -43,6 +43,7 @@ class GitHub:
         self.room: dict[int, dict[str, Any]] = {}  # a run's "Run room tasks (Mac)" job, only for the runs listed
         self.more: list[dict[str, Any]] = []  # other jobs of every run
         self.other_notes: dict[int, str] = {}  # a job id -> a note that differs from ``notes``
+        self.earlier: list[dict[str, Any]] = []  # jobs of earlier attempts, listed only with filter=all
         self.notes = mr.DROPPED_NOTE + " even after multiple attempts"
         self.posts: list[list[str]] = []
         self.gets: list[str] = []
@@ -79,6 +80,8 @@ class GitHub:
         if "/workflows/ci.yml/runs?" in path:
             assert re.search(r"created=%3E%3D\d{4}-\d\d-\d\dT", path), path
             return {"workflow_runs": self.runs if path.endswith("&page=1") else []}
+        if "/jobs?filter=all" in path:
+            return {"jobs": self.earlier}
         if found := re.search(r"/actions/runs/(\d+)/jobs\?filter=latest", path):
             run_id = int(found[1])
             jobs = [{"id": 9999, "name": "Lint", "conclusion": "success"}, self.job(run_id), *self.more]
@@ -251,26 +254,52 @@ def test_a_dropped_room_job_alone_is_re_run(monkeypatch: pytest.MonkeyPatch) -> 
     assert github.reruns() == ["repos/o/r/actions/jobs/11/rerun"]
 
 
-def test_both_mac_jobs_dropped_are_re_run_in_one_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+DROPPED_AT = {"started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:15:00Z"}
+
+
+def test_both_mac_jobs_dropped_are_re_run_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """KAN-603: always one job by id. In attempt 2 GitHub lists the other as a copy with a new id, the same times
+    and no annotations, so its note is read from the attempt that dropped it, and the next sweep re-runs it."""
     github = GitHub(_run())
-    github.room = {1: {}}
-    assert [r.run_id for r in _sweep(monkeypatch, github)] == [1]
-    assert github.posts == [["repos/o/r/actions/runs/1/rerun-failed-jobs"]]
+    github.jobs, github.room = {1: dict(DROPPED_AT)}, {1: dict(DROPPED_AT)}
+    assert len(_sweep(monkeypatch, github)) == 1
+    assert github.posts == [["repos/o/r/actions/jobs/10/rerun"]]
+
+    later = GitHub(_run(attempt=2))
+    later.jobs, later.room = {1: GREEN}, {1: {**DROPPED_AT, "id": 12}}
+    later.other_notes = {12: ""}
+    later.earlier = [{"id": 11, "name": ROOM, "conclusion": "cancelled", "runner_id": 0, "steps": [], **DROPPED_AT}]
+    assert len(_sweep(monkeypatch, later)) == 1
+    assert later.posts == [["repos/o/r/actions/jobs/12/rerun"]]
 
 
 @pytest.mark.parametrize(
-    "other",
-    [{"name": "Run room tasks (Linux)", "conclusion": "failure"}, {"name": "Lint", "conclusion": "cancelled"},
-     {"name": "Type check", "conclusion": None}],
+    "earlier",
+    [
+        [],
+        [{"started_at": "2026-01-01T09:00:00Z"}],  # another drop of the same job, not this one's original
+        [{"name": "Lint"}],
+    ],
 )
-def test_beside_another_bad_job_only_one_mac_job_is_re_run(
-    monkeypatch: pytest.MonkeyPatch, other: dict[str, Any]
+def test_a_note_is_only_borrowed_from_the_same_job(
+    monkeypatch: pytest.MonkeyPatch, earlier: list[dict[str, Any]]
 ) -> None:
-    """Re-running all failed jobs would re-run the real failure too: one dropped job now, the next sweep the other."""
-    github = GitHub(_run())
-    github.room, github.more = {1: {}}, [{"id": 5, "runner_id": 3, "steps": [{}], **other}]
-    assert len(_sweep(monkeypatch, github)) == 1
-    assert github.reruns() == ["repos/o/r/actions/jobs/10/rerun"]
+    github = GitHub(_run(attempt=2))
+    github.jobs, github.room, github.other_notes = {1: GREEN}, {1: {**DROPPED_AT, "id": 12}}, {12: ""}
+    github.earlier = [
+        {"id": 11, "name": ROOM, "conclusion": "cancelled", "runner_id": 0, "steps": [], **DROPPED_AT, **row}
+        for row in earlier
+    ]
+    assert _sweep(monkeypatch, github) == [] and github.posts == []
+
+
+def test_the_job_dropped_longest_ago_goes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job dropped again must not use up every attempt while the other one waits."""
+    github = GitHub(_run(attempt=2))
+    github.jobs = {1: {"started_at": "2026-01-01T11:00:00Z"}}
+    github.room = {1: dict(DROPPED_AT)}
+    _sweep(monkeypatch, github)
+    assert github.posts == [["repos/o/r/actions/jobs/11/rerun"]]
 
 
 @pytest.mark.parametrize(

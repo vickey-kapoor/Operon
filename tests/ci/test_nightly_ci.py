@@ -141,6 +141,7 @@ needs_bash = pytest.mark.skipif(
 STUB_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
+  *"filter=all"*) jq -r "${@: -1}" "${STUB_ALL_JOBS:-$STUB_JOBS}" ;;
   *"/jobs?"*) [ -z "${STUB_FAIL_JOBS:-}" ] || exit 1; jq -r "${@: -1}" "$STUB_JOBS" ;;
   *"/check-runs/${STUB_OTHER_ID:-none}/annotations"*) printf 'Canceling since a newer request\\n' ;;
   *"/annotations"*) [ -z "${STUB_FAIL_NOTES:-}" ] || exit 1; printf '%s\\n' "$STUB_NOTES" ;;
@@ -371,6 +372,21 @@ def test_a_run_room_failure_is_still_reported(tmp_path: Path, case: dict[str, An
     (write,) = _writes_to_issues(calls)
     assert write.startswith("issue comment 7")
     assert "Job results:" in (tmp_path / "body.md").read_text(encoding="utf-8")
+
+
+@needs_bash
+@needs_jq
+@pytest.mark.parametrize("earlier_at", ["2026-01-01T10:00:00Z", "2026-01-01T09:00:00Z"])
+def test_a_dropped_job_carried_into_a_later_attempt_still_only_warns(tmp_path: Path, earlier_at: str) -> None:
+    """Attempt 2 lists the job that was not re-run as a copy with a new id and no annotations."""
+    times = {"started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:15:00Z"}
+    carried = {"id": 56, "name": ROOM_NAME, "conclusion": "cancelled", "runner_id": 0, "steps": [], **times}
+    every = tmp_path / "all.json"
+    every.write_text(json.dumps({"jobs": [carried, {**carried, "id": 40, "started_at": earlier_at}]}), encoding="utf-8")
+    calls = _room_report(tmp_path / "run", "success cancelled", room="success", others=(carried,),
+                         ROOM_RESULT="cancelled", RUN_ATTEMPT="2", STUB_OTHER_ID="56", STUB_ALL_JOBS=str(every))
+    same = earlier_at == times["started_at"]
+    assert len(_writes_to_issues(calls)) == (0 if same else 1)
 
 
 def test_the_report_names_the_room_job_the_re_run_script_names() -> None:

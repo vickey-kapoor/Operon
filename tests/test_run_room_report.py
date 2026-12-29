@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 from tests import run_room_report as report
 
@@ -84,3 +88,35 @@ def test_a_saved_result_hides_the_private_words(tmp_path: Path, monkeypatch) -> 
     row = json.loads(saved.read_text(encoding="utf-8"))
     assert row["reason"] == "AssertionError: saw [hidden] here"
     assert row["system"] == report.system_name() and row["status"] == "failed"
+
+
+@pytest.mark.parametrize("breaks", ["nothing", "close", "video"])
+def test_a_task_passes_only_once_its_browser_is_closed_and_its_video_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, breaks: str
+) -> None:
+    """No browser: every part of ``run_room`` around the recorder is a stand-in."""
+    import playwright.sync_api
+
+    from tests.browser_e2e import test_run_room_tasks as tasks
+
+    fake = MagicMock()
+    context = fake.return_value.__enter__.return_value.chromium.launch.return_value.new_context.return_value
+    if breaks == "close":
+        context.close.side_effect = RuntimeError("close broke")
+    video = tmp_path / "video.webm"
+    if breaks != "video":
+        video.write_bytes(b"v")  # a missing file makes keeping the video fail
+    context.new_page.return_value.video.path.return_value = str(video)
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright", fake)
+    monkeypatch.setattr(tasks, "FixtureSite", MagicMock())
+    monkeypatch.setattr(tasks, "serve_run_room", MagicMock(**{"return_value.__enter__.return_value": ("u", None)}))
+    room = MagicMock()
+    room.return_value.page = context.new_page.return_value
+    monkeypatch.setattr(tasks, "Room", room)
+    monkeypatch.setenv(report.ENV_VAR, str(tmp_path / "out"))
+
+    with contextlib.suppress(OSError, RuntimeError), tasks.run_room(tmp_path, monkeypatch, "easy-1", lambda _: []):
+        pass
+
+    (saved,) = (tmp_path / "out").rglob(report.RESULT)
+    assert json.loads(saved.read_text(encoding="utf-8"))["status"] == ("passed" if breaks == "nothing" else "failed")

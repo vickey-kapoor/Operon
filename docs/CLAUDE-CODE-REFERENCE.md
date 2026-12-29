@@ -48,10 +48,9 @@ Approve), `~/.operon` and a local `.env`.
   with options and a cost estimate.
 - **Keep building (Vickey, 2026-12-28).** When a build finishes, start the next allowed one at once. Keep a queue of
   what's next, and ask for missing approvals before it runs out. The approval limits do not change.
-- At most five builds at once, one story each (Vickey, 2026-12-28), within one epic at a time (2026-12-27; small bug
-  fixes can run alongside, and an epic waiting only on a paid run she has not approved lets the next one start). A story
-  waiting only on her does not count. Bugs are filed in Jira with the `tech-debt`
-  label, before new work.
+- At most five builds at once, one story each (Vickey, 2026-12-28). Several epics can be in development at once
+  (Vickey, 2026-12-29: "lets have multiple epics in progress"). A story waiting only on her does not count. Bugs are
+  filed in Jira with the `tech-debt` label, before new work.
 - Dependabot PRs are handled without asking her; `needs-vickey` ones follow the needs-vickey rule below.
 - Official benchmark graders only, no home-made judge. Experimental features ship behind an env flag, default off.
 

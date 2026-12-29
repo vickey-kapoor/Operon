@@ -75,10 +75,12 @@ from evals.bench_runner import (
     clean_timing,
     clean_usage,
     is_unpriced,
+    known_cost_text,
     lost_stop,
     lost_words,
     merge_usage,
     run_prices,
+    total_cost_text,
 )
 from evals.failure_cause import no_score, no_score_flag
 from evals.leaderboard.changes import (
@@ -1635,6 +1637,15 @@ def post_slack(webhook_url: str, text: str) -> None:
         response.read()
 
 
+def _spent_text(report: dict, spent: float) -> str:
+    """A budget stop's spend as the alert says it, with the tasks whose cost is not recorded (KAN-513)."""
+    rows = report.get("results") or []
+    if rows:
+        return total_cost_text(rows, spent, 2)
+    # A grounding run keeps no rows: its summary counts one unpriced call per sample.
+    return known_cost_text(spent, (report.get("summary") or {}).get("unpriced_calls") or 0, 2, "sample")
+
+
 def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]:
     """Notify Slack of a just-written report's critical problems: a cost-cap stop, or an OSWorld, OSWorld full, OSWorld 2.0,
     Mind2Web, WebArena, WebGames or grounding run that fell beyond the drop threshold against the last good run (KAN-258, set in
@@ -1655,7 +1666,7 @@ def check_alerts(conn, report: dict, notify: Callable[[str], None]) -> list[str]
     if stop:
         problems.append(
             f"Stopped at the ${stop['limit_usd']:g} cost cap after {stop['tasks_run']} of "
-            f"{stop['tasks_planned']} tasks (spent ${stop['spent_usd']:.2f}{lost_words(stop)})."
+            f"{stop['tasks_planned']} tasks (spent {_spent_text(report, stop['spent_usd'])}{lost_words(stop)})."
         )
     if problems:
         notify(alert_text(report, problems))

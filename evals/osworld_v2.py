@@ -914,6 +914,14 @@ def unfinished_rows(private: Path, numbers: list[str], done: list[dict[str, Any]
     return rows
 
 
+def result_line(report: dict[str, Any], target: Path) -> str:
+    """The last line a run prints."""
+    total = report["summary"]
+    mean = "none" if total["mean_score"] is None else f"{total['mean_score']:.3f}"
+    cost = bench_runner.total_cost_text(report["results"], total["cost_usd"], 3)
+    return f"{total['passed']}/{total['tasks']} passed, mean score {mean}, {cost}, report: {target}"
+
+
 def public_report(raw: dict[str, Any], rows: list[dict[str, Any]], args: argparse.Namespace, *, planned: int,
                   suite_size: int, complete: bool, started_at: str,
                   finished_at: str | None = None) -> dict[str, Any]:
@@ -1274,9 +1282,7 @@ def _run(args: argparse.Namespace, subset: list[dict[str, str]], numbers: list[s
         if report["budget_stop"]:
             print("The run cost cap cannot cover another task; no more tasks were started.")
         total = report["summary"]
-        mean = "none" if total["mean_score"] is None else f"{total['mean_score']:.3f}"
-        print(f"{total['passed']}/{total['tasks']} passed, mean score {mean}, "
-              f"${total['cost_usd']:.3f}, report: {target}")
+        print(result_line(report, target))
         if total["steps_without_usage"] or total["unreadable_usage_files"]:
             print(f"Cost is incomplete: {total['steps_without_usage']} steps without usage, "
                   f"{total['unreadable_usage_files']} unreadable usage files.")

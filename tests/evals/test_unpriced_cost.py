@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import re
 from datetime import datetime, timezone
@@ -14,12 +15,16 @@ import pytest
 from evals import (
     bench_runner,
     dashboard,
+    grounding,
     judge_check,
     live_bench,
+    mind2web,
     osworld_v2,
     run_room_live,
     sanity,
     stopped_cost,
+    webarena,
+    webgames,
 )
 
 NOT_RECORDED = "cost not recorded"
@@ -105,6 +110,116 @@ def test_the_other_runners_print_no_dollar_figure_for_an_unpriced_row(tmp_path):
     printed.append(stopped_cost.keep_cost(tmp_path / "runs" / stopped_cost.STOPPED_NOTE))
     for line in printed:
         assert NOT_RECORDED in line and "$0.0" not in line
+
+
+def test_kan_513_a_total_says_which_costs_are_missing():
+    priced, unpriced = _row(0.12), _row(None)
+    assert bench_runner.total_cost_text([priced], 0.12) == "$0.1200"
+    assert bench_runner.total_cost_text([], 0.0, 2) == "$0.00"
+    assert bench_runner.total_cost_text([priced, unpriced], 0.12) == "$0.1200 known, 1 task's cost not recorded"
+    assert bench_runner.total_cost_text([unpriced, unpriced], 0.0) == "$0.0000 known, 2 tasks' cost not recorded"
+
+
+@pytest.mark.parametrize("module", [bench_runner, mind2web, webarena, webgames])
+def test_kan_513_a_runners_summary_counts_the_rows_without_a_cost(module):
+    def row(cost):
+        return _row(cost, task_id="t", level="easy", task_type="x", skill="s", failure_cause=None,
+                    steps_without_usage=0, unreadable_usage_files=0)
+
+    assert module.summarize([row(None), row(0.5), row(None)])["tasks_without_cost"] == 2
+    assert "tasks_without_cost" not in module.summarize([row(0.5)])
+
+
+def test_kan_513_a_cut_off_unpriced_task_is_counted_in_the_summary():
+    summary = {"cost_usd": 0.5}
+    row = _row(None, steps_without_usage=0, unreadable_usage_files=0, cut_off=True)
+    stopped_cost.add_to_summary(summary, [_row(0.5), row], row)
+    stopped_cost.add_to_summary(summary, [_row(0.5), row], row)
+    assert summary["tasks_without_cost"] == 2 and summary["cost_usd"] == 0.5
+
+
+def _sample(cost: float, unpriced: str | None) -> grounding.SampleResult:
+    return grounding.SampleResult(
+        id="s", set="v2-web", data_type="text", source="x", instruction="i", outcome="hit", x=1, y=1,
+        bbox=[0, 0, 2, 2], distance_px=0.0, image_width=10, image_height=10, seconds=1.0, cost_usd=cost,
+        input_tokens=9, output_tokens=1, cache_read_tokens=0, cache_write_tokens=0, detail="",
+        unpriced_model=unpriced)
+
+
+def test_kan_513_the_grounding_total_says_the_gap():
+    gap = grounding.format_report(grounding.summarize([_sample(0.12, None), _sample(0.0, "new-model")]))
+    assert "cost $0.1200 known, 1 sample's cost not recorded ($0.0600 known per sample)" in gap
+    full = grounding.format_report(grounding.summarize([_sample(0.12, None)]))
+    assert "cost $0.1200 ($0.1200 per sample)" in full
+
+
+def test_kan_513_the_live_bench_total_says_the_gap():
+    def result(cost, unpriced_calls):
+        return live_bench.TaskResult(
+            task="search", category="c", run_id="run", status="succeeded", outcome="success", stop_reason="-",
+            steps=1, pauses=0, seconds=2, cu_steps=1, other_steps=0, judge_reason="", final_screenshot="-",
+            cost_usd=cost, unpriced_calls=unpriced_calls)
+
+    def text(*results):
+        return live_bench.format_report(list(results), live_bench.summarize(list(results)), None)
+
+    assert ("cost $0.2000 known, 1 task's cost not recorded ($0.1000 known per task, $0.1000 known per success)"
+            in text(result(0.2, 0), result(0.0, 1)))
+    assert "cost $0.2000 ($0.2000 per task, $0.2000 per success)" in text(result(0.2, 0))
+
+
+def test_kan_513_the_run_room_total_says_the_gap():
+    def data(*rows):
+        rows = [{**row, "task": "t", "model_profile": "m", "page": "pass", "model_verdict": "solved"} for row in rows]
+        return {"results": rows, "summary": {"cost_usd": round(sum(r["cost_usd"] for r in rows), 6)},
+                "complete": True}
+
+    assert run_room_live.table(data(_row(0.5), _row(None))).endswith(
+        "Total cost: $0.5000 known, 1 turn's cost not recorded")
+    assert run_room_live.table(data(_row(0.5))).endswith("Total cost: $0.5000")
+    # The reserve a turn is charged against the cap is not a known cost; what its priced calls recorded is.
+    reserve = run_room_live.ROUND_RESERVE_PER_MODEL
+    charged = {**_row(None, uncounted=True), "cost_usd": reserve}
+    assert run_room_live.table(data(_row(0.5), charged)).endswith(
+        "Total cost: $0.5000 known, 1 turn's cost not recorded")
+    partly = {**_row(None, uncounted=True), "cost_usd": 0.1 + reserve}
+    assert run_room_live.table(data(partly)).endswith("Total cost: $0.1000 known, 1 turn's cost not recorded")
+
+
+@pytest.mark.parametrize("turns", [3, 5, 6, 7])
+def test_kan_513_reserve_only_run_room_turns_never_total_below_zero(turns):
+    reserve = run_room_live.ROUND_RESERVE_PER_MODEL
+    row = {**_row(None, uncounted=True), "cost_usd": reserve, "task": "t", "model_profile": "m", "page": "pass",
+           "model_verdict": "solved"}
+    data = {"results": [row] * turns, "summary": {"cost_usd": round(reserve * turns, 6)}, "complete": True}
+
+    assert run_room_live.table(data).endswith(f"Total cost: $0.0000 known, {turns} turns' cost not recorded")
+
+
+def test_kan_513_the_run_room_page_total_says_the_gap(tmp_path):
+    model = next(iter(run_room_live.MODELS))
+    task = run_room_live.turn_order()[0][0]
+    run_room_live.write_turn(tmp_path, {**run_room_live.result_row(task, model, page="pass", verdict="yes"),
+                                        "usage": _usage(None)})
+
+    run_room_live.write_report(tmp_path)
+
+    page = (tmp_path / "run-room-live.html").read_text(encoding="utf-8")
+    assert html.escape("Cost of the run: $0.000 known, 1 turn's cost not recorded.") in page
+
+
+def test_kan_513_the_osworld_v2_last_line_says_the_gap(tmp_path):
+    report = {"summary": {"passed": 1, "tasks": 2, "mean_score": 0.5, "cost_usd": 0.5},
+              "results": [_row(0.5), _row(None)]}
+    assert "$0.500 known, 1 task's cost not recorded, report: " in osworld_v2.result_line(report, tmp_path)
+    report["results"] = [_row(0.5)]
+    assert "mean score 0.500, $0.500, report: " in osworld_v2.result_line(report, tmp_path)
+
+
+def test_kan_513_no_cap_stop_message_formats_the_total_itself():
+    found = [path.name for path in Path(sanity.__file__).parent.glob("*.py")
+             if "reached after ${known" in path.read_text(encoding="utf-8")]
+    assert found == []
 
 
 # A row's cost interpolated in an f-string; ``summary[...]`` and ``totals[...]`` are run totals.

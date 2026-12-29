@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+import random
 import socket
 import sys
 import types
@@ -297,9 +299,16 @@ def test_the_window_keeps_its_storage_in_an_owner_only_folder_between_launches(m
 
 
 def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    # Below every OS's ephemeral range, so another test's outgoing connection cannot take it between launches.
+    for _ in range(50):
+        port = random.randrange(20000, 30000)
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError("no free port in 20000-29999")
 
 
 def test_without_a_port_the_app_uses_the_same_port_each_launch(monkeypatch) -> None:
@@ -316,6 +325,31 @@ def test_without_a_port_the_app_uses_the_same_port_each_launch(monkeypatch) -> N
         assert cli.main(["app"]) == 0
         ports.append(int(fake.windows[0][0][1].split(":")[2].split("/")[0]))
     assert ports == [port, port]
+
+
+def test_a_relaunch_gets_the_same_port_while_the_last_connection_is_in_time_wait(monkeypatch) -> None:
+    """KAN-617: the server closes an open keep-alive connection first, which leaves its port in TIME_WAIT."""
+    from operon import app_window
+
+    monkeypatch.setenv("API_KEYS", _KEY)
+    port = _free_port()
+    monkeypatch.setattr(app_window, "DEFAULT_APP_PORT", port)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+
+    def keep_a_connection_open(_fake: FakeWebview) -> None:
+        conn.request("GET", "/app")
+        conn.getresponse().read()
+
+    first = FakeWebview(keep_a_connection_open)
+    monkeypatch.setitem(sys.modules, "webview", first)
+    try:
+        assert cli.main(["app"]) == 0
+    finally:
+        conn.close()
+    second = FakeWebview()
+    monkeypatch.setitem(sys.modules, "webview", second)
+    assert cli.main(["app"]) == 0
+    assert int(second.windows[0][0][1].split(":")[2].split("/")[0]) == port
 
 
 def test_a_taken_default_port_falls_back_to_a_free_one_and_says_so(monkeypatch, capsys) -> None:

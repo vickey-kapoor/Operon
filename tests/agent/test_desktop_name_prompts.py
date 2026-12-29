@@ -116,6 +116,7 @@ def test_the_built_backends_send_gnome_wording_on_osworld(monkeypatch, platform)
     assert sent["claude_system"].startswith(_claude_system("Linux (Ubuntu GNOME)"))
 
 
+# "Elsewhere" means off the OSWorld machine: each desktop keeps its own wording, and live Linux is XFCE (KAN-620).
 @pytest.mark.parametrize(
     ("environment", "platform", "name"),
     [("live", None, "Windows"), ("live", "linux", "Linux"), ("waa", None, "Windows"), ("waa", "linux", None)],

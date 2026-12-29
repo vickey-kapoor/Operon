@@ -39,6 +39,7 @@ from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
     is_plan_only,
+    plan_ends_task,
     plan_prompt_text,
     plan_reminder,
     visible_words,
@@ -325,6 +326,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
             [block["text"].strip() for block in content if block.get("type") == "text" and block.get("text", "").strip()]
         )
 
+        ended = response.get("stop_reason") in (None, "end_turn", "stop_sequence")
         perception = ScreenPerception(
             summary=visible_words(text) or self._describe(calls) or f"{self.screen_name} screen observed",
             page_hint=PageHint.UNKNOWN,
@@ -364,8 +366,9 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 "active_subgoal": self._describe(calls),
             }
         elif not calls and (
-            (self._has_acted(state) and not is_plan_only(text))
-            or (response.get("stop_reason") in (None, "end_turn", "stop_sequence") and says_gave_up(text))
+            # A reply that is only a plan is a done only when it finished cleanly and holds the answer (KAN-627).
+            (self._has_acted(state) and (not is_plan_only(text) or (ended and plan_ends_task(text))))
+            or (ended and says_gave_up(text))
         ):
             # A reply without tool calls after acting is Claude saying the task is
             # done (or, before acting too, giving up: KAN-524). Surface it as STOP so
@@ -383,7 +386,7 @@ class BrowserClaudeComputerUseBackend(AgentBackend):
                 "confidence": 0.4,
                 "active_subgoal": f"gather more {self.screen_name.lower()} context",
             }
-            if not calls and response.get("stop_reason") in (None, "end_turn", "stop_sequence"):
+            if not calls and ended:
                 # Words only, before acting: the loop counts these (KAN-204).
                 decision_payload["words_only"] = visible_words(text)
         self._cached_decision = build_policy_decision(decision_payload)

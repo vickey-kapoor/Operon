@@ -94,11 +94,13 @@ def build_guest_executor():
     """This machine's desktop executor, with the live view (the person is not here),
     plus Operon's tools when ``OPERON_TOOLS`` (passed on by the host) turns them on:
     tools run here, so they act on this machine, never on the host."""
-    from operon.agent.app_catalog import LINUX, desktop_platform
+    from operon.agent.app_catalog import LINUX
     from operon.agent.structure import structure_read_only
     from operon.agent.tools import enabled_tools
+    from operon.core.settings import get_settings
 
-    if desktop_platform() == LINUX:
+    # The guest is the driven machine: its own setting, whatever OPERON_ENVIRONMENT it holds (KAN-621).
+    if get_settings().desktop_platform == LINUX:
         from operon.executor.linux_desktop import LinuxDesktopExecutor
 
         executor = LinuxDesktopExecutor()
@@ -136,9 +138,9 @@ def create_guest_app(executor: Any, token: str) -> FastAPI:
     @app.get("/health", dependencies=guarded)
     async def health() -> dict[str, Any]:
         from operon import __version__
-        from operon.agent.app_catalog import desktop_platform
+        from operon.core.settings import get_settings
 
-        return {"ok": True, "platform": desktop_platform(), "version": __version__}
+        return {"ok": True, "platform": get_settings().desktop_platform, "version": __version__}
 
     @app.post("/capture", dependencies=guarded)
     async def capture() -> dict[str, Any]:

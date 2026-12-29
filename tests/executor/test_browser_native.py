@@ -528,6 +528,8 @@ async def test_a_dead_shared_browser_is_replaced_for_the_next_run(
     """A shared browser that crashed or was closed is cleaned up and started again (KAN-604)."""
     playwright, executor = _headed_browser(monkeypatch, tmp_path)
     executor._disconnect_live_view = AsyncMock()
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
     executor.configure_run("run-obs-1", mode="observable")
     await executor._ensure_session("run-obs-1")
     dead_browser, dead_driver = executor._obs_browser, executor._obs_playwright
@@ -549,6 +551,8 @@ async def test_observable_mode_close_session_keeps_browser_alive(
 ) -> None:
     """Closing an observable session must close the context but NOT the browser or playwright."""
     _, executor = _headed_browser(monkeypatch, tmp_path)
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
 
     executor.configure_run("run-obs", mode="observable")
     session = await executor._ensure_session("run-obs")
@@ -583,6 +587,8 @@ async def test_aclose_tears_down_persistent_observable_browser(
 ) -> None:
     """aclose() (the server-shutdown hook) must release the shared observable browser."""
     _, executor = _headed_browser(monkeypatch, tmp_path)
+    # The one fake driver here would also serve as the live view's own, which stops its driver on a failed connect.
+    executor._attach_live_view = AsyncMock()
 
     executor.configure_run("run-obs", mode="observable")
     await executor._ensure_session("run-obs")

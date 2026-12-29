@@ -201,7 +201,7 @@ async def test_the_live_view_follows_the_page_with_the_runs_target():
         assert await manager.follow_target("T-ours") is True
         assert manager._page is ours and manager._viewport_w == 1280
         assert await manager.follow_target("T-missing") is False
-        assert manager._page is ours
+        assert manager._page is None  # the old page is left, never streamed in place of the missing one
 
 
 def _session(page):
@@ -216,6 +216,8 @@ def _session(page):
 
 @pytest.mark.asyncio
 async def test_the_live_view_follows_a_tab_the_click_opened(executor):
+    import asyncio
+
     first, new_tab = AsyncMock(name="first"), AsyncMock(name="new_tab")
     new_tab.on = MagicMock()  # Playwright registers listeners synchronously
     executor._run_mode["obs1"] = "observable"
@@ -227,9 +229,11 @@ async def test_the_live_view_follows_a_tab_the_click_opened(executor):
         click = AgentAction(action_type=ActionType.CLICK, x=1, y=1)
         await executor._follow_click_tabs(click, first, [first], False)
         await executor._follow_click_tabs(click, first, [first], False)  # same tab again: no second switch
+        await asyncio.gather(*executor._live_view_tasks)
 
     assert executor._sessions["obs1"].page is new_tab
-    attach.assert_awaited_once_with(new_tab, 9222)
+    attach.assert_awaited_once()
+    assert attach.await_args.args == (new_tab, 9222)
 
 
 @pytest.mark.asyncio
@@ -249,7 +253,8 @@ async def test_the_live_view_follows_a_late_popup(executor):
         await asyncio.gather(*executor._live_view_tasks)
 
     assert executor._sessions["obs1"].page is popup
-    attach.assert_awaited_once_with(popup, 9222)
+    attach.assert_awaited_once()
+    assert attach.await_args.args == (popup, 9222)
 
 
 @pytest.mark.asyncio
@@ -281,7 +286,7 @@ async def test_two_quick_popups_leave_the_live_view_on_the_newest_tab(executor):
     executor._attach_page_listeners(page, "obs1")
     followed = []
 
-    async def slow_attach(target, port):
+    async def slow_attach(target, port, **_):
         await asyncio.sleep(0.01)  # e.g. waiting in stop_screencast
         followed.append(target)
 

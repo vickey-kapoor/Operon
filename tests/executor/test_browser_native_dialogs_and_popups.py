@@ -226,7 +226,8 @@ async def test_the_live_view_follows_back_to_the_opener_in_observable_mode(execu
         await asyncio.gather(*executor._live_view_tasks)
 
     assert session.page is opener
-    attach.assert_awaited_once_with(opener, 9222)
+    attach.assert_awaited_once()
+    assert attach.await_args.args == (opener, 9222)
 
 
 @pytest.mark.asyncio

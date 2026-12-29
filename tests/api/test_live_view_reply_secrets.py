@@ -304,8 +304,10 @@ def test_the_view_only_reply_never_echoes_the_raw_type(raw: str, action: str, mo
 async def test_the_inject_input_failure_log_names_only_the_error_type(caplog: pytest.LogCaptureFixture) -> None:
     typed = "not-a-stored-secret-Q"
     manager = BrowserManager()
+    manager._browser = SimpleNamespace(is_connected=lambda: True)
     manager._page = SimpleNamespace(
-        keyboard=SimpleNamespace(press=AsyncMock(side_effect=RuntimeError(f'Unknown key: "{typed}"')))
+        is_closed=lambda: False,
+        keyboard=SimpleNamespace(press=AsyncMock(side_effect=RuntimeError(f'Unknown key: "{typed}"'))),
     )
 
     with caplog.at_level(logging.WARNING, logger="operon.browser.manager"):
@@ -318,7 +320,8 @@ async def test_the_inject_input_failure_log_names_only_the_error_type(caplog: py
 async def test_the_unknown_input_type_log_holds_no_client_text(caplog: pytest.LogCaptureFixture) -> None:
     sent = "not-a-known-type-Q"
     manager = BrowserManager()
-    manager._page = SimpleNamespace()
+    manager._browser = SimpleNamespace(is_connected=lambda: True)
+    manager._page = SimpleNamespace(is_closed=lambda: False)
 
     with caplog.at_level(logging.WARNING, logger="operon.browser.manager"):
         await manager.inject_input(0.5, 0.5, sent)

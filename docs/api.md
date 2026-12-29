@@ -179,6 +179,7 @@ POST /app/api/runs/{run_id}/pause      # pause between steps; approve continues
 POST /app/api/runs/{run_id}/takeover
 POST /app/api/runs/{run_id}/handback   # {note}
 POST /app/api/runs/{run_id}/input      # your click/keys during a takeover (browser, Linux desktop, guest machine)
+                                       #   400 in observable mode while the live picture is not on the task's page: try again
 POST /app/api/runs/{run_id}/stop
 POST /app/api/stream-token             # {scope: view|control}
 

@@ -1116,3 +1116,54 @@ def test_the_raw_error_text_guard_fires(tmp_path: Path) -> None:
         "except FrontDoorError as exc:\n    raise HTTPException(status_code=exc.status, detail=str(exc))\n"
     )
     assert _raw_error_texts(tmp_path) == ["operon/api/leaky.py:4", "operon/api/leaky.py:6", "operon/api/leaky.py:8"]
+
+
+_JSONL_LOG_TEXT = ("run.jsonl", "memory.jsonl")
+_JSONL_LOG_NAMES = {"run_log", "run_log_path", "memory_path"}
+
+
+def _splitlines_on_jsonl_logs(*folders: Path) -> list[str]:
+    """``file:line`` of each ``.splitlines()`` in a function that names run.jsonl or memory.jsonl (KAN-503).
+
+    A function names one when a string in it (the docstring too) holds the file name, or it uses a
+    ``run_log``, ``run_log_path`` or ``memory_path`` name. It cannot see a reader that gets the path or the
+    text under another name, or through a module constant, or a split at module level; and it also flags a
+    ``splitlines()`` of some other text in such a function."""
+    found: set[str] = set()
+    for folder in folders:
+        for path in folder.rglob("*.py"):
+            for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                nodes = list(ast.walk(function))
+                named = any(
+                    (isinstance(n, ast.Constant) and isinstance(n.value, str) and any(t in n.value for t in _JSONL_LOG_TEXT))
+                    or (isinstance(n, ast.Name) and n.id in _JSONL_LOG_NAMES)
+                    or (isinstance(n, ast.Attribute) and n.attr in _JSONL_LOG_NAMES)
+                    or (isinstance(n, ast.arg) and n.arg in _JSONL_LOG_NAMES)
+                    for n in nodes
+                )
+                if named:
+                    found.update(
+                        f"{path.relative_to(folder.parent).as_posix()}:{n.lineno}"
+                        for n in nodes
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "splitlines"
+                    )
+    return sorted(found)
+
+
+def test_no_reader_of_the_run_or_memory_log_uses_splitlines() -> None:
+    found = _splitlines_on_jsonl_logs(SRC / "operon", REPO / "evals")
+    assert not found, 'split a JSONL log on "\\n" only, str.splitlines() also cuts at U+2028: ' + "; ".join(found)
+
+
+def test_the_log_split_guard_fires(tmp_path: Path) -> None:
+    bad = tmp_path / "operon"
+    bad.mkdir()
+    (bad / "reader.py").write_text(
+        'def by_name(root):\n    return (root / "run.jsonl").read_text().splitlines()\n'
+        "def by_path(self):\n    return self.memory_path.read_text().splitlines()\n"
+        "def other(text):\n    return text.splitlines()\n",
+        encoding="utf-8",
+    )
+    assert _splitlines_on_jsonl_logs(bad) == ["operon/reader.py:2", "operon/reader.py:4"]

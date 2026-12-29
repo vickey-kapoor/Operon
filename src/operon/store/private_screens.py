@@ -32,7 +32,8 @@ def log_rows(run_dir: Path) -> list[dict]:
     if not log.is_file():
         return []
     rows: list[dict] = []
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+    # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+    for line in log.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             row = json.loads(line)
         except ValueError:

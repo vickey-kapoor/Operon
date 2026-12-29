@@ -924,14 +924,24 @@ def test_the_total_budget_cuts_runs_short_and_fails_closed(repo: Path, monkeypat
 
 
 @needs_git
-def test_an_interrupt_while_waiting_kills_the_process_group(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": TEST_ADD})
+def test_an_interrupt_while_waiting_kills_the_process_group(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The interrupt waits until the child is inside this slow test: an earlier one lets the child end by itself
+    # (its worktree is removed before it loads the test), and the wait below would pass without any kill.
+    started = tmp_path / "started"
+    slow = (
+        "import time\nfrom pathlib import Path\nfrom toy.mod import add\n\n\n"
+        f"def test_slow():\n    Path({str(started)!r}).touch()\n    time.sleep(60)\n"
+    )
+    base = _pr(repo, {"src/toy/mod.py": FIXED, "tests/test_add.py": slow})
     killed: list[Any] = []
     real_kill_tree = rtc._kill_tree
 
     class InterruptedPopen(subprocess.Popen[str]):
         def communicate(self, *args: Any, **kwargs: Any) -> Any:
             if list(self.args)[:3] == [sys.executable, "-m", "pytest"]:
+                deadline = time.monotonic() + 15
+                while not started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
                 raise KeyboardInterrupt
             return super().communicate(*args, **kwargs)
 
@@ -941,11 +951,17 @@ def test_an_interrupt_while_waiting_kills_the_process_group(repo: Path, monkeypa
 
     monkeypatch.setattr(subprocess, "Popen", InterruptedPopen)
     monkeypatch.setattr(rtc, "_kill_tree", record_kill)
-    with pytest.raises(KeyboardInterrupt):
-        _run(repo, base)
-    assert len(killed) == 1 and isinstance(killed[0], InterruptedPopen)
-    assert killed[0].poll() is not None
-    assert _worktrees(repo) == 1
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _run(repo, base)
+        assert len(killed) == 1 and isinstance(killed[0], InterruptedPopen)
+        assert started.exists()
+        killed[0].wait(timeout=10)  # SIGKILL is sent before the process is reaped (KAN-480)
+        assert _worktrees(repo) == 1
+    finally:
+        if killed and killed[0].poll() is None:
+            real_kill_tree(killed[0])
+            killed[0].wait(timeout=10)
 
 
 @needs_git

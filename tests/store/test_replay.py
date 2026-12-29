@@ -300,3 +300,11 @@ def test_replay_renderer_says_how_far_each_step_got(tmp_path: Path, executed: Ex
 
     assert f"  action: {executed.action.action_type.value}" in lines
     assert [row for row in lines if row.startswith("  outcome: ")] == [f"  outcome: {line}"]
+
+
+def test_replay_keeps_a_row_whose_text_holds_an_odd_line_mark(tmp_path: Path) -> None:
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    action = AgentAction(action_type=ActionType.TYPE, text=mark)
+    append_step_log(tmp_path / "run-1" / "run.jsonl", step_row(ExecutedAction(action=action, success=True, detail=mark)))
+    [entry] = load_run_replay("run-1", root_dir=tmp_path)
+    assert entry.executed_action.detail == mark

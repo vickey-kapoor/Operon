@@ -364,3 +364,24 @@ def test_a_step_that_finished_still_saves_its_pattern(tmp_path: Path, executed: 
     keys, hints = _record_success(tmp_path, executed)
     assert keys == {"successful_action_pattern"}
     assert hints
+
+
+def test_memory_reload_keeps_a_row_whose_text_holds_an_odd_line_mark(tmp_path: Path) -> None:
+    mark = "one\u2028two\u2029three\x85four"  # KAN-503: str.splitlines() cuts here
+    store = FileBackedMemoryStore(root_dir=tmp_path)
+    decision = PolicyDecision(
+        action=AgentAction(action_type=ActionType.CLICK, x=1, y=2), rationale="go", confidence=0.9, active_subgoal=mark
+    )
+    saved = store.record_step(
+        state=AgentState(run_id="run-1", intent="go", status=RunStatus.RUNNING, current_subgoal=mark),
+        perception=_perception(),
+        decision=decision,
+        executed_action=ExecutedAction(action=decision.action, success=True, detail="Clicked."),
+        verification=VerificationResult(
+            status=VerificationStatus.SUCCESS, expected_outcome_met=True, stop_condition_met=False, reason="ok"
+        ),
+        recovery=RecoveryDecision(strategy=RecoveryStrategy.ADVANCE, message="Advance"),
+    )
+    assert any(record.subgoal == mark for record in saved)
+    reloaded = FileBackedMemoryStore(root_dir=tmp_path)._load_records()
+    assert [record for record in saved if record.subgoal == mark and record not in reloaded] == []

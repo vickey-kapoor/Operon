@@ -22,6 +22,9 @@ Code: `src/operon/environments/` (`base.py` is the interface, `registry.py` the 
 | `operon envs` | Lists every environment, whether it is ready here, and which one is selected |
 | `operon envs --try <name>` | Smoke test: starts it, takes one screenshot through it (saved under `.var/env-try/`), closes it. No model calls. Free for a sandbox or container. A billed environment (`azure-vm`, and `windows365` with `OPERON_W365_POWER=true`) starts a machine that costs money: it prints the cost and refuses unless you add `--yes` |
 
+If a started guest machine stops answering (or the Azure ssh tunnel has closed), the next new desktop task
+stops it and starts another; a stop or a resume never does.
+
 An unknown name is refused at startup, and a provider whose `check()` fails stops the
 desktop loop from being built, with the missing pieces in the error.
 

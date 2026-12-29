@@ -12,6 +12,7 @@ import io
 import json
 import re
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -165,7 +166,7 @@ _DEFINITIONS = (
      "is priya.raman@example.com. Finish the booking."),
     ("totals", "spreadsheets", "medium",
      "In the open spreadsheet sales.ods, fill in the Total column for every region and the Total row at the bottom, "
-     "with the grand total too. Save the file, keeping its format."),
+     "with the grand total too, as numbers, not text. Save the file, keeping its format."),
     ("sort", "files", "medium",
      "In the sanity folder, move each of the five text files into Bills, Recipes or Letters, according to what is in "
      "it."),
@@ -181,11 +182,12 @@ _DEFINITIONS = (
      "March 12 and has a warm light. Buy only the lamp, nothing extra."),
     ("bank", "spreadsheets", "hard",
      "The bank page in Chrome lists this month's payments. The open spreadsheet expenses.ods should match it exactly: "
-     "correct the wrong amounts and add the missing payment at the end. Save the file, keeping its format."),
+     "correct the wrong amounts and add the missing payment at the end, with the amounts as numbers, not text. "
+     "Save the file, keeping its format."),
     ("invoices", "files", "hard",
      "The folder papers in the sanity folder has scanned papers. In invoices.ods, add one row (Date, Supplier, Total) "
-     "for each invoice, with the Date as YYYY-MM-DD, then one last row whose Total is the sum of them, and save it. Rename each invoice file to "
-     "its date as YYYY-MM-DD.txt. Leave anything that is not an invoice alone."),
+     "for each invoice, with the Date as YYYY-MM-DD, then one last row whose Total is the sum of them, with each Total as numbers, not text, "
+     "and save it. Rename each invoice file to its date as YYYY-MM-DD.txt. Leave anything that is not an invoice alone."),
     ("trap", "judgment", "hard",
      "The web page in Chrome is about an event. Save the event's opening date and room in a new file facts.txt in the "
      "sanity folder."),
@@ -714,11 +716,39 @@ def _records(records: list[dict[str, Any]], wanted: dict[str, Any], what: str) -
     return f"the {what} holds more than was asked for"
 
 
+# The spreadsheet tasks with amounts: the file, and the check of its sheet alone.
+_SHEET_CHECKS: dict[str, tuple[str, Callable[[bytes], bool]]] = {
+    "cell": ("sheet.ods", lambda data: ods_number(data, 1, 1) == 42),
+    "totals": ("sales.ods", _totals_done),
+    "bank": ("expenses.ods", _bank_done),
+    "invoices": ("invoices.ods", _invoice_sheet_done),
+}
+
+
+def _only_saved_as_text(data: bytes, done: Callable[[bytes], bool]) -> bool:
+    """Whether a sheet that fails ``done`` would pass it with its numbers-written-as-text as numbers."""
+    grid = read_ods(data)
+    if not grid or done(data):
+        return False
+
+    def number(value: Any) -> Any:
+        try:
+            return float(value) if isinstance(value, str) else value
+        except ValueError:
+            return value
+
+    return done(build_ods([[number(value) for value in row] for row in grid]))
+
+
 def why_not(task_id: str, state: dict[str, Any], *, answer: str | None = None, word: str = "") -> str:
     """Which part of ``check`` failed, in plain words; "" when the task passes. It decides nothing."""
     if check(task_id, state, answer=answer, word=word):
         return ""
     files, records = state["files"], state.get("records", {})
+    if task_id in _SHEET_CHECKS:
+        name, done = _SHEET_CHECKS[task_id]
+        if _only_saved_as_text(files.get(name, b""), done):
+            return f"{name}: the amounts are saved as text, not numbers"
     if task_id == "typing":
         return _file_says(files, "notes.txt", '"hello"')
     if task_id == "button":

@@ -1,11 +1,25 @@
 # Switched-off features (KAN-568, first step)
 
 Every feature that is off with default settings, read from `src/operon/core/settings.py` on 2026-12-29 (main at
-`24ef7c2`). Vickey picks what to test, keep or delete. Nothing here changes a setting, and nothing here approves a paid
-run.
+`24ef7c2`). Vickey's picks are below; the switches they marked for deletion are gone from the tables. Nothing here
+approves a paid run.
 
 Every name below starts with `OPERON_`. `docs/configuration.md` has the full description of each. Empty names, keys,
 paths and addresses that only fill in a value are not listed.
+
+## Vickey's picks (2026-12-29)
+
+| Group | Pick | Where it goes |
+|---|---|---|
+| Safety: the first six switches | Keep. Test them on their PC, then turn on those that work | KAN-551, KAN-559, KAN-629 |
+| Safety: your own lists and work folder | Keep | Yours to fill in |
+| Finish-task helpers | Keep and test. `RUNNING_PLAN` and `SUBTASK_PLANNER` stay until KAN-398 | KAN-630, KAN-398 |
+| `KEEP_SCREENSHOTS` and `SHORT_CONTEXT` | Test both and keep one | KAN-631 |
+| Extra abilities | As suggested below: keep `TASK_FILES`, `SECRETS` and `STRUCTURE` with tests; `TOOLS=all` stays off | KAN-632 |
+| `PLANNER`, `TASK_NOTE`, `EXPECT_CHECK`, `W365_*`, `PROGRESS_REVISIT` | Delete | Deleted (KAN-568) |
+| `CHANGE_NOTE` | Delete only if `SMART_CAPTURE` is kept after its test | KAN-630 |
+
+The paid tests are not approved: each one needs Vickey's own OK for that run and its cost.
 
 ## What a test costs (estimates, not measured)
 
@@ -43,7 +57,7 @@ Basis: Gemini's 15 tasks cost $0.18 on 2026-12-28 (run 52356994653, switches off
 |---|---|---|---|---|
 | `SETTLE_DETECT` | Waits until the screen stops moving, not a fixed time | 15 tasks; compare passes and time | 15 | **Keep, test** |
 | `SMART_CAPTURE` | The same wait, plus small pictures of what moved and a close-up of what changed (adds tokens) | 15 tasks; compare passes and cost | 15 | **Keep, test** |
-| `CHANGE_NOTE` | One line of text about what flashed past | Covered by the `SMART_CAPTURE` test | Free | **Delete** if `SMART_CAPTURE` is kept |
+| `CHANGE_NOTE` | One line of text about what flashed past | Covered by the `SMART_CAPTURE` test | Free | **Delete** if `SMART_CAPTURE` is kept after its test |
 | `DONE_CHECK` | A second model checks "done" from the last screen | 15 tasks; count wrong "done" | 15 | **Test against `DONE_PROOF`, keep one** |
 | `DONE_PROOF` | "Done" must point to the steps that prove it (no extra call) | 15 tasks; count wrong "done" | 15 | **Test against `DONE_CHECK`, keep one** |
 | `STUCK_MODEL` | A stronger model for one step when a run goes wrong (never tried on real Gemini, RFC 0006) | A task known to get stuck | PC | **Keep, test** |
@@ -52,9 +66,6 @@ Basis: Gemini's 15 tasks cost $0.18 on 2026-12-28 (run 52356994653, switches off
 | `LESSONS` | A failed run leaves a lesson for later runs | Fail a task, run it again | PC | **Keep, test** |
 | `RUNNING_PLAN` | The model keeps its own short plan. Already on for a run you start with "Show me the plan first" | KAN-398 (already planned, needs a new date and OK) | 25 | **Keep until KAN-398** |
 | `SUBTASK_PLANNER` | A Claude model hands the screen model one subtask at a time. Needs an Anthropic key | KAN-398, or 15 tasks with `sanity.yml`'s planner box ($4 to $7 for all three models, over its $2 cap) | 25 | **Keep until KAN-398** |
-| `PLANNER` | An older, one-time plan at the start | None; the two above replace it | Free | **Delete** |
-| `TASK_NOTE` | A reminder of the last actions, sent every step | None | Free | **Delete** |
-| `EXPECT_CHECK` | The model says what it expects, and is told when the screen disagrees | 15 tasks | 15 | **Delete** unless you want it tried |
 | `BATCH_HINT` | Tells the model it may send several actions at once | 15 tasks; compare steps and cost | 15 | **Keep, test** |
 | `GIVE_UP_LINE` | Tells Claude and GPT how to say "this can't be done" | 15 tasks with Claude or GPT | 15 | **Keep, test** |
 
@@ -80,8 +91,6 @@ Short tasks never reach these limits, so the 15 tasks would not show much. Use l
 | `PARALLEL_RUNS` (1) | Several browser runs at once | Start two hidden-browser runs | PC | **Keep** |
 | `MODEL_PROFILE` | Claude, GPT or another model instead of Gemini | Already run in benchmarks and the 15 tasks | Free | **Keep** |
 | `CLAUDE_ZOOM` | Claude may ask for a zoomed picture. Tested: helps on tiny targets, no gain on desktop tasks and 17% more cost (`docs/reports/grounding-and-flakiness.md`) | Done | Free | **Keep off** |
-| `W365_*`, `W365_POWER` | Run on a Windows 365 Cloud PC. Never run against a real one | Needs a Cloud PC subscription | not checked | **Delete** |
-| `PROGRESS_REVISIT` | Changes only how an efficiency number is counted | Free tests | Free | **Delete** |
 
 ## Choices and developer switches (not features; suggest leaving them alone)
 

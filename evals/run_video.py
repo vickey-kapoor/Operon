@@ -76,7 +76,8 @@ def actions_of(run_dir: Path) -> dict[int, str]:
         print("run_video: the action captions were left out because a stored secret could not be read", file=sys.stderr)
         return out
     try:
-        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").splitlines()
+        # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+        lines = (run_dir / "run.jsonl").read_text(encoding="utf-8").split("\n")
     except OSError:
         return out
     for line in lines:

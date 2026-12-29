@@ -173,6 +173,7 @@ const render = (r) => ctx.renderRun(r);
   const last = (label, extra) => step(2, label, Object.assign({ action_type: "stop" }, extra));
   for (const [name, row] of Object.entries({
     answered: last("Gave the answer", { answer: "330 metres" }), ended: last("Ended the task"),
+    silent: last("Ended the task", { answer: "Acknowledged stop" }),
     batch_end: step(2, "Waited, then Ended the task", { action_type: "batch" }),
     sent_back: last("Done not accepted"), reported: last("Reported to the planner"),
     waiting: last("Waiting for you", { answer: "Sign in first" }),
@@ -393,7 +394,7 @@ def test_the_site_is_named_only_when_the_steps_prove_it(out: dict) -> None:
     named = "Operon read this on a.com. Text finished"
     assert out["site"]["named"] == ["Text finished", named]  # not before the report says nobody took over
     assert out["site"]["later_visit"][1] == "Operon read this on b.org. Text finished"
-    for why in ("answered", "ended", "batch_end"):
+    for why in ("answered", "ended", "silent", "batch_end"):
         assert out["site"][why] == named, why
     for why in ("sent_back", "reported", "waiting", "click", "enter", "more", "fake", "cut", "page", "tried", "hidden_more", "takeover", "desktop"):
         assert out["site"][why] == "Text finished", why

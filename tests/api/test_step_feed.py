@@ -195,11 +195,21 @@ def test_a_stop_step_carries_its_whole_answer_masked(run: Path) -> None:
 
 
 def test_a_stop_is_named_by_whether_it_gave_an_answer(run: Path) -> None:
-    _write(run, [_row(run, 1, _act(action_type=ActionType.STOP, text=f"The code is {SECRET}.")),
-                 _row(run, 2, _act(action_type=ActionType.STOP), thought="", detail=" ")])
+    silent = _act(action_type=ActionType.STOP)
+    planned = _row(run, 4, silent, thought="", detail="Acknowledged stop")
+    planned["plan_answer"] = "330 metres."
+    _write(run, [
+        _row(run, 1, _act(action_type=ActionType.STOP, text=f"The code is {SECRET}.")),
+        _row(run, 2, silent, thought="", detail="Acknowledged stop"),
+        _row(run, 3, silent, thought="The tower is 330 metres.", detail="Acknowledged stop"),
+        planned,
+    ])
     steps = _steps(run)
-    assert [s["label"] for s in steps] == ["Gave the answer", "Ended the task"]  # KAN-609
-    assert steps[0]["answer"] == "The code is [secret]." and not steps[1]["answer"].strip()
+    # KAN-609: the executor's own detail is not the model giving an answer.
+    assert [s["label"] for s in steps] == ["Gave the answer", "Ended the task", "Gave the answer", "Gave the answer"]
+    assert [s["answer"] for s in steps] == [
+        "The code is [secret].", "Acknowledged stop", "The tower is 330 metres.", "330 metres.",
+    ]
 
 
 def test_existing_step_keys_are_unchanged(run: Path) -> None:

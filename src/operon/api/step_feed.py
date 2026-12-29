@@ -467,14 +467,19 @@ def _block(ctx: FeedContext, channel: str) -> str | None:
     return "Using desktop" if ctx.environment == "desktop" else "Using web browser"
 
 
+def _stop_words(entry: Any, thought: str) -> str:
+    """What the model itself said at a stop: the stop text, else its thought, with the plan's ANSWER."""
+    said = getattr(entry.executed_action.action, "text", None) or thought
+    plan_answer = getattr(entry, "plan_answer", None)  # KAN-388: saved only with the flag on, shown whatever it says now
+    return str(with_plan_answer(said, plan_answer) or said or "")
+
+
 def _stop_answer(ctx: FeedContext, entry: Any, thought: str) -> str:
-    """A stop's final answer, masked and whole: the stop text, else the model's words, else the detail."""
+    """A stop's final answer, masked and whole: the model's words, else the executor's detail."""
     executed = entry.executed_action
     if executed.action.action_type is not ActionType.STOP:
         return ""
-    said = getattr(executed.action, "text", None) or thought
-    plan_answer = getattr(entry, "plan_answer", None)  # KAN-388: saved only with the flag on, shown whatever it says now
-    raw = with_plan_answer(said, plan_answer) or said or getattr(executed, "detail", None) or ""
+    raw = _stop_words(entry, thought) or getattr(executed, "detail", None) or ""
     return _mask(ctx, str(raw), ANSWER_LIMIT, keep_whitespace=True)
 
 
@@ -499,7 +504,8 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     elif rejected:
         label = SENT_BACK_LABEL
     answer = "" if reported or rejected else _stop_answer(ctx, entry, thought)
-    if answer.strip() and not handed_over:
+    # The answer may be only the executor's own detail ("Acknowledged stop"): then the model gave none.
+    if answer.strip() and _stop_words(entry, thought).strip() and not handed_over:
         label = ANSWERED_LABEL
     if rejected:  # no answer line shows the stop's own words or the plan's ANSWER, and the thought is another text
         said = getattr(executed.action, "text", None)

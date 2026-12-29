@@ -150,6 +150,13 @@ def desktop_platform() -> str:
     return get_settings().desktop_platform
 
 
+def on_osworld_machine() -> bool:
+    """The OSWorld machine is Ubuntu GNOME whatever the host's desktop platform says."""
+    from operon.core.settings import get_settings
+
+    return get_settings().environment == "osworld"
+
+
 def launch_targets() -> dict[str, str]:
     """The launch catalog for the configured desktop platform (and the OSWorld machine)."""
     from operon.core.settings import get_settings

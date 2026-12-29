@@ -595,6 +595,14 @@ class NativeBrowserExecutor(Executor):
         self.refollow_live_view(run_id)  # so that trying again works
         raise ValueError(NO_LIVE_PAGE_MESSAGE)
 
+    def live_view_may_show(self, run_id: str) -> bool:
+        """Whether the live view can only be showing ``run_id``: the page it is on is that run's, or
+        while it is on none yet (a run being set up) no other run has a session here."""
+        if self._live_view_page is not None:
+            session = self._sessions.get(run_id)
+            return session is not None and session.page is self._live_view_page
+        return all(other == run_id for other in self._sessions)
+
     def refollow_live_view(self, run_id: str) -> None:
         """Put the live view back on the run's current page, in the background: observable runs only,
         and not while another switch is still pending."""

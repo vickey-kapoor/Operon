@@ -41,6 +41,15 @@ from .site import VIEWPORT
 KEY = "run-room-e2e-key-0123456789abcdef"
 
 
+class Hold:
+    """A script entry whose reply the model gives only once the test sets ``release``, so the run stays
+    "Working" while the test looks at the page. Gives up after a minute, so a failed test cannot hang."""
+
+    def __init__(self, reply: Any) -> None:
+        self.reply = reply
+        self.release = threading.Event()
+
+
 class RecordingClient(ScriptedClient):
     """A ScriptedClient that keeps every request the model was sent, to see what reached it.
 
@@ -53,6 +62,12 @@ class RecordingClient(ScriptedClient):
 
     async def generate_turn(self, *, contents: list[dict]) -> dict:
         self.requests.append(repr(contents))
+        if self._script and isinstance(self._script[0], Hold):
+            held = self._script[0]
+            deadline = time.monotonic() + 60
+            while not held.release.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)  # never block the server's event loop: the page is still polling
+            self._script[0] = held.reply
         if self._script and callable(self._script[0]):
             self._script[0] = self._script[0](contents)
         return await super().generate_turn(contents=contents)

@@ -15,7 +15,8 @@ from .run_room_server import KEY, open_options, serve_run_room
 from .site import grid_point
 
 INTENT = "Type the password and click the button labelled B"
-ANSWER = "The task is complete."
+SAID = 'The title of the page is **"Example Domain"**.'  # KAN-609: what the model says, with marks
+ANSWER = 'The title of the page is "Example Domain".'  # and what the page shows
 NOTE = "No picture for this step. Private screens are never shown."
 
 
@@ -27,7 +28,7 @@ def test_a_finished_run_replays_step_by_step(tmp_path: Path, site, monkeypatch: 
         call("type_text_at", text="love" + "lace", press_enter=False, **grid_point("login_pass")),
         call("navigate", url=site.url("/t/buttons")),
         call("click_at", **grid_point("btn_bravo")),
-        say(ANSWER),
+        say(SAID),
     ]
     with serve_run_room(tmp_path, monkeypatch, script) as (url, _model), sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -49,6 +50,8 @@ def test_a_finished_run_replays_step_by_step(tmp_path: Path, site, monkeypatch: 
             expect(page.locator("#headline-text")).to_have_text(ANSWER, timeout=60_000)
             expect(page.locator("#steps .step-row .step-label")).to_have_count(5, timeout=15_000)
             labels = page.locator("#steps .step-row .step-label").all_inner_texts()
+            assert labels[-1] == "Gave the answer"
+            expect(page.locator("#steps .step-answer")).to_have_text(f"Final answer: {ANSWER}")
 
             dialog = page.locator("#replay-panel")
             img, note = dialog.locator("img"), dialog.locator(".replay-note")

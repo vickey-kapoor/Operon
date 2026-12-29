@@ -247,7 +247,12 @@ def test_give_up_is_declared_once_even_when_the_client_is_shared() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["browser_computer_use_prompt.txt", "desktop_computer_use_prompt.txt", "desktop_computer_use_prompt_linux.txt"],
+    [
+        "browser_computer_use_prompt.txt",
+        "desktop_computer_use_prompt.txt",
+        "desktop_computer_use_prompt_linux.txt",
+        "desktop_computer_use_prompt_gnome.txt",
+    ],
 )
 def test_every_gemini_prompt_tells_the_model_about_give_up(name) -> None:
     assert "give_up" in (prompts_dir() / name).read_text(encoding="utf-8")

@@ -15,7 +15,9 @@ from operon.core.runtime import current_runtime
 @pytest.fixture
 def stream_client(monkeypatch):
     monkeypatch.setenv("API_KEYS", "local-test-key")
-    monkeypatch.setattr(current_runtime().stream, "browser_manager", SimpleNamespace(latest_frame=b"current frame")
+    monkeypatch.setattr(
+        current_runtime().stream, "browser_manager",
+        SimpleNamespace(latest_frame=b"current frame", showing_live_page=True),
     )
     monkeypatch.setattr(current_runtime().control, "confidence_threshold", 0.0)
     monkeypatch.setattr(current_runtime().stream, "subscribers", [])
@@ -32,7 +34,7 @@ def test_static_frame_replayed_on_initial_connection_and_reconnect(stream_client
             assert ws.receive_bytes() == b"current frame"
 
 
-@pytest.mark.parametrize("manager", [None, SimpleNamespace(latest_frame=None)])
+@pytest.mark.parametrize("manager", [None, SimpleNamespace(latest_frame=None, showing_live_page=False)])
 def test_no_stale_frame_after_stream_is_cleared(stream_client, monkeypatch, manager):
     with stream_client.websocket_connect("/ws/stream", subprotocols=["x-api-key", "local-test-key"]) as ws:
         assert ws.receive_bytes() == b"current frame"

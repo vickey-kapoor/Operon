@@ -1058,10 +1058,12 @@ def format_report(results: list[TaskResult], summary: dict, previous: dict | Non
     )
     if "cost_usd" in summary:
         per_success = summary["cost_per_success_usd"]
+        judge = (COST_NOT_RECORDED if any(r.judge_unpriced_calls for r in results)
+                 else f"${summary['judge_cost_usd']:.4f}")
         lines.append(
             f"cost ${summary['cost_usd']:.4f} (${summary['cost_per_task_usd']:.4f} per task, "
             + (f"${per_success:.4f} per success" if per_success is not None else "no successes")
-            + f") · judge ${summary['judge_cost_usd']:.4f} · tokens in {summary['input_tokens']}, "
+            + f") · judge {judge} · tokens in {summary['input_tokens']}, "
             f"cache read {summary['cache_read_tokens']}, cache write {summary['cache_write_tokens']}, "
             f"out {summary['output_tokens']}"
         )

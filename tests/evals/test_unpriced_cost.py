@@ -124,3 +124,36 @@ def test_a_judge_call_with_no_price_is_not_recorded(tmp_path):
     assert graded[0].cost_usd is None
     row = judge_check.check_row(graded, judge_check.score(graded), "new-model", 1)
     assert row["cost_usd"] is None
+
+
+def test_an_unpriced_judge_leaves_the_runs_judge_total_unknown():
+    results = [{"task": "a", "cost_usd": 0.2, "judge_cost_usd": 0.01},
+               {"task": "b", "cost_usd": 0.2, "judge_cost_usd": 0.0, "unpriced_calls": 1, "judge_unpriced_calls": 1}]
+    report = {"mode": "browser", "suite": "full", "started_at": "20261229T000000Z", "results": results,
+              "summary": {"tasks": 2, "cost_usd": 0.4, "judge_cost_usd": 0.01}}
+
+    assert dashboard.prepare(report, {})["summary"]["judge_cost_usd"] is None
+    assert report["summary"]["judge_cost_usd"] == 0.01  # the runner's own report keeps the known spend
+
+
+def test_live_bench_prints_no_judge_total_for_an_unpriced_judge():
+    result = live_bench.TaskResult(
+        task="search", category="c", run_id="run", status="succeeded", outcome="success", stop_reason="-", steps=1,
+        pauses=0, seconds=2, cu_steps=1, other_steps=0, judge_reason="", final_screenshot="-", cost_usd=0.2,
+        unpriced_calls=1, judge_unpriced_calls=1)
+
+    text = live_bench.format_report([result], live_bench.summarize([result]), None)
+
+    assert f"judge {NOT_RECORDED}" in text and "judge $" not in text
+
+
+def test_the_run_room_page_does_not_repeat_the_word_cost(tmp_path):
+    model = next(iter(run_room_live.MODELS))
+    task = run_room_live.turn_order()[0][0]
+    run_room_live.write_turn(tmp_path, {**run_room_live.result_row(task, model, page="pass", verdict="yes"),
+                                        "usage": _usage(None)})
+
+    run_room_live.write_report(tmp_path)
+
+    page = (tmp_path / "run-room-live.html").read_text(encoding="utf-8")
+    assert "<p>Cost not recorded" in page and "Cost: cost" not in page

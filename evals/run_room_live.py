@@ -547,7 +547,8 @@ def write_report(out: Path) -> dict[str, Any]:
             parts.append(f'<p class="reason">{escape(row["model_reason"])}</p>')
         charged = " (the maximum charged: not every call could be counted)" if row.get("uncounted") or (
             row["state"] != "done") else ""
-        parts.append(f'<p>Cost: {bench_runner.cost_text(row, 4)}{charged}</p>')
+        said = "Cost not recorded" if bench_runner.is_unpriced(row) else f"Cost: {bench_runner.cost_text(row, 4)}"
+        parts.append(f'<p>{said}{charged}</p>')
         return "".join(parts) + page_report.media(turn_folder(out, task, model)) + "</td>"
 
     total = data["summary"]["cost_usd"]

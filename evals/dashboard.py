@@ -877,6 +877,9 @@ def _drop_unknown_bucket_costs(report: dict) -> None:
                 name: {**b, "cost_usd": None} if isinstance(b, dict) and (
                     b.get("unpriced_calls") or (group == "by_model" and name in unpriced)) else b
                 for name, b in rows.items()}
+    # The grader's total too: the page shows a null one as not recorded, but $0.00 as a cost.
+    if any(r.get("judge_unpriced_calls") for r in report["results"]):
+        buckets["judge_cost_usd"] = None
     if buckets:
         report["summary"] = {**summary, **buckets}
 

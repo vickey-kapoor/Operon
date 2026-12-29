@@ -116,24 +116,31 @@ def test_the_built_backends_send_gnome_wording_on_osworld(monkeypatch, platform)
     assert sent["claude_system"].startswith(_claude_system("Linux (Ubuntu GNOME)"))
 
 
+# "Elsewhere" means off the OSWorld machine: each desktop keeps its own wording, and live Linux is XFCE (KAN-620).
 @pytest.mark.parametrize(
     ("environment", "platform", "name"),
-    [("live", None, "Windows"), ("live", "linux", "Linux"), ("waa", None, "Windows")],
+    [("live", None, "Windows"), ("live", "linux", "Linux"), ("waa", None, "Windows"), ("waa", "linux", None)],
 )
 def test_the_built_backends_keep_their_wording_elsewhere(monkeypatch, environment, platform, name) -> None:
     _configure(monkeypatch, environment, platform)
     sent = _sent_to_the_models(monkeypatch)
+    if (environment, platform) == ("live", "linux"):  # XFCE has no Start menu (KAN-620).
+        gemini = claude = "Applications menu, panel or desktop icons"
+        openai = "Applications menu or panel"
+    else:
+        gemini = "Start menu, taskbar or desktop icons"
+        claude = "Start menu, taskbar, panel or desktop icons"
+        openai = "Start menu or panel"
     opens = " Opening an app that is already running opens another window."
     assert sent["gemini"] == (
-        "Open a desktop application by name. Use this instead of clicking the Start menu, taskbar or desktop icons."
-        + opens
+        f"Open a desktop application by name. Use this instead of clicking the {gemini}." + opens
     )
     assert sent["claude"] == (
-        "Open a desktop application by name. Use this instead of clicking the Start menu, taskbar, panel or "
-        "desktop icons." + opens
+        f"Open a desktop application by name. Use this instead of clicking the {claude}." + opens
     )
-    assert sent["openai"] == "Open a desktop application by name, instead of using the Start menu or panel."
-    assert sent["claude_system"].startswith(_claude_system(name))
+    assert sent["openai"] == f"Open a desktop application by name, instead of using the {openai}."
+    if name:  # waa on a Linux host picks its system prompt by host platform; not KAN-620.
+        assert sent["claude_system"].startswith(_claude_system(name))
 
 
 # KAN-615: the tool notes are the same on every machine, so they name no one desktop's apps.

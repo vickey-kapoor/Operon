@@ -8,6 +8,7 @@ from operon.agent.app_catalog import (
     APP_LAUNCH_TARGETS,
     launch_targets,
     on_osworld_machine,
+    on_xfce_machine,
 )
 from operon.clients.anthropic import AnthropicClientError, AnthropicHttpClient
 from operon.core.settings import get_settings
@@ -66,6 +67,8 @@ def launch_app_tool(targets: dict[str, str] | None = None) -> dict[str, Any]:
     # Named targets (the Windows constant below) keep the Windows wording.
     if targets is None and on_osworld_machine():
         places = "Activities, the dock or desktop icons"
+    elif targets is None and on_xfce_machine():
+        places = "the Applications menu, panel or desktop icons"
     else:
         places = "the Start menu, taskbar, panel or desktop icons"
     return {

@@ -205,15 +205,23 @@ def test_overlapping_encoded_copies_of_a_periodic_value_are_masked() -> None:
 
 
 def test_a_periodic_value_in_a_long_text_is_masked_in_linear_time() -> None:
-    import time
+    def needles(length: int, start: int) -> secret_text.Needles:
+        return secret_text.build_needles(["a" * length] + ["a" * (start + i) for i in range(20)])
 
-    value = "a" * 5000
-    needles = secret_text.build_needles([value] + ["a" * (4000 + i) for i in range(20)])
-    text = "a" * 100_000
-    start = time.perf_counter()
-    assert needles.mask(text) == "[secret]"
-    # measured about 0.5 s here (21 values); the old overlapping find loop took seconds. The bound is several times the sample.
-    assert time.perf_counter() - start < 3.0
+    # The old overlapping find loop costs text length times value length, so growing only the text looks linear for it
+    # too (measured 2.22x for a doubled text, against 2.02x now). Growing both by 4 gave 13 to 14x against 3.9x.
+    sizes = {"small": (needles(1250, 1000), "a" * 25_000), "large": (needles(5000, 4000), "a" * 100_000)}
+    best = {name: float("inf") for name in sizes}
+    for _ in range(3):  # CPU time, lowest of up to three tries: a busy machine does not count
+        for name, (stored, text) in sizes.items():
+            start = time.process_time()
+            assert stored.mask(text) == "[secret]"
+            best[name] = min(best[name], time.process_time() - start)
+        if best["large"] < 8 * best["small"] and best["large"] < 3.0:
+            break
+    shown = f"CPU seconds: small {best['small']:.3f}, large {best['large']:.3f}"
+    assert best["large"] < 8 * best["small"], shown  # linear is 4x, the old loop 16x
+    assert best["large"] < 3.0, shown
 
 
 def test_a_same_size_replacement_in_one_mtime_tick_still_changes_the_signature(

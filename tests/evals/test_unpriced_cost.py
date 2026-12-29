@@ -177,10 +177,13 @@ def test_kan_513_the_run_room_total_says_the_gap():
     assert run_room_live.table(data(_row(0.5), _row(None))).endswith(
         "Total cost: $0.5000 known, 1 turn's cost not recorded")
     assert run_room_live.table(data(_row(0.5))).endswith("Total cost: $0.5000")
-    # A turn charged its reserve against the cap is not a known cost.
-    charged = {**_row(None, uncounted=True), "cost_usd": 0.25}
+    # The reserve a turn is charged against the cap is not a known cost; what its priced calls recorded is.
+    reserve = run_room_live.ROUND_RESERVE_PER_MODEL
+    charged = {**_row(None, uncounted=True), "cost_usd": reserve}
     assert run_room_live.table(data(_row(0.5), charged)).endswith(
         "Total cost: $0.5000 known, 1 turn's cost not recorded")
+    partly = {**_row(None, uncounted=True), "cost_usd": 0.1 + reserve}
+    assert run_room_live.table(data(partly)).endswith("Total cost: $0.1000 known, 1 turn's cost not recorded")
 
 
 def test_kan_513_the_run_room_page_total_says_the_gap(tmp_path):

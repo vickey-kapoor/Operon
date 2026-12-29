@@ -69,7 +69,10 @@ def _job(raw: dict) -> dict:
     conclusion = _text(raw.get("conclusion"), 40)
     started, completed = _time(raw.get("started_at")), _time(raw.get("completed_at"))
     # A skipped job, and one cancelled or refused while it waited for Approve, has no steps: it never ran.
-    ran = conclusion != "skipped" and (bool(steps) or conclusion == "success" or raw.get("status") == "in_progress")
+    # A split part (KAN-579) that lost its runner lists no steps but was given one, and may have paid: the workflow's
+    # `earlier` job counts it as started too.
+    lost = str(raw.get("name")).split(" / ")[-1].startswith(SPLIT_JOB) and bool(raw.get("runner_name"))
+    ran = conclusion != "skipped" and (bool(steps) or lost or conclusion == "success" or raw.get("status") == "in_progress")
     # Waiting for Approve is not running: count from the first step when it starts later than the job's own stamp.
     first = _time(steps[0].get("started_at")) if steps else None
     begin = max(started, first) if started and first else started

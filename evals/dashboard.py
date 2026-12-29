@@ -848,7 +848,7 @@ def add_usage(report: dict, prices: object) -> None:
     report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
     usage = _usage_summary(merge_usage([r["usage"] for r in results]), prices)
     if "lost_calls" in usage:  # KAN-535: the rows also count a call lost to a kill, which no usage file holds
-        usage["lost_calls"] = max(usage["lost_calls"], report["summary"].get("lost_calls") or 0)
+        usage["lost_calls"] = max(usage["lost_calls"], int(_amount(report["summary"].get("lost_calls")) or 0))
     report["summary"] = {
         **report["summary"],
         **usage,

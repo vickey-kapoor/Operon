@@ -370,7 +370,8 @@ def capped_cost(row: dict[str, Any]) -> float:
     return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
 
 
-# KAN-535: the most the one model call in flight when a task was cut off is taken to cost.
+# KAN-535: a flat estimate of what the one model call in flight when a task was cut off cost. Not a limit: a dearer
+# model's call can cost more.
 CUT_OFF_RESERVE_USD = 0.25
 
 
@@ -382,8 +383,8 @@ def call_cut_off(row: dict[str, Any]) -> bool:
 
 
 def add_cut_off_reserve(row: dict[str, Any]) -> None:
-    """Record on a row a call lost to a kill, as one that may have cost ``CUT_OFF_RESERVE_USD``: the cap and the
-    report count it, ``cost_usd`` does not. Call it once per row."""
+    """Record on a row a call lost to a kill, at the flat estimate ``CUT_OFF_RESERVE_USD`` (a dearer model's call can
+    cost more): the cap and the report count it, ``cost_usd`` does not. Call it once per row."""
     row["lost_calls"] = int(_amount(row.get("lost_calls")) or 0) + 1
     row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
 

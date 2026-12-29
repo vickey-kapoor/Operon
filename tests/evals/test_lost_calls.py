@@ -207,6 +207,14 @@ def test_kan_535_the_dashboard_keeps_the_count_that_the_usage_files_lack() -> No
     assert report["summary"]["lost_calls"] == 1
 
 
+@pytest.mark.parametrize("hostile", ["many", [1], {"a": 1}, True, -3, float("nan")])
+def test_kan_535_a_hostile_summary_count_does_not_fail_the_import(hostile) -> None:
+    bucket = {"calls": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.1, "lost_calls": 2}
+    report = {"results": [{"usage": {**bucket, "by_model": {}, "by_kind": {}}}], "summary": {"lost_calls": hostile}}
+    add_usage(report, None)
+    assert report["summary"]["lost_calls"] == 2
+
+
 def test_the_full_list_totals_carry_lost_calls(tmp_path) -> None:
     listed = json.loads(osworld_full.LIST_FILE.read_text(encoding="utf-8"))
     task = listed["tasks"][0]

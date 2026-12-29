@@ -150,3 +150,38 @@ async def test_a_desktop_run_takes_no_live_connection_click(screen) -> None:
     manager.inject_input.assert_not_awaited()
     desktop.user_input.assert_not_awaited()
     assert events[-1]["error"] == NO_LIVE_PAGE_MESSAGE
+
+
+def _unmarked(monkeypatch: pytest.MonkeyPatch, **runs: tuple[str, bool]):
+    """No run on screen, and the shared browser has these runs open as (status, in takeover)."""
+    events: list[dict] = []
+    manager, shared = _manager(streaming=True), NativeBrowserExecutor()
+    records = {}
+    for run_id, (status, in_takeover) in runs.items():
+        shared._sessions[run_id] = SimpleNamespace()
+        records[run_id] = SimpleNamespace(status=SimpleNamespace(value=status), in_takeover=in_takeover)
+    loop = SimpleNamespace(run_store=SimpleNamespace(get_run=AsyncMock(side_effect=records.get)))
+    stream = current_runtime().stream
+    monkeypatch.setattr(current_runtime(), "browser_loop", loop)
+    monkeypatch.setattr(stream, "browser_manager", manager)
+    monkeypatch.setattr(stream, "browser_executor", shared)
+    monkeypatch.setattr(stream, "active_loop", None)
+    monkeypatch.setattr(stream, "active_run_id", None)
+    monkeypatch.setattr(ws_stream, "publish_event", events.append)
+    return manager, events
+
+
+async def test_a_running_task_with_no_run_on_screen_takes_no_click(monkeypatch: pytest.MonkeyPatch) -> None:
+    # KAN-616: e.g. approved or handed back after another run finished, which cleared the mark
+    manager, events = _unmarked(monkeypatch, **{"run-a": ("running", False), "run-b": ("completed", False)})
+    await _click()
+    manager.inject_input.assert_not_awaited()
+    assert events[-1]["error"] == "take control of the run first"
+
+
+@pytest.mark.parametrize("state", [("waiting_for_user", False), ("running", True), ("completed", False)])
+async def test_a_task_that_is_not_stepping_takes_the_click(monkeypatch: pytest.MonkeyPatch, state) -> None:
+    manager, events = _unmarked(monkeypatch, **{"run-a": state})
+    await _click()
+    manager.inject_input.assert_awaited_once()
+    assert not events

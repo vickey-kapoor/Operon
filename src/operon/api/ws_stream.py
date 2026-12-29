@@ -70,19 +70,28 @@ def _control_loop() -> Any:
 
 
 async def _active_run_in_takeover() -> bool:
-    """Whether the active run (if any) is under the person's control."""
+    """Whether input over the live connection cannot fight a run: the run on screen is under the
+    person's control or not stepping. With none marked on screen (a run resumed after another one
+    finished), that must hold for every run open in the shared browser (KAN-616)."""
     loop = _control_loop()
     run_id = _stream().active_run_id
-    if run_id is None or loop is None:
+    if loop is None:
         return True  # No run to fight with: the live view is just a browser.
+    if run_id is not None:
+        run_ids = [run_id]
+    else:
+        # Every run with a session on the shared browser's executor.
+        run_ids = list(getattr(_unwrapped(_stream().browser_executor), "_sessions", ()))
     try:
-        record = await loop.run_store.get_run(run_id)
+        records = [await loop.run_store.get_run(each) for each in run_ids]
     except Exception:  # refuse on doubt
         return False
-    return record is None or bool(getattr(record, "in_takeover", False)) or record.status.value not in {
-        "pending",
-        "running",
-    }
+    return all(
+        record is None
+        or bool(getattr(record, "in_takeover", False))
+        or record.status.value not in {"pending", "running"}
+        for record in records
+    )
 
 
 def set_browser_manager(manager: Any) -> None:

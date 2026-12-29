@@ -25,7 +25,12 @@ from operon.agent.structure.runner import (
     requested_items,
 )
 from operon.core.held_keys import holding_phrase
-from operon.core.secret_text import REDACTED, WITHHELD, cut_without_fragment
+from operon.core.secret_text import (
+    REDACTED,
+    WITHHELD,
+    cut_without_fragment,
+    masked_for_model,
+)
 from operon.models.common import FailureCategory
 from operon.models.execution import ExecutedAction
 from operon.models.policy import ActionType, AgentAction
@@ -103,7 +108,10 @@ def _controls_done(action: AgentAction, output: object) -> str:
 
 
 def _short(text: str, limit: int = _MAX_TEXT_CHARS) -> str:
-    text = " ".join(text.split())
+    joined = " ".join(text.split())
+    # A stored secret with a double space or a line break no longer matches once joined, so the saved copies of the
+    # note would keep it: mask before joining whenever joining changes the text (KAN-600).
+    text = joined if joined == text else " ".join(masked_for_model(text).split())
     return text if len(text) <= limit else cut_without_fragment(text, limit - 3) + "..."
 
 

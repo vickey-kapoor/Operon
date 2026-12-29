@@ -43,6 +43,7 @@ from evals.bench_runner import (
     add_list_flag,
     benchmark_env,
     capped_cost,
+    charge_cut_off,
     check_model_flags,
     checkout_commit,
     checkout_version,
@@ -606,6 +607,7 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
                                  max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
                                  gemini_base_url=args.gemini_base_url, run=run)
+            charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished work

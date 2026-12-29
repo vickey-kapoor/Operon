@@ -1754,3 +1754,24 @@ def test_a_lost_call_counts_against_the_cap(tmp_path: Path) -> None:
     report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
     assert report["budget_stop"] is True and report["summary"]["lost_calls"] == 2
     assert report["summary"]["cost_usd"] == pytest.approx(0.2)
+
+
+def test_kan_535_a_task_cut_off_mid_call_adds_the_reserve(tmp_path: Path) -> None:
+    """The first task's known $0.10 is under the $0.30 cap; with $0.25 for the call that left no usage it is not."""
+    seen: list = []
+    operon = fake_operon(tmp_path, seen, cost=0.05)  # two finished steps
+
+    def run(cmd, **kwargs):
+        done = operon(cmd, **kwargs)
+        run_dir = next(Path(kwargs["env"]["OPERON_RUNS_ROOT"]).iterdir())
+        (run_dir / "step_3").mkdir()  # cut off in its model call: no usage file
+        (run_dir / "state.json").write_text(json.dumps({"status": "running"}), encoding="utf-8")
+        raise subprocess.TimeoutExpired(cmd, 1, output=done.stdout, stderr="")
+
+    m.main(["run", "--tasks-file", str(tasks_file(tmp_path, 2)), "--out-dir", str(tmp_path / "o"),
+            "--max-cost-usd", "0.3"], run=run)
+    assert len(seen) == 1
+    report = json.loads(next((tmp_path / "o").rglob("mind2web-*.json")).read_text(encoding="utf-8"))
+    [row] = report["results"]
+    assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (pytest.approx(0.1), 1, 0.25)
+    assert report["budget_stop"] is True and report["summary"]["lost_calls"] == 1

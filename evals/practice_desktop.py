@@ -670,7 +670,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
 
     return run_suite(SPEC, args, tasks, suite_size=len(suite), model_id=model_id, env_factory=make,
                      run_task=run_task, reserve_usd=sanity.RESERVE_USD, fail_without_score=True,
-                     stop_before=stop_before, amend=amend)
+                     stop_before=stop_before, amend=amend, charge_cut_offs=False)
 
 
 def build_parser() -> argparse.ArgumentParser:

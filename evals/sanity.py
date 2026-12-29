@@ -112,7 +112,7 @@ READY_SETTLE_S = 3.0  # after the window is there, so the app can take input
 # uncounted steps (``spent_before``).
 # sanity.yml refuses a smaller cap before the Approve. With a planner it is unchanged: a lost planner call is at most
 # about $0.10 (8000 output tokens of claude-sonnet-5-5 at $10 a million, and the prompt), inside this with a screen call.
-RESERVE_USD = 0.25
+RESERVE_USD = bench_runner.CUT_OFF_RESERVE_USD
 # Run states that are an ending; a run still "pending" or "running" was cut off, whatever cut it off.
 FINAL_RUN_STATUSES = ("succeeded", "failed", "cancelled", "waiting_for_user")
 KEY_NAMES = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -511,11 +511,7 @@ class LazyDesktop:
 # -- the run --------------------------------------------------------------------------------------
 
 
-def cut_off(row: dict[str, Any]) -> bool:
-    """A task stopped at the time limit, or with its run still going ("pending" until its first model call is saved):
-    its model call in flight leaves no usage."""
-    return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
-            or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+cut_off = bench_runner.call_cut_off
 
 
 def uncounted_calls(report: dict[str, Any]) -> bool:
@@ -764,7 +760,7 @@ def cmd_run(parser: argparse.ArgumentParser, args: argparse.Namespace, env_facto
     try:
         return run_suite(SPEC, args, tasks, suite_size=len(TASKS), model_id=model_id, env_factory=make,
                          run_task=run_task, reserve_usd=RESERVE_USD, fail_without_score=True,
-                         stop_before=stop_before, amend=amend)
+                         stop_before=stop_before, amend=amend, charge_cut_offs=False)
     finally:
         try:
             scrub(Path(args.out))  # this process holds the keys, so their exact values go too

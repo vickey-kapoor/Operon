@@ -17,6 +17,7 @@ from evals import bench_runner as br
 from evals import grounding, live_bench, osworld, osworld_full, sanity
 from evals.dashboard import (
     _report_gaps,
+    add_usage,
     check_alerts,
     plain_budget_stop,
     prepare,
@@ -178,6 +179,32 @@ def test_an_invalid_lost_field_of_a_row_is_dropped() -> None:
               "complete": True, "results": [_row(lost_calls="<b>", lost_call_max_usd=-1, model_retries="x")]}
     row = prepare(report, {})["results"][0]
     assert "lost_calls" not in row and row["lost_call_max_usd"] is None and row["model_retries"] == []
+
+
+@pytest.mark.parametrize("cut", [{"status": "timed_out", "failure_cause": "timeout", "run_status": "running"},
+                                 {"status": "error", "run_status": "pending"}])
+def test_kan_535_the_suite_charges_a_task_cut_off_mid_call(tmp_path, cut: dict) -> None:
+    report = _suite(tmp_path, [_row(**cut), _row()], cap=0.3)
+    [row] = report["results"]
+    assert (row["cost_usd"], row["lost_calls"], row["lost_call_max_usd"]) == (0.1, 1, 0.25)
+    stop = report["budget_stop"]
+    assert (stop["spent_usd"], stop["lost_call_max_usd"], stop["lost_calls"]) == (0.1, 0.25, 1)
+    assert report["summary"]["lost_calls"] == 1 and report["summary"]["cost_usd"] == 0.1
+
+
+@pytest.mark.parametrize(("had", "max_usd", "want"), [(2, 1.0, (3, 1.25)), (1, None, (2, 0.25))])
+def test_kan_535_the_reserve_is_added_to_the_lost_calls_a_task_recorded(tmp_path, had, max_usd, want) -> None:
+    row = _row(status="timed_out", lost_calls=had, lost_call_max_usd=max_usd)
+    [saved] = _suite(tmp_path, [row], cap=0)["results"]
+    assert (saved["lost_calls"], saved["lost_call_max_usd"]) == want
+
+
+def test_kan_535_the_dashboard_keeps_the_count_that_the_usage_files_lack() -> None:
+    """The task's usage recorded no lost call: the row's one, for the call the kill lost, must not be overwritten."""
+    bucket = {"calls": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.1, "lost_calls": 0}
+    report = {"results": [{"usage": {**bucket, "by_model": {}, "by_kind": {}}}], "summary": {"lost_calls": 1}}
+    add_usage(report, None)
+    assert report["summary"]["lost_calls"] == 1
 
 
 def test_the_full_list_totals_carry_lost_calls(tmp_path) -> None:

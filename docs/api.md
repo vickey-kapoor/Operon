@@ -51,6 +51,15 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   earlier run's start page. An unknown run is refused (404), and so is one still going or one that ran in the other
   environment (409). Uploaded files and the work folder are not carried over: give them again. In the Run room, type
   into the box under a finished run.
+- **Model per task (KAN-625).** `POST /app/api/runs` and `POST /app/api/schedules` (and `/run-task`,
+  `/desktop/run-task`) take an optional `model`: a Gemini id from `model_choice` of `GET /app/api/defaults`, which
+  gives per environment the default, the offered models (`run_room: true` in `models.yaml`) and their prices per
+  million tokens today; it is null when that environment uses another model service. A run keeps its model until it
+  ends. Without `model` it is the default, or for a follow-up the earlier run's model. A scheduled task with no model
+  takes the default of the day it runs; a paired phone always uses the default. A model that is not offered is
+  refused (400) before anything starts. The planner, the done and intent checks and `OPERON_STUCK_MODEL` keep their
+  own models. Run status and report carry `model` (`id`, `name`, `offered`), null when not recorded. After a
+  restart, a run whose model is no longer offered cannot be resumed (409); stop it and start a new one.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A

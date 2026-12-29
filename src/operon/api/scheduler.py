@@ -22,6 +22,7 @@ from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api
 from operon.core.settings import get_settings
 from operon.environments import get_provider
+from operon.models import task_model
 from operon.models.catalog import catalog
 from operon.models.common import RunTaskRequest
 from operon.models.usage import price_date
@@ -41,7 +42,7 @@ GRACE = timedelta(hours=1)
 STILL_OPEN = "another run was still open"
 
 
-def unpriced_model(environment: str) -> str | None:
+def unpriced_model(environment: str, model: str | None = None) -> str | None:
     """A model a run would call that Operon has no price for: its calls count as $0, so no dollar limit works."""
     settings = get_settings()
     config = desktop_mode_config() if environment == "desktop" else browser_mode_config()
@@ -53,7 +54,7 @@ def unpriced_model(environment: str) -> str | None:
         elif profile.pricing.input_per_mtok is None or profile.pricing.output_per_mtok is None:
             return profile.model
     else:
-        models.append(("gemini", config.primary_model))
+        models.append(("gemini", model or config.primary_model))
     if settings.subtask_planner:
         models.append(("anthropic", settings.subtask_planner_model))
     elif settings.planner:
@@ -64,19 +65,21 @@ def unpriced_model(environment: str) -> str | None:
         models.append(("gemini", settings.intent_check_model))
     if settings.lessons:
         models.append(("gemini", settings.lesson_model))
-    for provider, model in models:
-        if catalog().price(provider, model.strip().lower(), price_date()) is None:
-            return model
+    for provider, name in models:
+        if catalog().price(provider, name.strip().lower(), price_date()) is None:
+            return name
     return None
 
 
-def refusal(environment: str, max_cost_usd: float | None) -> str | None:
-    """Why a task must not be scheduled or started unattended, or None."""
+def refusal(environment: str, max_cost_usd: float | None, model: str | None = None) -> str | None:
+    """Why a task must not be scheduled or started unattended, or None. ``model`` is the task's chosen one."""
+    if model is not None and (refused := task_model.refusal(environment, model)):
+        return refused
     limit = get_settings().max_task_usd if max_cost_usd is None else max_cost_usd
     if not limit:
         return "A scheduled task needs a dollar limit: give one, or set OPERON_MAX_TASK_USD above 0."
     try:
-        unpriced = unpriced_model(environment)
+        unpriced = unpriced_model(environment, model)
     except ModelRegistryError as exc:
         return error_for_api(exc)
     if unpriced is not None:
@@ -165,7 +168,7 @@ class Scheduler:
         error: str | None = None
         run_id: str | None = None
         try:
-            error = refusal(entry.environment, entry.max_cost_usd)
+            error = refusal(entry.environment, entry.max_cost_usd, entry.model)
             if error is None and (
                 await asyncio.to_thread(holds_stored_value, entry.intent)
                 or await asyncio.to_thread(holds_stored_value, entry.start_url)
@@ -174,7 +177,7 @@ class Scheduler:
             if error is None:
                 request = RunTaskRequest(
                     intent=entry.intent, start_url=entry.start_url, max_steps=entry.max_steps,
-                    permission_mode=entry.permission_mode, mode="batch",
+                    permission_mode=entry.permission_mode, mode="batch", model=entry.model,
                     max_cost_usd=get_settings().max_task_usd if entry.max_cost_usd is None else entry.max_cost_usd,
                 )
                 # A run may have begun during the awaits above. No await from this check to ``begin_run``,

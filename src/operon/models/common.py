@@ -179,6 +179,7 @@ class ResumeRequest(StrictModel):
 # KAN-169), and the text is a few hundred tokens a step at most, so the cap is a guard against
 # absurd input, not a style limit.
 MAX_INTENT_CHARS = 4000
+MAX_MODEL_CHARS = 200  # a model id a task names (KAN-625)
 
 
 class TaskFile(StrictModel):
@@ -211,6 +212,8 @@ class RunTaskRequest(StrictModel):
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     # KAN-554: the ended run this task follows up on. It is only read.
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # KAN-625: the Gemini model picked for this task. None: the default, or the followed run's model.
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
     # KAN-557: started from a paired phone. It only ever takes powers away (agent/phone_limits.py).
     from_phone: bool = False
 

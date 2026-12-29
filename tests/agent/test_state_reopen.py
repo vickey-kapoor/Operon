@@ -148,6 +148,7 @@ NOT_ENDING = {
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
     "max_steps", "started_at", "task_files", "work_folder",
     "from_phone",
+    "model",
     "person_instructions", "person_instruction_ids",
     # Progress and history that a resumed run carries on from.
     "status", "current_subgoal", "step_count", "observation_history", "action_history",

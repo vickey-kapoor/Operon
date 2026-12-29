@@ -62,7 +62,7 @@ class EnvironmentProvider(ABC):
     runs_on_host: bool = True
     #: True for a machine made for the run and wiped after (sandbox, container, benchmark VM):
     #: a run there hides open windows first, since there is nothing of yours to keep. False for
-    #: the live desktop and for a lasting machine such as a cloud VM or Cloud PC.
+    #: the live desktop and for a lasting machine such as a cloud VM.
     throwaway: bool = False
     #: True when the machine is managed outside Operon (the OSWorld VM at a URL): ``start()`` boots
     #: nothing and there is no guest agent to start, so ``GuestProvider`` and ``start_budget_s`` do not apply.

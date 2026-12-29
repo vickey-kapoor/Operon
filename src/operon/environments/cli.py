@@ -2,8 +2,7 @@
 
 ``operon envs --try NAME`` is a smoke test: start that environment, take one screenshot
 through its executor, close it. No model is called. It is free for a local sandbox or
-container, but a billed provider (``provider.billed``: an Azure VM, or a Cloud PC Operon
-powers on) starts a machine that costs money, so it prints that and runs only with ``--yes``.
+container, but a billed provider (``provider.billed``: an Azure VM) starts a machine that costs money, so it prints that and runs only with ``--yes``.
 """
 
 from __future__ import annotations
@@ -87,10 +86,10 @@ def add_parser(sub) -> None:
     parser.add_argument(
         "--try", dest="try_name", metavar="NAME", default=None,
         help="smoke test: start NAME, take one screenshot through it, close it (no model calls). "
-        "Free for a sandbox or container; a billed environment (azure-vm, windows365 with OPERON_W365_POWER) needs --yes",
+        "Free for a sandbox or container; a billed environment (azure-vm) needs --yes",
     )
     parser.add_argument(
         "--yes", action="store_true",
-        help="with --try: accept the cost of starting a billed machine (azure-vm, windows365 with OPERON_W365_POWER)",
+        help="with --try: accept the cost of starting a billed machine (azure-vm)",
     )
     parser.set_defaults(func=list_environments)

@@ -222,7 +222,7 @@ def test_the_catalog_default_gemini_is_the_settings_default() -> None:
     assert catalog().default_gemini == defaults.desktop_model == defaults.gemini_model
     assert bench_runner.DEFAULT_GEMINI_MODEL == catalog().default_gemini
     # The done check and the planner defaults the runner pins (KAN-373) are priced models too.
-    assert bench_runner.DONE_CHECK_MODEL in catalog().gemini_prices and bench_runner.PLANNER_MODEL in catalog().gemini_prices
+    assert bench_runner.DONE_CHECK_MODEL in catalog().gemini_prices
 
 
 def test_dashboard_families_named_in_app_js_are_model_labels() -> None:

@@ -35,14 +35,12 @@ def helper_texts() -> dict[str, str]:
         intent_check,
         lessons,
         loop_flag,
-        planner,
         running_plan,
         short_context,
         subtask_planner,
         task_files,
     )
     from operon.agent.actions import zoom
-    from operon.agent.perception.expect_check import EXPECT_INSTRUCTION
     from operon.agent.perception.smart_capture import LABEL as SMART_CAPTURE_LABEL
     from operon.clients.gemini import _VERTEX_SYSTEM_INSTRUCTION
     from operon.core import vault
@@ -63,13 +61,11 @@ def helper_texts() -> dict[str, str]:
         max_steps=1,
     )
     texts = {
-        "helper.plan": planner.PLAN_PROMPT,
         "helper.subtask_planner": subtask_planner.SUBTASK_PLANNER_PROMPT,
         "helper.done_check": done_check.DONE_CHECK_PROMPT,
         "helper.intent_check": intent_check.INTENT_CHECK_PROMPT,
         "helper.hitl_context": hitl._CONTEXT_PROMPT,
         "helper.zoom": zoom.ZOOM_PROMPT,
-        "helper.expect": EXPECT_INSTRUCTION,
         "helper.intent_later": intent_check._later_block(["{instruction}"]),
         "helper.lesson": lessons.LESSON_PROMPT,
         "note.lessons": lessons.LESSONS_PREFACE,
@@ -86,7 +82,6 @@ def helper_texts() -> dict[str, str]:
         "note.earlier_requests": follow_up.earlier_requests_line(SimpleNamespace(earlier_requests=["{request}"])),
         "note.plan_reminder": running_plan.plan_reminder(plan),
         "note.secrets": vault.secrets_hint(["{name}"]),
-        "note.plan_hint": planner.plan_hint(["{step}"]),
         "note.loop": loop_flag.loop_note(1, "{pattern}") + loop_flag.loop_note(2, "{pattern}"),
         "note.done_rejected": done_check.rejection_note("{reason}") + done_check.rejection_note(""),
         "note.unproven_done": done_proof.unproven_note(findings),

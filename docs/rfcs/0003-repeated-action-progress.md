@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Implemented behind `OPERON_PROGRESS_REVISIT` (off by default), PR #266; benchmarks (§6 item 4) still to run before default-on |
+| **Status** | Removed (KAN-568): built behind `OPERON_PROGRESS_REVISIT` (PR #266), never turned on by default, then deleted. The efficiency score still uses the same screen comparison |
 | **Created** | 2026-11-13 |
 | **Story** | — |
 | **Related** | [`../architecture.md`](../architecture.md), PR #263 (the `xfail` test that shows the gap), PR #266 (the implementation) |
@@ -11,6 +11,8 @@
 > [`../architecture.md`](../architecture.md) stay authoritative.
 
 ## 1. Summary
+
+> Removed (KAN-568): the `OPERON_PROGRESS_REVISIT` flag and its code are gone; the text below is history.
 
 > Update (KAN-183): the Full harness and its loop guards were removed; `OPERON_PROGRESS_REVISIT` now only flags a loop in the progress trace.
 

@@ -10,6 +10,13 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 
 ## [Unreleased]
 
+### Removed
+- Five features that were off by default and unused (KAN-568): the one-time plan (`OPERON_PLANNER`), the task
+  note sent with each step (`OPERON_TASK_NOTE`), the expected-change check (`OPERON_EXPECT_CHECK`), the Windows 365
+  environment (`OPERON_ENVIRONMENT=windows365`) and the revisit progress rule (`OPERON_PROGRESS_REVISIT`). Their
+  settings are now ignored (`windows365` is refused as an unknown environment); runs saved before still load,
+  and their costs still count.
+
 ### Changed
 - The Run room has a new light look: your tasks are listed down the left, and Home shows the task box, with the
   other choices under Options and the server's real "Ask me" setting (KAN-581).

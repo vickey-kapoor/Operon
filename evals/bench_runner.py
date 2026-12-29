@@ -41,9 +41,8 @@ _MODELS = json.loads(Path(__file__).with_name("osworld_models.json").read_text(e
 MODEL_LABELS: dict[str, str] = dict(_MODELS["profiles"])
 # The Gemini models a run without --model may use (KAN-361), set through OPERON_DESKTOP_MODEL. Default first.
 DEFAULT_GEMINI_MODEL: str = _MODELS["default_gemini"]
-# Operon's own defaults for the done check, the planner (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
+# Operon's own defaults for the done check (KAN-373) and the intent check (KAN-407); tests/evals pins them to Settings.
 DONE_CHECK_MODEL = "gemini-3.5-flash-lite"
-PLANNER_MODEL = "gemini-3.5-flash-lite"
 INTENT_CHECK_MODEL = "gemini-3.5-flash-lite"  # KAN-407: Operon's own default, never the runner's
 LESSON_MODEL = "gemini-3.5-flash-lite"  # KAN-572: Operon's own default
 SUBTASK_PLANNER_MODEL = "claude-haiku-5-5"  # KAN-396: Operon's own default, never the runner's
@@ -69,12 +68,12 @@ RUN_ID_RE = re.compile(r"Run ([0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{8,}) started")
 NO_MODEL_CALL = "No model call"
 
 # Settings every benchmark runner sets for its ``operon run``, whatever the shell holds: a new runner setting is
-# one entry here. KAN-373: the done check and the planner keep Operon's own model defaults. KAN-401: the registry
+# one entry here. KAN-373: the done check keeps Operon's own model default. KAN-401: the registry
 # file and the model endpoints too, so a hand-started run never sends a key to an endpoint or reads a registry its
 # label does not name. KAN-407: a paid benchmark never makes the intent check's extra call, and never inherits the
 # shell's setting of it. KAN-276: tools and structure are off unless a runner's hybrid switch turns them on.
 # KAN-396: nor does it take the shell's choice of the planner model; it runs only when OSWorld's --planner asks (KAN-516).
-# KAN-516: the running plan and the one-shot planner are off the same way (--running-plan turns the first on).
+# KAN-516: the running plan is off the same way (--running-plan turns it on).
 # KAN-395: the short context changes what the model is sent and no label says so, so it is never inherited.
 # KAN-524: nor is the give-up line; only evals.osworld_full turns it on.
 # KAN-572: no lesson is written or read, so one task never helps or misleads the next.
@@ -82,8 +81,6 @@ SHARED_SETTINGS: dict[str, str] = {
     "PYTHONUNBUFFERED": "1",
     "OPERON_AUTO_CONFIRM": "on",
     "OPERON_DONE_CHECK_MODEL": DONE_CHECK_MODEL,
-    "OPERON_PLANNER": "off",
-    "OPERON_PLANNER_MODEL": PLANNER_MODEL,
     "OPERON_INTENT_CHECK": "off",
     "OPERON_INTENT_CHECK_MODEL": INTENT_CHECK_MODEL,
     "OPERON_LESSONS": "off",

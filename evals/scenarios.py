@@ -363,8 +363,7 @@ def cu_relaunch_runaway() -> Scenario:
         description=(
             "RFC 0003: the model keeps relaunching the browser with the same call. Each launch "
             "changes the screen (window A, B, A, B), so every step counts as progress. The thin "
-            "harness never stops a loop (the step budget ends the run); with OPERON_PROGRESS_REVISIT "
-            "on, the progress trace flags it (see cu_relaunch_runaway_revisit)."
+            "harness never stops a loop: the step budget ends the run."
         ),
         intent="Open the browser and go to the Products page",
         backend="computer_use",
@@ -376,24 +375,7 @@ def cu_relaunch_runaway() -> Scenario:
         ],
         model={screen: cu_call("open_web_browser") for screen in ("desktop", "window_a", "window_b")},
         expected="incomplete",
-        env={"OPERON_PROGRESS_REVISIT": "off"},
     )
-
-
-def cu_relaunch_runaway_revisit() -> Scenario:
-    scenario = cu_relaunch_runaway()
-    scenario.name = "cu_relaunch_runaway_revisit"
-    scenario.description = "The same runaway with OPERON_PROGRESS_REVISIT on: the progress trace flags the loop; the run is not stopped."
-    scenario.env = {"OPERON_PROGRESS_REVISIT": "on"}
-    return scenario
-
-
-def cu_scroll_twice_revisit() -> Scenario:
-    scenario = cu_scroll_twice()
-    scenario.name = "cu_scroll_twice_revisit"
-    scenario.description = "A legitimate repeat (the same scroll twice, new screens) with OPERON_PROGRESS_REVISIT on."
-    scenario.env = {"OPERON_PROGRESS_REVISIT": "on"}
-    return scenario
 
 
 SCENARIOS = [
@@ -413,6 +395,4 @@ SCENARIOS = [
     cu_misclick_recovers,
     cu_go_back,
     cu_relaunch_runaway,
-    cu_relaunch_runaway_revisit,
-    cu_scroll_twice_revisit,
 ]

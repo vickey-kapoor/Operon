@@ -20,7 +20,7 @@ Code: `src/operon/environments/` (`base.py` is the interface, `registry.py` the 
 | `OPERON_ENVIRONMENT=<name>` in `.env` | Every desktop run on this API uses it |
 | `operon run --desktop --env <name> "task"` | One local run uses it (not with `--request`: the API you send to uses its own setting) |
 | `operon envs` | Lists every environment, whether it is ready here, and which one is selected |
-| `operon envs --try <name>` | Smoke test: starts it, takes one screenshot through it (saved under `.var/env-try/`), closes it. No model calls. Free for a sandbox or container. A billed environment (`azure-vm`, and `windows365` with `OPERON_W365_POWER=true`) starts a machine that costs money: it prints the cost and refuses unless you add `--yes` |
+| `operon envs --try <name>` | Smoke test: starts it, takes one screenshot through it (saved under `.var/env-try/`), closes it. No model calls. Free for a sandbox or container. A billed environment (`azure-vm`) starts a machine that costs money: it prints the cost and refuses unless you add `--yes` |
 
 If a started guest machine stops answering (or the Azure ssh tunnel has closed), the next new desktop task
 stops it and starts another; a stop or a resume never does.
@@ -33,7 +33,7 @@ desktop loop from being built, with the missing pieces in the error.
 A desktop run on your own PC (`live`) leaves your open windows alone. A run hides every window
 first (Win+D on Windows, ctrl+alt+d on the Linux desktop) only when it runs on a throwaway machine
 (a provider with `throwaway = True`: `windows-sandbox`, `linux-container`, `dockur-windows`, `osworld`, `waa`), or when its request sets a `benchmark` name or `"clear_desktop": true`.
-`azure-vm` and `windows365` are lasting machines, not throwaway ones, so like `live` they leave the windows
+`azure-vm` is a lasting machine, not a throwaway one, so like `live` it leaves the windows
 alone unless the request asks. The live desktop and hybrid benchmarks send `"clear_desktop": true`. A request with
 `"clear_desktop": false` never hides them.
 
@@ -48,7 +48,6 @@ alone unless the request asks. The live desktop and hybrid benchmarks send `"cle
 | `waa` | built (KAN-184), not yet run against a real WAA VM | A Windows Agent Arena task VM (Windows 11) reached at `OPERON_WAA_URL`; the OSWorld executor with a Windows guest (below); benchmark runs are started with `waa-bench.yml`. Vision-only: screenshots in, pyautogui input out |
 | `dockur-windows` | built (KAN-80 part 1), not yet tried on a real KVM host | Windows inside Docker on a Linux host with KVM (below) |
 | `azure-vm` | built (KAN-80), not tried on a real VM | An existing Windows VM in Azure, started on demand and deallocated after. **Starting it starts a billed VM** (below) |
-| `windows365` | built, EXPERIMENTAL (KAN-80 part 3) | A Windows 365 Cloud PC, reached through a loopback forward to its guest agent (below). Microsoft's agent-oriented Cloud PC APIs are in preview, so the Graph calls are unverified |
 
 They are built one at a time, each tested before the next starts.
 
@@ -68,50 +67,6 @@ The Gemini key, the model calls and the run artifacts stay on the host; screensh
 traces travel back as bytes and are written under the host's artifact folder. The guest
 holds only a one-time token. It has no stored secrets to mask with, so it cuts no long tool or control text itself:
 it returns the longer text and its true length, and the host masks, then cuts (`guest_cuts.py`). The live view and takeover go through the guest too, and so does the extra screenshot of the fresh look (`OPERON_FRESH_LOOK`); OSWorld takes it from the VM.
-
-## Windows 365 Cloud PC (`windows365`, experimental)
-
-`operon envs` lists it as experimental. Nothing here has run against a real tenant.
-
-A Cloud PC has no inbound port, and Operon never opens the guest agent on a public address (a secret typed
-into the machine is only ever sent to loopback; that rule is not loosened). So **you** bring the guest to this
-machine's loopback, for example an outbound `ssh -R` from the Cloud PC to a host you control and an `ssh -L` from
-this machine to that host. Operon does not start or manage the tunnel. It only accepts
-`OPERON_W365_GUEST_URL=http://127.0.0.1:<port>` (also `localhost` or `[::1]`, with a port, nothing else) and fails
-closed on anything else, in `operon envs` and at start.
-
-Setup:
-
-1. On the Cloud PC run `operon guest` with a token you chose (`OPERON_GUEST_TOKEN`), and set up the tunnel.
-2. Store both tokens in the OS credential store, never in a plain setting or a file:
-   `operon keys set W365_GRAPH_TOKEN` (a Microsoft Graph token that may read, and with `OPERON_W365_POWER`, power the Cloud PC)
-   and `operon keys set W365_GUEST_TOKEN` (the guest token from step 1). Both are masked in `settings.json` and never logged.
-3. Set `OPERON_ENVIRONMENT=windows365`, `OPERON_W365_CLOUD_PC_ID`, `OPERON_W365_GUEST_URL`. Check with `operon envs`,
-   then `operon envs --try windows365` (one screenshot, no model call).
-
-With `OPERON_W365_POWER=true` Operon powers the Cloud PC on, which can bill: the API then starts it on the first desktop run, not at
-boot, and `operon envs --try windows365` needs `--yes`. With power off it never starts or stops anything billed. A Cloud PC that Graph
-already reports as running is left on at stop (Operon powers off only what it powered on). Under `operon serve` (or `operon app`, where closing the window stops the machine; let it finish) a powered Cloud PC stays on
-until the API shuts down; there is no idle stop.
-
-`start()` reads the Cloud PC from Graph (proves the id and the token), powers it on only when `OPERON_W365_POWER=true`,
-then waits at most `OPERON_W365_START_TIMEOUT` seconds (default 300) for the guest's `/health`. `stop()` powers it off
-only if Operon powered it on, once; a failed power-off is printed and logged loudly (the PC may keep billing) and raised.
-Graph calls use httpx with `trust_env=False`, no redirects, 20 s timeouts, and the token only in the `Authorization` header.
-
-What was NOT verified, and must be checked before a real run:
-
-- The Graph paths are assumed: `GET /beta/deviceManagement/virtualEndpoint/cloudPCs/{id}`, and
-  `POST .../{id}/powerOn` and `.../{id}/powerOff`. The first is a documented Cloud PC read; `powerOn` and `powerOff`
-  are believed to exist only for some Cloud PC types (frontline or shared) in the beta endpoint. If your Cloud PC
-  does not support them, leave `OPERON_W365_POWER=false` and power it yourself. They live as constants in
-  `src/operon/environments/windows365.py`.
-- Which Graph permission or token type the calls need, and how long such a token lives (a short-lived token needs
-  re-storing with `operon keys set`; there is no refresh).
-- That the guest agent runs on a Cloud PC's session desktop (it needs a logged-in interactive session), and how a
-  Cloud PC's lock screen or idle disconnect affects screenshots.
-- Microsoft's agent-oriented Windows 365 APIs (preview) may replace this transport; the provider only needs
-  `GraphCloudPc` swapped.
 
 ## Windows Agent Arena (`waa`, KAN-184)
 
@@ -242,7 +197,7 @@ message and touches nothing, so it never deallocates a machine another session i
 deallocated. After a **crash** of Operon itself, the VM it started is still running, so the next start sees it as already running and
 adopts it as somebody else's: it is not deallocated by Operon. Only the `az vm auto-shutdown` backstop below stops it then.
 
-**A billed machine stays on until the API shuts down.** Under `operon serve` the VM (or powered Cloud PC) starts on the first desktop run
+**A billed machine stays on until the API shuts down.** Under `operon serve` the VM starts on the first desktop run
 and Operon stops it only when the API shuts down cleanly. There is no idle stop: a server left running keeps the machine, and its bill,
 running. Stop the API when you are done. With `operon app`, closing the window stops the API and then the machine, which can take a few minutes: let it finish.
 
@@ -295,10 +250,10 @@ tool setting to the guest instead, and the guest runs the tools inside the machi
 file a task writes lands in the sandbox or container, never on the host. A batch of actions
 is split on the host, so a stop or a trust-gate block between two actions still holds.
 
-`azure-vm` and `windows365` are guest machines too, but the host does not pass `OPERON_TOOLS` to them: the
-guest there is started by the VM's `OperonGuest` scheduled task (`azure-vm`) or by you on the Cloud PC
-(`windows365`), so set `OPERON_TOOLS` (and `OPERON_DPI_AWARE`) in that task's or that shell's own environment. The tools run only inside
-the guest, never on the host, and only if the guest's own environment turns them on; keep it the same as the host's setting.
+`azure-vm` is a guest machine too, but the host does not pass `OPERON_TOOLS` to it: the
+guest there is started by the VM's `OperonGuest` scheduled task, so set `OPERON_TOOLS` (and `OPERON_DPI_AWARE`)
+in that task's own environment. The tools run only inside the guest, never on the host, and only if the guest's
+own environment turns them on; keep it the same as the host's setting.
 
 For `osworld` the host wraps the executor itself, with a runner (`environments/osworld_tools.py`) that
 runs `read_file`, `list_dir`, `write_file` and `run_shell` on the VM through its `/execute` endpoint

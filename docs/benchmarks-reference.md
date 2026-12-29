@@ -112,8 +112,8 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 # Long suite: 21 multi-app tasks from the /apps/ workspace page (email -> act -> reply), 20-50 steps each
 .venv\Scripts\python -m evals.live_bench --suite long
 .venv\Scripts\python -m evals.local_apps   # serve the local site on :8765 to look at it
-# Perception experiments (KAN-115): the settle, note, planner, expect cell words (batch cells refuse them now) turned on
-# OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE / OPERON_PLANNER / OPERON_EXPECT_CHECK for that cell, e.g. "browser thin dynamic x3 settle note".
+# Perception experiments (KAN-115): the settle and note cell words (batch cells refuse them now) turned on
+# OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE for that cell, e.g. "browser thin dynamic x3 settle note".
 # Dynamic suite (KAN-114): 7 tasks on screens that move (toasts, spinners, errors that vanish, late results),
 # graded from /state (evals/dynamic_apps.py, dynamic_tasks.py). Measures OPERON_SETTLE_DETECT / OPERON_CHANGE_NOTE (A/B is KAN-115).
 # In no season. Browser only; run it by hand:

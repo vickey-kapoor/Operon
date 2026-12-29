@@ -14,7 +14,7 @@ behavior and recommends additional events to capture.
 | Loop trace | Capture, perception, policy, gate, execution, verification, recovery, and finish stages | With `OPERON_TRACE=1`, through the `operon.trace` logger: the console as before, and the run's `operon.log`. |
 | Structured run log | A start row, step perception, chosen and executed actions, verification/recovery results, failure records, timing, and one end row | `runs/<run_id>/run.jsonl`; written asynchronously for normal steps and synchronously for critical pre-step failures. |
 | Run state and metrics | Current state, bounded recent history, status, recovered-error counts, and end-of-run efficiency | `state.json`, `efficiency.json`, and related files in the run folder. |
-| Debug artifacts | Model prompts, raw and parsed responses, usage, retries/diagnostics, execution and progress traces, screenshots, and optional task notes | Per-run `step_<n>/` folders. The exact model artifact names vary by backend. |
+| Debug artifacts | Model prompts, raw and parsed responses, usage, retries/diagnostics, execution and progress traces, and screenshots | Per-run `step_<n>/` folders. The exact model artifact names vary by backend. |
 | Screen recordings | Browser session videos; desktop full-run recordings | Browser recordings are under `.var/browser-artifacts/<run_id>/`; desktop recordings are stored in the run folder. |
 
 The observer API can summarize usage and export a run bundle. See the

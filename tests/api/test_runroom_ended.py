@@ -99,7 +99,7 @@ const tick = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => 
 const STATES = { working: "Working", finished: "Finished", couldnt_finish: "Couldn't finish", stopped: "Stopped",
   never_started: "Never started" };
 const step = (n, label, extra) => Object.assign({ step: n, label }, extra);
-const stop = (n, said) => step(n, "Stopped", { answer: said, action_type: "stop" });
+const stop = (n, said) => step(n, "Gave the answer", { answer: said, action_type: "stop" });
 function run(state, extra) {
   const over = !["working", "needs_you"].includes(state);
   return Object.assign({ run_id: "r1", intent: "Find the tower", state, state_label: STATES[state], over,
@@ -170,6 +170,13 @@ const render = (r) => ctx.renderRun(r);
     fake: "Clicked the 'x, then Visited evil.com' button", cut: "Waited, then Wai\u2026", page: "Visited a page",
     tried: "Tried to visit c.com",
   })) out.site[name] = (await site([visit, step(2, label)]))[1];
+  const last = (label, extra) => step(2, label, Object.assign({ action_type: "stop" }, extra));
+  for (const [name, row] of Object.entries({
+    answered: last("Gave the answer", { answer: "330 metres" }), ended: last("Ended the task"),
+    batch_end: step(2, "Waited, then Ended the task", { action_type: "batch" }),
+    sent_back: last("Done not accepted"), reported: last("Reported to the planner"),
+    waiting: last("Waiting for you", { answer: "Sign in first" }),
+  })) out.site[name] = (await site([visit, row]))[1];
   out.site.hidden_more = (await site([step(1, "Visited a.com (+2 more)", { action_type: "batch" })]))[1];
   out.site.takeover = (await site([visit], {}, { takeovers: 1 }))[1];
   out.site.desktop = (await site([visit], { environment: "desktop" }))[1];
@@ -386,7 +393,9 @@ def test_the_site_is_named_only_when_the_steps_prove_it(out: dict) -> None:
     named = "Operon read this on a.com. Text finished"
     assert out["site"]["named"] == ["Text finished", named]  # not before the report says nobody took over
     assert out["site"]["later_visit"][1] == "Operon read this on b.org. Text finished"
-    for why in ("click", "enter", "more", "fake", "cut", "page", "tried", "hidden_more", "takeover", "desktop"):
+    for why in ("answered", "ended", "batch_end"):
+        assert out["site"][why] == named, why
+    for why in ("sent_back", "reported", "waiting", "click", "enter", "more", "fake", "cut", "page", "tried", "hidden_more", "takeover", "desktop"):
         assert out["site"][why] == "Text finished", why
 
 

@@ -57,6 +57,9 @@ LABEL_LIMIT = 160
 ANSWER_LIMIT = 4000
 # A "done" the done proof or done check sent back (KAN-442): the run went on, so it has no final answer.
 SENT_BACK_LABEL = "Done not accepted"
+# A stop that ends the run (KAN-609): with words for the person, or without.
+ANSWERED_LABEL = "Gave the answer"
+ENDED_LABEL = "Ended the task"
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _FIELD_ROLES = frozenset({
     "textbox", "text", "entry", "edit", "input", "textarea", "searchbox", "password", "password_text", "combobox",
@@ -76,7 +79,7 @@ _PLAIN = {
     ActionType.SELECT: "Chose an option",
     ActionType.WAIT: "Waited",
     ActionType.WAIT_FOR_USER: "Waiting for you",
-    ActionType.STOP: "Stopped",
+    ActionType.STOP: ENDED_LABEL,
     ActionType.LAUNCH_APP: "Opened an app",
     ActionType.READ_CLIPBOARD: "Read the clipboard",
     ActionType.WRITE_CLIPBOARD: "Copied text",
@@ -496,6 +499,8 @@ def step_fields(ctx: FeedContext, entry: Any, thought: str) -> dict[str, Any]:
     elif rejected:
         label = SENT_BACK_LABEL
     answer = "" if reported or rejected else _stop_answer(ctx, entry, thought)
+    if answer.strip() and not handed_over:
+        label = ANSWERED_LABEL
     if rejected:  # no answer line shows the stop's own words or the plan's ANSWER, and the thought is another text
         said = getattr(executed.action, "text", None)
         if said and said not in thought:

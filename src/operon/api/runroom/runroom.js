@@ -26,6 +26,91 @@
     if (node.textContent !== text) node.textContent = text;
   }
 
+  // KAN-609: an answer as plain text, without the model's markdown marks. Only for showing it: what is
+  // compared, counted or checked for being cut stays raw. It works line by line, in one pass each, and
+  // leaves a mark alone whenever it may be part of the words (a pattern, a name, a URL, a sum).
+  function shownAnswer(text) {
+    var fence = 0;
+    return String(text || "").split("\n").map(function (line) {
+      var ticks = /^ {0,3}(`{3,})/.exec(line);
+      if (fence) {
+        if (ticks && ticks[1].length >= fence) fence = 0;
+        return line;
+      }
+      if (ticks) { fence = ticks[1].length; return line; }
+      // "# of items" counts something: not a heading.
+      return unmarked(line.replace(/^ {0,3}#{1,6}[ \t]+(?=\S)(?![Oo]f\b)/, ""));
+    }).join("\n");
+  }
+
+  // One line without its paired *, _ and ` marks.
+  function unmarked(line) {
+    if (!/[*_`]/.test(line)) return line;
+    var n = line.length, i, j, c;
+    function mark(ch) { return ch === "*" || ch === "_" || ch === "`"; }
+    // Spaces, dashes, and CJK, kana, hangul and fullwidth characters: a mark may start or end beside them.
+    function edge(ch) { return /[\s\u2013\u2014\u1100-\u11ff\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(ch); }
+    // opens[i]: a mark at i has nothing before it that makes it part of a word. closes[i]: the same after.
+    var opens = [true], closes = [];
+    for (i = 1; i <= n; i++) {
+      c = line.charAt(i - 1);
+      opens[i] = edge(c) || ((mark(c) || "([{\"'\u201c\u2018".indexOf(c) >= 0) && opens[i - 1]);
+    }
+    closes[n] = true;
+    for (i = n - 1; i >= 0; i--) {
+      c = line.charAt(i);
+      closes[i] = edge(c) || ((mark(c) || ".,;:!?)]}\"'\u201d\u2019\u2026%".indexOf(c) >= 0) && closes[i + 1]);
+    }
+    // How many letters or digits, and how many spaces, come before each place.
+    var words = [0], spaces = [0];
+    for (i = 0; i < n; i++) {
+      words[i + 1] = words[i] + (/^[\p{L}\p{N}]/u.test(line.substr(i, 2)) ? 1 : 0);
+      spaces[i + 1] = spaces[i] + (/\s/.test(line.charAt(i)) ? 1 : 0);
+    }
+    var runs = [];
+    for (i = 0; i < n; i = j) {
+      c = line.charAt(i);
+      for (j = i + 1; mark(c) && line.charAt(j) === c; j++) { /* to the end of the run */ }
+      if (mark(c)) runs.push({ ch: c, at: i, end: j, size: j - i });
+    }
+    var later = {}; // the next run of backticks of each length
+    for (i = runs.length - 1; i >= 0; i--) {
+      if (runs[i].ch !== "`") continue;
+      runs[i].pair = later[runs[i].size];
+      later[runs[i].size] = i;
+    }
+    var drop = [], open = [], byKind = {};
+    function remove(run) { for (var at = run.at; at < run.end; at++) drop[at] = true; }
+    for (i = 0; i < runs.length; i++) {
+      var run = runs[i];
+      if (run.ch === "`") {
+        if (run.size > 2 || !opens[run.at] || run.pair === undefined) continue;
+        var last = runs[run.pair];
+        if (closes[last.end] && words[last.at] > words[run.end]) { remove(run); remove(last); }
+        i = run.pair; // what stands between code marks is shown as it is
+        continue;
+      }
+      if (run.size > 3) continue; // "****1234" is not bold
+      var before = line.charAt(run.at - 1), after = line.charAt(run.end);
+      var quoted = (before === "\"" || before === "'") && before === after;
+      var same = byKind[run.ch + run.size] || (byKind[run.ch + run.size] = []);
+      if (same.length && closes[run.end] && !/[\s([{\u201c\u2018]/.test(before) && !quoted) {
+        var depth = same[same.length - 1], first = open[depth];
+        while (open.length > depth) byKind[open.pop().kind].pop(); // marks opened inside stay as they are
+        if (words[run.at] > words[first.run.end] && (run.ch !== "_" || spaces[run.at] > spaces[first.run.end])) {
+          remove(first.run);
+          remove(run);
+        }
+      } else if (opens[run.at] && after && !/[\s.,;:!?\/)\]}\u201d\u2019]/.test(after) && !quoted) {
+        same.push(open.length);
+        open.push({ kind: run.ch + run.size, run: run });
+      }
+    }
+    var out = "";
+    for (i = 0; i < n; i++) if (!drop[i]) out += line.charAt(i);
+    return out;
+  }
+
   // ---- the API key: arrives once in the URL fragment, lives in localStorage, never in a query ----
   function readFragmentKey() {
     var hash = window.location.hash.replace(/^#/, "");
@@ -1245,7 +1330,7 @@
       ul.appendChild(li);
     });
     card.appendChild(ul);
-    if (plan.answer) card.appendChild(el("p", "plan-answer", "Answer: " + plan.answer));
+    if (plan.answer) card.appendChild(el("p", "plan-answer", "Answer: " + shownAnswer(plan.answer)));
   }
 
   function toolCard(t) {
@@ -1310,7 +1395,7 @@
     row.said.textContent = failed ? "Failed" : "Done";
     row.label.textContent = plainLabel(s.label);
     row.answer.className = s.answer ? "step-answer" : "no-answer"; // only an answer is a .step-answer
-    row.answer.textContent = s.answer ? "Final answer: " + s.answer : "";
+    row.answer.textContent = s.answer ? "Final answer: " + shownAnswer(s.answer) : "";
     row.answer.hidden = !s.answer;
     var body = row.body;
     body.textContent = "";
@@ -1323,7 +1408,7 @@
       d.appendChild(el("p", "thought-text", s.thought));
       body.appendChild(d);
     }
-    if (s.answer) body.appendChild(el("p", "detail-answer", "Final answer: " + s.answer));
+    if (s.answer) body.appendChild(el("p", "detail-answer", "Final answer: " + shownAnswer(s.answer)));
     (s.tools || []).forEach(function (t) { body.appendChild(toolCard(t)); });
     row.shot = el("div", "step-shot");
     body.appendChild(row.shot);
@@ -1635,7 +1720,7 @@
     var s = stepLog.rows[replay.key].data;
     $("replay-count").textContent = "Step " + (at + 1) + " of " + keys.length;
     $("replay-label").textContent = plainLabel(s.label);
-    $("replay-answer").textContent = s.answer ? "Final answer: " + s.answer : "";
+    $("replay-answer").textContent = s.answer ? "Final answer: " + shownAnswer(s.answer) : "";
     $("replay-answer").hidden = !s.answer;
     $("replay-before").hidden = !(s.screenshot_url && s.screen_before);
     var focused = document.activeElement;
@@ -2226,7 +2311,7 @@
   }
 
   function isShortAnswer(text) {
-    var said = text.trim();
+    var said = shownAnswer(text).trim();
     return said.length <= SHORT_ANSWER && !/[\r\n]/.test(said);
   }
 
@@ -2235,7 +2320,7 @@
     if (run.state !== "finished") return (run.state_note && run.state_note.title) || run.state_label || "";
     var answer = lastAnswer(rows);
     if (!answer.trim()) return "Operon finished this task";
-    return isShortAnswer(answer) ? answer.trim() : "Operon's answer is below";
+    return isShortAnswer(answer) ? shownAnswer(answer).trim() : "Operon's answer is below";
   }
 
   // The report fetched since this task was last seen to end, never another run's.
@@ -2250,7 +2335,7 @@
   }
 
   // What cannot have left a site. Anything else after a visit, and the site is not named.
-  var STAYS = /^(Read (text on the screen|the controls on screen|a file|the clipboard)|Scrolled (up|down|left|right)|Looked closer at the screen|Waited|Stopped|Stopped before typing|Typed text|Hovered over( \(-?\d+, -?\d+\))?)$/;
+  var STAYS = /^(Read (text on the screen|the controls on screen|a file|the clipboard)|Scrolled (up|down|left|right)|Looked closer at the screen|Waited|Ended the task|Stopped before typing|Typed text|Hovered over( \(-?\d+, -?\d+\))?)$/;
 
   // The person's own clicks while in control are in no step, so a task with a takeover names no site,
   // and none is named before the report says there was none.
@@ -2260,6 +2345,8 @@
     stepData(run).forEach(function (row) {
       if (row.checked_by === "retried") return;
       var label = String(row.label || "");
+      // A stop that only gave the answer touched nothing. One that waits for the person is not that.
+      if (row.action_type === "stop" && row.answer && label !== "Waiting for you") return;
       var visits = !row.action_type || row.action_type === "navigate" || row.action_type === "batch";
       labelParts(label).forEach(function (part) {
         var visit = visits ? visitedHost(part) : "";
@@ -2310,7 +2397,7 @@
     // A short answer from the steps is the headline; the headline is not changed when the report comes.
     var below = !!answer && !(isShortAnswer(answer) && lastAnswer(rows));
     $("ended-answer").hidden = !below;
-    setText($("ended-answer"), below ? answer : "");
+    setText($("ended-answer"), below ? shownAnswer(answer) : "");
     var line = "";
     if (run.state_note) line = (finished ? siteSentence(run, report) : "") + run.state_note.text;
     if (isCut(answer, ANSWER_CUT)) {
@@ -2438,7 +2525,7 @@
     }
     if (said && !shown) {
       sum.appendChild(el("h2", null, "What Operon said last"));
-      sum.appendChild(el("p", "final-answer", card.final_answer));
+      sum.appendChild(el("p", "final-answer", shownAnswer(card.final_answer)));
       if (isCut(card.final_answer, ANSWER_CUT)) {
         sum.appendChild(el("p", "none", "This is only the start. Download the report to see all of it."));
       }

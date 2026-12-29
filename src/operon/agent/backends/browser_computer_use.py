@@ -41,6 +41,7 @@ from operon.agent.follow_up import earlier_task_note
 from operon.agent.perception.smart_capture import LABEL, ExtraImage
 from operon.agent.prompt_version import tool_text
 from operon.agent.running_plan import (
+    plan_ends_task,
     plan_prompt_text,
     plan_reminder,
     strip_plan_block,
@@ -1095,13 +1096,13 @@ class BrowserComputerUseBackend(AgentBackend):
         filter is not a "done". It stays a wait, and the model gets another turn on a
         fresh screenshot. The reply's wording is never judged (thin harness,
         KAN-183), with one structural exception: with ``OPERON_RUNNING_PLAN`` on, a reply that is only the model's
-        PLAN block is not read as done (KAN-388)."""
+        PLAN block is not read as done (KAN-388), unless the plan is finished and holds the answer (KAN-627)."""
         if not BrowserComputerUseBackend._is_clean_text_only(response_payload):
             return False
         if running_plan_on():
             # KAN-388: a reply that is only the model's PLAN block says nothing about being done.
             words = BrowserComputerUseBackend._all_words_of(response_payload)
-            if words and not strip_plan_block(words):
+            if words and not strip_plan_block(words) and not plan_ends_task(words):
                 return False
         return any(
             executed.success and executed.action.action_type not in {ActionType.WAIT, ActionType.STOP, ActionType.WAIT_FOR_USER}

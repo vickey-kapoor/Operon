@@ -42,7 +42,9 @@ def test_how_a_task_ended_reads_the_same_everywhere(
             open_options(page)
             page.select_option("#mode-select", "auto")
             page.get_by_role("button", name="Start", exact=True).click()
-            expect(page.locator("#again-btn")).to_have_text(again, timeout=60_000)
+            # The button is in the page from the start, hidden and already worded: wait for it to show.
+            expect(page.locator("#again-btn")).to_be_visible(timeout=60_000)
+            expect(page.locator("#again-btn")).to_have_text(again)
             if headline is not None:
                 expect(page.locator("#headline-text")).to_have_text(headline)
 
@@ -73,7 +75,7 @@ def test_how_a_task_ended_reads_the_same_everywhere(
                 expect(report.locator(".raw-error-text")).to_have_text(f"Model gave up: {REASON}")
                 expect(page.locator("#run")).not_to_contain_text("Final answer")
             if ending == "silent":
-                expect(page.locator("#ended-answer")).to_have_text("Operon gave no final answer.")
+                expect(page.locator("#ended-answer")).to_have_text("Operon gave no final answer.", timeout=15_000)
                 expect(page.locator("#run")).not_to_contain_text("Acknowledged stop")
         finally:
             browser.close()

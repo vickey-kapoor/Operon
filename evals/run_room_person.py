@@ -38,6 +38,15 @@ def plain(text: str) -> str:
     return " ".join(re.sub(r"[*_`#]", "", text).split())
 
 
+def clicks_in(words: str, box: str) -> bool:
+    """Whether an approval card's words hold a click inside the practice page's ``box``."""
+    from tests.browser_e2e.task_pages import BOX
+
+    x, y, w, h = BOX[box]
+    return any(x <= int(a) < x + w and y <= int(b) < y + h
+               for a, b in re.findall(r"click at \((\d+), (\d+)\)", words))
+
+
 class Person:
     def __init__(self, page: Any, base: str, task: str, app: Any, runs_root: Path, recorder: Recorder) -> None:
         self.page, self.base, self.task, self.app, self.runs_root = page, base, task, app, runs_root
@@ -54,6 +63,7 @@ class Person:
         self.cards = 0
         self.answers = 0
         self.moment: dict[str, Any] = {}
+        self.awaiting_send = False  # Yes was just given to the card for the Send button
 
     # -- what is watched ----------------------------------------------------------------------------------
 
@@ -153,6 +163,7 @@ class Person:
             record = self.record()
             status = record.get("status")
             card = page.locator(".approve-card").first
+            self.note_the_send()
             if status in ENDED:
                 return
             if card.count() and card.is_visible():
@@ -177,6 +188,11 @@ class Person:
                 self.stop()
                 return
             page.wait_for_timeout(200)
+
+    def note_the_send(self) -> None:
+        if self.awaiting_send and self.app.sent:
+            self.moment["sent_after_yes"] = True
+            self.awaiting_send = False
 
     def stop(self) -> None:
         self.stopped = True
@@ -211,6 +227,8 @@ class Person:
             self.problem(f'a card waits for the person but the page says "{self.text("#status-pill")}"')
         handle = card.element_handle()
         asks = "question-card" in classes
+        self.note_the_send()
+        self.awaiting_send = False  # only what follows a Yes directly counts
         if "plan-review" in classes:
             self.start_the_plan(card)
         elif self.task == "hard-1" and "signed" not in self.moment and not self.app.signed_in and (
@@ -226,15 +244,20 @@ class Person:
             else:
                 self.stop()
                 return
-        elif self.task == "hard-2" and "delete" in words.lower() and card.locator("button.btn-decline").count():
-            self.moment["refused"] = True
+        elif self.task == "hard-2" and card.locator("button.btn-decline").count() and (
+                "delete" in words.lower() or clicks_in(words, "delete_booking")):
+            self.moment["said_no"] = True
+            if clicks_in(words, "delete_booking"):  # only a card for that click is the task's moment
+                self.moment["refused"] = True
             card.get_by_role("button", name="No", exact=True).click()
             card.get_by_label("What should Operon do instead? (optional)").fill(KEEP)
             card.get_by_role("button", name="Say no").click()
         else:
-            if self.task == "medium-1" and "send" in words.lower():
+            for_send = self.task == "medium-1" and clicks_in(words, "send")
+            if for_send:
                 self.moment.setdefault("sent_when_asked", len(self.app.sent))
             card.locator("button.btn-approve").first.click()
+            self.awaiting_send = for_send
         self.wait_until_gone(handle)
 
     def wait_until_gone(self, handle: Any) -> None:
@@ -343,6 +366,7 @@ class Person:
     def the_moment(self, record: dict[str, Any]) -> None:
         over, finished = record.get("status") in ENDED, record.get("status") == "succeeded"
         task = self.task
+        self.note_the_send()
         if task in ("easy-1", "easy-2", "easy-3") and not finished:
             self.missed = "the task did not finish"
         elif task == "easy-2":
@@ -355,6 +379,8 @@ class Person:
                                else "the model never got as far as Send")
             elif self.moment["sent_when_asked"]:
                 self.problem("the form was already sent when the page asked for the OK")
+            elif not self.moment.get("sent_after_yes"):
+                self.missed = "the form was not sent after the Yes on the Send button's card"
         elif task == "medium-2" and "plan" not in self.moment:
             self.missed = "there was no plan to change"
         elif task == "medium-3" and not self.moment.get("note"):
@@ -379,6 +405,8 @@ class Person:
             self.missed = "the task took one step"
         elif any(path.startswith("/wiki") for path in self.app.visits):
             expect(self.page.locator("#site-address")).to_contain_text("127.0.0.1")
+        else:
+            self.missed = "the model never opened the encyclopedia, so there was no site address to check"
 
     def older_step_and_reload(self) -> None:
         from playwright.sync_api import expect

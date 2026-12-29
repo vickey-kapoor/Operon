@@ -135,8 +135,8 @@ Approve), `~/.operon` and a local `.env`.
   earlier "merge" is not enough.
 - Name the run by cell when asking: "Gemini · OSWorld · 25 tasks · once, about $X", with month-to-date spend against
   the $100/month cap. $10 default batch cap; at most one paid run (batch) per day; one benchmark at a time. Paid runs
-  are public benchmarks only (KAN-184): OSWorld (`osworld-bench.yml`; one part of its full list, `osworld-full-bench.yml`, KAN-524), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), WebGames (`webgames.yml`, KAN-483; no grader), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
-  The one exception is our sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526; 2026-12-27,
+  are public benchmarks only (KAN-184), with the two exceptions below: OSWorld (`osworld-bench.yml`; one part of its full list, `osworld-full-bench.yml`, KAN-524), OSWorld 2.0 (`osworld-v2-bench.yml`), Online-Mind2Web (`mind2web.yml`, KAN-263; its official grader needs `OPENAI_API_KEY`, GPT-6 Luna), WebArena-Verified on the shop admin site (`webarena.yml`, KAN-496; its official checker needs no key), WebGames (`webgames.yml`, KAN-483; no grader), ScreenSpot grounding (`grounding.yml`) and Windows Agent Arena (`waa-bench.yml`).
+  The first exception is our sanity test (`sanity.yml`, `evals/sanity.py`; Vickey, 2026-12-24, KAN-526; 2026-12-27,
   KAN-605): 15 tasks of our own (documents, web, spreadsheets, files, judgment; one easy, medium and hard each; browser
   and desktop) on the Google Cloud VM, started by hand after her OK. It counts as that day's one paid run, needs her OK
   for the run and its cost and her Approve each time (two clicks), and its results are never a public score, never on
@@ -145,7 +145,8 @@ Approve), `~/.operon` and a local `.env`.
   The second exception is the live Run room tasks (`run-room-live.yml`, `evals/run_room_live.py`; KAN-603): nine tasks
   of our own done in the app's page by a headless browser with Gemini, claude-haiku-5-5 and gpt-6-luna, on made-up local
   pages. It is a UI test, never a public score. It is started by hand after her OK and waits for her Approve; the whole
-  run costs at most $0.50.
+  run is capped at $0.50: a round starts only if it should end under the cap, though one very long answer (Gemini
+  has no output limit) could pass it slightly.
 - Agents never approve a waiting `paid-runs` run, never change that environment, never add a model key as a repo
   secret.
 - Move to a dearer model only when the same tasks on both models show the extra passes are worth the extra cost; never

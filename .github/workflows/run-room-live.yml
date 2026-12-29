@@ -5,7 +5,8 @@ run-name: Run room live (manual)
 # Gemini, claude-haiku-5-5 and gpt-6-luna, on made-up local pages. It is a UI test, never a benchmark score. Every run
 # spends model credits, so nothing starts it for you: there is no schedule, it is started by hand after Vickey's OK, and
 # the job that holds the keys waits for her Approve in paid-runs (KAN-282). The whole run costs at most max_cost_usd
-# (0.5 or less); a task at most 0.04.
+# (0.5 or less); a task
+# stops at 0.03 between steps, so rounds stop before the cap; one very long last answer could pass it slightly.
 #
 # Jobs: check-inputs (free, no key, outside paid-runs), then run (paid) or, in a dry run, dry-run (all 27 turns against
 # a local stand-in: no environment, no key, $0). run checks out the default branch only and has one step for each of the
@@ -16,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       max_cost_usd:
-        description: "The cap for the whole run, all models together, in USD (0.15 to 0.5)"
+        description: "The cap for the whole run, all models together, in USD (0.21 to 0.5)"
         default: "0.5"
       dry_run:
         description: "Play all 27 turns against a local stand-in and stop: no key, no model call, $0"
@@ -48,8 +49,8 @@ jobs:
             echo "::error::max_cost_usd must be a number above 0 and at most 0.5"; exit 1
           fi
           # Three times ROUND_RESERVE_PER_MODEL in evals/run_room_live.py: below it no task starts.
-          if ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.15) }'; then
-            echo "::error::max_cost_usd must be at least 0.15: no task starts with less, so nothing would run"; exit 1
+          if ! awk -v cap="$MAX_COST_USD" 'BEGIN { exit !(cap >= 0.21) }'; then
+            echo "::error::max_cost_usd must be at least 0.21: no task starts with less, so nothing would run"; exit 1
           fi
 
       # For "Re-run all jobs". Re-running single jobs does not run this job again, so run refuses it in its `if`.
@@ -283,8 +284,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: uv run python -m evals.run_room_live turn --task hard-3 --model claude --out runroom-out --total-cost-usd "$MAX_COST_USD"
 
-      # always(), so a cancelled job or one at its time limit still says what it spent. Fails the run only when the
-      # page showed something untrue.
+      # always(), so a cancelled job or one at its time limit still says what it spent. Fails the run when the page
+      # showed something untrue, or when no turn got a verdict on a model.
       - name: Report
         if: ${{ always() && steps.setup.outcome == 'success' }}
         run: |

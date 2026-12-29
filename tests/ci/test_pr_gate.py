@@ -5161,6 +5161,49 @@ def test_kan_343_the_code_owners_file_waits_for_vickey(path: str) -> None:
     assert gate.paid_category(path) == "merge check"  # NEEDS_VICKEY_SUMMARY names it, pr-gate.yml stays as is
 
 
+def _tests_files_paid_entry_points_import() -> set[str]:
+    """The files under tests/ that the eval modules a paid run reaches import, lazy imports and package files too."""
+    mods = _evals_modules()
+    todo = [(mods[name].relative_to(ROOT).as_posix()) for name in _paid_eval_closure()]
+    found: set[str] = set()
+    seen: set[str] = set()
+    while todo:
+        rel = todo.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        package = rel.split("/")[:-1]
+        for node in ast.walk(ast.parse((ROOT / rel).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: len(package) - node.level + 1] if node.level else []
+                module = ".".join([*base, *([node.module] if node.module else [])])
+                names = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for name in names:
+                parts = name.split(".")
+                if parts[0] != "tests":
+                    continue
+                for end in range(1, len(parts) + 1):  # each package on the way runs its __init__.py
+                    path = "/".join(parts[:end])
+                    for hit in (f"{path}.py", f"{path}/__init__.py"):
+                        if (ROOT / hit).is_file():
+                            found.add(hit)
+                            todo.append(hit)
+    return found
+
+
+def test_a_tests_file_that_a_paid_run_imports_waits_for_vickey() -> None:
+    found = _tests_files_paid_entry_points_import()
+    assert {"tests/__init__.py", "tests/browser_e2e/__init__.py", "tests/browser_e2e/site.py",
+            "tests/browser_e2e/task_pages.py", "tests/run_room_report.py"} <= found
+    for path in sorted(found):
+        assert gate.classify([gate.ChangedFile(path, "modified")], False)[0] == "needs-vickey", path
+        assert _is_owned(path), path
+
+
 # KAN-343: a small CODEOWNERS reader that follows GitHub's documented gitignore-style rules, so the file can be checked
 # against the gate. Only the syntax the file is allowed to use is supported: anchored "/", "**", "*", "?", trailing "/".
 CODEOWNERS_FILE = ROOT / ".github" / "CODEOWNERS"

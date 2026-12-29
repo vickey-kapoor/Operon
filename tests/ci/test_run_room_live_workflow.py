@@ -55,6 +55,11 @@ def test_one_step_for_each_turn_in_the_runners_order_with_only_its_models_key() 
         assert words[-2:] == ["--total-cost-usd", '"$MAX_COST_USD"']
 
 
+def test_the_least_cap_is_the_one_a_round_needs() -> None:
+    least = live.ROUND_RESERVE_PER_MODEL * len(live.MODELS)
+    assert f"cap >= {least:.2f}" in JOBS["check-inputs"]["steps"][0]["run"]
+
+
 def test_the_cost_and_the_report_are_kept_after_a_cancel() -> None:
     steps = JOBS["run"]["steps"]
     report, scrub, upload = steps[-3:]
@@ -77,7 +82,7 @@ def test_the_cost_record_knows_the_paid_job() -> None:
 
 @needs_bash
 @pytest.mark.parametrize(("cap", "ok"), [
-    ("0.5", True), ("0.15", True), ("0.51", False), ("0.14", False), ("0", False), ("", False), ("1e-1", False),
+    ("0.5", True), ("0.21", True), ("0.51", False), ("0.2", False), ("0", False), ("", False), ("1e-1", False),
     ("0.5\n9", False),
 ])
 def test_a_bad_cap_is_refused_before_the_approve(cap: str, ok: bool) -> None:

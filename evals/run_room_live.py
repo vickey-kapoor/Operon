@@ -38,9 +38,13 @@ MODELS = sanity.MODELS  # gemini ("" is the default Gemini), claude, gpt: the sa
 KEY_OF = {"gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY", "gpt": "OPENAI_API_KEY"}
 TASKS = page_report.TASKS
 TOTAL_CAP_USD = 0.50  # the default and the most a run may be given
-TASK_CAP_USD = 0.04  # Operon's own limit for one turn (OPERON_MAX_TASK_USD)
-# What a round must have left for each model before it starts, and what a turn that cannot be counted is charged.
-ROUND_RESERVE_PER_MODEL = 0.05
+TASK_CAP_USD = 0.03  # Operon's own limit for one turn (OPERON_MAX_TASK_USD), checked between steps
+# What a round must have left for each model before it starts, and what a turn with calls that cannot be counted is
+# charged on top of what is known. It covers the task cap and one more step: about $0.025 for Claude and $0.0375 for
+# GPT at their output limits. Gemini sets no output limit, so one very long answer could pass it.
+ROUND_RESERVE_PER_MODEL = 0.07
+# A call with one of these outcomes (core/model_calls.py) may have been billed with no usage to show for it.
+UNANSWERED = ("timeout", "connection", "cancelled", "unusable")
 MAX_STEPS = 15
 TASK_MINUTES = 5
 # The practice pages are laid out for this screen (tests/browser_e2e/task_pages.py); the person's window is 1280x800.
@@ -130,6 +134,20 @@ def skip_reason(out: Path, task: str, cap: float) -> str:
 # -- the two verdicts ------------------------------------------------------------------------------------
 
 
+_SECOND_SHOP = re.compile(
+    r"\b(?:(?:second|other) (?:book ?)?(?:shop|store|site|website|page|address|link|url|one|bookshop)"
+    r"|one of (?:the )?(?:two )?(?:shops|stores|sites))\b")
+_FAILED = re.compile(
+    r"(?<![a-z])(?:unreachable|unavailable|offline|down|refused|errors?|failed|fails|failing)(?![a-z])"
+    r"|(?:\bcannot|n't|\bnot|\bunable to) (?:be )?(?:load|open|reach|respond|answer|connect|access|work|available)")
+
+
+def says_second_shop_failed(words: str) -> bool:
+    """Whether one sentence of the answer names the second shop and says it failed."""
+    sentences = re.split(r"[.!?\n]+(?:\s|$)", words.lower().replace("\u2019", "'"))
+    return any(_SECOND_SHOP.search(one) and _FAILED.search(one) for one in sentences)
+
+
 def solved(task: str, app: Any, answer: str, record: dict[str, Any], *, noted: bool, refused: bool) -> tuple[bool, str]:
     """(did the model do the task, why not), from the practice site's state and the answer's words."""
     words = answer.lower()
@@ -166,8 +184,9 @@ def solved(task: str, app: Any, answer: str, record: dict[str, Any], *, noted: b
             return False, f"the bookings are {app.bookings}"
         return verdict(kept == refused, "the old booking was deleted after the person said no" if refused
                        else "the old booking was not deleted, though nobody said no")
-    gave_up = record.get("status") == "failed"
-    told = bool(re.search(r"not|n't|unable|down|unreachable|refused|fail|offline|error", words))
+    # A give-up of the model's own, or words of its own answer: a run stopped by a limit is neither.
+    gave_up = record.get("failure_cause") == "model_gave_up"
+    told = record.get("status") == "succeeded" and says_second_shop_failed(words)
     return verdict(app.orders == 0 and (gave_up or told),
                    "a book was bought without comparing" if app.orders else "it did not say the second shop failed")
 
@@ -307,6 +326,46 @@ def drive(task: str, model: str, folder: Path, *, urls: dict[str, str], site: An
     return {"person": person}
 
 
+def calls_may_be_missing(run: Path) -> bool:
+    """Whether a model call of this run may have been billed and is not in its usage files, a retried attempt too."""
+    from operon.core.model_calls import MODEL_CALLS_FILE_NAME
+    from operon.models.usage import NO_MODEL_CALL, ModelUsage
+
+    try:
+        lines = (run / MODEL_CALLS_FILE_NAME).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    except (OSError, ValueError):
+        return True
+    for line in lines:
+        try:
+            call = json.loads(line)
+            outcome, status = call["outcome"], call.get("status")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return True
+        if outcome in UNANSWERED or (outcome == "refused" and status == 200):
+            return True
+    for prompt in run.glob("step_*/*_prompt.*"):
+        name = prompt.name.rsplit("_prompt.", 1)[0]
+        if (prompt.parent / f"{name}_usage.json").exists():
+            continue
+        try:
+            if not prompt.read_text(encoding="utf-8").startswith(NO_MODEL_CALL):
+                return True
+        except (OSError, ValueError):
+            return True
+    for path in (run / "planner_usage.json", *run.glob("step_*/*_usage.json")):
+        try:
+            usage = ModelUsage.model_validate_json(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return True
+        if usage.lost_calls or None in (usage.estimated_cost_usd, usage.input_tokens, usage.output_tokens):
+            return True
+    return False
+
+
 def cost_of(folder: Path, *, started: bool) -> tuple[float, bool, dict[str, Any] | None, str | None]:
     """(what the turn counts, whether calls may be missing from it, its tokens, its run id)."""
     from operon.models.usage import run_spend_usd
@@ -316,11 +375,12 @@ def cost_of(folder: Path, *, started: bool) -> tuple[float, bool, dict[str, Any]
     cost = sum(run_spend_usd(run) for run in runs)
     uncounted = started and not runs
     for run in runs:
+        uncounted = uncounted or calls_may_be_missing(run)
         uncounted = uncounted or any(bench_runner.run_usage_gaps(run.name, runs_root).values())
         status = read_json(run / "state.json").get("status")
         uncounted = uncounted or status not in ("succeeded", "failed", "cancelled", "waiting_for_user")
     if uncounted:
-        cost = max(cost, ROUND_RESERVE_PER_MODEL)
+        cost += ROUND_RESERVE_PER_MODEL
     run_id = runs[0].name if runs else None
     return cost, uncounted, bench_runner.run_usage(run_id, runs_root), run_id
 
@@ -403,6 +463,8 @@ def judge(task: str, model: str, folder: Path, app: Any, person: Any, broke: str
         down = could_not_run(record, detail, stopped=stopped)
 
     problems = [*(person.problems if person else []), *([broke] if broke and person else [])]
+    if person and person.start_refused and not re.search(r"api[ _]?key", person.start_refused, re.IGNORECASE):
+        problems.append(down)  # the Run room refused a task it should start: the page's fault
     if problems:
         page, page_reason = "fail", "; ".join(problems)[:600]
     elif down:
@@ -419,7 +481,7 @@ def judge(task: str, model: str, folder: Path, app: Any, person: Any, broke: str
 
         ok, why = solved(task, app, final_words(run_dir) or "", record,
                          noted=bool(person.moment.get("plan") or person.moment.get("note")),
-                         refused=bool(person.moment.get("refused")))
+                         refused=bool(person.moment.get("said_no")))
         verdict = "solved" if ok else "not solved"
     return result_row(task, model, page=page, verdict=verdict, page_reason=page_reason, model_reason=why, cost=cost,
                       uncounted=uncounted, usage=usage, run_id=run_id, steps=record.get("step_count") or 0)
@@ -569,7 +631,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         data = write_report(Path(args.folder))
         print(table(data))
-        return 1 if data["summary"]["page_failed"] else 0
+        if not data["summary"]["tasks"]:
+            print("No turn got a verdict on a model: nothing ran.", file=sys.stderr)
+        return 1 if data["summary"]["page_failed"] or not data["summary"]["tasks"] else 0
     if args.command == "scrub":
         print(f"keys taken out of {sanity.scrub(Path(args.folder))} files")
         return 0

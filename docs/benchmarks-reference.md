@@ -23,7 +23,8 @@ The second exception is the **live Run room tasks** (KAN-603; `evals/run_room_li
 tasks of `tests/run_room_report.py`, done in the Run room by a headless browser with Gemini, claude-haiku-5-5 and
 gpt-6-luna on made-up local pages. It is a UI test, not a model contest. Each turn has two verdicts: did the page show
 the truth (only a fail here fails the run), and did the model solve the task. The run costs at most $0.50 (a task at
-most $0.04; a turn that never finished counts $0.05), and it stops early when all three models fail both of the first
+most $0.03, checked between steps; a turn with a call that cannot be counted is charged what is known plus $0.07; rounds
+stop before the cap, and one very long answer, from Gemini above all, which has no output limit, could pass it slightly), and it stops early when all three models fail both of the first
 two tasks. Claude and GPT cannot be given files today, so the file task is "not tested" for them. Artifact
 `runroom-report` holds one page and one JSON with pictures and videos; the dashboard records only the cost (mode
 `runroom`, flagged). `python -m evals.run_room_live dry-run --out <new folder>` plays all 27 turns for $0.

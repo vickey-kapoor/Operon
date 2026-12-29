@@ -174,7 +174,7 @@ it has spent `--max-cost-usd`. The workflows always pass their own `max_cost_usd
 
 Paid runs are public benchmarks only (KAN-184): ScreenSpot grounding, OSWorld, OSWorld 2.0, Online-Mind2Web, WebArena-Verified, WebGames and Windows Agent Arena (by hand only). Operon's own
 suites (browser, desktop, hybrid) no longer run on paid runs; they stay free ($0: offline evals, replay, the e2e tests).
-The one exception is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
+There are two exceptions. One is the sanity test (Vickey, 2026-12-24, KAN-526; 2026-12-27, KAN-605): "Run our sanity tasks with the
 real models (paid)" (`sanity.yml`), started by hand after Vickey's OK. It runs 15 tasks of our own (documents, web,
 spreadsheets, files and judgment; one easy, medium and hard each; browser and desktop) with Gemini, Claude and GPT on
 OSWorld's desktop on the shared Google Cloud VM and checks each with plain code. The five easy tasks are the stop sign
@@ -183,6 +183,10 @@ It is never a public score: the dashboard records only its cost, and it is never
 OSWorld numbers. A run with all three models is estimated, never measured, at $1 to $2 of model credits (cap $2 at most)
 plus about $0.50 to $1 of machine time. It needs two Approve clicks. It counts as that day's one paid run and needs Vickey's OK and Approve each time.
 A paid run cannot be re-run, since that would spend a new cap (start a new run); a dry run can.
+The other is "Run the Run room with live models (paid)" (`run-room-live.yml`, KAN-603), started by hand after Vickey's OK
+with one Approve click: nine tasks done in the app's page with Gemini, Claude and GPT on made-up local pages. It is a UI
+test, never a public score; the dashboard records only its cost. It is capped at $0.50: rounds stop before the cap, and
+one very long answer could pass it slightly. See [benchmarks-reference.md](benchmarks-reference.md).
 
 Paid runs start by hand in the Actions tab only; a comment on a pull request starts nothing. Grounding, OSWorld, Mind2Web,
 WebArena and WebGames cells run as a batch (below). A grounding cell with `pr=<n>` or `ref=` measures that PR or ref.

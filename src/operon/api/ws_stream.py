@@ -183,7 +183,7 @@ async def _handle_control(msg: dict) -> None:
         own = getattr(stream.active_loop, "executor", None)
         shared = stream.browser_executor
         try:
-            if manager is None or (own is not None and shared is not None and own is not shared):
+            if manager is None or not manager.showing_live_page or (own is not None and shared is not None and own is not shared):
                 raise NoLivePageError(NO_LIVE_PAGE_MESSAGE)
             await manager.inject_input(
                 x_ratio=float(msg.get("x_ratio", 0.0)),
@@ -258,7 +258,7 @@ async def _handle_control(msg: dict) -> None:
 async def _frame_pusher(q: asyncio.Queue) -> None:
     """Fallback frame pusher for Operon agent runs (polls live_frame_png at 10fps).
 
-    Skipped when BrowserManager is active — in that mode, CDP Page.startScreencast
+    Skipped while the BrowserManager is showing a live page: then CDP Page.startScreencast
     drives frame delivery directly into publish_frame(), which fans out to all queues
     including this client's queue without needing a per-client poll loop.
     """
@@ -279,8 +279,9 @@ async def _frame_pusher(q: asyncio.Queue) -> None:
                 except asyncio.QueueFull:
                     pass
                 continue
-        # BrowserManager is driving frames via CDP events — nothing to do here.
-        if stream.browser_manager is not None:
+        # BrowserManager is driving frames via CDP events — nothing to do here. It stays
+        # registered after its screencast stops, so ask whether it is driving now (KAN-606).
+        if stream.browser_manager is not None and stream.browser_manager.showing_live_page:
             continue
         # A parallel run owns its own loop and executor; prefer it over the shared one.
         browser = stream.browser_executor

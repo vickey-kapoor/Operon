@@ -366,7 +366,7 @@ def test_a_sent_back_done_is_not_shown_as_the_final_answer(monkeypatch, tmp_path
     steps, final = _views(tmp_path)
     assert (steps[1]["answer"], steps[1]["label"]) == ("", "Done not accepted")
     assert steps[1]["thought"] == UNCITED
-    assert (steps[2]["answer"], steps[2]["label"]) == (CITED, "Stopped")
+    assert (steps[2]["answer"], steps[2]["label"]) == (CITED, "Gave the answer")
     assert final == CITED
 
 

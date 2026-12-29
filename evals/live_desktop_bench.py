@@ -2,8 +2,8 @@
 
 Same runner, grading and options as ``python -m evals.live_bench``; this
 only defaults to ``--mode desktop``. It drives the real mouse and keyboard, so
-run it on a Windows session you are not using (or the "Live desktop
-benchmark" GitHub Actions workflow). See ``evals/live_bench.py``.
+run it on a Windows session you are not using. Local only (KAN-184 / KAN-287).
+See ``evals/live_bench.py``.
 """
 
 from __future__ import annotations

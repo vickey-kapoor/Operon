@@ -72,7 +72,7 @@ def test_the_card_lists_what_was_done_the_values_and_how_it_was_checked() -> Non
         _step(1, "navigate", "Visited example.com"),
         _step(2, "type", "Typed text", text="Bright Smile"),
         _step(3, "click", "Clicked (1, 2)", ok=False, detail="no element there"),
-        _step(4, "stop", "Stopped", text="All booked."),
+        _step(4, "stop", "Gave the answer", text="All booked."),
     ]
     card = _card(steps, final_message="All booked.")
     assert card["done"] == ["Visited example.com", "Typed text"]  # a stop and a failed action are not "done"
@@ -303,7 +303,7 @@ async def test_the_report_has_time_cost_and_model_per_step(monkeypatch, tmp_path
 def test_the_step_table_puts_the_time_outside_any_step_under_other() -> None:
     row = {"cost_usd": 0.0, "models": [], "calls": 0}
     timing = {1: {**row, "seconds": 2.0}, 2: {**row, "seconds": 3.0}}
-    steps = [{"step": 1, "label": "Clicked"}, {"step": 2, "label": "Stopped"}]
+    steps = [{"step": 1, "label": "Clicked"}, {"step": 2, "label": "Ended the task"}]
     table = frontdoor._step_table(timing, steps, 9.0, 0.0)
     assert table["other"] == {**row, "seconds": 4.0}
     assert sum(r["seconds"] for r in table["rows"]) + table["other"]["seconds"] == table["total"]["seconds"]

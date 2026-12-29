@@ -88,6 +88,8 @@ const step = (n, label, extra) => Object.assign({ step: n, label, screenshot_url
     head({}, [step(1, "Hovered over (1, 2)")]),
     head({}, [step(1, labels.typed)]),
     head({}),
+    head({}, [step(1, "Gave the answer")]),
+    head({}, [step(1, "Ended the task")]),
   ];
   out.asks = ["approval", "plan", "question", "interrupted", "needs_you"].map(
     (kind) => head({ state: "needs_you", waiting: { kind } }));
@@ -267,6 +269,7 @@ def test_the_headline_says_what_is_happening(out: dict) -> None:
     assert out["doing"] == [
         "Searching for Eiffel Tower", "Think about it", "Clicking on the page", "Opening a.com", next_step, next_step,
         next_step, "Hovering over the page", "Typing text", "Getting started",
+        next_step, next_step,
     ]
     assert "hunter2" not in json.dumps(out["doing"])
     assert out["asks"] == ["Can I take this step?", "Check the plan before Operon starts", "Operon has a question",

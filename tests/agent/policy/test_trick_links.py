@@ -120,9 +120,9 @@ def test_a_port_past_65535_is_not_a_web_url() -> None:
 def test_a_huge_numeric_host_is_refused_quickly() -> None:
     import time
 
-    started = time.monotonic()
+    started = time.process_time()
     assert is_web_url("http://" + "9" * 200_000 + "/") is False
-    assert time.monotonic() - started < 2.0
+    assert time.process_time() - started < 2.0
 
 
 def test_a_hyphen_in_a_unicode_label_is_the_host_chrome_uses() -> None:

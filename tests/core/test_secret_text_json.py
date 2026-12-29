@@ -178,9 +178,9 @@ def test_unrelated_text_is_untouched_and_a_big_text_is_fast(tmp_path, monkeypatc
     needles = _vault_needles(tmp_path, monkeypatch, "p@ss!word")
     assert clean_text("https://x.example/a?b=c%40d&run=abc123", needles) == "https://x.example/a?b=c%40d&run=abc123"
     big = ("p%40ss%21wor " * 600) + "tail p%40ss!word " + ("%40%40 ss! " * 600)
-    start = time.perf_counter()
+    start = time.process_time()
     out = clean_text(big, needles)
-    assert time.perf_counter() - start < 2.0
+    assert time.process_time() - start < 2.0
     assert "p%40ss!word" not in out and len(big) > 10_000
 
 
@@ -280,9 +280,9 @@ def test_secret_shapes_run_in_linear_time(unit: str) -> None:
         "from operon.core.secret_text import clean_text\n"
         "unit = sys.argv[1]\n"
         "text = unit * (200_000 // len(unit))\n"
-        "start = time.perf_counter()\n"
+        "start = time.process_time()\n"
         "clean_text(text, [])\n"
-        "print(time.perf_counter() - start)\n"
+        "print(time.process_time() - start)\n"
     )
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     started = time.monotonic()
@@ -396,9 +396,9 @@ def test_a_very_long_stored_value_skips_the_per_value_pattern(tmp_path, monkeypa
     needles = _vault_needles(tmp_path, monkeypatch, value)
     # none for the whole 20 KB value, only for pieces of at most 1,024 characters of it (KAN-464)
     assert all(len(p.pattern) <= len(encoded_pattern(value[:1024]).pattern) for p in needles.patterns)
-    start = time.perf_counter()
+    start = time.process_time()
     out = clean_text(("zz" + value[:1500]) * 100 + value, needles)
-    assert time.perf_counter() - start < 1.0 and value not in out
+    assert time.process_time() - start < 1.0 and value not in out
 
 
 _SCHEME_HEADERS = {
@@ -528,9 +528,9 @@ def test_long_escape_runs_after_a_quoted_header_run_in_linear_time(unit: str) ->
         "unit = sys.argv[1].replace('B', bs).replace('Q', q)\n"
         "text = 'Authorization: ' + q + unit * (200_000 // len(unit))\n"
         "text += chr(10) + (q + 'Authorization' + bs + q + ': ' + bs + q + unit) * 3000\n"
-        "start = time.perf_counter()\n"
+        "start = time.process_time()\n"
         "clean_text(text, [])\n"
-        "print(time.perf_counter() - start)\n"
+        "print(time.process_time() - start)\n"
     )
     try:
         done = subprocess.run([sys.executable, "-c", code, unit], capture_output=True, text=True, timeout=30, env=dict(os.environ), encoding="utf-8")

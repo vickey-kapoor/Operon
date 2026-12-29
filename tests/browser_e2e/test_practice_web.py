@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -29,6 +28,7 @@ from evals.grounding import score
 from evals.practice_sites import ADMIN, CITY, build_apps
 from evals.practice_tasks import MIND2WEB_TASKS, WEBARENA_TASKS, grade
 from tests.evals.site_http import async_site_client
+from tests.free_port import free_port
 
 TASKS = {t.name: t for t in [*MIND2WEB_TASKS, *WEBARENA_TASKS]}
 ALEX = "alex.kim@example.com"
@@ -245,12 +245,6 @@ def cheapest_jazz_script(site: FixtureSite) -> list[dict]:
 def buyer_email_script(site: FixtureSite) -> list[dict]:
     return [call("navigate", url=site.url(f"{ADMIN}/order/100212")), call("navigate", url=site.url(f"{ADMIN}/customer/C-103")),
             {"text": "chloe.martin@example.com"}]
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 @pytest.mark.parametrize(("name", "script"), [

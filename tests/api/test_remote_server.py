@@ -17,15 +17,10 @@ from operon.api import server as main_server
 from operon.api.remote import server as remote_server
 from operon.core.settings import get_settings
 from tests.fixtures.remote import LOGIN
+from tests.free_port import free_port
 from tests.test_app_window import FakeWebview
 
 API_VALUE = "a-main-port-value"
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _listening(port: int) -> bool:
@@ -35,7 +30,7 @@ def _listening(port: int) -> bool:
 
 @pytest.fixture
 def port(monkeypatch: pytest.MonkeyPatch, tmp_path) -> int:
-    value = _free_port()
+    value = free_port()
     monkeypatch.setenv("OPERON_RUNTIME_ROOT", str(tmp_path))
     monkeypatch.setenv("OPERON_REMOTE", "on")
     monkeypatch.setenv("OPERON_REMOTE_PORT", str(value))

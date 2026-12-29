@@ -195,7 +195,8 @@ def _step_logs(run_dir: Path) -> list[dict]:
     if not path.is_file():
         raise RecordingError(f"{run_dir}: no run.jsonl")
     steps = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # not splitlines(): it also breaks a row at characters such as U+2028, which JSON keeps as they are
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         record = json.loads(line)

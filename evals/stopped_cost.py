@@ -23,6 +23,7 @@ from typing import Any
 from evals.bench_runner import (
     STOPPED_NOTE,
     _run_folders,
+    cost_text,
     run_prices,
     stopped_row,
     utc_text,
@@ -65,7 +66,7 @@ def keep_cost(note: Path) -> str | None:
     report["complete"] = False
     report["finished_at"] = utc_text()
     write_atomically(target, json.dumps(report, indent=1))
-    return f"Added ${row['cost_usd']:.4f} of a task that was cut off to {target.name}."
+    return f"Added a task that was cut off to {target.name}: {cost_text(row, 4)}."
 
 
 def main(argv: list[str] | None = None) -> int:

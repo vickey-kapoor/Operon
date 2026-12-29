@@ -318,6 +318,7 @@ async def _begin_run(
             if environment == "desktop":
                 if get_settings().subtask_planner:
                     check_planner_config(get_settings())  # KAN-396: before a billed machine starts
+                await _loops.replace_dead_desktop()  # KAN-607: only a new task replaces a machine
                 await _loops.ensure_desktop_provider()  # a billed machine starts off the event loop
             loop = loop_factory() if loop_factory is not None else _loop_for_environment(environment)
             response = await loop.start_run(request)

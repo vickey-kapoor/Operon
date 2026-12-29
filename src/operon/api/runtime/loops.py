@@ -152,7 +152,8 @@ def _refuse_when_shutting_down(runtime: Any) -> None:
 
 
 def _stop_failed_start(runtime: Any) -> None:
-    """Before a replacement is built, stop the provider whose start failed (it may still be billing).
+    """Before a replacement is built, stop the provider whose start failed or whose machine stopped
+    answering (it may still be billing).
 
     Never drop it: a replacement can see the machine already running and so skip the stop that the
     first one still owes. If the stop fails again the new start is refused, loudly, and the provider
@@ -164,8 +165,8 @@ def _stop_failed_start(runtime: Any) -> None:
         old.stop()
     except Exception as exc:
         message = (
-            f"environment {old.name!r} failed to start and could NOT be stopped, so it may still be billing: "
-            f"{exc}. Not starting another one until it is stopped; stop it by hand or retry."
+            f"environment {old.name!r} failed to start or stopped answering, and could NOT be stopped, "
+            f"so it may still be billing: {exc}. Not starting another one until it is stopped; stop it by hand or retry."
         )
         logger.error(message)
         print(message, file=sys.stderr, flush=True)
@@ -192,6 +193,46 @@ async def ensure_desktop_provider() -> None:
         # Kept on the runtime so shutdown can wait for it; a failed one is replaced by the next request.
         task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(desktop_provider))
     await asyncio.shield(task)
+
+
+async def replace_dead_desktop() -> None:
+    """Before a new desktop task: replace a started machine that no longer answers (KAN-607).
+
+    Only a new task calls this; a stop or a resume never starts a machine. Kept as
+    ``desktop_start_task`` and shielded like a first start, so shutdown and a stop wait for it."""
+    from operon.environments import DEFAULT_ENVIRONMENT, environment_name
+
+    if environment_name() == DEFAULT_ENVIRONMENT:
+        return
+    runtime = current_runtime()
+    task = runtime.desktop_start_task
+    if task is None or task.done():
+        if runtime.desktop_provider is None:
+            # No loop: nothing was started, or ensure_desktop_provider() retries it. A loop without a
+            # provider is an earlier replacement that failed, when its executor can be re-pointed.
+            loop = runtime.desktop_loop
+            if loop is None or not hasattr(getattr(loop, "raw_executor", loop.executor), "reconnect"):
+                return
+        task = runtime.desktop_start_task = asyncio.ensure_future(asyncio.to_thread(_replace_if_dead))
+    await asyncio.shield(task)
+
+
+def _replace_if_dead() -> None:
+    """The blocking half of ``replace_dead_desktop``. The executor is re-pointed here, in the worker
+    thread, so a cancelled request cannot leave the loop driving the old machine."""
+    runtime = current_runtime()
+    old = runtime.desktop_provider
+    if old is not None:
+        if old.alive():
+            return
+        logger.warning("environment %r stopped answering; replacing its machine", old.name)
+        runtime.desktop_starting = old  # desktop_provider() stops it before it starts another
+        runtime.desktop_provider = None
+    provider = desktop_provider()
+    loop = runtime.desktop_loop
+    reconnect = getattr(provider, "reconnect", None)
+    if loop is not None and reconnect is not None:
+        reconnect(getattr(loop, "raw_executor", loop.executor))
 
 
 def check_saved_run_environment(record: Any) -> None:

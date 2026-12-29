@@ -100,10 +100,7 @@ from operon.agent.policy.file_guard import (
     writes_run_record,
     writes_schedules,
 )
-from operon.agent.policy.progress_tracker import (
-    ProgressTracker,
-    apply_no_progress_detection,
-)
+from operon.agent.policy.progress_tracker import ProgressTracker
 from operon.agent.policy.recovery import RecoveryManager, validate_benchmark_integrity
 from operon.agent.policy.trust_gate import (
     PermissionMode,
@@ -3356,7 +3353,7 @@ class AgentLoop:
             pass
 
     def _finish_fresh_look_skip(self, ctx: StepContext, executed: ExecutedAction) -> ExecutedAction:
-        """Record a skipped action: no-progress count, execution trace and the hint for the model.
+        """Record a skipped action: execution trace and the hint for the model.
 
         Called once the run is known not to be stopped, so a stop leaves nothing written.
         """
@@ -3367,7 +3364,6 @@ class AgentLoop:
         changed = ctx.fresh_look_changed
         pct = f" ({changed:.0%} of it)" if changed is not None else ""
         logger.info("fresh look: spot %s changed%s; %s not run", where, pct, name)
-        executed = self._apply_no_progress_detection(ctx.state, executed)
         executed = self._persist_execution_trace(ctx.run_id, ctx.step_index, executed)
         add_hints = getattr(self.perception_service, "add_advisory_hints", None)
         if callable(add_hints):
@@ -5779,7 +5775,6 @@ class AgentLoop:
             executed_action = refused_result(decision_action, refusal)
         else:
             executed_action = await executor_runner.execute(decision_action)
-        executed_action = self._apply_no_progress_detection(state, executed_action)
         return state, self._persist_execution_trace(record.run_id, step_index, executed_action)
 
     @staticmethod
@@ -5860,10 +5855,6 @@ class AgentLoop:
             before_artifact_path=before_artifact_path,
             screen_change_ratio=screen_change_ratio,
         )
-
-    @staticmethod
-    def _apply_no_progress_detection(state, executed_action):
-        return apply_no_progress_detection(state, executed_action)
 
     def _build_failure_record(self, state, decision, executed_action, verification, recovery) -> FailureRecord | None:
         retry_count = self._retry_count(state, decision, verification)

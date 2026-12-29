@@ -72,7 +72,7 @@ async def test_a_failed_action_is_left_for_the_model_not_retried(tmp_path) -> No
 
     result = await OwnDoneVerifier().verify(_state(tmp_path), _decision(action), executed)
 
-    # UNCERTAIN, not FAILURE: the loop's in-step retry only runs on FAILURE.
+    # UNCERTAIN, not FAILURE: the thin harness runs the action once, with no retry.
     assert result.status is VerificationStatus.UNCERTAIN
     assert "Click did nothing" in result.reason
 

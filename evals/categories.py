@@ -1,7 +1,7 @@
 """Benchmark categories, tags and the core task sets (KAN-72).
 
-Every benchmark task belongs to one of three categories, and each category runs under
-both harnesses (thin and full), so each model has a 3 x 2 grid:
+Every benchmark task belongs to one of three categories. The Full harness was removed
+in KAN-183, so each model has a 3-cell grid, one cell per category:
 
 * **Browser**: the web tasks, the local apps, the long multi-app tasks and browser safety.
 * **Desktop**: the stock Windows app tasks, Desktop Long and Desktop Safety (KAN-74).

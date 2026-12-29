@@ -6,7 +6,12 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from operon.agent.app_catalog import LINUX, desktop_platform, launch_targets
+from operon.agent.app_catalog import (
+    LINUX,
+    desktop_platform,
+    launch_targets,
+    on_osworld_machine,
+)
 from operon.agent.backends.model_adapter.actions import CoordinateMapper, NeutralAction
 from operon.agent.backends.model_adapter.images import SentImage
 from operon.core.running_plan_switch import running_plan_on
@@ -32,10 +37,15 @@ class PromptContext:
     @staticmethod
     def environment_rules(environment: str) -> str:
         if environment == "desktop":
-            linux = desktop_platform() == LINUX
+            if on_osworld_machine():
+                platform, menu = "Linux (Ubuntu GNOME)", "Activities overview or dock"
+            elif desktop_platform() == LINUX:
+                platform, menu = "Linux (XFCE)", "Applications menu or panel"
+            else:
+                platform, menu = "Windows", "Start menu"
             return _DESKTOP_RULES.format(
-                platform="Linux (XFCE)" if linux else "Windows",
-                menu="Applications menu or panel" if linux else "Start menu",
+                platform=platform,
+                menu=menu,
                 apps=", ".join(sorted(launch_targets())),
             )
         return _BROWSER_RULES

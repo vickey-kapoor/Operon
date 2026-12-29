@@ -49,4 +49,4 @@ class VerificationResult(StrictModel):
     critic_fallback_reason: str | None = Field(default=None, min_length=1)
     # True when nothing judged the outcome (the thin harness takes the model's word).
     unchecked: bool = False
-    patience_retries: int = 0  # number of PENDING re-verify attempts before settling
+    patience_retries: int = 0  # kept so old reports load; PENDING is no longer emitted

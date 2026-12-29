@@ -1,8 +1,8 @@
-"""Re-run the macOS test job when GitHub dropped it because no Mac was free.
+"""Re-run the macOS jobs of CI that GitHub dropped because no Mac was free.
 
 A dropped job ends "cancelled" with no runner and no steps, and its check run says it was not acquired. A job
-cancelled by a newer push looks the same except for that note, so the note decides. Only that one job is re-run
-(GitHub also re-runs the jobs that need it), and only in the newest run of its concurrency group: re-running an
+cancelled by a newer push looks the same except for that note, so the note decides. Only dropped jobs are re-run
+(GitHub also re-runs the jobs that need them; one at a time, see ``dropped_job``), and only in the newest run of its concurrency group: re-running an
 older run would cancel the newer one (ci.yml has cancel-in-progress).
 
 A run started or re-run with GITHUB_TOKEN fires no ``workflow_run`` event, so this script waits for what it
@@ -30,6 +30,8 @@ import gate_common
 WORKFLOW = "ci.yml"
 GATE_WORKFLOW = "pr-gate.yml"
 JOB_NAME = "Test (macOS, Python 3.14)"
+ROOM_JOB_NAME = "Run room tasks (Mac)"  # KAN-603: the Mac leg of the run-room-tasks matrix
+JOB_NAMES = (JOB_NAME, ROOM_JOB_NAME)
 DROPPED_NOTE = "The job was not acquired by Runner of type hosted"
 # A run is re-run only while its attempt is below this (re-runs by hand count). ci.yml's nightly report holds the
 # same number as MAC_MAX_ATTEMPTS; a test keeps the two equal.
@@ -173,13 +175,29 @@ def stale_head(repo: str, run: dict[str, Any]) -> str | None:
     return None if tip == sha else "the branch has a newer commit"
 
 
-def dropped_job(repo: str, run_id: int) -> tuple[int | None, str]:
-    """The id of the run's dropped Mac job, or None and why it is not one."""
-    jobs = read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100", "jobs")
-    mac = [job for job in jobs if job.get("name") == JOB_NAME]
-    if len(mac) != 1:
-        return None, "it has no Mac job"
-    job = mac[0]
+def has_note(repo: str, job_id: int) -> bool:
+    notes = read(f"repos/{repo}/check-runs/{job_id}/annotations?per_page=100")
+    if not isinstance(notes, list):
+        raise Unreadable("the annotations are not a list")
+    return any(isinstance(note, dict) and DROPPED_NOTE in str(note.get("message")) for note in notes)
+
+
+def earlier_copies(repo: str, run_id: int, job: dict[str, Any]) -> list[int]:
+    """The ids ``job`` had in earlier attempts of the run.
+
+    A job that a re-run leaves alone is listed again under a new id, with the same times and no annotations.
+    """
+    if not job.get("started_at"):
+        return []
+    same = ("name", "started_at", "completed_at", "conclusion", "runner_id", "steps")
+    every = read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=100", "jobs")
+    found = [gate_common.positive_id(other.get("id")) for other in every
+             if other.get("id") != job.get("id") and all(other.get(key) == job.get(key) for key in same)]
+    return [job_id for job_id in found if job_id is not None]
+
+
+def dropped_id(repo: str, run_id: int, job: dict[str, Any]) -> tuple[int | None, str]:
+    """The id of a Mac job that GitHub dropped, or None and why it was not dropped."""
     if job.get("conclusion") != "cancelled":
         return None, f"the Mac job ended {job.get('conclusion')}, not dropped"
     if job.get("runner_id") != 0 or job.get("steps") != []:
@@ -187,12 +205,28 @@ def dropped_job(repo: str, run_id: int) -> tuple[int | None, str]:
     job_id = gate_common.positive_id(job.get("id"))
     if job_id is None:
         raise Unreadable("the Mac job has no id")
-    notes = read(f"repos/{repo}/check-runs/{job_id}/annotations?per_page=100")
-    if not isinstance(notes, list):
-        raise Unreadable("the annotations are not a list")
-    if not any(isinstance(note, dict) and DROPPED_NOTE in str(note.get("message")) for note in notes):
-        return None, "the Mac job was cancelled for another reason"
-    return job_id, "dropped"
+    if has_note(repo, job_id) or any(has_note(repo, old) for old in earlier_copies(repo, run_id, job)):
+        return job_id, "dropped"
+    return None, "the Mac job was cancelled for another reason"
+
+
+def dropped_job(repo: str, run_id: int) -> tuple[int | None, str]:
+    """The id of the one Mac job to re-run, or None and why there is none.
+
+    Only ever one job by its id, so nothing that really failed is re-run; a later sweep takes the next one. The
+    job dropped longest ago goes first, so one that is dropped again does not use up the other's attempts.
+    """
+    jobs = read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100", "jobs")
+    mac = [job for job in jobs if job.get("name") in JOB_NAMES]
+    if not mac or len({job["name"] for job in mac}) != len(mac):
+        return None, "it has no Mac job"
+    reasons: list[str] = []
+    for job in sorted(mac, key=lambda job: (job.get("conclusion") == "success", str(job.get("started_at")))):
+        job_id, why = dropped_id(repo, run_id, job)
+        if job_id is not None:
+            return job_id, why
+        reasons.append(why)
+    return None, reasons[0]
 
 
 def consider(repo: str, run: dict[str, Any], runs: list[dict[str, Any]]) -> tuple[int | None, str]:

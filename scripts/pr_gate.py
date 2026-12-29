@@ -264,7 +264,8 @@ REQUIRED_CHECKS: tuple[str, ...] = (
     "Tests fail without the fix",
     "Terraform (infra/gcp)",
     "Workflow lint",  # KAN-319: actionlint
-    # KAN-319: every check that runs on a PR is required.
+    # KAN-319: every check that runs on a PR is required, except for now (KAN-603) the three "Run room tasks"
+    # jobs and "Run room tasks report", until a follow-up PR; a failed one still blocks.
     "Desktop (Linux container)",
     "Desktop (Windows runner)",
     "Browser end to end (Chromium)",

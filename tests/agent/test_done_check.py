@@ -247,7 +247,7 @@ def test_a_done_the_checker_sent_back_is_not_shown_as_the_final_answer(monkeypat
     steps = frontdoor._steps(loop, run_dir.name)
     assert (steps[1]["answer"], steps[1]["label"]) == ("", "Done not accepted")
     assert "I submitted the form (1)" in steps[1]["thought"]
-    assert "I submitted the form (2)" in steps[2]["answer"] and steps[2]["label"] == "Stopped"
+    assert "I submitted the form (2)" in steps[2]["answer"] and steps[2]["label"] == "Gave the answer"
 
 
 def test_the_second_rejection_still_leaves_the_third_done_standing(monkeypatch, tmp_path: Path) -> None:

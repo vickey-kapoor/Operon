@@ -1752,6 +1752,18 @@ async def test_an_action_aimed_at_a_screen_corner_lands_one_pixel_in_and_leaves_
     ]
 
 
+def test_a_corner_is_moved_even_when_the_screen_now_reports_another_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pyautogui reads its corners once, at import: they stay refused after the screen changes size."""
+    from operon.executor import desktop
+
+    _corner_mouse(monkeypatch, pointer=(500, 400))
+    screen = MagicMock()
+    screen.return_value.__enter__.return_value.monitors = [{"left": 0, "top": 0, "width": 1024, "height": 768}]
+    monkeypatch.setattr(desktop, "_mss", screen)
+
+    assert desktop._off_corner(1279, 799) == (1278, 798)
+
+
 @pytest.mark.parametrize("aim", [(0, 400), (640, 0), (1279, 400), (1, 1)])
 def test_a_point_on_an_edge_that_is_not_a_corner_is_left_alone(monkeypatch: pytest.MonkeyPatch, aim) -> None:
     from operon.executor import desktop

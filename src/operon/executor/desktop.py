@@ -183,14 +183,15 @@ def _off_corner(x: int | None, y: int | None) -> tuple[int | None, int | None]:
     corners = list(getattr(pyautogui, "FAILSAFE_POINTS", ()))
     if not corners or (0 < x < max(cx for cx, _ in corners) and 0 < y < max(cy for _, cy in corners)):
         return x, y
-    try:
-        with _mss() as sct:
-            screen = sct.monitors[0]  # every monitor together
-        at_x = min(max(x, screen["left"]), screen["left"] + screen["width"] - 1)
-        at_y = min(max(y, screen["top"]), screen["top"] + screen["height"] - 1)
-    except Exception:  # no screen to ask: a point that is itself a corner is still moved
-        logger.debug("could not read the screen bounds", exc_info=True)
-        at_x, at_y = x, y
+    at_x, at_y = x, y
+    if (x, y) not in corners:  # a corner itself needs no look at the screen, whose size may have changed since
+        try:
+            with _mss() as sct:
+                screen = sct.monitors[0]  # every monitor together
+            at_x = min(max(x, screen["left"]), screen["left"] + screen["width"] - 1)
+            at_y = min(max(y, screen["top"]), screen["top"] + screen["height"] - 1)
+        except Exception:
+            logger.debug("could not read the screen bounds", exc_info=True)
     if (at_x, at_y) not in corners:
         return x, y
     return at_x + (1 if at_x == 0 else -1), at_y + (1 if at_y == 0 else -1)

@@ -356,8 +356,8 @@ def changed(choice: Mapping[str, bool]) -> dict[str, bool]:
 
 
 def named(picked: Mapping[str, bool]) -> list[dict[str, Any]]:
-    """``{name: on}`` in the list's order, with the names a person reads."""
-    return [{"name": a.label, "on": picked[a.name]} for a in ABILITIES if a.name in picked]
+    """``{name: on}`` in the list's order, with each id and the name a person reads."""
+    return [{"id": a.name, "name": a.label, "on": picked[a.name]} for a in ABILITIES if a.name in picked]
 
 
 def counts(

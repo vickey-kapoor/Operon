@@ -337,7 +337,7 @@ async def test_settings_json_and_report_say_what_was_used(monkeypatch, tmp_path)
     assert "Abilities on: " in frontdoor.format_report(report)
     status = await frontdoor.run_status(chosen)
     assert status["abilities"] == report["abilities"]
-    assert status["abilities_changed"] == [{"name": "Notice going in circles", "on": True}]  # the page's line
+    assert status["abilities_changed"] == [{"id": "loop_flag", "name": "Notice going in circles", "on": True}]  # the page's line
     unchosen = await frontdoor.build_report(plain)
     assert "abilities" not in unchosen and "Abilities" not in frontdoor.format_report(unchosen)
 

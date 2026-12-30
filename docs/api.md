@@ -93,7 +93,7 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   record of what changed keeps only what narrows its power. A follow-up that sends none leaves out what it can no longer have (another model, say), except
   "Double-check risky steps" with "Ask me" on Never, which refuses. A schedule with `abilities` is listed with
   `tools_on` and `tools_changed`. A phone and a benchmark take no choice. Run status and report of such a run carry
-  `abilities`, the names it had on, and `abilities_changed` (`[{name, on}]`), what differed from the server.
+  `abilities`, the names it had on, and `abilities_changed` (`[{id, name, on}]`), what differed from the server.
 - **Scheduled tasks (KAN-556).** `POST /app/api/schedules` saves a task to start later (`repeat` `once`) or every
   week (`weekly`) at `at`, the local time of the computer running Operon (a time with an offset is converted). It
   runs only while Operon is running. An occurrence more than an hour late is marked missed and not run. A

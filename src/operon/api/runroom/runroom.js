@@ -701,32 +701,41 @@
     err.hidden = true;
     $("schedule-note").hidden = true;
     if (folderStillComing(err)) return;
-    if (!intent) problem = "Type a task first.";
-    else if (toolsProblem()) problem = toolsProblem();
-    else if (!$("schedule-at").value) problem = "Pick a date and time.";
-    else if (given.files.length || given.folder) problem = "Files and folders cannot be scheduled. Remove them, or untick Run it later.";
-    else if ($("review-plan").checked) problem = "A scheduled task cannot show its plan first. Untick one of the two.";
-    else problem = modelProblem(document.querySelector('input[name="env"]:checked').value);
-    if (problem) {
+    function refuse(problem) {
       if (intent) setOptions(true); // what is wrong is put right in there
       err.textContent = problem;
       err.hidden = false;
-      return;
     }
-    var send = $("send");
-    send.disabled = true;
-    send.textContent = send.title = "Scheduling";
+    if (!intent) { refuse("Type a task first."); return; }
+    var env = document.querySelector('input[name="env"]:checked').value;
     var body = {
-      intent: intent, environment: document.querySelector('input[name="env"]:checked').value,
-      max_steps: settings.maxSteps, at: $("schedule-at").value,
+      intent: intent, environment: env, max_steps: settings.maxSteps, at: $("schedule-at").value,
       repeat: $("schedule-weekly").checked ? "weekly" : "once"
     };
     if (settings.mode) body.permission_mode = settings.mode;
-    var model = sentModel(body.environment, true);
+    var model = sentModel(env, true);
     if (model) body.model = model;
     var picked = pickedModel;
-    var picks = sentTools();
-    if (picks) body.abilities = picks;
+    var choice = Object.assign({}, toolChoice());
+    var attached = given.files.length || given.folder;
+    var other = !body.at ? "Pick a date and time."
+      : attached ? "Files and folders cannot be scheduled. Remove them, or untick Run it later."
+      : $("review-plan").checked ? "A scheduled task cannot show its plan first. Untick one of the two."
+      : modelProblem(env);
+    withTools(body, choice, "Scheduling", "nothing was scheduled. Press Schedule again.", function (rows) {
+      var problem = toolsProblem(attached, rows, choice) || other;
+      if (problem) { refuse(problem); return; }
+      var picks = sentTools(rows, choice);
+      if (picks) body.abilities = picks;
+      postSchedule(body, intent, picked);
+    });
+  }
+
+  function postSchedule(body, intent, picked) {
+    var err = $("home-error");
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = send.title = "Scheduling";
     api("/app/api/schedules", { method: "POST", body: body }).then(function (item) {
       send.disabled = false;
       if (pickedModel === picked) pickedModel = "";
@@ -1254,14 +1263,31 @@
     return radio ? radio.value : "browser";
   }
 
-  // What the list must be judged for: "" for the server's own list, else the query that asks for another.
-  function toolsQuery(env) {
+  // What a list must be judged for: "" for the server's own list, else the query that asks for another.
+  function queryFor(env, model, mode) {
     var parts = [];
     var choice = choiceFor(env);
-    var model = choice ? taskModel(env) : "";
-    if (model && model !== choice.default) parts.push("model=" + encodeURIComponent(model));
-    if (settings.mode && settings.mode !== server.mode) parts.push("permission_mode=" + encodeURIComponent(settings.mode));
+    if (model && !(choice && model === choice.default)) parts.push("model=" + encodeURIComponent(model));
+    if (mode && mode !== server.mode) parts.push("permission_mode=" + encodeURIComponent(mode));
     return parts.join("&");
+  }
+
+  function toolsQuery(env) { return queryFor(env, choiceFor(env) ? taskModel(env) : "", settings.mode); }
+
+  // One request for each environment and query; one that fails is forgotten, so it is asked again.
+  function askTools(env, query) {
+    var key = env + "&" + query;
+    if (tools.asked[key]) return tools.asked[key];
+    var asked = tools.asked[key] = { rows: null };
+    asked.load = api("/app/api/defaults" + (query ? "?" + query : "")).then(function (body) {
+      var rows = body && body.abilities && body.abilities[env];
+      if (!rows) throw new Error("no tools list");
+      asked.rows = rows;
+      if (tools.asked[key] === asked) { renderOptions(); renderGiven(); }
+      return rows;
+    });
+    asked.load.catch(function () { if (tools.asked[key] === asked) delete tools.asked[key]; });
+    return asked;
   }
 
   function learnTools(base) {
@@ -1280,17 +1306,32 @@
     if (!base) return null;
     var query = toolsQuery(env);
     if (!query) return base;
-    var key = env + "&" + query;
-    var found = tools.asked[key];
-    if (found) return found.rows || tools.shown || base;
-    var asked = tools.asked[key] = { rows: null };
-    api("/app/api/defaults?" + query).then(function (body) {
-      if (tools.asked[key] !== asked) return;
-      asked.rows = (body && body.abilities && body.abilities[env]) || base;
+    return askTools(env, query).rows || tools.shown || base;
+  }
+
+  // ``go`` with the list judged for what ``body`` sends, never another model's (``toolRows`` shows the last one
+  // read while the next is on its way). Where the person changed a switch and that list is not in hand, the button
+  // waits for it; if it cannot be read, nothing is sent.
+  function withTools(body, choice, waiting, nothing, go) {
+    var env = body.environment, query = queryFor(env, body.model, body.permission_mode);
+    var rows = query ? (tools.asked[env + "&" + query] || {}).rows : tools.base && tools.base[env];
+    if (rows || !Object.keys(choice).length) { go(rows); return; }
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = send.title = waiting;
+    function done() {
+      send.disabled = false;
       renderOptions();
-      renderGiven();
-    }).catch(function () { if (tools.asked[key] === asked) delete tools.asked[key]; });
-    return tools.shown || base;
+    }
+    askTools(env, query).load.then(function (read) {
+      done();
+      go(read);
+    }, function (e) {
+      done();
+      if (e && e.status === 401) return;
+      $("home-error").textContent = "Operon couldn't read the tools for this task, so " + nothing;
+      $("home-error").hidden = false;
+    });
   }
 
   function toolChoice() { return tools.again || settings.tools || {}; }
@@ -1304,8 +1345,10 @@
   }
 
   // Only what the person changed and the server will take; null sends nothing.
-  function sentTools() {
-    var choice = toolChoice(), rows = toolRows(), sent = {}, any = false;
+  function sentTools(rows, choice) {
+    rows = rows || toolRows();
+    choice = choice || toolChoice();
+    var sent = {}, any = false;
     Object.keys(choice).forEach(function (id) {
       var row = toolRow(rows, id);
       if (rows && !(row && row.available && !row.locked && choice[id] !== row.on)) return;
@@ -1316,14 +1359,18 @@
   }
 
   // Whether this task may be given files or a folder: the server's setting, unless the person changed the row.
-  function filesOn() {
-    var picked = toolChoice().task_files;
-    var row = toolRow(toolRows(), "task_files");
-    return picked === undefined || (row && !row.available) ? given.on : picked;
+  // What the task asks for, before a list says whether its model can have it.
+  function filesWanted(choice) { return choice.task_files === undefined ? given.on : choice.task_files; }
+
+  function filesOn(rows, choice) {
+    choice = choice || toolChoice();
+    var row = toolRow(rows || toolRows(), "task_files");
+    return row && !row.available ? given.on : filesWanted(choice);
   }
 
-  function toolsProblem() {
-    return (given.files.length || given.folder) && !filesOn()
+  function toolsProblem(attached, rows, choice) {
+    if (attached === undefined) attached = given.files.length || given.folder;
+    return attached && !filesOn(rows, choice)
       ? "\u201cUse my files or a folder\u201d is off in Tools. Turn it on, or remove what is attached." : "";
   }
 
@@ -1659,25 +1706,34 @@
       return;
     }
     var env = document.querySelector('input[name="env"]:checked').value;
-    var problem = modelProblem(env) || toolsProblem();
-    if (problem) {
-      err.textContent = problem;
-      err.hidden = false;
-      return;
-    }
-    var send = $("send");
-    send.disabled = true;
-    send.textContent = send.title = "Starting";
     var body = { intent: intent, environment: env, max_steps: settings.maxSteps };
     if (settings.mode) body.permission_mode = settings.mode;
     if ($("review-plan").checked) body.review_plan = true;
     var model = sentModel(env);
     if (model) body.model = model;
-    var tools = sentTools();
-    if (tools) body.abilities = tools;
     var picked = pickedModel;
     var sent = given.files.slice();
     var folder = given.folder;
+    var choice = Object.assign({}, toolChoice());
+    var other = modelProblem(env);
+    withTools(body, choice, "Starting", "nothing started. Press Start again.", function (rows) {
+      var problem = other || toolsProblem(sent.length || folder, rows, choice);
+      if (problem) {
+        err.textContent = problem;
+        err.hidden = false;
+        return;
+      }
+      var picks = sentTools(rows, choice);
+      if (picks) body.abilities = picks;
+      postTask(body, intent, picked, sent, folder);
+    });
+  }
+
+  function postTask(body, intent, picked, sent, folder) {
+    var err = $("home-error");
+    var send = $("send");
+    send.disabled = true;
+    send.textContent = send.title = "Starting";
     function done() {
       send.disabled = false;
       renderOptions(); // the button's words, and what the closed Options button says
@@ -3789,15 +3845,13 @@
     envRadio(env).checked = true;
     pickedModel = model; // after navigate: opening Home drops the pick
     tools.again = {};
-    (run.abilities_changed || []).forEach(function (change) {
-      var row = (toolRows() || []).filter(function (r) { return r.name === change.name; })[0];
-      if (row) tools.again[row.id] = change.on;
-    });
+    // By id: the list of this task's model may not be read yet, or not at all.
+    (run.abilities_changed || []).forEach(function (change) { tools.again[change.id] = change.on; });
     renderOptions();
     $("review-plan").checked = !!run.review_plan;
     $("schedule-on").checked = false;
     $("home-error").hidden = true;
-    if (given.on) fillAgainFolder(true); // known already: Start cannot get ahead of the folder
+    if (filesWanted(toolChoice())) fillAgainFolder(true); // known already: Start cannot get ahead of the folder
     renderGiven();
     renderAgain();
   }
@@ -3814,13 +3868,15 @@
     renderGiven();
   }
 
-  // The folder waits for the server to say it takes folders, and goes if it says it no longer does.
+  // The folder waits until the task takes folders (the server's setting, or its own switch), and goes if it no
+  // longer does.
   function fillAgainFolder(answered) {
     if (!again) return;
-    if (again.given && answered && !given.on) again.folder = "missed";
+    var on = filesWanted(toolChoice());
+    if (again.given && answered && !on) again.folder = "missed";
     else if (again.folder !== "waiting") return;
     var path = String(again.run.work_folder);
-    if (again.folder === "waiting" && answered && given.on && !given.files.length && path.indexOf("[secret]") < 0) {
+    if (again.folder === "waiting" && answered && on && !given.files.length && path.indexOf("[secret]") < 0) {
       given.folder = again.given = { path: path };
       again.folder = "";
       renderGiven();

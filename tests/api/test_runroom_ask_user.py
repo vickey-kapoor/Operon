@@ -113,6 +113,7 @@ const settle = () => new Promise((done) => setTimeout(done, 0));
   // One look for every choice; markup and links are only ever words.
   const picks = buttons().slice(0, 3);
   if (picks.some((n) => n.className !== "btn-choice" || n.type !== "button" || n.children.length)) throw new Error("choice");
+  if (buttons()[3].className !== "btn-decline btn-quiet") throw new Error("Skip is not the quieter one");
   box.value = "half typed";
   const card = ctx.stepLog.tail.firstChild;
   show(asked("q1", { choices }));
@@ -152,6 +153,7 @@ const settle = () => new Promise((done) => setTimeout(done, 0));
   fresh();
   show(asked("q4", {}));
   if (labels() !== '["Skip"]') throw new Error(labels());
+  if (buttons()[0].className !== "btn-decline") throw new Error("the card without choices changed");
 })().catch((e) => { console.error(e.stack || e); process.exit(1); });
 """
 

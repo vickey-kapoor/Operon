@@ -369,5 +369,11 @@ def test_many_choices_do_not_cover_the_question_on_a_short_window(tmp_path: Path
             assert page.evaluate("""() => [...document.querySelectorAll('.question-card :is(h2, p)')].every((e) => {
                 const at = e.getBoundingClientRect();
                 return e.contains(document.elementFromPoint(at.left + 5, at.top + 5)); })""")
+            skip = page.locator(".question-card").get_by_role("button", name="Skip", exact=True)
+            expect(skip).to_have_css("border-top-color", "rgba(0, 0, 0, 0)")  # words only, beside the choices
+            expect(skip).to_have_css("color", "rgb(93, 93, 93)")
+            assert skip.bounding_box()["height"] >= 44
+            skip.focus()
+            expect(skip).to_have_css("outline-style", "solid")
         finally:
             browser.close()

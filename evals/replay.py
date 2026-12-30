@@ -85,7 +85,7 @@ _WORDING_ENVIRONMENTS = ("osworld", "waa")
 _ACTION_FIELDS = (
     "action_type", "x", "y", "x_end", "y_end", "text", "key", "url", "press_enter",
     "clear_before_typing", "scroll_amount", "horizontal", "modifiers", "wait_ms", "tool", "tool_args",
-    "target_element_id", "selector", "proof_steps",
+    "target_element_id", "selector", "proof_steps", "choices",
 )
 # AgentAction fields left out of the comparison: ``actions`` is compared child by child in
 # ``compact_action``, and the loop fills in ``target_context`` and ``is_input_zone``.

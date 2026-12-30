@@ -2596,7 +2596,8 @@
           function () { say(run.run_id, choice); }, true);
       });
     });
-    var skip = askButton("btn-decline", "Skip");
+    // Beside choices Skip is words only, so the choices are what stands out.
+    var skip = askButton(w.choices ? "btn-decline btn-quiet" : "btn-decline", "Skip");
     skip.title = "Continue without answering";
     actions.appendChild(skip);
     all.push(skip);

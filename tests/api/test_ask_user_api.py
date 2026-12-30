@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from evals import replay as rp
 from operon.agent import control
 from operon.api.runtime import tasks
 from operon.core import vault
@@ -189,3 +192,68 @@ async def test_a_choice_that_became_a_secret_is_on_no_button(monkeypatch, tmp_pa
         waiting = (await client.get(url)).json()["waiting"]
 
     assert waiting["kind"] == "question" and "choices" not in waiting
+
+
+def _secret_turns(fmt: str, args: dict) -> tuple[str | None, list[dict]]:
+    """One question with ``args`` in the shape of each backend's replies, then the end of the run."""
+    text = json.dumps(args)
+    if fmt == "claude":
+        ask = {"type": "tool_use", "id": "q1", "name": "ask_user", "input": args}
+        done = {"type": "text", "text": "done"}
+        return "claude-sonnet-5-5", [
+            {"content": [ask], "stop_reason": "tool_use"}, {"content": [done], "stop_reason": "end_turn"}]
+    if fmt == "openai_responses":
+        ask = {"type": "function_call", "call_id": "q1", "name": "ask_user", "arguments": text}
+        done = {"type": "message", "content": [{"type": "output_text", "text": "done"}]}
+        return "openai-computer-use", [{"id": "r0", "output": [ask]}, {"id": "r1", "output": [done]}]
+    if fmt == "openai_chat":
+        def reply(name: str, arguments: str) -> dict:
+            call = {"id": "q1", "type": "function", "function": {"name": name, "arguments": arguments}}
+            return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call]},
+                                 "finish_reason": "tool_calls"}]}
+
+        return "qwen3-vl-32b", [reply("ask_user", text), reply("done", "{}")]
+
+    def turn(name: str, arguments: dict) -> dict:
+        call = {"name": name, "args": arguments}
+        return {
+            "perception": {"summary": "s", "page_hint": "unknown", "visible_elements": [], "confidence": 0.5},
+            "function_call": call, "function_calls": [call], "rationale": "", "confidence": 0.7,
+            "active_subgoal": "s", "model_content": {"parts": [{"function_call": call}]},
+        }
+
+    return None, [turn("ask_user", args), turn("give_up", {"reason": "no"})]
+
+
+@pytest.mark.parametrize("resumes", [0, 1], ids=["waiting", "answered"])
+@pytest.mark.parametrize("fmt", ["claude", "gemini", "openai_chat", "openai_responses"])
+async def test_a_secret_in_a_choice_is_in_no_file_and_no_view_of_the_run(monkeypatch, tmp_path, fmt, resumes) -> None:
+    value = "zq7" + "Xk9pw" + "Lm2"  # built from pieces so no scan reads it as a key
+    monkeypatch.setenv("OPERON_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("OPERON_RUNS_ROOT", str(tmp_path / "work" / "runs"))  # where the observer looks
+    vault.set_secret("pw", value)
+    profile, turns = _secret_turns(fmt, {"question": "Which?", "choices": [f"Use {value}", "Another one"]})
+    settings = {"OPERON_ASK_USER": "on", "OPERON_MODEL_PROFILE": profile, "OPERON_DESKTOP_BACKEND": "computer_use"}
+    with rp.loop_environment(settings):
+        run = await rp.run_turns(
+            turns, mode="desktop", intent="Type hello", width=1280, height=800, root=tmp_path / "work",
+            max_steps=10, fmt=fmt, profile=profile, resumes_allowed=resumes,
+        )
+    run_id = run.run_dir.name
+
+    names = {path.name for path in run.run_dir.rglob("*") if path.is_file()}
+    assert {"run.jsonl", "state.json"} <= names
+    assert '"policy_decision"' in (run.run_dir / "run.jsonl").read_text(encoding="utf-8")  # no backend has its own file
+    assert any(name.endswith(("_raw.txt", "_parsed.json")) for name in names), names  # the model's own files
+    for path in (tmp_path / "work").rglob("*"):
+        if path.is_file():
+            assert value.encode() not in path.read_bytes(), path
+    assert "Another one" in (run.run_dir / "run.jsonl").read_text(encoding="utf-8")  # the choices did get that far
+
+    loop, _ = build_loop(monkeypatch, run.run_dir.parent, [])
+    _use(monkeypatch, loop)
+    async with _client() as client:
+        for view in (f"/app/api/runs/{run_id}", f"/app/api/runs/{run_id}/report", f"/observer/api/run/{run_id}"):
+            response = await client.get(view)
+            assert response.status_code == 200, (view, response.text)
+            assert value not in response.text, view

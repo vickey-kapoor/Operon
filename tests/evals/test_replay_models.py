@@ -273,3 +273,24 @@ def test_a_run_that_asked_a_question_records_and_replays_with_the_same_view(tmp_
 
 def test_with_ask_user_off_the_view_has_no_new_key(tmp_path):
     assert "ask_user_sha256" not in real_run(tmp_path, "claude")["model_view"]["prompt"]
+
+
+@pytest.mark.parametrize("choices", [["Work", "Home"], None], ids=["choices", "none, as older recordings"])
+def test_the_replay_compares_a_questions_choices(tmp_path, choices):
+    args = {"question": "Which?", **({"choices": choices} if choices else {})}
+    ask = _claude({"type": "tool_use", "id": "q1", "name": "ask_user", "input": args})
+    profile, turns = CASES["claude"]
+    settings = {**SETTINGS, "OPERON_ASK_USER": "on", "OPERON_MODEL_PROFILE": profile}
+    with rp.loop_environment(settings):
+        run = asyncio.run(rp.run_turns([ask, *turns], mode="desktop", intent="Type hello", width=1280, height=800,
+                                       root=tmp_path, max_steps=10, fmt="claude", profile=profile))
+    recording = json.loads(json.dumps(rp.record_run(run.run_dir, task="ask", mode="desktop", outcome="success")))
+
+    assert recording["steps"][0]["action"].get("choices") == choices
+    result = asyncio.run(rp.replay(recording))
+    assert result.ok, result.message
+
+    recording["steps"][0]["action"]["choices"] = ["Work", "Neither"]
+    result = asyncio.run(rp.replay(recording))
+    assert not result.ok
+    assert "step 1" in result.message and "choices" in result.message

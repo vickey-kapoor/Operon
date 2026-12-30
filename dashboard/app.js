@@ -1552,7 +1552,7 @@ function estimatedTasks(run) {
 }
 
 // ---------- cost ----------
-// The Cost tab shows the month's bill: typed into the bill storage, with Google Cloud, Azure and Gemini replaced by what
+// The Cost tab shows the month's bill: typed into the database, with Google Cloud, Azure and Gemini replaced by what
 // was billed once recorded (server/bill.js). Nothing here counts test runs.
 
 function monthStart(key) {

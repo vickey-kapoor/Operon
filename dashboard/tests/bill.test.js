@@ -1,4 +1,4 @@
-// KAN-514: GET /api/bill against a fake Global Config. No network: fetch is replaced. All amounts are made up.
+// KAN-514: GET /api/bill against a fake database. No network: pg's query() is replaced. All amounts are made up.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
@@ -6,37 +6,38 @@ import pg from "pg";
 import handler from "../api/bill.js";
 import { BASES, GROUPS } from "../server/bill.js";
 
-const TOKEN = "made-up-token";
-const CONNECTION = `https://global-config.example.invalid/ecfg_example?token=${TOKEN}`;
+const SECRET = "made-up-password";
+const URL_WITH_SECRET = `postgres://dashboard_ro:${SECRET}@db.example.invalid/evals`;
 
-const real = { fetch: globalThis.fetch, error: console.error, query: pg.Pool.prototype.query, env: process.env.GLOBAL_CONFIG };
-let requests;
+const real = { error: console.error, query: pg.Pool.prototype.query, env: { ...process.env } };
 let logged;
-let queries;
-let reply; // () => Response
+let queries; // every query the route sent
+let typed; // the rows of typed_bill, as {month: value}
+let tables; // whether typed_bill exists
+let fail; // () => never | Promise, run for a query on typed_bill
+
+const rows = () => Object.entries(typed).map(([month, value]) => ({ month, value }));
 
 beforeEach(() => {
-  requests = [];
   logged = [];
-  queries = 0;
-  reply = () => Response.json({});
-  process.env.GLOBAL_CONFIG = CONNECTION;
-  globalThis.fetch = async (url, options) => {
-    requests.push({ url, options });
-    return reply();
-  };
+  queries = [];
+  typed = {};
+  tables = true;
+  fail = null;
+  process.env.DASHBOARD_DATABASE_URL = URL_WITH_SECRET;
   console.error = (...args) => logged.push(args.map(String).join(" "));
-  pg.Pool.prototype.query = async () => {
-    queries += 1;
-    return { rows: [] };
+  pg.Pool.prototype.query = async (sql) => {
+    queries.push(sql);
+    if (fail && /typed_bill/.test(sql)) return fail();
+    if (/to_regclass\('typed_bill'\)/.test(sql)) return { rows: [{ ok: tables }] };
+    if (/FROM typed_bill/.test(sql)) return { rows: rows() };
+    return { rows: [{ ok: false }] }; // the billed cloud costs are tested in cloudbill.test.js
   };
 });
 afterEach(() => {
-  globalThis.fetch = real.fetch;
   console.error = real.error;
   pg.Pool.prototype.query = real.query;
-  if (real.env === undefined) delete process.env.GLOBAL_CONFIG;
-  else process.env.GLOBAL_CONFIG = real.env;
+  process.env = { ...real.env };
 });
 
 async function call() {
@@ -48,8 +49,8 @@ async function call() {
 const cost = (over) => ({ group: "Cloud", item: "Example cloud", usd: 12.34, basis: "billed", counted: true, note: "made up", ...over });
 const month = (key, over) => ({ month: key, updated_at: "2026-12-25T03:00:00Z", cap_usd: 50, items: [cost()], ...over });
 
-test("a month is sent with its known fields only, after one request that keeps the token in a header", async () => {
-  reply = () => Response.json({ "bill_2026-12": month("2026-12", { extra: 1, items: [cost({ extra: 2 }), cost({ group: "Other", note: undefined })] }) });
+test("a month is sent with its known fields only", async () => {
+  typed = { "2026-12": month("2026-12", { extra: 1, items: [cost({ extra: 2 }), cost({ group: "Other", note: undefined })] }) };
   const { status, body } = await call();
   assert.equal(status, 200);
   assert.deepEqual(body, {
@@ -57,55 +58,65 @@ test("a month is sent with its known fields only, after one request that keeps t
     months: [month("2026-12", { items: [cost(), cost({ group: "Other", note: "" })] })],
     skipped: [],
   });
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, "https://global-config.example.invalid/ecfg_example/items");
-  assert.deepEqual(requests[0].options.headers, { Authorization: `Bearer ${TOKEN}` });
-  assert.ok(requests[0].options.signal instanceof AbortSignal);
-  assert.equal(queries, 0);
+  assert.ok(queries.some((q) => /SELECT month, value FROM typed_bill/.test(q)));
 });
 
 test("an unknown cost stays null and a refund stays negative", async () => {
   const items = [cost({ usd: null, basis: "unknown" }), cost({ item: "Example refund", usd: -1.2 })];
-  reply = () => Response.json({ "bill_2026-12": month("2026-12", { items }) });
+  typed = { "2026-12": month("2026-12", { items }) };
   assert.deepEqual((await call()).body.months[0].items.map((i) => i.usd), [null, -1.2]);
 });
 
-test("no storage set up: empty, and nothing is fetched", async () => {
-  for (const value of [undefined, "  "]) {
-    if (value === undefined) delete process.env.GLOBAL_CONFIG;
-    else process.env.GLOBAL_CONFIG = value;
-    const { status, body } = await call();
-    assert.equal(status, 200);
-    assert.deepEqual(body, { configured: false, months: [], skipped: [] });
-  }
-  assert.equal(requests.length, 0);
+test("no database set up: empty, and nothing is asked", async () => {
+  delete process.env.DASHBOARD_DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  delete process.env.POSTGRES_URL;
+  const { status, body } = await call();
+  assert.equal(status, 200);
+  assert.deepEqual(body, { configured: false, months: [], skipped: [] });
+  assert.equal(queries.length, 0);
 });
 
+test("before the typed_bill table exists it is not read, and nothing is configured", async () => {
+  tables = false;
+  const { status, body } = await call();
+  assert.equal(status, 200);
+  assert.deepEqual(body, { configured: false, months: [], skipped: [] });
+  assert.ok(!queries.some((q) => /FROM typed_bill/.test(q)));
+});
+
+const message = `password authentication failed for ${URL_WITH_SECRET}`;
 const failures = {
-  "a network error": () => { throw new TypeError(`fetch failed for ${CONNECTION}`); },
-  "a 500": () => new Response(TOKEN, { status: 500 }),
-  "bad JSON": () => new Response(TOKEN),
-  "a list instead of an object": () => Response.json([TOKEN]),
-};
-const badConnections = {
-  "a connection string that is no URL": `not a url ${TOKEN}`,
-  "a plain http address": `http://global-config.example.invalid/x?token=${TOKEN}`,
-  "a connection string with no token": `https://global-config.example.invalid/${TOKEN}`,
+  "a database error with a code": [() => { throw Object.assign(new Error(message), { code: "28P01" }); }, "28P01"],
+  "a database error without one": [() => { throw new TypeError(message); }, "TypeError"],
 };
 
-for (const [name, fail] of Object.entries({ ...failures, ...badConnections })) {
-  test(`${name} is a 502 that never shows the token`, async () => {
-    if (typeof fail === "string") process.env.GLOBAL_CONFIG = fail;
-    else reply = fail;
+for (const [name, [breaks, said]] of Object.entries(failures)) {
+  test(`${name} is a 502 that never shows the connection string`, async () => {
+    fail = breaks;
     const { status, body, text } = await call();
     assert.equal(status, 502);
     assert.deepEqual(body, { error: "Could not read the bill storage" });
-    assert.ok(!text.includes(TOKEN));
-    assert.equal(logged.length, 1);
-    assert.ok(!logged[0].includes(TOKEN), logged[0]);
-    if (typeof fail === "string") assert.equal(requests.length, 0);
+    assert.ok(!text.includes(SECRET));
+    assert.equal(logged[0], `Could not read the bill storage: ${said}`);
+    assert.ok(!logged.join(" ").includes(SECRET), logged.join(" "));
   });
 }
+
+test("a typed read that never answers is a 502 after 5 seconds", async (t) => {
+  fail = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = call();
+  let done = false;
+  answer.then(() => { done = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(4999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!done);
+  t.mock.timers.tick(1);
+  assert.equal((await answer).status, 502);
+  assert.ok(logged.includes("Could not read the bill storage: TimeoutError"), logged.join("\n"));
+});
 
 const line = (over) => ({ name: "Example part", usd: 6.17, ...over });
 const detail = (lines, title = "What the Example cost was for") => ({ title, lines });
@@ -117,7 +128,7 @@ test("notes, titles, lines and detail are sent on, and fields the page does not 
     detail: { ...detail([line({ extra: 1 }), line({ name: "Example rest", explained: false, note: "not yet" })]), extra: 1 },
   });
   const value = month("2026-12", { note: "Example note.", group_notes: { Cloud: "Example sentence." }, items: [item] });
-  reply = () => Response.json({ "bill_2026-12": value });
+  typed = { "2026-12": value };
   const { body } = await call();
   assert.deepEqual(body.skipped, []);
   assert.deepEqual(body.months[0], month("2026-12", {
@@ -139,7 +150,7 @@ test("lines that add up within rounding are kept, and a line or item with no amo
     cost({ item: "Example d", lines: [line(), line({ name: "Example b", usd: null })], detail: detail([line({ usd: null })]) }),
     cost({ item: "Example e", usd: null, basis: "unknown", lines: [line()] }),
   ];
-  reply = () => Response.json({ "bill_2026-12": month("2026-12", { items }) });
+  typed = { "2026-12": month("2026-12", { items }) };
   const { body } = await call();
   assert.deepEqual(body.skipped, []);
   assert.equal(body.months[0].items.length, 5);
@@ -188,7 +199,7 @@ const bad = {
 
 for (const [name, value] of Object.entries(bad)) {
   test(`${name} leaves out that month only`, async () => {
-    reply = () => Response.json({ "bill_2026-11": value, "bill_2026-12": month("2026-12") });
+    typed = { "2026-11": value, "2026-12": month("2026-12") };
     const { body } = await call();
     assert.deepEqual(body.months.map((m) => m.month), ["2026-12"]);
     assert.deepEqual(body.skipped.map((s) => s.month), ["2026-11"]);
@@ -197,11 +208,11 @@ for (const [name, value] of Object.entries(bad)) {
   });
 }
 
-test("other keys are ignored, and both lists are newest first", async () => {
-  reply = () => Response.json({
-    "bill_2026-09": month("2026-09"), "bill_2027-01": month("2027-01"), "bill_2026-10": null, "bill_2026-12": null,
-    "bill_2026-13": month("2026-13"), bill_latest: {}, other: "x",
-  });
+test("rows with another key are ignored, and both lists are newest first", async () => {
+  typed = {
+    "2026-09": month("2026-09"), "2027-01": month("2027-01"), "2026-10": null, "2026-12": null,
+    "2026-13": month("2026-13"), latest: {}, "bill_2026-08": month("2026-08"),
+  };
   const { body } = await call();
   assert.deepEqual(body.months.map((m) => m.month), ["2027-01", "2026-09"]);
   assert.deepEqual(body.skipped.map((s) => s.month), ["2026-12", "2026-10"]);

@@ -1,6 +1,6 @@
 // What a paid workflow run's lost model calls cost, compared later with the provider's own usage report (KAN-543):
-// the key run_lost_calls in the Global Config store that holds the bill. An entry with usd 0 means nothing was missing.
-import { readItems } from "./bill.js";
+// the database table lost_calls (dashboard/schema/typed_costs.sql). An entry with usd 0 means nothing was missing.
+import { typedRows, WAIT_MS, within } from "./db.js";
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -16,24 +16,19 @@ function problem(id, entry) {
   return null;
 }
 
-// {workflow run id: {usd, count, note?}}. Never throws: without the store the page shows what it counted itself.
-export async function readLost(connection = process.env.GLOBAL_CONFIG) {
-  if (!connection?.trim()) return {};
-  let value;
+// {workflow run id: {usd, count, note?}}. Never throws: without the table the page shows what it counted itself.
+export async function readLost() {
+  let rows;
   try {
-    value = (await readItems(connection.trim())).run_lost_calls;
-  } catch {
-    return {}; // readItems logged why
-  }
-  if (value === undefined) return {};
-  if (!isObject(value) || !isObject(value.runs)) {
-    console.error("run_lost_calls is skipped: it has no object of runs");
+    rows = await within(WAIT_MS, typedRows("lost_calls", "SELECT run_id, entry FROM lost_calls"));
+  } catch (err) {
+    console.error("Could not read the lost calls:", err.code ?? err.name);
     return {};
   }
   const lost = {};
-  for (const [id, entry] of Object.entries(value.runs)) {
+  for (const { run_id: id, entry } of rows ?? []) {
     const reason = problem(id, entry);
-    if (reason) console.error(`run_lost_calls: run ${id} is skipped: ${reason}`);
+    if (reason) console.error(`lost_calls: run ${id} is skipped: ${reason}`);
     else lost[id] = { usd: entry.usd, count: entry.count, ...(entry.note === undefined ? {} : { note: entry.note }) };
   }
   return lost;

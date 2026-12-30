@@ -625,6 +625,10 @@ def _public_screenshot(loop, run_id: str, step: dict[str, Any]) -> str | None:
     return None if screenshot_is_secret(int(step["step"]), is_before, secret) else path
 
 
+# How long a read of an ended run waits for the queued writes (seconds).
+FLUSH_TIMEOUT_S = 5.0
+
+
 async def _read_run(loop, record) -> tuple[list[dict[str, Any]], step_feed.FeedContext, run_state.Evidence]:
     """The run's steps, their feed context and the state evidence, never older than the record's status (KAN-636).
 
@@ -633,7 +637,10 @@ async def _read_run(loop, record) -> tuple[list[dict[str, Any]], step_feed.FeedC
     while True:
         ended = record.status in TERMINAL
         if ended:
-            await bg_writer.flush()
+            try:  # the writer is shared by every run: a stuck write must not hold up this answer
+                await asyncio.wait_for(bg_writer.flush(), FLUSH_TIMEOUT_S)  # flush shields the writes
+            except TimeoutError:
+                logger.warning("Run %s: its writes are not done; reading what is on disk", record.run_id)
         steps, feed = await asyncio.to_thread(_steps_and_feed, loop, record.run_id)  # KAN-192: reads the run folder
         evidence = await asyncio.to_thread(_state_evidence, loop, record, feed.environment)
         if ended or record.status not in TERMINAL:

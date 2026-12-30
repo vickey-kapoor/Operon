@@ -395,6 +395,26 @@ async def test_kan_636_a_done_status_waits_for_the_last_step_to_be_written(
     assert [step["step"] for step in status["recent_steps"]] == [1, 2]
 
 
+async def test_kan_636_a_stalled_writer_does_not_hold_up_a_finished_runs_status(
+    monkeypatch, tmp_path, scheduled
+) -> None:
+    loop, run_id = await _one_step_then_done(monkeypatch, tmp_path)
+    await loop.step_run(StepRequest(run_id=run_id))
+    monkeypatch.setattr(frontdoor, "FLUSH_TIMEOUT_S", 0.1, raising=False)
+    monkeypatch.setattr(bg_writer, "_sync", False)
+    written = threading.Event()
+    background_writer._thread_pool.submit(written.wait, 30)  # another run's write is stuck
+    bg_writer.append(tmp_path / "other.log", "x")
+    try:
+        status = await asyncio.wait_for(frontdoor.run_status(run_id), 10)
+    finally:
+        written.set()
+        await bg_writer.flush()
+
+    assert status["done"]
+    assert [step["step"] for step in status["recent_steps"]] == [1, 2]
+
+
 def _row(why: str, action_type: str = "click", detail: str = "Clicked at (10, 20)") -> dict:
     return {"action_type": action_type, "why": why, "detail": detail, "text": None}
 

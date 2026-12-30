@@ -121,6 +121,11 @@ class FileBackedRunStore(RunStore):
         since the server started."""
         return run_id in self._runs
 
+    def model_of(self, run_id: str) -> str | None:
+        """The model a loaded run was started on (KAN-626); None for a run this store has not loaded."""
+        record = self._runs.get(run_id)
+        return record.model if record is not None else None
+
     def held_runs(self) -> list[AgentState]:
         """Every run this store has loaded (see ``holds_run``)."""
         return list(self._runs.values())

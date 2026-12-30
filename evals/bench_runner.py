@@ -386,9 +386,13 @@ def add_cut_off_reserve(row: dict[str, Any]) -> None:
     row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
 
 
+# A run in one of these states ended on its own, so no model call was in flight, even if its process then hung.
+ENDED_BY_ITSELF = ("succeeded", "failed")
+
+
 def charge_cut_off(row: dict[str, Any]) -> None:
-    """``add_cut_off_reserve`` on a task row whose call was cut off (``call_cut_off``)."""
-    if call_cut_off(row):
+    """``add_cut_off_reserve`` on a task row whose call was cut off (``call_cut_off``) and whose run had not ended."""
+    if call_cut_off(row) and row.get("run_status") not in ENDED_BY_ITSELF:
         add_cut_off_reserve(row)
 
 

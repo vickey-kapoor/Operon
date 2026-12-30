@@ -428,7 +428,10 @@ GPT computer use (KAN-543): each answer is capped at 25,000 output tokens, and e
 `lost_calls` (absent means not recorded); spending caps also count the most it can have cost, `cost_usd` never does. A
 process killed while a call is in flight still leaves no record of that call's attempts.
 A task that its runner or suite stopped at its time limit or per-task cap, or whose run never ended, counts one such lost call
-at a flat $0.25 estimate, and a dearer model's call can cost more (KAN-535; live_bench only in browser mode). A whole run killed mid-call (Ctrl+C, cancel, job kill) still does not.
+at a flat $0.25 estimate (KAN-535; live_bench only in browser mode). Its row records 1 lost call even when the backend recorded
+none. The cap message's "up to $X" then includes this estimate, which is not a true maximum: a dearer model's call can cost
+more. A run that had already ended (succeeded or failed) and the free OSWorld 2.0 demo count none. A whole run killed mid-call
+(Ctrl+C, cancel, job kill) still counts none.
 Timing (KAN-544): every task row has `timing` (start and finish in UTC, seconds for setup, Operon and grading, the model
 calls, retries, timeouts, rate limits and waits from each run's `model_calls.jsonl`, and for a bench error, a timeout or
 a failure the run saved that is not the model's (`evals/failure_cause.py`) when the runner saw it and at which step), and every report `finished_at`. Null means that phase did not happen, the

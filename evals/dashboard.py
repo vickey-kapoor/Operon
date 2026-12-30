@@ -847,10 +847,12 @@ def add_usage(report: dict, prices: object) -> None:
         return
     report["results"] = results = [{**r, "usage": clean_usage(r.get("usage"))} for r in results]
     usage = _usage_summary(merge_usage([r["usage"] for r in results]), prices)
-    if "lost_calls" in usage:  # KAN-535: the rows also count a call lost to a kill, which no usage file holds
-        usage["lost_calls"] = max(usage["lost_calls"], int(_amount(report["summary"].get("lost_calls")) or 0))
+    # KAN-535: a row also counts a call lost to a kill, which no usage file holds. The report's own total is not used.
+    rows_lost = [c["lost_calls"] for r in results if "lost_calls" in (c := clean_lost(r))]
+    if rows_lost:
+        usage["lost_calls"] = max(sum(rows_lost), usage.get("lost_calls", 0))
     report["summary"] = {
-        **report["summary"],
+        **{k: v for k, v in report["summary"].items() if k != "lost_calls"},
         **usage,
         "tasks_without_usage": sum(r["usage"] is None for r in results),
     }

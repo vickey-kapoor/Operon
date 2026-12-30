@@ -789,3 +789,22 @@ async def test_kan_535_a_browser_task_stopped_at_its_time_limit_adds_the_reserve
     stop = live_bench.budget_stop([result], 2, 0.2)
     assert (stop is not None) is (want[1] is not None)
     assert summarize([result]).get("lost_calls") == want[0]
+
+
+@pytest.mark.parametrize("ended", ["succeeded", "failed"])
+async def test_kan_535_a_run_that_ended_by_the_time_limit_adds_no_reserve(tmp_path, monkeypatch, ended) -> None:
+    """The run ended between the last poll and the limit: the stop cancelled no model call."""
+    (tmp_path / "run-done" / "step_1").mkdir(parents=True)
+    (tmp_path / "run-done" / "state.json").write_text(json.dumps({"status": ended}))
+    monkeypatch.setattr(live_bench, "runs_dir", lambda: tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, json={"run_id": "run-done", "status": "running"})
+
+    async def judge(task, screenshot):
+        return Verdict(False, "no screen")
+
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        result = await run_task(client, TASKS[0], judge, timeout_s=0, approve_pauses=0)
+
+    assert (result.lost_calls, result.lost_call_max_usd) == (None, None)

@@ -199,20 +199,35 @@ def test_kan_535_the_reserve_is_added_to_the_lost_calls_a_task_recorded(tmp_path
     assert (saved["lost_calls"], saved["lost_call_max_usd"]) == want
 
 
-def test_kan_535_the_dashboard_keeps_the_count_that_the_usage_files_lack() -> None:
-    """The task's usage recorded no lost call: the row's one, for the call the kill lost, must not be overwritten."""
-    bucket = {"calls": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.1, "lost_calls": 0}
-    report = {"results": [{"usage": {**bucket, "by_model": {}, "by_kind": {}}}], "summary": {"lost_calls": 1}}
+def _usage_report(rows_lost: list, summary: dict, bucket_lost: int | None = 0) -> dict:
+    bucket = {"calls": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.1,
+              **({} if bucket_lost is None else {"lost_calls": bucket_lost})}
+    results = [{"usage": {**bucket, "by_model": {}, "by_kind": {}}, **({} if lost is None else {"lost_calls": lost})}
+               for lost in rows_lost]
+    return {"results": results, "summary": summary}
+
+
+@pytest.mark.parametrize(("rows_lost", "bucket_lost", "want"),
+                         [([1], 0, 1), ([1, 2], None, 3), ([None], 2, 2), ([None], None, None)])
+def test_kan_535_the_dashboard_counts_from_the_usage_files_and_rows(rows_lost, bucket_lost, want) -> None:
+    """A row also counts the call lost to a kill, which no usage file holds. The report's own total is not trusted."""
+    report = _usage_report(rows_lost, {"lost_calls": 9}, bucket_lost)
     add_usage(report, None)
-    assert report["summary"]["lost_calls"] == 1
+    assert report["summary"].get("lost_calls") == want
 
 
 @pytest.mark.parametrize("hostile", ["many", [1], {"a": 1}, True, -3, float("nan")])
-def test_kan_535_a_hostile_summary_count_does_not_fail_the_import(hostile) -> None:
-    bucket = {"calls": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.1, "lost_calls": 2}
-    report = {"results": [{"usage": {**bucket, "by_model": {}, "by_kind": {}}}], "summary": {"lost_calls": hostile}}
+def test_kan_535_a_hostile_lost_count_does_not_fail_the_import(hostile) -> None:
+    report = _usage_report([hostile, 3], {"lost_calls": hostile}, 1)
     add_usage(report, None)
-    assert report["summary"]["lost_calls"] == 2
+    assert report["summary"]["lost_calls"] == 3
+
+
+@pytest.mark.parametrize("ended", ["succeeded", "failed"])
+def test_kan_535_a_run_that_had_ended_before_the_process_hung_is_not_charged(tmp_path, ended: str) -> None:
+    [row] = _suite(tmp_path, [_row(status="timed_out", run_status=ended)], cap=0)["results"]
+    assert "lost_calls" not in row and "lost_call_max_usd" not in row
+    assert br.call_cut_off(row)  # sanity's own reserve keeps its rule
 
 
 def test_the_full_list_totals_carry_lost_calls(tmp_path) -> None:

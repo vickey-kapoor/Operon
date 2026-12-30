@@ -106,6 +106,7 @@ from evals import (
 from evals.app_tasks import APP_TASKS, LONG_TASKS, AppTask
 from evals.bench_runner import (
     COST_NOT_RECORDED,
+    ENDED_BY_ITSELF,
     add_cut_off_reserve,
     clean_lost,
     clean_retries,
@@ -777,7 +778,8 @@ async def run_task(
     judge_unpriced = [verdict.unpriced_model] if verdict.unpriced_model else []
     state = _run_state(run_id) if run_id else {}
     lost = {k: usage[k] for k in LOST_FIELDS if k in usage}
-    if cut_off_mid_call:
+    # A run that ended between the last poll and the stop had no call to lose.
+    if cut_off_mid_call and state.get("status") not in ENDED_BY_ITSELF:
         add_cut_off_reserve(lost)
     cause = bench_cause(
         passed=outcome == "success",

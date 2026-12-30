@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.failure_cause import (
+    NO_RUN_BEFORE_LIMIT,
     bench_cause,
     broke_off,
     by_cause,
@@ -364,6 +365,35 @@ def capped_cost(row: dict[str, Any]) -> float:
     """What a task counts against a spending cap: its known cost and the most its lost calls can have cost. Never
     a report's ``cost_usd``, which holds only what is known."""
     return row["cost_usd"] + (_amount(row.get("lost_call_max_usd")) or 0.0)
+
+
+# KAN-535: a flat estimate of what the one model call in flight when a task was cut off cost. Not a limit: a dearer
+# model's call can cost more.
+CUT_OFF_RESERVE_USD = 0.25
+
+
+def call_cut_off(row: dict[str, Any]) -> bool:
+    """A task stopped at the time limit, or with its run still going ("pending" until its first model call is saved):
+    its model call in flight leaves no usage. Not the row's ``cut_off`` mark, which says the task never finished."""
+    return (row.get("status") == "timed_out" or row.get("failure_cause") == "timeout"
+            or row.get("run_status") in ("pending", "running") or NO_RUN_BEFORE_LIMIT in str(row.get("error") or ""))
+
+
+def add_cut_off_reserve(row: dict[str, Any]) -> None:
+    """Record on a row a call lost to a kill, at the flat estimate ``CUT_OFF_RESERVE_USD`` (a dearer model's call can
+    cost more): the cap and the report count it, ``cost_usd`` does not. Call it once per row."""
+    row["lost_calls"] = int(_amount(row.get("lost_calls")) or 0) + 1
+    row["lost_call_max_usd"] = round((_amount(row.get("lost_call_max_usd")) or 0.0) + CUT_OFF_RESERVE_USD, 6)
+
+
+# A run in one of these states ended on its own, so no model call was in flight, even if its process then hung.
+ENDED_BY_ITSELF = ("succeeded", "failed")
+
+
+def charge_cut_off(row: dict[str, Any]) -> None:
+    """``add_cut_off_reserve`` on a task row whose call was cut off (``call_cut_off``) and whose run had not ended."""
+    if call_cut_off(row) and row.get("run_status") not in ENDED_BY_ITSELF:
+        add_cut_off_reserve(row)
 
 
 def lost_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1253,7 +1283,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
               run_task: Callable[..., dict[str, Any]],
               after_run: Callable[[list[dict[str, Any]], Path, str | None], None] | None = None,
               reserve_usd: float = 0.0, fail_without_score: bool = False,
-              stop_before: Callable[[dict[str, str]], bool] | None = None,
+              stop_before: Callable[[dict[str, str]], bool] | None = None, charge_cut_offs: bool = True,
               amend: Callable[[dict[str, Any]], None] | None = None) -> int:
     """Run the chosen tasks under the cost cap, saving the report after each one.
 
@@ -1261,6 +1291,7 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
     end-of-run extras: it runs after the final save and before ``env.close``, also after a crash or Ctrl+C.
     ``reserve_usd`` is the most one task may spend, or an estimate of it: with it, a task starts only if the cap can cover it (KAN-497).
     With ``fail_without_score`` it returns 1 when every task broke down; the report is saved either way.
+    ``charge_cut_offs`` off is for a runner that counts its own reserve for a cut-off task (``charge_cut_off``).
     ``stop_before(task)`` true ends the run before that task; ``amend(report)`` adds a runner's own fields to every save."""
     done_check = args.done_check == "on"
     git_sha = checkout_commit()
@@ -1325,6 +1356,8 @@ def run_suite(spec: BenchSpec, args: argparse.Namespace, tasks: list[dict[str, s
                                                    error_at=time.time())
             if result.get("error"):
                 print(f"::warning::task {task['id']} errored: {result['error']}", flush=True)
+            if charge_cut_offs:
+                charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
             save()  # after every task: a later failure or Ctrl+C must not lose finished scores

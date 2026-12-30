@@ -401,8 +401,10 @@ with `dry_run`) runs `python -m evals.cloud_bill`: it reads this and the two ear
 export and Azure's Cost Management, and saves them in `cloud_costs` (cost before credits; Google's credit beside it).
 A day it gets is replaced; a stored day it does not get is kept. Only projects in the secret `GCP_BILLING_PROJECTS`
 (default `propane-cubist-479515-c5`) count; rows with no project, such as tax, are left out too. The Cost tab shows these
-in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there: it is under Model APIs);
-a month's typed items stay, with a note saying why, until that provider's records hold every UTC day from the 1st through
+in place of the typed "Google Cloud..." and "Azure..." Cloud items (Gemini is left out there). The Gemini services
+replace the typed "Gemini..." Model APIs item by the same rules, and the Cloud page's "up to" date comes from the
+records once every Cloud cost is billed (details in `dashboard/README.md`, "Billed amounts").
+A month's typed items stay, with a note saying why, until that provider's records hold every UTC day from the 1st through
 the month's last day, or through 3 days before today if that is earlier (the export fills in late and can leave holes,
 and a stopped daily job must not make a part of a month pass). A month with nothing typed shows the billed item at once,
 with "Not all days are in yet." while its records are not complete by the same rule.

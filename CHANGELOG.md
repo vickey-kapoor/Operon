@@ -11,6 +11,8 @@ theme and does not list every commit. How to cut a release is in [docs/releasing
 ## [Unreleased]
 
 ### Fixed
+- A failed, stopped or timed-out call of a Gemini or open-weight model now leaves a gap mark on the run's cost and
+  counts towards the dollar limit, including one cut off by the step's time limit (KAN-637, KAN-596).
 - A stored secret that the model wrote with markdown marks inside it is now masked where the marks are taken off (KAN-634).
 - The dollar limit counts Claude calls that timed out, dropped, were declined, cancelled or unreadable, or reported no
   usage, and the higher rate of the Sol and Astra GPT models over 272K input tokens. A Claude reply is priced by the

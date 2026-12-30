@@ -171,6 +171,8 @@ class AgentState(StrictModel):
     # KAN-204: how many replies in a row had words only and no action (reset by any action
     # or by a person's answer). The thin recovery stops the run at 3.
     words_only_streak: int = Field(default=0, ge=0, json_schema_extra={"ending": True})
+    # KAN-509: how many cut-off replies came in a row; the last allowed one pauses the run.
+    cut_off_streak: int = Field(default=0, ge=0, json_schema_extra={"ending": True})
     takeover_count: int = Field(default=0, ge=0)
     # Gate pauses the person approved.
     approval_count: int = Field(default=0, ge=0)

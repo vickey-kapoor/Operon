@@ -276,7 +276,7 @@ async def test_adapter_cut_off_word_only_reply_is_not_marked(tmp_path: Path, par
     reply = chat_reply(content=_WORDS[parser])
     reply["choices"][0]["finish_reason"] = "length"
     decision = await _decide(_adapter(parser, reply), tmp_path, _state())
-    assert decision.rationale.startswith(INVALID_PREFIX) and decision.words_only is None
+    assert decision.cut_off and decision.words_only is None
 
 
 async def test_adapter_empty_reply_is_marked_with_empty_words(tmp_path: Path) -> None:

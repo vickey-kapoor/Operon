@@ -28,7 +28,8 @@
 # $1.50/$7.50, 4 Carbon $4/$20.
 # A `planner` adds a Claude model's calls on top of the screen model's; what that costs a task is not measured yet.
 # The VM (n2-standard-4 and its address) is about $0.20 an hour while a run is going; its 150 GB disk about $15 a month.
-# The cap is checked between tasks, so a run can overshoot by one task.
+# A task's spend is read every 5 s and it is stopped at what is left of max_cost_usd, or at max_task_cost_usd when that
+# is smaller; a model call already in flight can still bill, so a run can pass the cap slightly.
 name: Run OSWorld test tasks (own VM)
 
 on:
@@ -43,6 +44,9 @@ on:
       max_cost_usd:
         description: "Stop starting tasks once this much is spent (full 25: Claude or GPT on the default tier about $3-6, use 8; default Gemini 3.5 Flash-Lite not measured, under the $3.11 a full run cost on a dearer Flash model; claude-fable-5-2 and gpt-6.3-astra cost about 16 to 27 times the default Gemini's per-token price, claude-opus-5-5 and gemini-4-carbon both cost about 8 to 13 times, estimated from prices not measured: scale the cap)"
         default: "2"
+      max_task_cost_usd:
+        description: "Stop one task at this spend in USD (empty: no separate task cap). Spend is read every 5 s and a call in flight can still bill, so a run can pass max_cost_usd slightly"
+        default: ""
       max_steps:
         description: "Step cap per task"
         default: "50"
@@ -72,7 +76,7 @@ on:
         default: "off"
         options: ["off", "on"]
       planner:
-        description: "Planner model over the screen model (KAN-516, empty = none). Spends Anthropic credits on top of the screen model and may be called up to 40 times a task; the cost cap is only checked between tasks. No cost has been measured. Needs Vickey's cost OK"
+        description: "Planner model over the screen model (KAN-516, empty = none). Spends Anthropic credits on top of the screen model and may be called up to 40 times a task; a model call already in flight can bill past the cost cap. No cost has been measured. Needs Vickey's cost OK"
         type: choice
         default: ""
         options: ["", claude-sonnet-5-5, claude-opus-5-5, claude-fable-5-2, claude-haiku-5-5]
@@ -138,6 +142,7 @@ jobs:
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
       MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
       MAX_STEPS: ${{ inputs.max_steps }}
       MODEL: ${{ inputs.model }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
@@ -156,6 +161,13 @@ jobs:
         run: |
           case "$LIMIT$MAX_STEPS" in (*[!0-9]*) echo "::error::limit and max_steps must be whole numbers"; exit 1;; esac
           case "$MAX_COST" in (*[!0-9.]*|""|.|*.*.*) echo "::error::max_cost_usd must be a number"; exit 1;; esac
+          # The runners read 0 as "no cap".
+          if ! awk -v cost="$MAX_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_cost_usd must be above 0"; exit 1; fi
+          # Empty: no separate task cap.
+          if [ -n "$MAX_TASK_COST" ]; then
+            case "$MAX_TASK_COST" in (*[!0-9.]* | . | *.*.*) echo "::error::max_task_cost_usd must be empty or a number"; exit 1;; esac
+            if ! awk -v cost="$MAX_TASK_COST" 'BEGIN { exit !(cost + 0 > 0) }'; then echo "::error::max_task_cost_usd must be above 0"; exit 1; fi
+          fi
           case "$ONLY" in (*[!0-9a-fA-F-]*) echo "::error::only must be the start of a task id"; exit 1;; esac
           case "$DONE_CHECK" in (on | off) ;; (*) echo "::error::done_check must be on or off"; exit 1;; esac
           case "$HYBRID" in (on | off) ;; (*) echo "::error::hybrid must be on or off"; exit 1;; esac
@@ -228,7 +240,6 @@ jobs:
     # Waits for Vickey's Approve (KAN-282). The model keys are secrets of this environment, not of the repo.
     environment: paid-runs
     env:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # A registry model (KAN-168) acts through the model backend, always thin with its own done.
       MODEL: ${{ inputs.model }}
       OSWORLD_GEMINI_MODEL: ${{ inputs.gemini_model }}
@@ -236,13 +247,11 @@ jobs:
       HYBRID: ${{ inputs.hybrid }}
       RUNNING_PLAN: ${{ inputs.running_plan }}
       PLANNER: ${{ inputs.planner }}
-      # Another provider's key reaches a run only when that run uses that provider's model (for Anthropic, a planner too).
-      ANTHROPIC_API_KEY: ${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
       OPERON_TEST_SAFE_MODE: "false"
       LIMIT: ${{ inputs.limit }}
       ONLY: ${{ inputs.only }}
       MAX_COST: ${{ inputs.max_cost_usd }}
+      MAX_TASK_COST: ${{ inputs.max_task_cost_usd }}
       MAX_STEPS: ${{ inputs.max_steps || '50' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,11 +262,18 @@ jobs:
       - name: Set up the VM (idempotent)
         run: scripts/osworld-vm/setup.sh "$GITHUB_WORKSPACE"
       - name: Run the tasks
+        # The only step that calls a model, so the only one that holds a key: not the VM setup, not the uploads.
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Another provider's key reaches a run only when that run uses that provider's model (for Anthropic, a planner too).
+          ANTHROPIC_API_KEY: ${{ (startsWith(inputs.model, 'claude') || inputs.planner != '') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}
         run: |
           set -o pipefail   # a run with no score exits 1: tee must not turn that into a green step
           ln -sfn "$HOME/osworld-data" docker_vm_data   # OSWorld caches its image under ./docker_vm_data
           args=(--osworld-repo "$HOME/OSWorld" --max-cost-usd "$MAX_COST" --max-steps "$MAX_STEPS"
                 --operon-python "$HOME/operon-venv/bin/python" --out "$PWD/.var/bench")
+          if [ -n "$MAX_TASK_COST" ]; then args+=(--max-task-cost-usd "$MAX_TASK_COST"); fi
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           if [ -n "$OSWORLD_GEMINI_MODEL" ] && [ -z "$MODEL" ]; then args+=(--gemini-model "$OSWORLD_GEMINI_MODEL"); fi
           args+=(--done-check "$DONE_CHECK")
@@ -304,7 +320,7 @@ jobs:
           retention-days: 14
       - name: Close any task machine left running
         if: always()
-        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f
+        run: docker ps -q --filter "ancestor=happysixd/osworld-docker" | xargs -r docker rm -f -v
 
   # Shared (osworld-vm-stop.yml). Also after a failed start-vm: it can fail once the VM is already up (the runner step)
   # and the VM must not keep billing. In a dry run it only signs in and reads the VM's status, to prove that

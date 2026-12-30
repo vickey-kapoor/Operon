@@ -41,10 +41,12 @@ from urllib.parse import urlparse
 from evals import bench_runner
 from evals.bench_runner import (
     DEFAULT_GEMINI_MODEL,
+    ENDED_BY_ITSELF,
     GEMINI_LABELS,
     GEMINI_MODELS,
     MODEL_LABELS,
     _amount,
+    add_task_cap_flag,
     benchmark_env,
     capped_cost,
     charge_cut_off,
@@ -69,9 +71,12 @@ from evals.bench_runner import (
     run_state,
     run_usage,
     run_usage_gaps,
+    task_cap,
+    task_runner,
     task_timing,
     total_cost_text,
     unpriced_summary,
+    usd,
     utc_text,
     write_atomically,
     write_task_log,
@@ -364,15 +369,16 @@ def stderr_tail(text: str, limit: int = 300, hide: Callable[[str], str] | None =
 
 def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path, python: str | None = None,
             model: str = "", gemini_model: str = "", gemini_base_url: str = "",
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict[str, Any]:
-    """One task in a fresh headless Chromium. An exception is recorded as an error row; Ctrl+C still propagates."""
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run, cap_usd: float = 0.0) -> dict[str, Any]:
+    """One task in a fresh headless Chromium, stopped once it has spent ``cap_usd`` (0: no cap). An exception is recorded as an error row; Ctrl+C still propagates."""
     started, wall = time.monotonic(), time.time()
     runs_root = str(out / "runs")
     run_id, error, timed_out, out_text, err_text = None, None, False, "", ""
     exit_code: int | None = None
+    hit: list[bool] = []
     try:
         Path(runs_root).mkdir(parents=True, exist_ok=True)
-        done = run(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model, gemini_base_url),
+        done = task_runner(run, runs_root, cap_usd, hit)(operon_command(task, max_steps, python), env=operon_env(runs_root, model, gemini_model, gemini_base_url),
                    capture_output=True, text=True, timeout=timeout_s, check=False)
         out_text, err_text = done.stdout or "", done.stderr or ""
         exit_code = done.returncode
@@ -394,11 +400,14 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
         error = error or f"trajectory: {type(exc).__name__}: {exc}"[:300]
     run_status, stop_reason = run_state(run_id, runs_root)
     state_cause, state_detail = run_failure(run_id, runs_root)
-    why = broke_off(exit_code, timed_out, run_status)
+    why = broke_off(None if hit else exit_code, timed_out, run_status)
     if why and not error:
         error = f"{why}: {stderr_tail(err_text or out_text)}" if exit_code else why
     cause = bench_cause(passed=False, bench_error=bool(error) and not state_cause, run_status=run_status,
                         stop_reason=stop_reason, state_cause=state_cause, timed_out=timed_out)
+    capped = bool(hit) and run_status not in ENDED_BY_ITSELF
+    if capped and not error:
+        cause = "cost_limit"
     gaps = run_usage_gaps(run_id, runs_root)
     return {"task_id": task["task_id"], "level": task.get("level"), "website": task["website"], "run_id": run_id,
             "status": "error" if error else "timed_out" if timed_out else "ran", "stop_reason": stop_reason,
@@ -406,6 +415,7 @@ def run_one(task: dict[str, Any], *, max_steps: int, timeout_s: float, out: Path
             "cost_usd": round(run_cost(run_id, runs_root), 4), "seconds": round(time.monotonic() - started),
             "steps": counts["steps"], "screenshots": counts["screenshots"], "passed": None, "score": None, **gaps,
             "usage": run_usage(run_id, runs_root), **run_lost(runs_root, run_id),
+            **({"cost_capped": True} if capped else {}),
             # No setup phase, and the official grader runs later, over the whole report.
             "timing": task_timing(runs_root, [run_id], started=wall, operon_s=ended - wall,
                                   error_at=run_error_at(ended if error or timed_out else None, ended, run_id,
@@ -547,7 +557,8 @@ def cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser,
             with record_stopped_task(str(out / "runs"), results, lambda run_id: stopped_result(task, run_id), target):
                 result = run_one(task, max_steps=args.steps, timeout_s=args.task_timeout, out=out,
                                  python=args.operon_python, model=args.model, gemini_model=args.gemini_model,
-                                 gemini_base_url=args.gemini_base_url, run=run)
+                                 gemini_base_url=args.gemini_base_url, run=run,
+                                 cap_usd=task_cap(args.max_task_cost_usd, cap, spent))
             charge_cut_off(result)
             spent += capped_cost(result)
             results.append(result)
@@ -1254,7 +1265,8 @@ def build_parser() -> argparse.ArgumentParser:
     runp.add_argument("--model", default="", help="registry model profile (" + ", ".join(MODEL_LABELS) + "); empty = Gemini")
     runp.add_argument("--gemini-model", default="", type=current_gemini_model, help="Gemini model for a run without --model (" + ", ".join(GEMINI_MODELS) + ")")
     runp.add_argument("--gemini-base-url", default="", type=checked_base_url, help="Gemini endpoint for the task runs; empty = Google's. Set explicitly, never read from the shell; plain http only for loopback; recorded in the report (KAN-401)")
-    runp.add_argument("--max-cost-usd", type=float, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
+    runp.add_argument("--max-cost-usd", type=usd, default=None, help="stop starting tasks past this spend (default $MAX_RUN_COST_USD; 0 = no cap)")
+    add_task_cap_flag(runp)
     runp.add_argument("--operon-python", default=sys.executable)
     runp.add_argument("--out-dir", default=".var/bench")
     runp.add_argument("--videos", action="store_true", help="write one MP4 per task under <out>/videos")

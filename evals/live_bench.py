@@ -122,6 +122,7 @@ from evals.bench_runner import (
     run_error_at,
     task_timing,
     total_cost_text,
+    usd,
     utc_text,
 )
 from evals.categories import (
@@ -1508,8 +1509,8 @@ async def run_bench(args: argparse.Namespace, judge: Judge) -> int:
 def _max_cost_default() -> float:
     raw = os.getenv("MAX_RUN_COST_USD", "").strip()
     try:
-        return float(raw) if raw else DEFAULT_MAX_COST_USD
-    except ValueError:
+        return usd(raw) if raw else DEFAULT_MAX_COST_USD
+    except argparse.ArgumentTypeError:
         sys.exit(f"MAX_RUN_COST_USD must be a number of US dollars, not {raw!r}")
 
 
@@ -1533,7 +1534,7 @@ def build_parser(default_suite: str = "core", default_mode: str = "browser") -> 
     parser.add_argument("--videos", action="store_true", help="write one MP4 per shown task under <report>/videos")
     parser.add_argument("--repeat", type=int, default=1, help="run every task this many times (measures flakiness)")
     parser.add_argument(
-        "--max-cost-usd", type=float, default=_max_cost_default(),
+        "--max-cost-usd", type=usd, default=_max_cost_default(),
         help=f"stop once the run has spent this much on model calls (default $MAX_RUN_COST_USD or {DEFAULT_MAX_COST_USD:g}; 0: no cap)",
     )
     parser.add_argument(

@@ -2,6 +2,11 @@
 
 Benchmarks cost real credits: run only when asked. A paid workflow run cannot be re-run, nor can a cell of a batch
 (it would spend a new cap, KAN-534): start a new run. A dry run can be re-run, except the OSWorld full list's.
+Every paid workflow's free check refuses a `max_cost_usd` of 0, empty or not a number (the runners read 0 as "no cap";
+by hand 0 still means that). Started by hand, `osworld-bench.yml`, `waa-bench.yml`, `mind2web.yml`, `webarena.yml` and
+`webgames.yml` also take `max_task_cost_usd` (empty: no separate task cap), passed on as `--max-task-cost-usd` (KAN-507).
+A model key is set only on the steps that check or use it, except that `mind2web.yml`'s `check-grader` and `grade` jobs (and the dry-run jobs of the browser benchmarks and grounding)
+still hold their model keys for the whole job.
 Paid runs are public benchmarks only (KAN-184): **OSWorld**
 (`evals/osworld.py`, workflow `osworld-bench.yml`), **Online-Mind2Web** (`evals/mind2web.py`, `mind2web.yml`: 25 fixed web tasks, graded by its official grader on GPT-6 Luna, which needs `OPENAI_API_KEY`), **WebArena-Verified** (`evals/webarena.py`, `webarena.yml`: 25 fixed tasks on one site, the shop admin, graded by its official checker, no grader key), **WebGames** (`evals/webgames.py`, `webgames.yml`: 52 fixed browser puzzles, see below) and **ScreenSpot grounding** (`evals/grounding.py`, `grounding.yml`),
 all five on Gemini (gemini-3.5-flash-lite) by default (runs since 2026-10-08 saved as Gemini 3.5 Flash were most likely 3.6 Flash and their saved costs were about twice too high; the dashboard corrects the stored ones, "Cost records" below, KAN-510, KAN-543); **OSWorld 2.0** (`evals/osworld_v2.py`, `osworld-v2-bench.yml`, by hand only) runs on the same Google Cloud VM; **Windows Agent Arena** (`evals/waa.py`) runs on the same Google Cloud VM, started by hand only (`waa-bench.yml`; no batch cell or dashboard import yet). The **OSWorld full list** (`evals/osworld_full.py`, `osworld-full-bench.yml`) is started by hand only. OSWorld can also run Claude Sonnet 5.5, Opus 5.5 and Fable 5.2 and GPT computer use, GPT-6.2 Sol and GPT-6.3 Astra (`--model`), Claude Haiku 5.5 and GPT-6 Luna too, and Gemini 3.6 Flash, 3.8 Flash or Gemini 4 Carbon (`--gemini-model`, recorded in the report's model id). Operon's own suites (browser, desktop, hybrid) no longer run on paid runs. What `osworld.py` and `waa.py` share (the model settings every runner passes to `operon run`, one task, the flags, the cost cap and report loop) is in `evals/bench_runner.py` (KAN-403). The free
@@ -33,8 +38,12 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 
 ```
 # Name runs by cell when asking Vickey: "Gemini · OSWorld · 25 tasks · once, about $X" or "Gemini · Grounding · zoom · about $X".
-# Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap). The cap is checked between
-# tasks, so a run can overshoot it by one task's spend (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks on the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured).
+# Stops once a run has spent its cost cap ($MAX_RUN_COST_USD / --max-cost-usd; 0 = no cap; nan, inf and negatives are
+# refused). OSWorld, OSWorld full, WAA, Mind2Web, WebArena and WebGames also read a task's spend every 5 s while it runs
+# (KAN-507): they stop its operon when it reaches what is left of the run's cap, or --max-task-cost-usd if that is smaller
+# (default 0 = no separate task cap). The stopped task is still scored; its row has cost_capped, failure_cause cost_limit
+# (unless it passed) and one lost call for the call in flight. A run can still pass the cap by the calls made between two
+# readings. The live benchmark and grounding check only between tasks. (Claude/GPT: about $0.12-0.24 a task; use cap=6 for 25 tasks on the default tier). The top tiers (claude-fable-5-2 and gpt-6.3-astra, $8/$40 per million in/out) cost about 10.7x gemini-3.6-flash (16x to 27x the default, gemini-3.5-flash-lite, $0.30/$2.50) per token until 2026-12-31 ($0.75/$3.75) and 5.3x from 2027 ($1.50/$7.50), claude-opus-5-5 and gemini-4-carbon ($4/$20) both cost about 5.3x until 2026-12-31 and 2.7x from 2027: set the cap from the price (estimated from per-token prices in `models.yaml`, not measured).
 # OSWorld-Verified subset (25 fixed tasks, scored by OSWorld; needs the Linux VM, docs/osworld-runner.md):
 .venv\Scripts\python -m evals.osworld [--limit 5] [--only <task id prefix>] [--max-cost-usd 3] [--model claude-sonnet-5-5|claude-opus-5-5|claude-fable-5-2|openai-computer-use|gpt-6.2-sol|gpt-6.3-astra|claude-haiku-5-5|gpt-6-luna | --gemini-model gemini-3.5-flash-lite|gemini-3.6-flash|gemini-3.8-flash|gemini-4-carbon] [--list]
 # A task that errors is recorded (status/stop_reason/error per result) and the run goes on; --job-minutes prints the CI job timeout for the chosen tasks (30 + 35 min a task).
@@ -145,7 +154,7 @@ two tasks. Claude and GPT cannot be given files today, so the file task is "not 
 #       grounding [zoom|zoom=always] [per_set=<1..500>] [pr=<n>|ref=<ref>] [cap=<USD>]
 #       osworld [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<profile above>|gemini-3.8-flash|gemini-4-carbon] [donecheck] [hybrid] [running_plan | planner=<claude id>] [cap=<USD>]   (default branch, own VM; no pr=/ref=)
 #       webarena [limit=<0..25>] [only=<task number>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebArena-Verified shop admin, default branch only, graded by its official checker; default cap 3)
-#       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4)
+#       mind2web [limit=<0..25>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (Online-Mind2Web, default branch only, graded by its official grader; needs OPENAI_API_KEY in paid-runs; default cap 4; only= is 1 to 32 hex characters starting an id in evals/mind2web_tasks.json)
 #       webgames [limit=<0..52>] [only=<task id prefix>] [steps=<1..200>] [model=<as osworld>] [cap=<USD>]   (WebGames puzzles, default branch only, no grader; default cap 2)
 #   Own-suite words (browser, desktop, hybrid, core, smoke, ...) are refused, with a KAN-184 message (hybrid on an osworld line is its switch, KAN-276). model= is for osworld, mind2web, webarena and webgames cells only.
 #   OSWorld by hand: Actions > Run OSWorld test tasks (own VM) > Run workflow (osworld-bench.yml).
@@ -221,7 +230,8 @@ With `ffmpeg` on PATH the file is H.264 (plays in browsers, Windows, Loom); with
 
 - Workflow artifact `run-videos-<cell suffix>` (`run-videos-osworld`, `run-videos-mind2web`, `run-videos-webarena`, or `run-videos-osworld-cell2` in a batch), kept 14 days.
 - GitHub prerelease `videos-<bench|osworld>-<run id>-<attempt>` (job "Keep the run videos"), kept
-  forever, asset names prefixed by the artifact name. A Mind2Web or WebArena run started by hand from its
+  forever, asset names prefixed by the artifact name. OSWorld and WebArena only: Mind2Web records live sites, so its
+  videos are never published to a release and last 14 days (KAN-408). A WebArena run started by hand from its
   own workflow makes no prerelease, so its videos last 14 days.
 - Loom, by hand: ask Claude to download the release asset and upload it with the Atlassian
   connector (`createLoomObjectUpload`, then `publishLoomObject`) into the Loom folder "Operon
@@ -246,7 +256,7 @@ site, or for a reason that is not the model's (API, machine, crash; `evals/failu
 reply, a wrong result or a give-up is a real result, and so is a time limit reached after the run began. In OSWorld,
 OSWorld full, OSWorld 2.0, WAA, Mind2Web, WebArena and WebGames, an `operon run` that exits non-zero before its saved state shows an end (no
 state, `pending` or `running`), or reaches its time limit before its first step (no state or `pending`), is an error.
-A task stopped at its cost cap is not. A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
+A task stopped at its cost cap is not (nor is one the runner stopped, KAN-507). A run that stopped for a person (`operon run` cancels it, with no terminal to ask)
 is `needs_user`, a real result, and so is a score above 0 unless the task's status is an error. OSWorld 2.0's public rows
 drop the failure detail, so their `failure_cause` is settled before it is dropped.
 
@@ -260,6 +270,9 @@ pass rate, and keeps its spend.
 Grounding runs imported before KAN-258 have no `per_set` or `zoom_mode` in their config, so they never match a later run's samples. The first grounding run after that change shows "First run" (no change line) until the old runs are re-imported.
 
 ## Online-Mind2Web subset (KAN-263)
+
+A hand-started workflow run or a batch cell takes `limit` 0 to 25 (empty or 0: all), `steps` 1 to 200 and `only` of 1 to 32
+hex characters that start a task id in `evals/mind2web_tasks.json`; anything else is refused before any Approve or spend.
 
 `evals/mind2web.py`: Operon on 25 fixed live-web tasks of Online-Mind2Web (7 easy, 12 medium, 6 hard, `evals/mind2web_tasks.json`,
 made by `freeze` from the official dataset revision named in the file; CC-BY-4.0, attribution in the file), scored by the OFFICIAL

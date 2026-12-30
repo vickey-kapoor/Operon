@@ -62,6 +62,7 @@ from evals.bench_runner import (
     require_price,
     run_prices,
     task_timing,
+    usd,
     write_atomically,
 )
 from evals.failure_cause import no_score_line
@@ -537,8 +538,8 @@ def _default_model() -> str:
 def _max_cost_default() -> float:
     raw = os.getenv("MAX_RUN_COST_USD", "").strip()
     try:
-        return float(raw) if raw else DEFAULT_MAX_COST_USD
-    except ValueError:
+        return usd(raw) if raw else DEFAULT_MAX_COST_USD
+    except argparse.ArgumentTypeError:
         sys.exit(f"MAX_RUN_COST_USD must be a number of US dollars, not {raw!r}")
 
 
@@ -550,7 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--effort", help="Gemini thinking level (default: $OPERON_BROWSER_THINKING or low)")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument(
-        "--max-cost-usd", type=float, default=_max_cost_default(),
+        "--max-cost-usd", type=usd, default=_max_cost_default(),
         help="stop once the run has spent this much (default $MAX_RUN_COST_USD or 5; 0: no cap)",
     )
     parser.add_argument("--cache-dir", default=str(CACHE_DIR))

@@ -416,6 +416,11 @@ def test_the_paid_jobs_wait_for_approval(file: str, job: str) -> None:
     assert _environment_name(_workflows()[file]["jobs"][job]) == "paid-runs"
 
 
+def _key_env(job: dict, step: str) -> dict:
+    """The env of the step that calls the model: KAN-507 set the keys there, not on the whole job."""
+    return next(s for s in job["steps"] if s.get("name") == step)["env"]
+
+
 def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
     # KAN-263: the agent's run (driving live, untrusted sites) never gets the grader's OpenAI key unless its own model is
     # a GPT one, and the grader jobs never get an agent key.
@@ -425,7 +430,7 @@ def test_mind2web_jobs_each_hold_only_the_keys_they_need() -> None:
         assert env["OPENAI_API_KEY"] == "${{ secrets.OPENAI_API_KEY }}"
         assert "GEMINI_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
         assert "secrets.GEMINI_API_KEY" not in json.dumps(jobs[job]) and "secrets.ANTHROPIC_API_KEY" not in json.dumps(jobs[job])
-    env = jobs["run"]["env"]
+    env = _key_env(jobs["run"], "Run the web tasks")
     assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
     assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
     assert env["OPENAI_API_KEY"] == (
@@ -459,7 +464,8 @@ def test_mind2web_checks_the_run_settings_before_any_approve_or_spend() -> None:
     assert "environment" not in check and check["permissions"] == {}
     assert "secrets." not in json.dumps(check)
     script = check["steps"][0]["run"]
-    for name in ("$MODEL", "$GEMINI_MODEL_ID", "$LIMIT", "$ONLY", "$STEPS", "$MAX_RUN_COST_USD"):
+    for name in ("$MIND2WEB_MODEL", "$MIND2WEB_GEMINI_MODEL", "$MIND2WEB_LIMIT", "$MIND2WEB_ONLY",
+                 "$MIND2WEB_STEPS", "$MAX_RUN_COST_USD"):
         assert name in script, name
     assert jobs["check-grader"]["needs"] == "check-inputs" and jobs["run"]["needs"] == "check-grader"
 
@@ -494,13 +500,14 @@ def test_the_webgames_page_is_built_without_any_key_outside_paid_runs() -> None:
 
 def test_the_webgames_run_holds_only_its_models_key() -> None:
     jobs = _workflows()["webgames.yml"]["jobs"]
-    env = jobs["run"]["env"]
+    env = _key_env(jobs["run"], "Run the puzzles")
     assert env["GEMINI_API_KEY"] == "${{ inputs.model == '' && secrets.GEMINI_API_KEY || '' }}"
     assert env["ANTHROPIC_API_KEY"] == "${{ startsWith(inputs.model, 'claude') && secrets.ANTHROPIC_API_KEY || '' }}"
     assert env["OPENAI_API_KEY"] == (
         "${{ (startsWith(inputs.model, 'openai') || startsWith(inputs.model, 'gpt-')) && secrets.OPENAI_API_KEY || '' }}"
     )
-    assert "secrets." not in json.dumps(jobs["run"]["steps"])
+    keyed = [s["name"] for s in jobs["run"]["steps"] if "secrets." in json.dumps(s)]
+    assert keyed == ["Check the key before anything is installed", "Run the puzzles"]
     holders = [s["name"] for s in jobs["run"]["steps"] if "github.token" in json.dumps(s)]
     assert holders == ["Download the built page"]
     assert set(jobs["dry-run"]["env"]) == {"GEMINI_API_KEY"}
@@ -1432,7 +1439,7 @@ def test_webarena_workflow_flags_are_accepted_by_the_runner() -> None:
     steps = _workflows()["webarena.yml"]["jobs"]["run"]["steps"]
     script = next(s["run"] for s in steps if "python -m evals.webarena run" in s.get("run", ""))
     values = {"$STEPS": "30", "$MAX_RUN_COST_USD": "3", "$LIMIT": "2", "$ONLY": "344", "$MODEL": "gpt-6.3-astra",
-              "$GEMINI_MODEL_ID": "gemini-3.5-flash"}
+              "$GEMINI_MODEL_ID": "gemini-3.5-flash", "$MAX_TASK_COST": "1"}
     argv = ["run"]
     for group in re.findall(r"args\+?=\((.*?)\)", script):
         argv += [values.get(word, word) for word in shlex.split(group)]

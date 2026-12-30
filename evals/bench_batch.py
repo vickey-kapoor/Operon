@@ -18,7 +18,7 @@ One cell per line (or separated by ``;``), plus where to run it and its cost cap
     osworld model=claude-sonnet-5-5 limit=25
     osworld model=gemini-3.8-flash limit=5
     mind2web limit=5
-    mind2web only=3e5a model=claude-sonnet-5-5 cap=2
+    mind2web only=3f31 model=claude-sonnet-5-5 cap=2
     webarena limit=5
     webarena only=344 cap=1
     webgames limit=5
@@ -41,7 +41,7 @@ Anthropic credits; not with ``running_plan``), ``cap=<USD>`` (default 3). OSWorl
 
 ``mind2web`` words (KAN-263: a fixed list of 25 Online-Mind2Web tasks on live sites, each in a fresh headless browser,
 graded by the benchmark's own WebJudge): ``limit=<0..25>`` (the first N tasks; 0 or leaving it out runs all 25),
-``only=<task id prefix>`` (hex digits), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (the same
+``only=<task id prefix>`` (1 to 32 hex characters that start an id in ``evals/mind2web_tasks.json``), ``steps=<1..200>`` (per task, default 30), ``model=<name>`` (the same
 registry profiles and Gemini models as osworld), ``cap=<USD>`` (default 4). Mind2Web always runs the default branch
 (running a PR's code there could poison the default branch's cache), so ``pr=`` and ``ref=`` are refused. ``donecheck``, ``hybrid``, ``running_plan`` and ``planner=`` are refused
 on a mind2web cell.
@@ -87,6 +87,7 @@ from evals.bench_runner import (
     MODEL_LABELS,  # the one allow-list of OSWorld models, generated from models.yaml; the module imports no Operon code
     PLANNER_MODELS,  # the planner= allow-list (KAN-516)
     current_gemini_model,
+    usd,
 )
 
 KINDS = ("grounding", "osworld", "mind2web", "webarena", "webgames")
@@ -125,8 +126,10 @@ _REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$")
 _CAP = re.compile(r"^[0-9]{1,3}(\.[0-9]{1,2})?$")
 _NUMBER = re.compile(r"^[0-9]{1,4}$")
 _TASK_PREFIX = re.compile(r"^[0-9a-f][0-9a-f-]{0,35}$")
+_MIND2WEB_PREFIX = re.compile(r"^[0-9a-f]{1,32}$")
 _WEBGAMES_PREFIX = re.compile(r"^[a-z0-9-]{1,40}$")
 # The frozen task lists. Read here, not from the runners, which need Operon installed.
+_MIND2WEB_TASKS_FILE = Path(__file__).with_name("mind2web_tasks.json")
 _WEBARENA_TASKS_FILE = Path(__file__).with_name("webarena_tasks.json")
 _WEBGAMES_TASKS_FILE = Path(__file__).with_name("webgames_tasks.json")
 
@@ -138,6 +141,10 @@ class BatchError(ValueError):
 def _frozen_task_ids(path: Path) -> set[str]:
     document = json.loads(path.read_text(encoding="utf-8"))
     return {str(task["task_id"]) for task in document["tasks"]}
+
+
+def mind2web_task_ids() -> set[str]:
+    return _frozen_task_ids(_MIND2WEB_TASKS_FILE)
 
 
 def webarena_task_ids() -> set[str]:
@@ -290,10 +297,16 @@ def parse_line(line: str, number: int) -> Cell | None:
                 raise BatchError(f"{where}: only= needs the start of a WebGames task id (letters, digits and dashes).")
             if not any(task_id.startswith(cell.only) for task_id in webgames_task_ids()):
                 raise BatchError(f"{where}: only= starts no WebGames task id in evals/webgames_tasks.json, such as maze.")
-        elif cell.kind in ("osworld", "mind2web") and word.startswith("only="):
+        elif cell.kind == "mind2web" and word.startswith("only="):
+            cell.only = word.removeprefix("only=")
+            if not _MIND2WEB_PREFIX.match(cell.only):
+                raise BatchError(f"{where}: only= needs the start of a Mind2Web task id (1 to 32 hex characters).")
+            if not any(task_id.startswith(cell.only) for task_id in mind2web_task_ids()):
+                raise BatchError(f"{where}: only= starts no Mind2Web task id in evals/mind2web_tasks.json, such as 3f31.")
+        elif cell.kind == "osworld" and word.startswith("only="):
             cell.only = word.removeprefix("only=")
             if not _TASK_PREFIX.match(cell.only):
-                raise BatchError(f"{where}: only= needs the start of a {'Mind2Web' if cell.kind == 'mind2web' else 'OSWorld'} task id (hex digits and dashes).")
+                raise BatchError(f"{where}: only= needs the start of an OSWorld task id (hex digits and dashes).")
         elif cell.kind != "grounding" and word.startswith("steps="):
             cell.steps = _number(word, "steps", 1, MAX_STEPS, where)
         elif word.startswith("pr="):
@@ -433,7 +446,7 @@ def summary_markdown(cells: list[Cell], max_total_usd: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--max-total-usd", type=float, default=DEFAULT_MAX_TOTAL_USD, help="batch cost cap (0: none)")
+    parser.add_argument("--max-total-usd", type=usd, default=DEFAULT_MAX_TOTAL_USD, help="batch cost cap (0: none)")
     parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY", ""), help="owner/name, for pr= cells")
     parser.add_argument("--github-output", default=os.getenv("GITHUB_OUTPUT"), help="write the matrices here")
     parser.add_argument("--summary", default=os.getenv("GITHUB_STEP_SUMMARY"), help="append the batch table here")

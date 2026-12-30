@@ -681,7 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
             "expensive model that overshoot is large.")
     runp = sub.add_parser("run", help=f"run one part's tasks with one model (paid). {over}", description=over)
     add_list_flag(runp)
-    add_run_flags(runp, SPEC, limit_help="run only the first N tasks",
+    add_run_flags(runp, SPEC, task_cap_flag=False, limit_help="run only the first N tasks",
                   job_minutes_help="print the CI job timeout in minutes for the chosen tasks and exit (free)")
     runp.set_defaults(max_steps=0, task_timeout=0.0, max_cost_usd=None)
     runp.add_argument("--part", required=True, choices=PARTS)

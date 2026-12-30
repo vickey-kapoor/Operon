@@ -37,7 +37,7 @@ MODEL = "inputs.model != 'gemini' && inputs.model || ''"
 INPUTS = {
     "osworld-v2-bench.yml": {"limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps", "model",
                              "gemini_model", "done_check", "dry_run"},
-    "waa-bench.yml": {"task", "limit", "only", "max_cost_usd", "max_steps", "model", "gemini_model", "done_check",
+    "waa-bench.yml": {"task", "limit", "only", "max_cost_usd", "max_task_cost_usd", "max_steps", "model", "gemini_model", "done_check",
                       "dry_run"},
     "osworld-full-bench.yml": {"part", "resume_run_ids", "limit", "max_cost_usd", "max_minutes", "max_steps", "model",
                                "gemini_model", "done_check", "dry_run", "machines"},
@@ -94,7 +94,8 @@ def test_osworld_bench_holds_only_osworld() -> None:
             "dry_run"}
     dispatch = wf[True]["workflow_dispatch"]["inputs"]
     called = wf[True]["workflow_call"]
-    assert set(dispatch) == both
+    # KAN-507: the per-task cap is for a run started by hand; no batch cell has it.
+    assert set(dispatch) == both | {"max_task_cost_usd"}
     assert set(called["inputs"]) == both | {"artifact_suffix", "publish_videos"}
     assert set(called["secrets"]) == {"GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "RUNNER_ADMIN_TOKEN"}
     assert {k: dispatch[k]["default"] for k in ("limit", "only", "max_cost_usd", "max_steps", "done_check", "hybrid",
@@ -104,7 +105,7 @@ def test_osworld_bench_holds_only_osworld() -> None:
     assert {k: called["inputs"][k]["default"] for k in ("limit", "max_cost_usd", "max_steps")} == {
         "limit": "25", "max_cost_usd": "3", "max_steps": "50"}
     text = (WORKFLOWS / OSWORLD).read_text(encoding="utf-8")
-    for gone in ("HF_TOKEN", "inputs.benchmark", "max_task_cost_usd", "waa.sh", "evals.waa", "osworld_v2", "gcloud"):
+    for gone in ("HF_TOKEN", "inputs.benchmark", "waa.sh", "evals.waa", "osworld_v2", "gcloud"):
         assert gone not in text, gone
 
 
@@ -365,6 +366,8 @@ def test_the_free_check_reads_the_inputs_it_is_given(file: str) -> None:
                      FULL: {"PART": "part", "MAX_MINUTES": "max_minutes", "MACHINES": "machines"}}[file])
     if file == FULL:
         del expected["ONLY"]
+    if file in (OSWORLD, "waa-bench.yml"):
+        expected["MAX_TASK_COST"] = "max_task_cost_usd"
     wanted = {var: f"${{{{ inputs.{name} }}}}" for var, name in expected.items()}
     if file != OSWORLD:
         wanted["MODEL"] = f"${{{{ {MODEL} }}}}"

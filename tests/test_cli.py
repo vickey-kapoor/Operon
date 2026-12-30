@@ -1523,7 +1523,7 @@ async def test_the_next_prompt_takes_over_the_read_left_open(monkeypatch, early,
 
     def out(line: str) -> None:
         lines.append(line)
-        if line.startswith("[y] approve"):
+        if line.startswith("[y] approve") and lines.count(line) == 1:  # the first time it is shown
             now[0] += after
             typed.put("n" if after >= 0.5 else "")
         elif line.startswith("Not used") and now[0] and after < 0.5:
@@ -1543,6 +1543,8 @@ async def test_the_next_prompt_takes_over_the_read_left_open(monkeypatch, early,
 
     assert client.approved == 0 and client.declined == [None]
     dropped = early or after < 0.5
+    asked_again = sum(line.startswith("[y] approve") for line in lines)
+    assert asked_again == (2 if not early and after < 0.5 else 1)  # shown again after a line dropped as too soon
     assert any(line.startswith("Not used") for line in lines) is dropped
     assert len(asked) == (2 if dropped else 1)  # one reader: a second read only after a line was dropped
 

@@ -355,14 +355,15 @@ class _Reader:
         self._read: asyncio.Future[str] | None = None
         self._left = False
         self._took = False  # the thread holds a line for the prompt that was shown when it read it
-        self._taken_over: float | None = None  # when the prompt that took the open read over was shown
+        # When the prompt that took the open read over was shown, and its words.
+        self._taken_over: tuple[float, str] | None = None
 
     def open(self, prompt: str) -> asyncio.Future[str]:
         """Show ``prompt``; the future gets the line typed after it."""
         with self._lock:
             take_over = self._left and self._read is not None and not self._read.done()
             self._left = False
-            self._taken_over = _clock() if take_over else None
+            self._taken_over = (_clock(), prompt) if take_over else None
         if take_over and self._read is not None:
             self._out(prompt)
             return self._read
@@ -393,11 +394,14 @@ class _Reader:
             while True:
                 line = self._ask(prompt)
                 with self._lock:
-                    at = self._taken_over  # also catches a line read before that prompt and not yet recorded
-                    if not self._left and (at is None or _clock() - at >= _TOO_SOON_S):
+                    # Also catches a line read before that prompt and not yet recorded.
+                    soon = self._taken_over is not None and _clock() - self._taken_over[0] < _TOO_SOON_S
+                    if not self._left and not soon:
                         self._took = True
                         break
                     self._out(_NOT_USED)
+                    if not self._left and self._taken_over is not None:
+                        self._out(self._taken_over[1])  # the question still waits for its answer
                 prompt = ""
         except BaseException as exc:  # Ctrl+C and end of input reach whoever reads the line
             read.set_exception(exc)

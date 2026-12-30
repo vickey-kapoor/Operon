@@ -49,6 +49,9 @@ class RunContext:
     override_hint: str | None = None
     # When the hint arrived, on the same count as ``person_notes``, so the two keep their order (KAN-407).
     override_hint_seq: int = 0
+    # A correction still unread when a give-up began to wait (KAN-634): the next step reads it, but it is no
+    # reply to that wait. (arrival number, text)
+    earlier_hint: tuple[int, str] | None = None
     arrivals: int = 0
     # What the person decided that the next step has not read yet (KAN-395): (arrival number, sentence).
     decisions: list[tuple[int, str]] = field(default_factory=list)

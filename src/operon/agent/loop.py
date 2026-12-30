@@ -4242,6 +4242,7 @@ class AgentLoop:
             state.give_up_wait = wait
             state.gave_up_waits += 1
             state.pause_reason = state.hitl_message = wait.said
+            run_control.set_aside_hint(run_id)  # before the run reads as waiting: queued until now is no reply
 
         _trace("  8 LOG", f"StepLog -> run.jsonl  final_status={final_status.value!r}")
         with ending_in_step():  # the step row is written; this ending must not clear its done

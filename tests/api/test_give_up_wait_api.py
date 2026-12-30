@@ -262,6 +262,41 @@ async def test_an_older_queued_message_does_not_make_a_yes(monkeypatch, tmp_path
     assert "sent while it was giving up" in control.peek_person_note(run_id)
 
 
+@pytest.mark.parametrize("how", ["answer", "hand_back"])
+async def test_a_correction_typed_before_the_give_up_is_no_reply_to_it(monkeypatch, tmp_path, how) -> None:
+    async with _client() as client:
+        loop, _ = _make(monkeypatch, tmp_path, [CLICK_SAVE, STOP, CLICK_SAVE])
+        choose = loop.policy_service.choose_action
+
+        async def typed_while_it_gives_up(*args, **kwargs):
+            decision = await choose(*args, **kwargs)
+            if decision.action.action_type is ActionType.STOP:
+                control.set_override_hint(run_id, "use the blue one")  # the live view, while the step runs
+            return decision
+
+        loop.policy_service.choose_action = typed_while_it_gives_up
+        run_id = (await _start(client))["run_id"]
+        await _step(loop, run_id, 2)
+
+        resume = await client.post("/resume", json={"run_id": run_id})
+        approve = await client.post(f"/app/api/runs/{run_id}/approve", json={})
+        assert (resume.status_code, approve.status_code) == (409, 409)
+        assert (await loop.run_store.get_run(run_id)).status is RunStatus.WAITING_FOR_USER
+
+        if how == "answer":
+            await client.post(f"/app/api/runs/{run_id}/answer", json={"text": "try Bing"})
+        else:
+            await client.post(f"/app/api/runs/{run_id}/takeover")
+            await client.post(f"/app/api/runs/{run_id}/handback", json={"note": "try Bing"})
+        hints: list[str] = []
+        loop.perception_service.add_advisory_hints = lambda said, **kwargs: hints.extend(said)
+        await _step(loop, run_id)
+
+    read = "\n".join(hints)
+    assert "use the blue one" in read and "try Bing" in read
+    assert control.consume_override_hint(run_id) is None
+
+
 async def test_a_resume_that_brings_its_own_words_goes_on(monkeypatch, tmp_path) -> None:
     async with _client() as client:
         loop, _ = _make(monkeypatch, tmp_path)

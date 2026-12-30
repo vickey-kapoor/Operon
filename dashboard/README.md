@@ -35,7 +35,7 @@ rest, closed: failed tasks, tasks with no score, the parts of a full-list pass a
 sample has a table of every task, and ScreenSpot-Pro a table of every run. A run in a table opens to its own panel
 (cost first, then its tasks, screenshots and traces). A part that was not saved reads "Not logged", never $0, and the
 total then ends in "+" ("$0.12+"), as does a run with lost calls and a GPT run that did not record lost calls
-(its cost count was too low), unless the run is in `run_lost_calls` (see [Lost model calls](#lost-model-calls)). What
+(its cost count was too low), unless the run is in the table `lost_calls` (see [Lost model calls](#lost-model-calls)). What
 its lost calls cost then shows as its own row ("Three lost answers (API)") and is part of the run's total, its cost per
 passed task and the Model column of the parts and runs tables. The VM's cost is its time
 at list price, without credits, until `cloud_run_costs` has what Google billed for it (KAN-545); the network line is $0.00 from Google's last report and the disk ($15 a month, one
@@ -79,9 +79,10 @@ tasks. Earlier runs of any other model still in the database are not shown.
 - `api/runcosts.js` (`GET /api/runcosts`): what each paid workflow run cost (table `run_costs`, KAN-521, KAN-543): VM time and price and what the model cost may lack; never the jobs list. An empty list before the table exists. Also `lost`, what runs' lost model calls cost (see [Lost model calls](#lost-model-calls)).
 - `api/judge.js` (`GET /api/judge`): judge checks saved by `python -m evals.judge_check run labels.jsonl --save`, with what their judge calls cost. The page does not read it (KAN-543).
 - `api/freescore.js` (`GET /api/freescore`): the nightly free score (table `free_scores`, KAN-248), one row per night with its verdict line, merged PRs and the scenario and replay numbers; an empty list before the table exists. The page does not read it (KAN-543).
-- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from Vercel Global Config. `server/bill.js` reads and checks it, and replaces the typed Google Cloud, Azure and Gemini items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
+- `api/bill.js` (`GET /api/bill`): the monthly bill (KAN-514), read from the database table `typed_bill`. `server/bill.js` reads and checks it, and replaces the typed Google Cloud, Azure and Gemini items with the costs the clouds billed, from the database table `cloud_costs` (KAN-545, `evals/cloud_bill.py`); a typed item stays until that month's billed records hold every day from the 1st through its last day, or through 3 days before today if that is earlier (days are UTC). With nothing typed, the billed item shows at once and says when not all days are in yet.
 - `api/blob.js` (`GET /api/blob?url=<blob url>`): one screenshot or trace from the private Blob store.
 - `server/db.js`: the Postgres pool the routes share, from `DASHBOARD_DATABASE_URL` (read-only role), else `DATABASE_URL`.
+- `schema/typed_costs.sql`: the tables written by hand (`typed_bill`, `lost_calls`, `cost_log`).
 - `scripts/blob-upload.mjs`: uploads screenshots and traces to Vercel Blob for the importer.
 
 ## Monthly bill
@@ -92,14 +93,26 @@ of their own (`#cost/models`, `#cost/cloud`) with each item, what it is made of 
 runs: what one run cost is on its page under Results. Monthly plans such as Claude or Grok are not included.
 
 Google Cloud, Azure and Gemini amounts come from their billed records when the database has them (KAN-545,
-`cloud_costs`; see [Billed amounts](#billed-amounts)); the other numbers live in Vercel Global Config (included on the Hobby plan, which has limits: one store, 250 writes and
-50,000 reads a month). Create the store, connect it to the `operon-evals` project so the environment variable
-`GLOBAL_CONFIG` holds its connection string (`https://global-config.vercel.com/<id>?token=<token>`), and redeploy.
-The token is a secret. **This repository is public: real amounts, item names and notes never go in it**, only in
-the store.
+`cloud_costs`; see [Billed amounts](#billed-amounts)); the other figures are typed by hand into the same Neon database.
+**This repository is public: real amounts, item names and notes never go in it**, only in the database.
 
-Each month is one key, `bill_YYYY-MM`. `api/runcosts.js` reads the key `run_lost_calls` of the same store (see
-[Lost model calls](#lost-model-calls)); other keys are ignored. The numbers below are made up:
+To set up, apply `schema/typed_costs.sql` in the Neon SQL editor (or connector), as the owner. It is safe to apply
+again. It makes three tables: `typed_bill` (one row per month), `lost_calls` (see [Lost model calls](#lost-model-calls))
+and `cost_log` (plans and weekly history; the site never reads it). It also lets the `dashboard_ro` role read the first
+two, if the role exists; if you make the role later, apply the file again.
+
+To write a month, run an upsert in the SQL editor. `month` is `YYYY-MM` (rows with any other key are ignored), and
+`value` is the month's JSON:
+
+```sql
+INSERT INTO typed_bill (month, value) VALUES ('2026-12', $json$
+  {"month": "2026-12", "updated_at": "2026-12-25T03:00:00Z", "cap_usd": 100,
+   "items": [{"group": "Other", "item": "Example tool", "usd": 1.23, "basis": "from you", "counted": true}]}
+$json$)
+ON CONFLICT (month) DO UPDATE SET value = EXCLUDED.value, saved_at = now();
+```
+
+A new value replaces the whole month. A fuller `value`, with made-up numbers:
 
 ```json
 {
@@ -121,7 +134,7 @@ Each month is one key, `bill_YYYY-MM`. `api/runcosts.js` reads the key `run_lost
 
 A month is left out whole, and the page says why, when it breaks any of these rules:
 
-- `month` matches the key; `updated_at` is an ISO date-time with `Z` or an offset; `cap_usd` is a number above 0.
+- `month` matches the row's `month` column; `updated_at` is an ISO date-time with `Z` or an offset; `cap_usd` is a number above 0.
 - `items` has at least one cost, and no two share a `group` and `item`.
 - `group` is `Model APIs`, `Cloud` or `Other`, and `item` is a name.
 - `usd` is a number (negative for a refund) or `null` when not known, never missing.
@@ -152,14 +165,16 @@ items starting with `Gemini` (from Google's Gemini services).
 ## Lost model calls
 
 A call Operon gave up on can still be billed. When a paid run has been compared with the provider's own usage report,
-the difference goes in the same store as the bill, in the key `run_lost_calls`. The numbers below are made up:
+the difference goes in the table `lost_calls`, one row per run. The numbers below are made up:
 
-```json
-{"updated_at": "2026-12-27T06:00:00Z",
- "runs": {"77": {"usd": 1.23, "count": 2, "note": "Example sentence"}, "78": {"usd": 0, "count": 0}}}
+```sql
+INSERT INTO lost_calls (run_id, entry) VALUES
+  ('77', '{"usd": 1.23, "count": 2, "note": "Example sentence"}'),
+  ('78', '{"usd": 0, "count": 0}')
+ON CONFLICT (run_id) DO UPDATE SET entry = EXCLUDED.entry;
 ```
 
-A key of `runs` is the GitHub workflow run id. `usd` is what the run's lost calls cost (a number, 0 or more), `count`
+`run_id` is the GitHub workflow run id. `usd` is what the run's lost calls cost (a number, 0 or more), `count`
 how many there were (a whole number), both 0 when nothing was missing, and `note` optional text. A bad entry is skipped
 and the server log names its run id. For a run with an entry, the page shows the cost as its own row, adds it to the
 totals, and no longer marks the model cost as too low for lost calls; other gaps still do. When one workflow run holds
@@ -174,7 +189,7 @@ project, or someone holding a shareable link, can open the page or the API. With
 protection turned off everything is public, screenshots included, so keep it on.
 The local `npm run dev` server listens on 127.0.0.1 only.
 
-The page also reads the bill storage, and the bill amounts are behind the same Vercel login, so keep protection on.
+The bill amounts are behind the same Vercel login, so keep protection on.
 
 The page only reads the database, so give Vercel a read-only role rather than the
 owner connection string the importer uses. In the Neon SQL editor:
@@ -187,6 +202,8 @@ GRANT SELECT ON bench_runs, bench_task_results TO dashboard_ro;
 -- After the first `judge_check run --save` creates it:
 GRANT SELECT ON judge_checks TO dashboard_ro;
 ```
+
+`schema/typed_costs.sql` grants `SELECT` on `typed_bill` and `lost_calls` itself (see [Monthly bill](#monthly-bill)).
 
 The `free_scores` table (KAN-248) needs no step here: the importer grants `SELECT` on it to `dashboard_ro` itself when it makes the table, and skips the grant when the role does not exist.
 

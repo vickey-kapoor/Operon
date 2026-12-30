@@ -1,7 +1,7 @@
 // GET /api/runcosts: what each paid workflow run cost (KAN-521, KAN-543): its VM time and list price, and what the
 // model cost of its reports may lack. One row per workflow run; the page never needs the jobs list.
 // `billed_vm_usd` is the VM cost Google billed for the run, once its records reach far enough (KAN-545).
-// `lost` adds what each run's lost model calls cost (server/lostcalls.js).
+// `lost` adds what each run's lost model calls cost (server/lostcalls.js, table lost_calls).
 import { db, handle } from "../server/db.js";
 import { readLost } from "../server/lostcalls.js";
 

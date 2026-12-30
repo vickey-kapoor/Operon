@@ -1,6 +1,7 @@
-// The monthly bill, typed into Vercel Global Config as one key per month (bill_2026-12). GLOBAL_CONFIG is that
-// store's connection string; its token is a secret, so neither is ever logged or sent to the page.
-const KEY = /^bill_(\d{4}-(0[1-9]|1[0-2]))$/;
+// The monthly bill, typed into the database table typed_bill, one row per month (dashboard/schema/typed_costs.sql).
+import { typedRows, WAIT_MS, within } from "./db.js";
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const GROUPS = ["Model APIs", "Cloud", "Other"];
 export const BASES = ["billed", "estimated", "from you", "free plan", "unknown"];
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
@@ -8,41 +9,24 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 
-export async function readBill(connection = process.env.GLOBAL_CONFIG) {
-  if (!connection?.trim()) return { configured: false, months: [], skipped: [] };
+export async function readBill() {
+  let rows;
+  try {
+    rows = await within(WAIT_MS, typedRows("typed_bill", "SELECT month, value FROM typed_bill"));
+  } catch (err) {
+    // Only the code or the error's name: its message can name the database's user or host.
+    console.error("Could not read the bill storage:", err.code ?? err.name);
+    throw Object.assign(new Error("Could not read the bill storage"), { status: 502 });
+  }
+  if (rows === null) return { configured: false, months: [], skipped: [] };
   const months = [];
   const skipped = [];
-  const entries = Object.entries(await readItems(connection.trim())).filter(([key]) => KEY.test(key));
-  for (const [key, value] of entries.sort(([a], [b]) => b.localeCompare(a))) {
-    const month = key.match(KEY)[1];
+  for (const { month, value } of rows.filter((r) => MONTH.test(r.month)).sort((a, b) => b.month.localeCompare(a.month))) {
     const reason = problem(value, month);
     if (reason) skipped.push({ month, reason });
     else months.push(known(value));
   }
   return { configured: true, months, skipped };
-}
-
-export async function readItems(connection) {
-  let status;
-  try {
-    const url = new URL(connection);
-    const token = url.searchParams.get("token");
-    if (url.protocol !== "https:" || !token) throw new TypeError();
-    const response = await fetch(`${url.origin}${url.pathname.replace(/\/+$/, "")}/items`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5000),
-    });
-    status = response.status;
-    if (response.ok) {
-      const items = await response.json();
-      if (isObject(items)) return items;
-    }
-    throw new Error();
-  } catch (err) {
-    // Only the status or the error's name: its message can hold the connection string.
-    console.error("Could not read the bill storage:", status ?? err.name);
-    throw Object.assign(new Error("Could not read the bill storage"), { status: 502 });
-  }
 }
 
 // Why a month is left out, or null. A reason never repeats an amount.

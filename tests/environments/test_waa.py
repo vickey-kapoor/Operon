@@ -271,7 +271,7 @@ def test_a_failed_windows_launch_is_reported_as_failed_and_as_input(monkeypatch,
     executor, posts = _reply_executor(tmp_path, reply, WINDOWS_GUEST)
     result, did_input = asyncio.run(executor._execute_one(AgentAction(action_type=ActionType.LAUNCH_APP, text="notepad")))
     assert not result.success and did_input and posts
-    assert result.detail.startswith("VM refused launch_app: ")
+    assert result.detail.startswith("VM refused launch_app: the launch may have run: ")
 
 
 def test_a_linux_launch_ignores_the_reply_as_before(monkeypatch, tmp_path):

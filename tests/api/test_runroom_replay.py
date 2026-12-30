@@ -133,6 +133,17 @@ const row = (key, step, url, extra) => ({ key, data: Object.assign({ step, label
   press("replay-btn");
   await answer(fetches.length - 1, 404);
   out.failed = seen().note;
+  // The run works again: the replay ends by itself and the keyboard leaves its hidden bar.
+  press("replay-btn");
+  ctx.lastRun = { environment: "desktop", done: false, over: true };
+  ctx.syncReplay();
+  out.stillOver = $("replay-bar").hidden;
+  ctx.lastRun = { environment: "desktop", done: false, over: false };
+  ctx.syncReplay();
+  out.resumed = [$("replay-bar").hidden, $("replay-btn").hidden, ctx.view.picked, doc.activeElement === $("message-input")];
+  ctx.lastRun = { environment: "desktop", done: true };
+  ctx.syncReplay();
+  press("replay-btn");
   ctx.freeStepLog();
   out.freed = [$("replay-bar").hidden, revoked.length === made];
   console.log(JSON.stringify(out));
@@ -177,4 +188,6 @@ def test_the_player_shows_only_the_picture_of_its_step(tmp_path: Path) -> None:
     assert out["withheld"] == [True, {"picture": "", "note": note, "count": "Step 3 of 3", "label": "move 3"}, True]
     assert out["closed"] == [True, True, None, True]
     assert out["failed"] == "The picture could not be loaded."
+    assert out["stillOver"] is False
+    assert out["resumed"] == [True, True, None, True]
     assert out["freed"] == [True, True]

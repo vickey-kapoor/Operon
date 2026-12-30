@@ -2163,6 +2163,13 @@
     var keys = replayKeys();
     showReplayButton();
     if (!replay.key) return;
+    if (lastRun && !lastRun.done && !lastRun.over) { // it is working again: back to the live picture
+      var had = $("replay-bar").contains(document.activeElement);
+      var mark = markKeyboard();
+      quitReplay(false);
+      if (had) lateFocus(mark, $("large").open ? $("large-close") : $("message-input"));
+      return;
+    }
     wantShot(stepLog.rows[replay.key]);
     describeReplayStep(keys);
   }

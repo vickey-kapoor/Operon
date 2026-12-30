@@ -28,6 +28,7 @@ from operon.agent.done_proof import (
     sent_chars,
     typed_part_uncounted,
 )
+from operon.agent.pause_words import show_hidden
 from operon.agent.running_plan import with_plan_answer
 from operon.agent.structure import ACT_ON_CONTROLS, READ_CONTROLS
 from operon.agent.structure import summary as structure_summary
@@ -38,7 +39,14 @@ from operon.agent.structure.runner import (
 )
 from operon.agent.subtask_planner import REPORTED_LABEL, REPORTED_REASON
 from operon.agent.task_note import enter_failed, tried_to
-from operon.agent.tools import HTTP_GET, LIST_DIR, READ_FILE, RUN_SHELL, WRITE_FILE
+from operon.agent.tools import (
+    FILE_TOOLS,
+    HTTP_GET,
+    LIST_DIR,
+    READ_FILE,
+    RUN_SHELL,
+    WRITE_FILE,
+)
 from operon.agent.tools import summary as tool_summary
 from operon.api.run_export import effective_secret_steps, screenshot_is_secret
 from operon.core.answer_text import safe_to_unmark
@@ -417,6 +425,18 @@ def _note_approval(ctx: FeedContext, step_index: int) -> None:
             ctx.approved.discard(mark)
 
 
+def _ran_text(ctx: FeedContext, tool: str, args: dict[str, Any]) -> str:
+    """What a tool card says ran. A shell command or a file path is shown exactly, not as the one-line
+    summary, which joins whitespace (KAN-501): hidden characters are written out, and so are a path's line
+    breaks, since the page reads it back as one line. Masked first, so a stored secret still matches."""
+    name, keep = ("command", "\n\t") if tool == RUN_SHELL else ("path", "") if tool in FILE_TOOLS else ("", "")
+    exact = args.get(name)
+    if isinstance(exact, str) and exact:
+        return show_hidden(_mask(ctx, f"{tool}: {exact}", RAN_LIMIT, keep_whitespace=True), keep=keep)
+    summarize = structure_summary if tool in (READ_CONTROLS, ACT_ON_CONTROLS) else tool_summary
+    return _mask(ctx, summarize(tool, args), RAN_LIMIT)
+
+
 def _tool_cards(ctx: FeedContext, entry: Any) -> list[dict[str, Any]]:
     executed = entry.executed_action
     outputs = getattr(executed, "tool_outputs", None) or []
@@ -426,13 +446,9 @@ def _tool_cards(ctx: FeedContext, entry: Any) -> list[dict[str, Any]]:
     for index, out in enumerate(outputs):
         leaf = leaves[index] if index < len(leaves) else None
         args = (getattr(leaf, "tool_args", None) or {}) if leaf is not None else {}
-        if out.tool in (READ_CONTROLS, ACT_ON_CONTROLS):
-            ran = structure_summary(out.tool, args)
-        else:
-            ran = tool_summary(out.tool, args)
         cards.append({
             "name": out.tool,
-            "ran": _mask(ctx, ran, RAN_LIMIT),
+            "ran": _ran_text(ctx, out.tool, args),
             "result": _mask(ctx, out.output, RESULT_LIMIT, keep_whitespace=True),
             "ok": out.ok,
             "approval": approval,

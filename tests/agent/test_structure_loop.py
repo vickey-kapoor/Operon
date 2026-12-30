@@ -693,6 +693,26 @@ async def test_a_long_label_or_option_shows_a_mark_where_it_is_cut() -> None:
     assert text.count("…") == 2 and "x" * 100 not in text
 
 
+def test_a_typing_question_says_the_typed_text_is_left_out() -> None:
+    """KAN-501: the person is told something is typed that the question does not show."""
+    from operon.agent.loop import _control_summary
+
+    args = {"op": "type", "control": "a1", "role": "textbox", "name": "Email", "value": "secret words"}
+    ref = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args=args)
+    assert _control_summary(ref) == 'type a1 textbox "Email" (typed text not shown)'
+    assert "not shown" not in _control_summary(ref, full=True) and "secret words" not in _control_summary(ref, full=True)
+
+
+def test_a_control_question_shows_invisible_characters_in_the_name_and_option() -> None:
+    """KAN-501: a zero-width or bidi character in the page's words cannot hide or reorder them."""
+    from operon.agent.loop import _control_summary
+
+    args = {"op": "select", "control": "a1", "role": "combobox", "name": "Pay\u200b now", "option": "\u202eon"}
+    ref = AgentAction(action_type=ActionType.TOOL, tool="act_on_controls", tool_args=args)
+    assert _control_summary(ref) == 'select a1 combobox "Pay\\u200b now" option "\\u202eon"'
+    assert "\u200b" in _control_summary(ref, full=True) and "\u202e" in _control_summary(ref, full=True)
+
+
 async def test_a_typed_leafs_phrase_is_kept_when_only_another_control_carries_one(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = FakeStructureBackend([SAVE, DELETE])
     batch = _batch(

@@ -430,7 +430,8 @@ def _shorten(text: str, limit: int = 80) -> str:
 
 
 def _control_summary(control: AgentAction, *, full: bool = False) -> str:
-    """One structure control for a person to approve: op, id, role, label (and option); never a typed value.
+    """One structure control for a person to approve: op, id, role, label (and option); never a typed value,
+    and a "type" says so. A person's line has line breaks and hidden characters written out (KAN-501).
 
     ``full`` keeps the whole label and option (the intent check judges the same text the trust gate did);
     otherwise both are masked before the cut, since the text is saved with the pause (KAN-425). ``full`` also
@@ -445,8 +446,11 @@ def _control_summary(control: AgentAction, *, full: bool = False) -> str:
     if args.get("option"):
         option = cut(str(args["option"]))
         summary += f" option {mark(option)}" if full else f' option "{option}"'
+    if not full and args.get("op") == "type":
+        summary += " (typed text not shown)"
     phrase = control.typed_phrase if isinstance(control, ControlAction) else None
-    return summary + (f' [typed text matches "{phrase}"]' if phrase else "")
+    line = summary + (f' [typed text matches "{phrase}"]' if phrase else "")
+    return line if full else show_hidden(_one_line(line))
 
 
 def _acts_on_controls(action: AgentAction) -> bool:
@@ -4822,10 +4826,10 @@ class AgentLoop:
             # JSON keeps child boundaries unambiguous whatever text the children carry.
             return "batch" + json.dumps([self._gate_fingerprint(child) for child in action.actions or []])
         fingerprint = f"{action.action_type.value}|{self._trust_gate.describe(action)}"
-        if action.action_type is ActionType.TOOL and action.tool in STRUCTURE_TOOL_NAMES and action.tool_args:
-            # Typed values and chosen options are what the gate judged, but the stored fingerprint holds only a
-            # digest of them: a re-decided call with other values is another call (KAN-270). The digest is an
-            # unsalted SHA-256, not a secret store.
+        if action.action_type is ActionType.TOOL and action.tool_args:
+            # ``describe`` joins whitespace, lowercases and leaves out a file's content and a control's typed
+            # value, so a yes is bound to a digest of the exact arguments: another command, content, path case
+            # or value is another call (KAN-270, KAN-501). The digest is an unsalted SHA-256, not a secret store.
             fingerprint += "|args:" + hashlib.sha256(
                 json.dumps(action.tool_args, sort_keys=True, default=str).encode()
             ).hexdigest()

@@ -14,9 +14,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from operon.agent.backends.model_adapter.registry import (
+    ModelRegistryError,
+    resolve_profile,
+)
 from operon.agent.policy.trust_gate import resolve_permission_mode
 from operon.agent.subtask_planner import PlannerConfigError, check_planner_config
 from operon.agent.tools import TOOL_NAMES, enabled_tools
+from operon.clients.anthropic import history_is_append_only
 from operon.core.settings import (
     HELPER_MODELS,
     TASK_GUARDS,
@@ -199,6 +204,19 @@ class _Where:
     base: Settings
 
 
+def _server_model_is_append_only(base: Settings, environment: str) -> bool:
+    """Whether ``environment`` runs on the server's model profile and that is a Claude sent no extra pictures
+    (KAN-539)."""
+    backend = base.desktop_backend if environment == "desktop" else base.browser_backend
+    if backend != "model" or not base.model_profile:
+        return False
+    try:
+        profile = resolve_profile(base.model_profile)
+    except ModelRegistryError:  # starting a run says what is wrong with it
+        return False
+    return profile.adapter == "claude_native" and history_is_append_only(profile.model)
+
+
 def _no_effect(name: str, where: _Where) -> str | None:
     """Why ``name`` does nothing for this task's environment and model, on or off, or None."""
     base, environment = where.base, where.environment
@@ -220,6 +238,8 @@ def _no_effect(name: str, where: _Where) -> str | None:
         return f"Only on screens {base.zoom_min_side} pixels or wider. The hidden browser is smaller."
     if name == "smart_capture" and provider == "anthropic":  # a picked Claude gets no extra pictures (KAN-626)
         return "Not with a Claude model."
+    if name == "smart_capture" and where.model is None and _server_model_is_append_only(base, environment):
+        return "Not with a Claude 5.6 model."
     if name == "batch_hint" and provider == "openai":
         return "Not with a GPT model."
     if name == "stuck_model" and model == (base.stuck_model.strip() or STUCK_MODEL):

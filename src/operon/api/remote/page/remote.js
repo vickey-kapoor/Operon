@@ -106,6 +106,9 @@ function render(run) {
   if (waiting) {
     question = waiting.question || null;
     $("waiting-reason").textContent = waiting.reason;
+    const choices = waiting.choices || [];
+    $("waiting-choices").hidden = !choices.length;
+    $("waiting-choices").textContent = choices.length ? "Possible answers: " + choices.join(" / ") : "";
     const asked = waiting.kind === "question";
     $("answer-form").hidden = !asked;
     $("yes-no").hidden = asked || !question;

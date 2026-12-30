@@ -167,6 +167,34 @@ def test_the_question_card(tmp_path: Path, script: str) -> None:
     assert done.returncode == 0, done.stderr
 
 
+PHONE = JS.parents[1] / "remote" / "page" / "remote.js"
+PHONE_DRIVER = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const ids = {};
+const $ = (id) => ids[id] || (ids[id] = { textContent: "", hidden: false, replaceChildren() {} });
+const ctx = { $, question: null, document: {} };
+vm.createContext(ctx);
+vm.runInContext(src.slice(src.indexOf("function render(run)"), src.indexOf("// The picture needs")), ctx);
+const show = (waiting) => ctx.render({ intent: "i", state_label: "s", step_count: 1, max_steps: 2, steps: [], waiting });
+const line = $("waiting-choices");
+show({ kind: "question", reason: "Which?", question: "q1", choices: ["<b>Yes, today</b>", "No"] });
+if (line.hidden || line.textContent !== "Possible answers: <b>Yes, today</b> / No") throw new Error(line.textContent);
+show({ kind: "question", reason: "Which?", question: "q2" });
+if (!line.hidden || line.textContent) throw new Error("the last question's answers stayed");
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+def test_the_phone_page_shows_the_possible_answers_as_text(tmp_path: Path) -> None:
+    assert '<p id="waiting-choices" hidden>' in (PHONE.parent / "index.html").read_text(encoding="utf-8")
+    driver = tmp_path / "phone.js"
+    driver.write_text(PHONE_DRIVER, encoding="utf-8")
+    done = subprocess.run(["node", str(driver), str(PHONE)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
 class _Client:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
@@ -213,3 +241,14 @@ async def test_the_terminal_answers_or_continues(typed, call) -> None:
 
     assert client.calls == [call] and printed[0] == "Operon has a question: Which?"
     assert "password or code" in " ".join(printed + asked) and "/take" in asked[0]
+    assert not any("Possible answers" in line for line in printed)
+
+
+async def test_the_terminal_lists_the_possible_answers_and_still_takes_typed_words() -> None:
+    client, printed = _Client(), []
+    waiting = {"kind": "question", "reason": "Which?", "question": "q1", "choices": ["Yes, today", "No", "Later"]}
+
+    await cli._answer(client, "r", waiting, lambda _prompt: "2", printed.append)
+
+    assert printed[1] == "Possible answers: Yes, today / No / Later"
+    assert client.calls == [("answer", "2", "q1")]  # a number is just words: nothing is picked by it

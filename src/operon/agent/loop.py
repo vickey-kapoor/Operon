@@ -3059,14 +3059,15 @@ class AgentLoop:
 
     def _naming_held_actions(self, ctx: StepContext, decision: PolicyDecision) -> PolicyDecision:
         """The model's question plus the calls a backend holds for a yes (Gemini's require_confirmation);
-        unchanged when it holds none."""
+        unchanged when it holds none. Ready-made answers are dropped then: a "Yes" button under "A yes runs"
+        would read as the approval it is not (KAN-633)."""
         held = self._held_action(ctx.run_id)
         if held is None:
             return decision
         held = self._apply_monitor_origin(held, ctx.perception)
         # The model's words stay on one line, so they cannot draw a list of their own (KAN-486).
         text = f"{_one_line(_masked_or_withheld(decision.action.text or ''))} {_yes_runs(self._named_actions(ctx.run_id, held))}"
-        return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text})})
+        return decision.model_copy(update={"action": decision.action.model_copy(update={"text": text, "choices": None})})
 
     def _held_words(self, ctx: StepContext) -> PauseAction | None:
         """KAN-584: the plain words for the action a gate pause holds: the step's action, or, when the model

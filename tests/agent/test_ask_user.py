@@ -376,3 +376,15 @@ async def test_a_secret_in_a_choice_offers_no_buttons_and_is_saved_nowhere(tmp_p
     assert any(p.name == "run.jsonl" for p in saved)
     for path in saved:
         assert value.encode() not in path.read_bytes(), path
+
+
+async def test_no_choices_under_a_question_that_says_what_a_yes_runs(tmp_path, on, monkeypatch) -> None:
+    backend, _ = _browser([_reply(_offer(["Yes", "No"]))])
+    loop, _, _ = _loop(tmp_path, backend)
+    held = AgentAction(action_type=ActionType.CLICK, x=1, y=1)  # what a backend holds until a yes
+    monkeypatch.setattr(backend, "held_action", lambda *args, **kwargs: held)
+
+    record = await _step(loop, await _start(loop))
+
+    assert "A yes runs: click" in record.pause_reason
+    assert record.model_choices == [] and "choices" not in _waiting(loop, record)

@@ -314,3 +314,9 @@ def test_a_dry_run_has_no_cost_to_record(tmp_path: Path) -> None:
     _row(tmp_path, "easy-1", "gemini", dry_run=True)
     with pytest.raises(UnusableReport):
         prepare(live.write_report(tmp_path), {})
+
+
+def test_a_start_plan_call_with_no_usage_may_be_missing_from_the_cost(tmp_path) -> None:
+    assert not live.calls_may_be_missing(tmp_path)
+    (tmp_path / "planner_raw.txt").write_text("(no answer: timeout)", encoding="utf-8")
+    assert live.calls_may_be_missing(tmp_path)

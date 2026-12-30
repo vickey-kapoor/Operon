@@ -758,3 +758,11 @@ def test_kan_513_a_run_that_never_asks_the_judge_needs_no_judge_price(tmp_path, 
     with pytest.raises(Reached):
         live_bench.main(["--out-dir", str(tmp_path), "--judge-model", "no-such-judge"],
                         default_suite=suite, default_mode=mode)
+
+
+def test_run_usage_counts_the_start_plan_call_that_left_no_usage(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(live_bench, "_run_dir", lambda run_id: tmp_path / run_id)
+    (tmp_path / "run-1").mkdir()
+    (tmp_path / "run-1" / "planner_raw.txt").write_text("(no answer: timeout)", encoding="utf-8")
+
+    assert live_bench.run_usage("run-1")["steps_without_usage"] == 1

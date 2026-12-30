@@ -350,7 +350,8 @@ def run_usage(run_id: str) -> dict:
     unreadable = 0
     steps_without_usage = 0
     lost: list[dict] = []
-    for step in sorted(_run_dir(run_id).glob("step_*")):
+    # The run folder itself holds the start plan's sent call that left no usage (KAN-443).
+    for step in [_run_dir(run_id), *sorted(_run_dir(run_id).glob("step_*"))]:
         if step_missing_usage(step):
             steps_without_usage += 1
     usage_files = sorted(_run_dir(run_id).glob("step_*/*_usage.json"))

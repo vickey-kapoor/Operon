@@ -720,3 +720,13 @@ def test_a_machine_that_died_with_nothing_uploaded_costs_an_unknown_amount_on_mo
     row = conn.calls[-1][1]
     assert row["vm_cost_usd"] > 0 and row["model_cost_usd"] is None
     assert json.loads(row["model_cost_gaps"]) == ["no_report"]
+
+
+def test_the_runners_count_the_start_plan_call_that_left_no_usage(tmp_path) -> None:
+    from evals import bench_runner
+
+    (tmp_path / "run-1").mkdir()
+    (tmp_path / "run-1" / "planner_raw.txt").write_text("(no answer: timeout)", encoding="utf-8")
+
+    assert bench_runner.run_usage_gaps("run-1", tmp_path)["steps_without_usage"] == 1
+    assert bench_runner._run_folders(str(tmp_path)) == {"run-1"}  # a run stopped there still gets a row

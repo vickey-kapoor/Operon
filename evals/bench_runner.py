@@ -713,7 +713,8 @@ def run_usage_gaps(run_id: str | None, runs_root: str | Path | None = None) -> d
     if not run_id or runs_root is None:
         return gaps
     run_dir = Path(runs_root) / run_id
-    for step in sorted(run_dir.glob("step_*")):
+    # The run folder itself holds the start plan's sent call that left no usage (KAN-443).
+    for step in [run_dir, *sorted(run_dir.glob("step_*"))]:
         names = {raw.name.split("_raw.", 1)[0] for raw in step.glob("*_raw.*")}
         if any(not (step / f"{n}_usage.json").exists() and not _no_model_call(step, n) for n in names):
             gaps["steps_without_usage"] += 1
@@ -868,7 +869,7 @@ def _run_folders(runs_root: str) -> set[str]:
     root = Path(runs_root)
     if not root.is_dir():
         return set()
-    return {p.name for p in root.iterdir() if p.is_dir() and (any(p.glob("step_*")) or (p / "planner_usage.json").is_file())}
+    return {p.name for p in root.iterdir() if p.is_dir() and (any(p.glob("step_*")) or any((p / n).is_file() for n in ("planner_usage.json", "planner_raw.txt")))}
 
 
 # KAN-543: what evals.stopped_cost reads to keep the cost of a task whose process was killed.

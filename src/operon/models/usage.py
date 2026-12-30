@@ -100,7 +100,7 @@ NO_MODEL_CALL = "No model call"
 
 
 def step_missing_usage(step: Path) -> bool:
-    """A step folder with a saved model response (``<name>_raw.*``) but no ``<name>_usage.json``,
+    """A step folder (or the run folder, for the start plan's call) with a saved model response (``<name>_raw.*``) but no ``<name>_usage.json``,
     so its cost is missing from a run's total (KAN-177). Steps that made no model call do not count."""
     for name in {raw.name.split("_raw.", 1)[0] for raw in step.glob("*_raw.*")}:
         if (step / f"{name}_usage.json").exists():

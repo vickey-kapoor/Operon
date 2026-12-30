@@ -30,6 +30,7 @@ from operon.agent.done_check import (
     MAX_DONE_CHECKS,
     DoneCheckResult,
     check_done,
+    done_check_prompt,
     rejection_note,
 )
 from operon.agent.done_proof import (
@@ -84,6 +85,7 @@ from operon.agent.perception.smart_capture import ReducedScreen
 from operon.agent.phone_limits import phone_refusal, refused_result
 from operon.agent.planner import (
     PLANNER_DEADLINE_S,
+    PLANNER_RAW_FILE,
     PLANNER_USAGE_FILE,
     make_plan,
     plan_hint,
@@ -1526,12 +1528,24 @@ class AgentLoop:
                 client = GeminiHttpClient(model=settings.planner_model, timeout_seconds=8.0, max_retries=0)
             # The run's start waits on this (the remote CLI gives start 30 s), so planning
             # gets a short overall deadline and then the run goes on without a plan.
+            intent = task_files.task_as_read(record) + earlier_task_note(record)
+            run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
+            errors: list[str] = []
             try:
-                steps, usage = await asyncio.wait_for(make_plan(client, task_files.task_as_read(record) + earlier_task_note(record)), timeout=PLANNER_DEADLINE_S)
+                steps, usage = await asyncio.wait_for(make_plan(client, intent, errors), timeout=PLANNER_DEADLINE_S)
             except TimeoutError:
                 logger.warning("planner: no answer in %.0fs, running without a plan", PLANNER_DEADLINE_S)
+                self._save_unanswered_plan(run_dir, f"no answer in {PLANNER_DEADLINE_S:.0f}s")
                 return
-            run_dir = safe_run_dir(self.run_store.root_dir, record.run_id)
+            except asyncio.CancelledError:
+                # A Stop during the call: it may still be billed, so it is saved as a call with no answer.
+                try:
+                    self._save_unanswered_plan(run_dir, "the run was stopped during the call")
+                except OSError as exc:
+                    self._recovered(record.run_id, "planner_save", exc)
+                raise
+            if usage is None and intent.strip():  # a blank task makes no call
+                self._save_unanswered_plan(run_dir, errors[0] if errors else "the reply came without usage")
             if usage is not None:
                 # Where run-cost accounting looks (evals run_usage, observer summaries).
                 run_dir.mkdir(parents=True, exist_ok=True)
@@ -1555,6 +1569,12 @@ class AgentLoop:
             (run_dir / "plan.json").write_text(json.dumps(saved, indent=2), encoding="utf-8")
         except Exception as exc:  # a planner problem must never fail a run
             self._recovered(record.run_id, "planner", exc)
+
+    @staticmethod
+    def _save_unanswered_plan(run_dir: Path, reason: str) -> None:
+        """Mark the start plan's sent call as one with no usage, so the run's cost reads as incomplete (KAN-443)."""
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / PLANNER_RAW_FILE).write_text(saved_text(f"(no answer: {reason})"), encoding="utf-8")
 
     @staticmethod
     def _test_safe_mode_enabled() -> bool:
@@ -3840,7 +3860,21 @@ class AgentLoop:
                     except Exception as exc:  # e.g. Vertex on without a project
                         result = DoneCheckResult("error", error=f"could not build the checker: {exc}")
                 if result is None:
-                    result = await check_done(client, task_files.task_as_read(ctx.state), closing, screenshot)
+                    task = task_files.task_as_read(ctx.state)
+                    try:
+                        result = await check_done(client, task, closing, screenshot)
+                    except asyncio.CancelledError:
+                        # A Stop during the call: it may still be billed, so it is saved as a call with no answer.
+                        stopped = DoneCheckResult(
+                            "error",
+                            error="the run was stopped during the call",
+                            prompt=done_check_prompt(task, closing),
+                        )
+                        try:
+                            self._save_done_check(ctx, stopped, counts["checked"], closing, screenshot)
+                        except OSError as exc:
+                            self._recovered(ctx.run_id, "done_check_save", exc)
+                        raise
             ctx.record_stage("done_check", t0)
             counts[result.verdict] = counts.get(result.verdict, 0) + 1
             self._save_done_check(ctx, result, counts["checked"], closing, screenshot)
@@ -3871,7 +3905,7 @@ class AgentLoop:
     def _save_done_check(
         self, ctx: StepContext, result: DoneCheckResult, number: int, closing: str, screenshot: str | None
     ) -> None:
-        """Write ``done_check.json`` (and the call's prompt, raw answer and cost when one came back)."""
+        """Write ``done_check.json`` (and, for a sent call, its prompt, its answer and its cost)."""
         step_dir = Path(self._artifacts.before_path(ctx.run_id, ctx.step_index)).resolve().parent
         step_dir.mkdir(parents=True, exist_ok=True)
         verdict_path = step_dir / "done_check.json"
@@ -3893,16 +3927,20 @@ class AgentLoop:
             ),
             encoding="utf-8",
         )
-        if result.raw is None or result.prompt is None:
-            return  # no reply arrived: nothing for the run's cost accounting to count
+        if result.prompt is None:
+            return  # no request was made: nothing for the run's cost accounting to count
         prompt_path = step_dir / "done_check_prompt.txt"
         raw_path = step_dir / "done_check_raw.txt"
         prompt_path.write_text(saved_text(result.prompt), encoding="utf-8")
-        raw_path.write_text(saved_text(result.raw), encoding="utf-8")
+        # A sent call with no answer and no usage leaves this file alone, which the cost report counts as a gap.
+        raw = result.raw if result.raw is not None else f"(no answer: {result.error})"
+        raw_path.write_text(saved_text(raw), encoding="utf-8")
         usage_path = None
         if result.usage is not None:
             usage_path = step_dir / DONE_CHECK_USAGE_FILE
             usage_path.write_text(result.usage.model_dump_json(indent=2), encoding="utf-8")
+        if result.raw is None and result.usage is None:
+            return  # no reply and no usage: the step log has no model call to show
         ctx.verification_debug = ModelDebugArtifacts(
             prompt_artifact_path=str(prompt_path),
             raw_response_artifact_path=str(raw_path),

@@ -7,6 +7,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from operon.agent.loop import AgentLoop
 from operon.agent.planner import make_plan, parse_plan, plan_hint
 
@@ -151,3 +153,72 @@ def test_the_planner_is_told_about_given_files(monkeypatch, tmp_path):
     asyncio.run(_loop(tmp_path, client)._write_plan(record))
     assert 'sum it The person gave this task these files: "sales.csv".' in client.prompts[0]
     assert record.intent == "sum it"
+
+
+def _priced():
+    from operon.models.usage import ModelUsage
+
+    return ModelUsage(provider="gemini", model="gemini-3.5-flash-lite", request_kind="text", input_tokens=100,
+                      output_tokens=20, estimated_cost_usd=0.001)
+
+
+def _run_total(monkeypatch, tmp_path, run_id="r1"):
+    from operon.api import run_usage
+
+    monkeypatch.setattr(run_usage, "_runs_root", lambda: tmp_path)
+    monkeypatch.setattr(run_usage, "load_run_replay", lambda run_id, root_dir: [])
+    total = run_usage.summarize_run_usage(run_id)
+    return total.steps_without_usage, run_usage.known_cost(total, 8)
+
+
+class _Hangs(FakeClient):
+    async def generate_policy(self, prompt):
+        await asyncio.sleep(5)
+
+
+@pytest.mark.parametrize("client", [
+    _Hangs(),
+    FakeClient(error=RuntimeError("down")),
+    FakeClient(json.dumps({"steps": ["a", "b"]})),  # a reply without usage
+])
+def test_a_plan_call_with_no_usage_reads_as_unknown_cost(monkeypatch, tmp_path, client):
+    import operon.agent.loop as loop_mod
+
+    _flag(monkeypatch, True)
+    monkeypatch.setattr(loop_mod, "PLANNER_DEADLINE_S", 0.05)
+    asyncio.run(_loop(tmp_path, client)._write_plan(SimpleNamespace(run_id="r1", intent="t")))
+    assert (tmp_path / "r1" / "planner_raw.txt").read_text(encoding="utf-8").startswith("(no answer: ")
+    assert not (tmp_path / "r1" / "planner_usage.json").exists()
+    assert _run_total(monkeypatch, tmp_path) == (1, None)
+
+
+def test_a_stop_during_the_plan_call_is_saved_as_a_cost_gap(monkeypatch, tmp_path):
+    _flag(monkeypatch, True)
+    loop = _loop(tmp_path, FakeClient(error=asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(loop._write_plan(SimpleNamespace(run_id="r1", intent="t")))
+    assert _run_total(monkeypatch, tmp_path) == (1, None)
+
+
+def test_a_billed_plan_call_that_raised_keeps_its_cost(monkeypatch, tmp_path):
+    class Billed(FakeClient):
+        usage = None
+
+        async def generate_policy(self, prompt):
+            self.usage = _priced()
+            raise RuntimeError("no text")
+
+        def latest_usage(self):
+            return self.usage
+
+    _flag(monkeypatch, True)
+    asyncio.run(_loop(tmp_path, Billed())._write_plan(SimpleNamespace(run_id="r1", intent="t")))
+    assert not (tmp_path / "r1" / "planner_raw.txt").exists()
+    assert _run_total(monkeypatch, tmp_path) == (0, 0.001)
+
+
+def test_no_plan_call_leaves_no_cost_gap(monkeypatch, tmp_path):
+    _flag(monkeypatch, True)
+    client = FakeClient("{}")
+    asyncio.run(_loop(tmp_path, client)._write_plan(SimpleNamespace(run_id="r1", intent="  ")))
+    assert not client.prompts and not (tmp_path / "r1").exists()

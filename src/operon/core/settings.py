@@ -687,14 +687,16 @@ HELPER_MODELS = {
 
 
 def _priced(company: str, model: str) -> bool:
+    """Whether ``model`` has a list price, spelled exactly so: every catalog id is lower case."""
     from operon.models.catalog import catalog
     from operon.models.usage import price_date
 
-    return catalog().price(company, model.strip().lower(), price_date()) is not None
+    return catalog().price(company, model, price_date()) is not None
 
 
 def stuck_model_problem(model: str) -> str | None:
-    """OPERON_STUCK_MODEL must be a priced Gemini model: an unpriced one would count $0 against the dollar cap."""
+    """OPERON_STUCK_MODEL must be a priced Gemini model, spelled as the catalog has it since it is sent as written:
+    an unpriced one would count $0 against the dollar cap."""
     if not model or model.startswith("gemini-") and _priced("gemini", model):
         return None
     return f"OPERON_STUCK_MODEL={model!r} is not a Gemini model with a price in the model catalog"
@@ -729,7 +731,8 @@ def task_setting_problem(server: Settings, changes: Mapping[str, Any]) -> str | 
                 return "a task cannot switch on run_shell while the trust gate is off"
         if name in HELPER_MODELS and value:
             company, setting = HELPER_MODELS[name]
-            if not _priced(company, model := getattr(server, setting)):
+            model = getattr(server, setting)
+            if not _priced(company, model.strip().lower()):  # spend counting prices this spelling too
                 return f"{name} would call {model!r}, which Operon has no price for, so no dollar limit could count it"
         if name == "stuck_model" and (problem := stuck_model_problem(value)):
             return problem
@@ -757,7 +760,8 @@ _task: ContextVar[_TaskSettings | None] = ContextVar("operon_task_settings", def
 def task_settings_scope(changes: Mapping[str, Any]) -> Iterator[None]:
     """Inside, ``get_settings()`` has ``changes`` (field name -> parsed value) over the server's settings (KAN-639).
     Context-local: child tasks and ``asyncio.to_thread`` see it, other tasks do not. Refuses a field outside
-    :data:`TASK_FIELDS`, and whatever :func:`task_setting_problem` names."""
+    :data:`TASK_FIELDS`, and whatever :func:`task_setting_problem` names.
+    The refusals run when the scope opens; a change of the server's settings after that does not reach it."""
     refused = sorted(set(changes) - TASK_FIELDS)
     if refused:
         raise ValueError(f"a task cannot have its own {', '.join(refused)}")

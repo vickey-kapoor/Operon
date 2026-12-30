@@ -17,6 +17,7 @@ from operon.agent import structure
 from operon.agent import tools as tools_module
 from operon.agent.tools.runner import ToolRunner
 from operon.api.runtime import loops, services
+from operon.api.runtime_config import validate_modes
 from operon.core.settings import (
     TASK_FIELDS,
     Settings,
@@ -362,3 +363,42 @@ def test_a_tasks_settings_never_reach_a_loop_or_a_machine(monkeypatch) -> None:
                 build()
         assert in_task_settings()
     assert seen == dict.fromkeys(("services", "start", "executor", "browser", "chosen backend"), False)
+
+
+@pytest.mark.parametrize("name", ["gemini-3.8-FLASH", "gemini-3.8-flash "])
+def test_a_stuck_model_is_compared_as_written(monkeypatch, name) -> None:
+    for env in Settings.env_names().values():
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    at_startup = validate_modes(get_settings().model_copy(update={"stuck_model": name}))
+    assert any("OPERON_STUCK_MODEL" in problem for problem in at_startup)
+    with pytest.raises(ValueError, match="with a price"), task_settings_scope({"stuck_model": name}):
+        pass
+    monkeypatch.setenv("OPERON_STUCK_MODEL", name)  # startup trims the variable, and sends it trimmed
+    assert get_settings().stuck_model == name.strip()
+    refused = any("OPERON_STUCK_MODEL" in problem for problem in validate_modes())
+    assert refused == (name.strip() != name.strip().lower())
+
+
+async def test_a_run_cancelled_inside_its_scope_leaves_nothing_behind(monkeypatch) -> None:
+    monkeypatch.delenv("OPERON_ZOOM", raising=False)
+    server = get_settings()
+    started = asyncio.Event()
+    after: list[tuple[bool, bool]] = []
+
+    async def run() -> None:
+        try:
+            with task_settings_scope({"zoom": "always"}):
+                started.set()
+                await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            after.append((in_task_settings(), get_settings() is server))
+            raise
+
+    task = asyncio.create_task(run())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert after == [(False, True)]
+    assert not in_task_settings() and get_settings() is server

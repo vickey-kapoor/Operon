@@ -40,6 +40,13 @@ function page(room, options) {
       removeAttribute(k) { delete attrs[k]; },
       get children() { return node.childNodes; },
       get firstChild() { return node.childNodes[0] || null; },
+      get firstElementChild() { return node.childNodes[0] || null; },
+      cloneNode(deep) {
+        const copy = element(tag);
+        Object.assign(copy.attrs, attrs);
+        if (deep) node.childNodes.forEach((c) => copy.appendChild(c.cloneNode(true)));
+        return copy;
+      },
       appendChild(c) { return node.insertBefore(c, null); },
       insertBefore(c, before) {
         if (c.parentNode) c.remove();
@@ -253,7 +260,11 @@ function page(room, options) {
     async tick() { intervals.forEach((fn) => fn()); await settle(); },
     // The delays of the timers still to run.
     timers: () => timers.filter((t) => !t.done).map((t) => t.ms),
-    async release() { held.splice(0).forEach((go) => go()); await settle(); },
+    async release(lastFirst) {
+      const waiting = held.splice(0);
+      if (lastFirst) waiting.reverse();
+      for (const go of waiting) { go(); await settle(); }
+    },
     async open(run) {
       server.run = run;
       vm.runInContext(fs.readFileSync(room + "/runroom.js", "utf8"), context);

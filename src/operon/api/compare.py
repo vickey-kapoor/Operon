@@ -101,6 +101,14 @@ def _worked_in(environment: str, saved: dict[str, Any]) -> str:
     return "This PC's desktop" if provider == "live" else "A separate desktop, not this PC"
 
 
+def saved_mode(record: Any, saved: dict[str, Any]) -> str | None:
+    """The "Ask me" a run had: its own, else what its ``settings.json`` says; None when neither does."""
+    mode_field = Settings.env_names()["permission_mode"]
+    if record.permission_mode is None and mode_field in saved:
+        return saved[mode_field] or "risky"  # as ``default_permission_mode`` read it then
+    return record.permission_mode
+
+
 async def _column(run_id: str) -> dict[str, Any]:
     """One run: its report, and what the report does not say (its saved settings, click spots, time in steps)."""
     acted: dict[int, Any] = {}
@@ -114,10 +122,7 @@ async def _column(run_id: str) -> dict[str, Any]:
         abilities.recorded, saved, record.abilities, environment=environment, model=record.model,
         on_host=_loops.run_was_on_host(environment, saved),
     )
-    mode = record.permission_mode
-    mode_field = Settings.env_names()["permission_mode"]
-    if mode is None and mode_field in saved:
-        mode = saved[mode_field] or "risky"  # as ``default_permission_mode`` read it then
+    mode = saved_mode(record, saved)
 
     seconds_of = {row["step"]: row["seconds"] for row in (report["step_table"] or {}).get("rows", [])}
     rows = [step for step in report["timeline"] if step["checked_by"] != "retried"]

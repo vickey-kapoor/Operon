@@ -359,13 +359,16 @@ def _scrubbed_document(text: str, needles: Needles) -> str:
         return mask_typed(text, needles)
 
 
-def _scrubbed_state(text: str, needles: Needles) -> str:
-    """A state.json of a run that can be resumed: what the resume works from stays as it is."""
+def _scrubbed_state(text: str, needles: Needles, *, keep_resume: bool) -> str:
+    """A state.json. ``keep_resume``: the run can be resumed, so what the resume works from stays as it is. The
+    file digests are kept either way: they hold no typed text, and a masked one would read as a changed file when
+    the task is run again (KAN-640)."""
     cleaned = _scrubbed_document(text, needles)
+    kept = ("task_file_digests", *((*_RESUME_FIELDS, "work_folder", "task_files") if keep_resume else ()))
     try:
         raw, masked = json.loads(text), json.loads(cleaned)
-        masked.update({name: raw[name] for name in (*_RESUME_FIELDS, "work_folder", "task_files") if name in raw})
-        if isinstance(raw.get("pending_approval"), dict):
+        masked.update({name: raw[name] for name in kept if name in raw})
+        if keep_resume and isinstance(raw.get("pending_approval"), dict):
             masked["pending_approval"]["start_url"] = raw["pending_approval"].get("start_url")
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return cleaned  # not a state the store can load: nothing to resume from
@@ -390,8 +393,10 @@ def _cleaned_bytes(path: Path, data: bytes, needles: Needles, *, keep_resume: bo
     if path.suffix == ".jsonl":
         cleaned = "\n".join(_scrubbed_line(line, needles) for line in text.split("\n"))
     elif path.suffix == ".json":
-        keep = keep_resume and path.name == "state.json"
-        cleaned = _scrubbed_state(text, needles) if keep else _scrubbed_document(text, needles)
+        if path.name == "state.json":
+            cleaned = _scrubbed_state(text, needles, keep_resume=keep_resume)
+        else:
+            cleaned = _scrubbed_document(text, needles)
         if cleaned != text:
             if "\r\n" in text:
                 cleaned = cleaned.replace("\r\n", "\n").replace("\n", "\r\n")

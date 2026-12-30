@@ -83,7 +83,7 @@ const ctx = {
   given: { on: true, files: [], folder: null }, fileChip: (t) => el("li", "file-chip", t), renderOptions() {}, setOptions() {},
   currentRunId: "r1", lastRun: null, stepLog: null, view: { picked: null, you: null }, recentRuns: [],
   navigate: (to) => went.push(to), showPicture() {}, syncRow: () => false, renderSidebar() {}, renderRunFiles() {},
-  renderPlan() {}, renderTail() {}, updateLiveView() {}, updateControl() {}, showHeldNote() {},
+  renderPlan() {}, renderTail() {}, compareWhenOver() {}, updateLiveView() {}, updateControl() {}, showHeldNote() {},
   inControl: () => false, control: { was: false },
 };
 ctx.newStepLog = () => { ctx.stepLog = { rows: {}, order: [], asked: {} }; };

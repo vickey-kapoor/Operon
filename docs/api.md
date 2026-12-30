@@ -137,6 +137,23 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   `succeeded` either way, so `operon run` still exits 0. The run list and run status carry the
   same `outcome` and `done_checked`. Benchmarks score with their own checker, so this label
   does not change any score (KAN-206).
+- **Run a task again with changes (KAN-640).** `GET /app/api/runs/{id}/again[?model=&permission_mode=]` says what a
+  second try would have: the first run's `model` and `permission_mode`, the model choices, the tool `rows` that can
+  work for it, `cannot_repeat`, `not_recorded`, `cost_usd`, `limit_usd`, `no_limit`, `same_folder`, `new_folder`, `model_why`, `model_note` and `why_not`. It starts nothing.
+  `POST` takes only `{model, permission_mode, abilities}` (the changes) and starts one new run: its words,
+  environment, start page, step limit, plan-first, folder, uploaded files (only if unchanged since the upload) and
+  `follow_up_of` are the first run's, its tools what the first run had (`settings.json`), and it goes through the same
+  checks and limits as any start. The new run's status holds `compare_with`. 409 while another task runs.
+  With no model to pick here (another model service), a first run that named one runs on the model set in the
+  computer's settings, and `model_note` says so. A row with `off_now` is on as in the first run although the computer's settings have it off now.
+  The model judged is the one that would run: when the first run's can no longer be used, `model_why` says so and
+  another pick starts. No dollar limit can stop the run when its model is in `no_limit`, or while a row with
+  `unpriced` is on. A first run with uploaded files and a work folder is run again only while `OPERON_WORK_FOLDER`
+  still names that folder; `new_folder` says the run will work in the `OPERON_WORK_FOLDER` one although the first
+  run had no folder.
+  A Claude or GPT model works from the screen only: for a first run that had files or a folder it is refused
+  (`model_why`); the tools it cannot have stay in `rows` with `available: false` and why, and `greyed_were_on` counts
+  those the first run had on. A model with no saved key is refused.
 - **Compare two runs (KAN-640).** `GET /app/api/runs/{a}/compare/{b}` puts two ended runs side by side from their
   reports, with no model call. The older one is `first`, whichever is named first. `409` "That task has not ended
   yet" for a run still going, `404` for an unknown run, `400` for the same run twice. Run reports and the rows of
@@ -242,6 +259,8 @@ DELETE /app/api/schedules/{id}
 GET  /app/api/runs/{run_id}            # status, what it waits on, recent steps
 GET  /app/api/runs/{run_id}/report     # step_table: time, cost and model per step
 GET  /app/api/runs/{run_id}/steps/{step}/screenshot   # 404 when there is none or the step typed a secret
+GET  /app/api/runs/{id}/again          # KAN-640: what "Run again with changes" can do
+POST /app/api/runs/{id}/again          # {model, permission_mode, abilities}: start it
 GET  /app/api/runs/{a}/compare         # KAN-640: one ended run as a column
 GET  /app/api/runs/{a}/compare/{b}     # KAN-640: two ended runs side by side
 GET  /app/api/runs/{a}/compare/{b}/download   # zip: comparison.txt and both cleaned run bundles

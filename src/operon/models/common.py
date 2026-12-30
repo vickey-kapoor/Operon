@@ -222,6 +222,8 @@ class RunTaskRequest(StrictModel):
     work_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     # KAN-554: the ended run this task follows up on. It is only read.
     follow_up_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # KAN-640: the ended run this one is a second try of, to be compared with it.
+    compare_with: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     # KAN-625, KAN-626: the model picked for this task. None: the default, or the followed run's model.
     model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
     # KAN-557: started from a paired phone. It only ever takes powers away (agent/phone_limits.py).

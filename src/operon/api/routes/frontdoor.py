@@ -7,6 +7,7 @@ benchmark runners and other clients start, follow and report runs through them.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
@@ -23,11 +24,12 @@ from operon.agent.policy.trust_gate import (
     default_permission_mode,
     resolve_permission_mode,
 )
-from operon.api import compare, frontdoor, scheduler, stream_tokens
+from operon.api import again, compare, frontdoor, scheduler, stream_tokens
 from operon.api.dependencies import checked_run_id, test_safe_mode_enabled
 from operon.api.run_export import EXPORT_WITHHELD
 from operon.api.runtime import loops as runtime_loops
 from operon.api.runtime_config import browser_mode_config, desktop_mode_config
+from operon.core.runtime import current_runtime
 from operon.core.secret_text import error_for_api, mask_for_api
 from operon.core.settings import get_settings
 from operon.core.urls import is_web_url, web_url_refusal
@@ -82,19 +84,26 @@ def _http(exc: frontdoor.FrontDoorError) -> HTTPException:
 @router.post("/runs", status_code=status.HTTP_202_ACCEPTED)
 async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
     """Start a task in the browser or on the desktop and step it in the background."""
+    await _ready(task)
+    return await _answered(frontdoor.start_task(task, auto_run=not test_safe_mode_enabled(), files_checked=True))
+
+
+async def _ready(task: frontdoor.FrontDoorTask) -> None:
+    """The checks before a task starts, the same for a new one and one run again (KAN-640)."""
     try:
-        await frontdoor.check_abilities(task, task.environment)
-        await frontdoor.check_task_files(task, task.environment)
-        await frontdoor.check_follow_up(task, task.environment)
-        await frontdoor.check_model(task, task.environment)
+        await frontdoor.check_start(task)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     if task.environment == "browser" and not test_safe_mode_enabled():
         from operon.api.dependencies import ensure_cdp_ready
 
         await ensure_cdp_ready(mode="observable")
+
+
+async def _answered(starting: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+    """A start's answer, with its refusal as an HTTP error."""
     try:
-        return await frontdoor.start_task(task, auto_run=not test_safe_mode_enabled(), files_checked=True)
+        return await starting
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     except ValueError as exc:  # StartUrlBlockedError and friends
@@ -227,6 +236,45 @@ async def download_comparison(run_id: str, other_id: str) -> Response:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EXPORT_WITHHELD) from None
     headers = {"Content-Disposition": f'attachment; filename="comparison-{run_id}-{other_id}.zip"'}
     return Response(content=bundle, media_type="application/zip", headers=headers)
+
+
+class AgainRequest(StrictModel):
+    """KAN-640: what the person changes; the rest is the first run's."""
+
+    model: str | None = Field(default=None, min_length=1, max_length=MAX_MODEL_CHARS)
+    permission_mode: str | None = Field(default=None, pattern=r"^(ask|risky|auto)$")
+    abilities: dict[str, StrictBool] = Field(default_factory=dict, max_length=64)
+
+
+@router.get("/runs/{run_id}/again")
+async def again_box(
+    run_id: str,
+    model: Annotated[str | None, Query(max_length=MAX_MODEL_CHARS)] = None,
+    permission_mode: Annotated[str | None, Query(pattern=r"^(ask|risky|auto)$")] = None,
+) -> dict[str, Any]:
+    """KAN-640: what the "Run again with changes" box shows. Starts nothing."""
+    return await _call(again.box, run_id, model, permission_mode)
+
+
+@router.post("/runs/{run_id}/again", status_code=status.HTTP_202_ACCEPTED)
+async def run_again(run_id: str, body: AgainRequest) -> dict[str, Any]:
+    """KAN-640: start the run's task once more with the changes, to compare the two."""
+    run_id = checked_run_id(run_id)
+    try:
+        task, environment = await again.build(run_id, body.model, body.permission_mode, body.abilities)
+    except frontdoor.FrontDoorError as exc:
+        raise _http(exc) from exc
+    runtime = current_runtime()
+    # No await between the look and the flag, so a double press starts one run.
+    if scheduler._busy(environment):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=again.BUSY)
+    runtime.again_starting = True
+    try:
+        await _ready(task)
+        return await _answered(frontdoor.start_task(
+            task, auto_run=not test_safe_mode_enabled(), files_checked=True, compare_with=run_id))
+    finally:
+        runtime.again_starting = False
 
 
 @router.get("/runs/{run_id}/steps/{step}/screenshot")

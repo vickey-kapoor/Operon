@@ -163,7 +163,7 @@ NOT_ENDING = {
     # What the run is and how it was started.
     "plan_review",
     "run_id", "intent", "start_url", "headless", "benchmark", "mode", "environment", "permission_mode",
-    "max_steps", "started_at", "task_files", "work_folder",
+    "max_steps", "started_at", "task_files", "work_folder", "task_file_digests", "compare_with",
     "from_phone",
     "model",
     "abilities", "abilities_changed",  # KAN-639

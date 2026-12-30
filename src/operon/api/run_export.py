@@ -113,6 +113,21 @@ def artifact_is_withheld(run_dir: Path, relative: Path) -> bool:
     return image_is_secret(_step_of(relative), run_has_secret, secret_steps)
 
 
+def without_file_digests(source: Path, data: bytes) -> bytes:
+    """``data`` of a state.json as it is handed out: without the size and SHA-256 of each file the person gave
+    (KAN-640). The files are withheld, and a digest would let a reader confirm a guessed one. The saved run keeps
+    them."""
+    if source.name.casefold() != "state.json":
+        return data
+    try:
+        state = json.loads(data)
+    except ValueError:
+        return b"" if b"task_file_digests" in data else data
+    if not isinstance(state, dict) or not state.pop("task_file_digests", None):
+        return data
+    return json.dumps(state, indent=2).encode("utf-8")
+
+
 def needs_cleaning(source: Path) -> bool:
     """True for a run file that is neither an image nor a recording: `clean_artifact_bytes` decides what is served."""
     return source.suffix.lower() not in _IMAGE_SUFFIXES | _MEDIA_SUFFIXES
@@ -128,7 +143,7 @@ def clean_artifact_bytes(run_dir: Path | None, source: Path) -> bytes | None:
         stored = vault.stored_secret_values(strict=True)
         needles = default_masker().needles(stored)
         run_has_secret = bool(stored) or (run_dir is not None and bool(effective_secret_steps(run_dir, None, stored)))
-        data = source.read_bytes()
+        data = without_file_digests(source, source.read_bytes())
     except (OSError, vault.SecretError):
         return None
     try:
@@ -173,7 +188,7 @@ def clean_entries(run_dir: Path, entries: list[tuple[str, Path, Path | None]]) -
             dropped.append({"file": arcname, "reason": "recording: it may show typed secrets and cannot be checked"})
             continue
         try:
-            data = source.read_bytes()
+            data = without_file_digests(source, source.read_bytes())
         except FileNotFoundError:
             continue  # deleted since it was listed: a run that just ended removes its private screens
         try:

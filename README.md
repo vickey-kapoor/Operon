@@ -126,7 +126,7 @@ never sent to the server), and the page keeps it in the browser and removes it f
 to paste the access key (one from the `API_KEYS` setting, or the generated `.var/api-key` file).
 Tick **Show me the plan first** (under **Options**) to see the model's plan before anything runs (KAN-393): edit it (one step per line), ask for
 a new one, or start with it. OKing the plan approves no action. `operon run --review-plan` asks the same in the terminal.
-**Compare** on an ended task puts two runs side by side.
+**Compare** on an ended task puts two runs side by side, and **Run again with changes** there starts a new one to compare.
 The **Take over** button under Operon's screen takes over a running task (KAN-392): on a browser run your clicks, keys and scroll on the
 live image go to the run's browser; on a desktop run you use your own mouse and keyboard. **Hand back** resumes the run.
 

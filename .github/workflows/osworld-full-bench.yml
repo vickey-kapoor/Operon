@@ -3,7 +3,7 @@
 # It spends model credits, so nothing starts it for you. docs/osworld-runner.md has the setup.
 #
 # Jobs: `earlier` (free, gets the reports of earlier runs and runs no repo code), `check` (free, no secret, checks every
-# setting before any click), then start-vm, then bench, then stop-vm.
+# setting before any click), then start-vm and bench, then stop-vm.
 # With machines above 1 (KAN-579) no VM is started: `check` also plans one part per machine, `split` runs each on a free
 # hosted runner (one Approve for all of them, no VM cost), and `join` (free, no secret) joins their reports into the
 # osworld-full-joined artifact. The one max_cost_usd is shared between the parts, so the run can pass it by up to N tasks.

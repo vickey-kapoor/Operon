@@ -122,6 +122,14 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
             page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
             last_waiting: list[str] = []
             replay: list[bool] = []
+            served: list[bool] = []
+            held: list = []
+            holding = [True]
+
+            def approve(route):
+                response = route.fetch()
+                replay.append(True)  # the server has taken the answer, the page has not heard yet
+                route.fulfill(response=response)
 
             def status_read(route):
                 if route.request.method != "GET":
@@ -129,7 +137,11 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
                     return
                 if replay and last_waiting:
                     replay.clear()
+                    served.append(True)
                     route.fulfill(status=200, content_type="application/json", body=last_waiting[0])
+                    return
+                if served and holding:  # no newer read until the page has been checked against the old one
+                    held.append(route)
                     return
                 response = route.fetch()
                 body = response.text()
@@ -138,6 +150,7 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
                 route.fulfill(response=response, body=body)
 
             page.route("**/app/api/runs/*", status_read)
+            page.route("**/app/api/runs/*/approve", approve)
             page.goto(f"{url}/app#key={KEY}")
             page.fill("#task-input", "Click the button labelled B")
             open_options(page)
@@ -146,14 +159,19 @@ def test_a_late_poll_does_not_draw_the_answered_card_again(tmp_path: Path, site,
             page.wait_for_url("**/app/runs/*")
             card = page.locator(".approve-card")
             expect(card).to_be_visible(timeout=30_000)
-            replay.append(True)  # the first status read after the click is the old "waiting" one
             card.get_by_role("button", name=re.compile("^Yes")).click()
             expect(page.locator(".answered-line")).to_have_text("You approved. Continuing\u2026")
-            assert not replay  # the stale read was served
+            deadline = time.monotonic() + 20  # the page asks on its own time, maybe after the line shows
+            while not served and time.monotonic() < deadline:
+                page.wait_for_timeout(50)
+            assert served  # the stale read was served
             page.wait_for_timeout(300)
             expect(page.locator(".approve-card")).to_have_count(0)
             expect(page.locator(".answered-line")).to_have_count(1)
             expect(page.locator("#ask-title")).to_have_count(0)  # the old question is gone
+            holding.clear()
+            for route in held:
+                route.continue_()
             expect(page.locator(".approve-card")).to_be_visible(timeout=30_000)  # the real next pause
         finally:
             browser.close()

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -139,6 +140,42 @@ def save_files(run_dir: Path, files: Sequence[tuple[str, bytes]]) -> list[str]:
             handle.write(data)
         saved.append(str(path))
     return saved
+
+
+def digest(data: bytes) -> str:
+    return f"{len(data)}:{hashlib.sha256(data).hexdigest()}"
+
+
+def saved_again(run_dir: Path, saved: Sequence[str], digests: Sequence[str]) -> list[tuple[str, bytes]]:
+    """A run's uploaded files read back from its own ``files/`` folder, to send them with a new run (KAN-640).
+    A run may write over them, so each must still be as it was uploaded; else ``TaskFilesError``. Blocking."""
+    if len(digests) != len(saved):
+        raise TaskFilesError(
+            "Operon cannot check that this older task's files are unchanged. Use Run again and add them again.", 409)
+    folder = Path(run_dir).resolve() / FILES_DIR
+    found = []
+    for raw, expected in zip(saved, digests, strict=True):
+        path = folder / Path(raw).name
+        try:
+            if path.resolve(strict=True).parent != folder or not path.is_file():
+                raise OSError
+            # The size first, so a file that grew large is not read.
+            data = path.read_bytes() if str(path.stat().st_size) == expected.split(":")[0] else b""
+        except OSError:
+            raise TaskFilesError(
+                "The files this task was given are no longer on this computer. "
+                "Use Run again and add them again.", 409) from None
+        if digest(data) != expected:
+            raise TaskFilesError(
+                "A file this task was given has changed since then, so it is not sent again. "
+                "Use Run again and add the files you want.", 409)
+        found.append((path.name, data))
+    return found
+
+
+def is_folder(first: str, second: str) -> bool:
+    """Whether two saved paths name one folder. Blocking."""
+    return same_path(Path(first).expanduser().resolve(), Path(second).expanduser().resolve())
 
 
 def _is_network_path(value: str) -> bool:

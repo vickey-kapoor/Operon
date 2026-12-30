@@ -236,7 +236,10 @@
       <section id="compare" class="compare" aria-label="Compare two runs" hidden>
         <div class="cmp-top">
           <button id="cmp-back" class="pill-btn cmp-back" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>Back to the task</button>
-          <button id="cmp-download" class="pill-btn black" type="button" hidden>Download report</button>
+          <span class="cmp-acts">
+            <button id="cmp-again" class="pill-btn" type="button" hidden>Run again with changes</button>
+            <button id="cmp-download" class="pill-btn black" type="button" hidden>Download report</button>
+          </span>
         </div>
         <h1 id="cmp-title" class="cmp-title"></h1>
         <p id="cmp-sum" class="cmp-sum" role="status" aria-live="polite"></p>
@@ -307,6 +310,47 @@
         <button id="folder-cancel" class="btn-text" type="button">Cancel</button>
         <button id="folder-use" class="btn-primary" type="button">Use this folder</button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="redo-box" class="redo-box" aria-labelledby="redo-title">
+    <div class="redo-body">
+      <div>
+        <h2 id="redo-title" class="redo-title">Run again with changes</h2>
+        <p class="redo-soft">The two runs are compared when it ends.</p>
+      </div>
+      <p id="redo-why" class="redo-bad" role="alert" hidden></p>
+      <div id="redo-form" class="redo-form">
+        <div id="redo-model-field">
+          <label for="redo-model">Model</label>
+          <select id="redo-model" class="mode-select wide" aria-describedby="redo-model-why"></select>
+          <p id="redo-model-why" class="redo-bad" role="alert" hidden></p>
+        </div>
+        <div>
+          <label for="redo-mode">Ask me</label>
+          <select id="redo-mode" class="mode-select wide">
+            <option value="risky">Before risky steps</option>
+            <option value="ask">Before every step</option>
+            <option value="auto">Never</option>
+          </select>
+        </div>
+        <div>
+          <p id="redo-tools-label" class="redo-label">Tools</p>
+          <button id="redo-tools-btn" class="redo-tools" type="button" aria-expanded="false" aria-controls="redo-tools-rows" aria-describedby="redo-tools-label"><span id="redo-tools-words"></span><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          <div id="redo-tools-rows" class="tools-rows redo-rows" hidden></div>
+        </div>
+        <p id="redo-notes" class="redo-soft" hidden></p>
+        <div class="redo-warn">
+          <strong>This does the task again for real.</strong>
+          <p>If it books, buys or sends something, that happens a second time. <span id="redo-warn"></span></p>
+        </div>
+      </div>
+      <p id="redo-error" class="redo-bad" role="alert" hidden></p>
+    </div>
+    <div class="redo-foot">
+      <p id="redo-cost" class="redo-soft" role="status"></p>
+      <button id="redo-cancel" class="pill-btn" type="button">Cancel</button>
+      <button id="redo-start" class="pill-btn black" type="button" disabled>Start</button>
     </div>
   </dialog>
 

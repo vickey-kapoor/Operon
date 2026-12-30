@@ -103,6 +103,25 @@ def test_what_a_resume_works_from_is_kept_until_the_run_ends(tmp_path: Path) -> 
     assert loaded.intent == WORD and loaded.hitl_message == "[secret]"
 
 
+@pytest.mark.parametrize("status", [RunStatus.PENDING, RunStatus.SUCCEEDED])
+def test_a_typed_value_inside_a_file_digest_leaves_it_as_it_was(tmp_path: Path, status: RunStatus) -> None:
+    digest = "12:" + "0f9c4417ab" * 6 + "d2e1"
+    _register("9c4417ab0f")
+    state = AgentState(
+        run_id="r", intent="do it", status=status, task_files=[f"/w/{WORD}.pdf"], task_file_digests=[digest],
+    )
+    _register()
+    path = tmp_path / "state.json"
+    path.write_text(state_json(state, indent=2), encoding="utf-8")
+
+    scrub_typed_secrets(tmp_path, ended=status is RunStatus.SUCCEEDED)
+
+    loaded = AgentState.model_validate_json(path.read_text(encoding="utf-8"))
+    assert loaded.task_file_digests == [digest]
+    # The name stays only while the run can be resumed: an ended run keeps no typed text (KAN-553).
+    assert (loaded.task_files == state.task_files) is (status is RunStatus.PENDING)
+
+
 def test_a_memory_row_at_its_cap_still_loads(tmp_path: Path) -> None:
     _register("abcd")  # shorter than its mask
     record = MemoryRecord(

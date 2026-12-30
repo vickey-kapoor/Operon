@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import threading
@@ -21,7 +22,7 @@ from operon.api.server import app
 from operon.core import vault
 from operon.core.runtime import current_runtime
 from operon.models import task_model
-from operon.models.common import RunFailureCause, RunStatus, StepRequest
+from operon.models.common import RunFailureCause, RunStatus, StepRequest, TaskFile
 from operon.models.policy import ActionType, AgentAction
 from tests.api.test_observer_secret_steps import _unreadable_secret
 from tests.fixtures.frontdoor import build_loop
@@ -276,6 +277,38 @@ async def test_the_download_holds_the_text_and_both_cleaned_runs(runs, monkeypat
             with ZipFile(io.BytesIO(bundle.read(name))) as inner:
                 assert f"runs/{run_id}/state.json" in inner.namelist() and "export_manifest.json" in inner.namelist()
                 assert all(SECRET.encode() not in inner.read(entry) for entry in inner.namelist())
+
+
+async def test_no_handed_out_state_holds_a_digest_of_a_given_file(runs, monkeypatch) -> None:
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    given = [TaskFile(name="pin.txt", data=base64.b64encode(b"4821\n").decode())]
+    a, b = await runs.make([_done()], files=given), await runs.make([_done()], files=given)
+    saved = json.loads((runs.root / a / "state.json").read_text(encoding="utf-8"))
+    digest = saved["task_file_digests"][0].split(":")[1]
+
+    def states(data: bytes) -> list[bytes]:
+        found: list[bytes] = []
+        with ZipFile(io.BytesIO(data)) as bundle:
+            for name in bundle.namelist():
+                if name.endswith(".zip"):
+                    found += states(bundle.read(name))
+                else:
+                    assert digest.encode() not in bundle.read(name), name
+                    if name.endswith("/state.json"):
+                        found.append(bundle.read(name))
+        return found
+
+    for path, count in (
+        (f"/observer/api/export/{a}", 1), (f"/observer/api/export/{a}?raw=true", 1),
+        (f"/app/api/runs/{a}/compare/{b}/download", 2),
+    ):
+        response = await _get(path)
+        assert response.status_code == 200, response.text
+        handed = states(response.content)
+        assert len(handed) == count and all(json.loads(s)["run_id"] for s in handed), path
+    served = await _get(f"/observer/api/artifact?path={(runs.root / a / 'state.json').as_posix()}")
+    assert served.status_code == 200 and digest not in served.text and served.json()["run_id"] == a
+    assert json.loads((runs.root / a / "state.json").read_text(encoding="utf-8")) == saved
 
 
 async def test_an_unreadable_stored_secret_refuses_the_download(runs, monkeypatch, tmp_path) -> None:

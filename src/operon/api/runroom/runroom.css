@@ -524,3 +524,27 @@ a.cut-off-meta { color: var(--blue-text); }
   .cmp-empty { grid-row: auto; }
   .cmp-pick { margin-left: 0; width: 100%; }
 }
+.cmp-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
+
+/* ---- run again with changes (KAN-640) ---- */
+.redo-box { width: 520px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 0; border: 0; border-radius: 24px; background: #fff; color: #0D0D0D; line-height: 1.5; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18); overflow-wrap: anywhere; }
+.redo-box[open] { display: flex; flex-direction: column; }
+.redo-box::backdrop { background: rgba(20, 22, 26, 0.4); }
+.redo-box :focus-visible { outline: 2px solid #2A66E0; outline-offset: 2px; }
+.redo-body { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow-y: auto; padding: 22px 24px 16px; }
+.redo-title { margin: 0; font: 600 20px/1.3 var(--font); }
+.redo-soft { margin: 0; color: #5D5D5D; }
+.redo-bad { margin: 0; color: var(--red); font-weight: 500; }
+#redo-model-why { margin-top: 6px; }
+.redo-form { display: flex; flex-direction: column; gap: 14px; }
+.redo-form label:not(.tool-row), .redo-label { display: block; margin: 0 0 4px; font-weight: 500; }
+.redo-box .mode-select { border-color: #8E8E8E; }
+.redo-tools { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 46px; padding: 0 14px; border: 1px solid #8E8E8E; border-radius: 12px; background: #fff; text-align: left; cursor: pointer; }
+.redo-rows { flex: none; max-height: 230px; margin-top: 8px; border: 1px solid #E3E3E3; border-radius: 12px; }
+.redo-rows h3:first-child { padding-top: 10px; }
+.redo-warn { padding: 12px 16px; border: 1px solid #E8B45A; border-radius: 14px; background: #FFFAF0; }
+.redo-warn strong { display: block; }
+.redo-warn p { margin: 0; }
+.redo-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 24px; border-top: 1px solid #E3E3E3; }
+.redo-foot p { flex: 1 1 200px; font-size: 14px; }
+@media (max-width: 480px) { .redo-body { padding: 18px 14px 12px; } .redo-foot { padding: 12px 14px; } .redo-foot p { flex-basis: 100%; } }

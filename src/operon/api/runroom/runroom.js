@@ -253,6 +253,8 @@
     toggleSettings(false);
     stopRunWork();
     closePicker();
+    closeRedo();
+    if (id !== openWhenOver) openWhenOver = null; // the person went elsewhere
     if (pair) showCompare(pair.id, pair.other);
     else {
       leaveCompare();
@@ -1512,8 +1514,8 @@
   }
 
   // Built once: a refresh only moves the switches, so the keyboard and the scroll stay where they are.
-  function buildTools(rows) {
-    var box = $("tools-rows");
+  // The same rows for Home's list and the "Run again with changes" box (KAN-640), whose ids have a ``prefix``.
+  function buildTools(box, rows, prefix, change) {
     var sig = rows.map(function (row) { return row.id; }).join(",");
     if (box.built === sig) return;
     box.built = sig;
@@ -1529,14 +1531,14 @@
       label.appendChild(name);
       var input = el("input");
       input.type = "checkbox";
-      input.id = "tool-" + row.id;
+      input.id = prefix + "tool-" + row.id;
       input.setAttribute("role", "switch");
       input.setAttribute("aria-label", row.name);
-      input.setAttribute("aria-describedby", "tool-about-" + row.id);
-      input.addEventListener("change", function () { setTool(row.id, input.checked); });
+      input.setAttribute("aria-describedby", prefix + "tool-about-" + row.id);
+      input.addEventListener("change", function () { change(row.id, input.checked); });
       label.appendChild(input);
       var about = el("small");
-      about.id = "tool-about-" + row.id;
+      about.id = prefix + "tool-about-" + row.id;
       label.appendChild(about);
       box.appendChild(label);
     });
@@ -1557,10 +1559,20 @@
     $("tools-wrap").hidden = !rows;
     if (!rows) return;
     tools.shown = rows;
-    buildTools(rows);
-    var choice = toolChoice(), count = 0;
+    var choice = toolChoice();
+    buildTools($("tools-rows"), rows, "", setTool);
+    var count = paintTools(rows, choice, "");
+    setText($("tools-count"), String(count));
+    $("tools-btn").setAttribute("aria-label", "Tools, " + count + " on");
+    $("tools-normal").disabled = !Object.keys(choice).length;
+    setText($("tools-foot"), tools.note || TOOLS_FOOT);
+  }
+
+  // Moves the switches to ``choice`` over the rows' own values; how many are on.
+  function paintTools(rows, choice, prefix) {
+    var count = 0;
     rows.forEach(function (row) {
-      var input = $("tool-" + row.id), about = $("tool-about-" + row.id), on = toolOn(row, choice);
+      var input = $(prefix + "tool-" + row.id), about = $(prefix + "tool-about-" + row.id), on = toolOn(row, choice);
       if (on) count += 1;
       input.checked = on;
       input.disabled = row.locked || !row.available;
@@ -1572,10 +1584,7 @@
       about.textContent = words;
       if (extra) { about.appendChild(el("span", "", " ")); about.appendChild(el("em", "", extra)); }
     });
-    setText($("tools-count"), String(count));
-    $("tools-btn").setAttribute("aria-label", "Tools, " + count + " on");
-    $("tools-normal").disabled = !Object.keys(choice).length;
-    setText($("tools-foot"), tools.note || TOOLS_FOOT);
+    return count;
   }
 
   // Below the button, or beside it where there is no room below.
@@ -2088,6 +2097,7 @@
       if (down && !settled) talkToEnd();
       if (across) $("shots").scrollLeft = $("shots").scrollWidth;
     }
+    if (over(run)) compareWhenOver(run);
   }
 
   // ---- step log (KAN-390) ----
@@ -4567,6 +4577,7 @@
       $("cmp-title").textContent = "";
       $("cmp-cols").textContent = "";
       $("cmp-download").hidden = true;
+      $("cmp-again").hidden = true;
       $("cmp-sum").textContent = "Loading...";
       if (pressed) $("cmp-back").focus();
     }
@@ -4612,6 +4623,7 @@
   }
 
   function compareFailed(words) {
+    $("cmp-again").hidden = true;
     $("cmp-title").textContent = "";
     $("cmp-cols").textContent = "";
     $("cmp-sum").textContent = words;
@@ -4774,7 +4786,7 @@
     else if (run) head.appendChild(el("span", "cmp-soft", whenRun(run.started_at)));
     if (!run) {
       box.appendChild(el("p", "cmp-soft cmp-empty",
-        compared.alone ? "No other run to compare with yet." : "Pick a run to compare with."));
+        compared.alone ? "No other run to compare with yet." : "Pick a run, or run this task again with changes."));
       return box;
     }
     box.appendChild(compareChanges(run));
@@ -4797,6 +4809,7 @@
     sum.textContent = data.sentence;
     if (data.caveat) sum.appendChild(el("span", "cmp-soft", " " + data.caveat));
     $("cmp-download").hidden = !data.second;
+    $("cmp-again").hidden = false;
     var cols = $("cmp-cols");
     cols.textContent = "";
     var from = data.second && data.second.run_id === compared.id ? data.second : data.first;
@@ -4809,7 +4822,8 @@
 
   function initCompare() {
     $("compare-btn").addEventListener("click", function () {
-      if (currentRunId) navigate(compareAddress(currentRunId));
+      // A run made with "Run again with changes" is compared with the run it was made from.
+      if (currentRunId) navigate(compareAddress(currentRunId, lastRun && lastRun.compare_with));
     });
     $("cmp-back").addEventListener("click", function () {
       if (compared) navigate("/app/runs/" + encodeURIComponent(compared.id));
@@ -4820,6 +4834,194 @@
       var path = compareAddress(data.first.run_id, data.second.run_id).replace("/app/", "/app/api/") + "/download";
       downloadBundle(path, "comparison-" + data.first.run_id + "-" + data.second.run_id + ".zip", $("cmp-download"));
     });
+  }
+
+  // ---- run again with changes (KAN-640) ----
+  var openWhenOver = null; // the run just started from the box, while its page stays open
+  var redo = null;        // the open box; a late reply for a closed one is dropped
+  var REDO_ASKS = {
+    auto: "Operon can book, buy or send without asking you.",
+    ask: "Operon asks you before every step.",
+    risky: "Operon does not ask before every booking or message. To be asked, choose Before every step."
+  };
+
+  // Its end opens the comparison, unless the person stopped it or is busy with the page.
+  function compareWhenOver(run) {
+    if (openWhenOver !== run.run_id) return;
+    openWhenOver = null;
+    if (!run.compare_with || (run.state !== "finished" && run.state !== "couldnt_finish")) return;
+    if ($("message-input").value.trim() || $("large").open || $("app").classList.contains("in-settings")) return;
+    navigate(compareAddress(run.compare_with, run.run_id));
+  }
+
+  function closeRedo() {
+    if ($("redo-box").open) $("redo-box").close();
+    redo = null;
+  }
+
+  function openRedo(runId) {
+    redo = { id: runId, tools: {}, data: null, first: null, starting: false };
+    $("redo-tools-rows").built = null; // another run's rows may sit there
+    $("redo-tools-rows").hidden = true;
+    $("redo-tools-btn").setAttribute("aria-expanded", "false");
+    $("redo-form").hidden = true;
+    showNote("redo-why", "");
+    showNote("redo-model-why", "");
+    showNote("redo-error", "");
+    setText($("redo-cost"), "Loading...");
+    $("redo-start").disabled = true;
+    $("redo-cancel").disabled = false;
+    $("redo-box").showModal();
+    loadRedo();
+  }
+
+  // The box for the model and "Ask me" picked: which tools there are depends on both.
+  function loadRedo() {
+    var box = redo, query = [];
+    if (box.first) {
+      if (box.model) query.push("model=" + encodeURIComponent(box.model));
+      query.push("permission_mode=" + box.mode);
+    }
+    var token = box.token = {};
+    box.data = null;
+    $("redo-start").disabled = true;
+    showNote("redo-why", ""); // about the pick before this one
+    showNote("redo-model-why", "");
+    function stale() { return redo !== box || box.token !== token; }
+    api("/app/api/runs/" + encodeURIComponent(box.id) + "/again" + (query.length ? "?" + query.join("&") : ""))
+      .then(function (data) {
+        if (stale()) return;
+        box.data = data;
+        if (!box.first) {
+          box.first = data;
+          box.model = data.model;
+          box.mode = data.permission_mode;
+        }
+        renderRedo();
+      }).catch(function (e) {
+        if (stale() || (e && e.status === 401)) return;
+        setText($("redo-cost"), "");
+        showNote("redo-why", noGoodAnswer(e) ? "Operon didn't answer. Close this and try again." : e.detail);
+      });
+  }
+
+  // What the person switched away from the first run's value. A grey row keeps the switch for a model it works
+  // with, and sends nothing until then.
+  function redoTools() { return sentTools(redo.data.rows, redo.tools) || {}; }
+
+  function setRedoTool(id, on) {
+    redo.tools[id] = on;
+    if (id === "structure" && on) redo.tools.structure_read = true; // clicking by name reads the names too
+    if (id === "structure_read" && !on) redo.tools.structure = false;
+    renderRedo();
+  }
+
+  function redoChanges() {
+    var data = redo.data;
+    return data ? Object.keys(redoTools()).length + data.cannot_repeat.length + data.greyed_were_on : 0;
+  }
+
+  function redoCost() {
+    var data = redo.data;
+    var words = typeof data.cost_usd === "number" ? "The first run cost " + costText(data.cost_usd) + "."
+      : "The first run's cost was not recorded.";
+    if (data.no_limit.indexOf(redo.model) >= 0 || data.limit_usd === null) return words + " No dollar limit works for this one.";
+    return words + " This one stops at about " + costText(data.limit_usd) + ".";
+  }
+
+  function redoNotes() {
+    var data = redo.data, notes = [];
+    if (data.same_folder) notes.push("It works in the same folder, with what the first run changed.");
+    if (data.cannot_repeat.length) notes.push("Cannot be repeated now: " + data.cannot_repeat.join(", ") + ".");
+    var back = data.rows.filter(function (row) { return row.off_now && toolOn(row, redo.tools); })
+      .map(function (row) { return row.name; });
+    if (back.length) notes.push("Used in the first run, but off in Operon's settings now: " + back.join(", ") + ".");
+    if (data.not_recorded.length > 6) {
+      notes.push("The first run's tools were not all recorded. Those are as Operon's settings have them now.");
+    } else if (data.not_recorded.length) {
+      notes.push("Not recorded for the first run, so as Operon's settings have it now: " + data.not_recorded.join(", ") + ".");
+    }
+    return notes.join(" ");
+  }
+
+  function renderRedo() {
+    var data = redo.data;
+    if (!data) return; // still being read, or it could not be: a switch is kept and painted with the answer
+    $("redo-form").hidden = false;
+    $("redo-model-field").hidden = !data.models;
+    if (data.models) fillSelect($("redo-model"), data.models.options.map(function (o) {
+      var item = modelItem(o); // the name alone: what it costs is said at the foot
+      item.text = o.name;
+      return item;
+    }), redo.model);
+    $("redo-mode").value = redo.mode;
+    buildTools($("redo-tools-rows"), data.rows, "redo-", setRedoTool);
+    paintTools(data.rows, redo.tools, "redo-");
+    var changed = redoChanges();
+    setText($("redo-tools-words"), changed ? changed + " changed" : "Same as the first run");
+    showNote("redo-notes", redoNotes());
+    setText($("redo-warn"), REDO_ASKS[redo.mode]);
+    showNote("redo-why", data.why_not || "");
+    showNote("redo-model-why", data.model_why || "");
+    setText($("redo-cost"), redoCost());
+    // Nothing to start until something differs from the first run.
+    var differs = changed || redo.model !== redo.first.model || redo.mode !== redo.first.permission_mode;
+    $("redo-start").disabled = redo.starting || !!data.why_not || !!data.model_why || !differs;
+  }
+
+  function startRedo() {
+    var box = redo;
+    if (!box || !box.data || box.starting) return;
+    box.starting = true;
+    $("redo-start").disabled = true;
+    $("redo-cancel").disabled = true;
+    showNote("redo-error", "");
+    var body = { permission_mode: box.mode, abilities: redoTools() };
+    if (box.data.models && box.model) body.model = box.model;
+    api("/app/api/runs/" + encodeURIComponent(box.id) + "/again", { method: "POST", body: body }).then(function (run) {
+      refreshRuns();
+      if (redo !== box) return; // the person left; the task is in the list
+      openWhenOver = run.run_id;
+      closeRedo();
+      navigate("/app/runs/" + encodeURIComponent(run.run_id));
+    }).catch(function (e) {
+      refreshRuns();
+      if (redo !== box || (e && e.status === 401)) return;
+      box.starting = false;
+      $("redo-cancel").disabled = false;
+      renderRedo();
+      showNote("redo-error", noGoodAnswer(e)
+        ? "Operon didn't answer, and the task may have started. Look in your tasks before you press Start again."
+        : e.detail || "Could not start the task.");
+    });
+  }
+
+  function initRedo() {
+    $("cmp-again").addEventListener("click", function () {
+      var data = compared && compared.data;
+      // The older run; with two different tasks, the task the person came from.
+      if (data) openRedo(data.different_tasks ? compared.id : data.first.run_id);
+    });
+    $("redo-model").addEventListener("change", function () {
+      if (!redo) return;
+      redo.model = $("redo-model").value;
+      loadRedo();
+    });
+    $("redo-mode").addEventListener("change", function () {
+      if (!redo) return;
+      redo.mode = $("redo-mode").value;
+      loadRedo();
+    });
+    $("redo-tools-btn").addEventListener("click", function () {
+      var open = $("redo-tools-rows").hidden;
+      $("redo-tools-rows").hidden = !open;
+      $("redo-tools-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    $("redo-start").addEventListener("click", startRedo);
+    $("redo-cancel").addEventListener("click", closeRedo);
+    // Escape does not drop a start that is on its way.
+    $("redo-box").addEventListener("cancel", function (ev) { if (redo && redo.starting) ev.preventDefault(); });
+    $("redo-box").addEventListener("close", function () { if (!$("redo-box").open) redo = null; });
   }
 
   function init() {
@@ -4860,6 +5062,7 @@
     initLarge();
     initEnded();
     initCompare();
+    initRedo();
     $("task-input").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("task-form").requestSubmit(); }
     });

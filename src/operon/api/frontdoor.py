@@ -205,7 +205,8 @@ async def _require_run(
 
 
 async def start_task(
-    task: FrontDoorTask, *, auto_run: bool = True, live_view: bool = True, files_checked: bool = False
+    task: FrontDoorTask, *, auto_run: bool = True, live_view: bool = True, files_checked: bool = False,
+    compare_with: str | None = None,
 ) -> dict[str, Any]:
     """Create the run and, unless ``auto_run`` is False (offline tests), start stepping it.
 
@@ -224,6 +225,7 @@ async def start_task(
         follow_up_of=task.follow_up_of,
         model=task.model,
         abilities=task.abilities,
+        compare_with=compare_with,
         mode="observable" if live_view and task.environment == "browser" else "batch",
     )
     response = await begin_run(request, task.environment, auto_run=auto_run, files_checked=files_checked)
@@ -750,6 +752,7 @@ async def run_status(run_id: str, *, recent: int = 8) -> dict[str, Any]:
         "start_url": mask_for_api(getattr(record, "start_url", None)),
         "review_plan": getattr(record, "plan_review", None) is not None,
         "follow_up": bool(getattr(record, "follow_up_of", None)),
+        "compare_with": getattr(record, "compare_with", None),  # KAN-640
         "model": task_model.view(environment, getattr(record, "model", None)),
         **await asyncio.to_thread(_abilities_field, loop, record, environment),
     }

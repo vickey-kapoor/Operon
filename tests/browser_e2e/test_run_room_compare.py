@@ -3,10 +3,17 @@ scripted model ($0): Compare, pick, click a step, download, the keyboard alone, 
 
 from __future__ import annotations
 
+import functools
+import json
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
+
+from operon.agent.backends.routed import RoutedBackend
+from operon.api.runtime import services
+from operon.core.runtime import current_runtime
 
 from .harness import call, say
 from .run_room_server import KEY, open_options, serve_run_room
@@ -125,6 +132,175 @@ def test_two_runs_are_compared_picked_and_downloaded_with_the_keyboard(
             page.locator("#cmp-back").press("Enter")
             page.wait_for_url(f"**/app/runs/{second}")
             expect(page.locator("#ended-answer")).to_have_text(ANSWER)
+            assert problems == []
+        finally:
+            browser.close()
+
+
+def test_a_run_again_with_a_change_opens_the_comparison_when_it_ends(
+    tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.sync_api import expect, sync_playwright
+
+    go = call("navigate", url=site.url("/t/buttons"))
+    click = call("click_at", **grid_point("btn_bravo"))
+    script = [go, click, say(ANSWER), go, say(ANSWER)]
+    with serve_run_room(tmp_path, monkeypatch, script) as (url, _model), sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            problems: list[str] = []
+            page.on("console", lambda msg: problems.append(msg.text) if msg.type == "error" else None)
+            page.on("pageerror", lambda exc: problems.append(str(exc)))
+            monkeypatch.setenv("OPERON_CHANGE_NOTE", "on")
+            first = _run(page, url, INTENT)
+            monkeypatch.setenv("OPERON_CHANGE_NOTE", "off")  # turned off in the settings since that run
+
+            page.locator("#compare-btn").click()
+            page.wait_for_url(f"**/app/runs/{first}/compare")
+            expect(page.locator("#cmp-again")).to_be_visible()
+            page.locator("#cmp-again").press("Enter")
+            box = page.locator("#redo-box")
+            expect(box).to_be_visible()
+            start = page.locator("#redo-start")
+            expect(page.locator("#redo-tools-words")).to_have_text("Same as the first run")
+            expect(start).to_be_disabled()
+            expect(page.locator("#redo-warn")).to_contain_text("Operon can book, buy or send without asking you.")
+            said = page.locator("#redo-notes")
+            expect(said).to_contain_text("Used in the first run, but off in Operon's settings now: ")
+            assert said.evaluate("e => e.className") == "redo-soft"  # quiet, as the other notes
+
+            # Only tools that can work for this task, and one switched by keyboard.
+            page.locator("#redo-tools-btn").press("Enter")
+            expect(page.locator("#redo-tool-focus_guard")).to_have_count(0)
+            row = page.locator("#redo-tools-rows label[data-id='batch_hint']")
+            assert row.evaluate("e => getComputedStyle(e).display") == "grid"  # laid out as on Home
+            page.locator("#redo-tool-batch_hint").press("Space")
+            expect(page.locator("#redo-tools-words")).to_have_text("1 changed")
+            expect(start).to_be_enabled()
+            expect(page.locator("#redo-tool-batch_hint")).to_be_focused()
+
+            start.press("Enter")
+            page.wait_for_url(f"**/app/runs/{first}/compare/*", timeout=60_000)
+            new = page.url.rsplit("/", 1)[1]
+            assert new not in (first, "compare")
+            expect(page.locator(".cmp-run")).to_have_count(2)
+            expect(page.locator(".cmp-run").nth(1)).to_contain_text("Do several steps at once")
+            expect(box).to_be_hidden()
+
+            # The new task's own Compare button leads to the same comparison, and Escape closes the box.
+            page.goto(f"{url}/app/runs/{new}")
+            page.locator("#compare-btn").click()
+            page.wait_for_url(f"**/app/runs/{new}/compare/{first}")
+            page.locator("#cmp-again").click()
+            page.keyboard.press("Escape")
+            expect(box).to_be_hidden()
+            expect(page.locator("#cmp-again")).to_be_focused()
+
+            page.set_viewport_size({"width": 360, "height": 640})
+            page.locator("#cmp-again").click()
+            expect(start).to_be_visible()
+            assert box.evaluate("e => e.scrollWidth <= e.clientWidth")
+            bottom = start.bounding_box()
+            assert bottom["y"] + bottom["height"] <= 640
+            assert problems == []
+        finally:
+            browser.close()
+
+
+def test_a_claude_pick_runs_from_the_box_and_grey_tools_and_files_are_said_before_start(
+    tmp_path: Path, site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The production router and Claude backend; a fake transport answers for Anthropic, so no model is called."""
+    from playwright.sync_api import expect, sync_playwright
+
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "fake-test-key")
+    monkeypatch.setenv("OPERON_TOOLS", "read_file,list_dir")
+    monkeypatch.setenv("OPERON_TASK_FILES", "on")
+    asked: list[str] = []
+
+    def claude(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        asked.append(body["model"])
+        done = len(asked) > 1  # one click, then done
+        content = {"type": "text", "text": ANSWER} if done else {
+            "type": "tool_use", "id": "t1", "name": "left_click", "toolset_name": "computer",
+            "input": {"coordinate": [20, 20]}}
+        return httpx.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
+            "content": [content], "stop_reason": "end_turn" if done else "tool_use",
+            "usage": {"input_tokens": 1000, "output_tokens": 100},
+        })
+
+    monkeypatch.setattr(services, "AnthropicComputerUseHttpClient", functools.partial(
+        services.AnthropicComputerUseHttpClient, transport=httpx.MockTransport(claude), max_retries=0))
+    given = tmp_path / "sales.csv"
+    given.write_text("region,total\nnorth,4711\n", encoding="utf-8")
+    tools = ("read_file", "list_dir")
+
+    go = call("navigate", url=site.url("/t/buttons"))
+    script = [go, say(ANSWER), go, say(ANSWER)]
+    with serve_run_room(tmp_path, monkeypatch, script, tools) as (url, _model), sync_playwright() as p:
+        loop = current_runtime().browser_loop
+        executor = loop.executor
+        router = RoutedBackend(
+            loop.perception_service, environment="browser", model_of=loop.run_store.model_of,
+            build=lambda model: services.build_chosen_backend("browser", model, executor=executor),
+        )
+        loop.perception_service = loop.policy_service.delegate = router
+        browser = p.chromium.launch(headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            problems: list[str] = []
+            page.on("pageerror", lambda exc: problems.append(str(exc)))
+            first = _run(page, url, INTENT)
+            page.goto(f"{url}/app/runs/{first}/compare")
+            page.locator("#cmp-again").click()
+            model, start = page.locator("#redo-model"), page.locator("#redo-start")
+            words = page.locator("#redo-tools-words")
+            expect(words).to_have_text("Same as the first run")
+            gemini = model.input_value()
+            page.locator("#redo-tools-btn").click()
+            batch = page.locator("#redo-tool-batch_hint")
+            batch.check()
+            expect(words).to_have_text("1 changed")
+
+            # A GPT pick: what cannot work stays, grey and off, with Home's reason; the switch counts for nothing.
+            model.select_option("gpt-6.1-sol")
+            expect(page.locator("#redo-tool-about-batch_hint")).to_have_text("Not with a GPT model.")
+            expect(batch).to_be_disabled()
+            expect(batch).not_to_be_checked()
+            expect(page.locator("#redo-tool-about-read_file")).to_have_text("Needs a Gemini model.")
+            expect(words).to_have_text("2 changed")  # the two tools the first run had on
+            model.select_option(gemini)
+            expect(batch).to_be_checked()
+            expect(batch).to_be_enabled()
+            expect(words).to_have_text("1 changed")
+
+            model.select_option("claude-sonnet-5-5")
+            expect(page.locator("#redo-tool-about-read_file")).to_have_text("Needs a Gemini model.")
+            expect(start).to_be_enabled()
+            start.click()
+            page.wait_for_url(f"**/app/runs/{first}/compare/*", timeout=60_000)
+            expect(page.locator(".cmp-run").nth(1)).to_contain_text("Claude Sonnet 5.5")
+            assert asked == ["claude-sonnet-5-5"] * 2
+
+            # A first run with files: said at the model as soon as a GPT model is picked, and Start stays grey.
+            page.goto(f"{url}/app#key={KEY}")
+            page.locator("#file-input").set_input_files(str(given))
+            with_files = _run(page, url, "Read the sales file")
+            page.goto(f"{url}/app/runs/{with_files}/compare")
+            page.locator("#cmp-again").click()
+            expect(start).to_be_disabled()
+            model.select_option("gpt-6.1-sol")
+            said = page.locator("#redo-model-why")
+            expect(said).to_have_text(
+                "GPT-6.1 Sol works from the screen only, and the first run used files. Pick a Gemini model.")
+            expect(page.locator("#redo-why")).to_be_hidden()
+            expect(start).to_be_disabled()
+            model.select_option(gemini)
+            expect(said).to_be_hidden()
             assert problems == []
         finally:
             browser.close()

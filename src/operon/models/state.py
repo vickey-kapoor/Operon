@@ -146,10 +146,15 @@ class AgentState(StrictModel):
     # KAN-397: the absolute paths of the files the person uploaded with the task, and the one folder they
     # let the run work in. Saved raw: a resumed run reads and guards by them.
     task_files: list[str] = Field(default_factory=list)
+    # KAN-640: each uploaded file's size and hash as uploaded, in ``task_files``'s order, so a file the run
+    # changed is not passed off as the person's when the task is run again. Empty on older runs.
+    task_file_digests: list[str] = Field(default_factory=list)
     work_folder: str | None = None
     # KAN-554: a follow-up run names the ended run it follows, holds a masked account of it for the model, and
     # what the person asked before (their words only, for the calls that judge or plan). Empty on other runs.
     follow_up_of: str | None = None
+    # KAN-640: the ended run this one was started from with "Run again with changes".
+    compare_with: str | None = None
     earlier_task: str | None = None
     earlier_requests: list[str] = Field(default_factory=list)
     # An earlier run of the chain was given files or a folder, so the account may quote them (the export says so).

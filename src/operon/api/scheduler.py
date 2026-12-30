@@ -110,6 +110,8 @@ def refusal(
 def _busy(environment: str) -> bool:
     """Whether a task for ``environment`` must wait for another run of this process."""
     runtime = current_runtime()
+    if runtime.again_starting:  # KAN-640
+        return True
     if any(
         context.auto_run_task is not None and not context.auto_run_task.done()
         for context in list(runtime.runs.values())

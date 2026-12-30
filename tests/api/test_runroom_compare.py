@@ -402,3 +402,14 @@ def test_the_compare_addresses_serve_the_page() -> None:
         response = client.get(path)
         assert response.status_code == 200 and "cmp-cols" in response.text, path
     assert client.get("/app/runs/abc/compare/has%20space").status_code == 404
+
+
+def test_a_first_model_left_for_the_set_one_is_said_and_counts_as_a_change(tmp_path: Path) -> None:
+    out = _play(tmp_path, BOX + r"""
+  const p = await openBox({ model_note: "The first run's model cannot be picked now." });
+  out.open = [look(p), p.shown("redo-notes"), p.$("redo-model-field").hidden];
+  await p.click("redo-start");
+  out.sent = p.server.posts.slice();
+""")
+    assert out["open"] == [[False, "Same as the first run"], "The first run's model cannot be picked now.", True]
+    assert out["sent"] == [["r1/again", {"permission_mode": "risky", "abilities": {}}]]

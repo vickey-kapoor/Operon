@@ -86,7 +86,8 @@ def _screen_only(environment: str, model: str | None) -> bool:
 
 
 def _model_refusal(first: _First, model: str | None) -> str | None:
-    """Why ``model`` cannot take over what the first run was given, in what the box can do about it."""
+    """Why ``model`` cannot take over what the first run was given, in what the box can do about it. A model that
+    works from the screen only would have OPERON_WORK_FOLDER's own folder left out without a word (KAN-626)."""
     record = first.record
     used = [words for had, words in ((record.task_files, "files"), (record.work_folder, "a folder")) if had]
     if not used or not _screen_only(first.environment, model):
@@ -101,12 +102,9 @@ async def _is_the_set_folder(folder: str) -> bool:
     return bool(limit) and await asyncio.to_thread(task_files.is_folder, folder, limit)
 
 
-async def _inputs(first: _First, model: str | None) -> tuple[list[TaskFile], str | None]:
-    """The first run's uploaded files, checked unchanged, or its folder. Refused for a ``model`` that works from
-    the screen only: the start would leave OPERON_WORK_FOLDER's own folder out without a word (KAN-626)."""
+async def _inputs(first: _First) -> tuple[list[TaskFile], str | None]:
+    """The first run's uploaded files, checked unchanged, or its folder."""
     record = first.record
-    if refused := _model_refusal(first, model):
-        raise frontdoor.FrontDoorError(refused)
     folder = record.work_folder
     if record.task_files:
         # With files, the start takes only OPERON_WORK_FOLDER's folder: no request may give both.
@@ -137,67 +135,86 @@ def _repeated(first: _First, model: str | None, mode: str) -> tuple[dict[str, bo
     return kept, lost
 
 
+MODEL_REPLACED = ("The first run's model cannot be picked now. This one uses the model set in Operon's "
+                  "settings.")
+
+
+@dataclass(frozen=True)
+class _Send:
+    """What Start would send with every switch as the box first paints it, and why it cannot. The box shows this
+    and ``build`` returns it, so the two cannot differ."""
+
+    task: frontdoor.FrontDoorTask
+    lost: dict[str, bool]  # what the first run had that this one cannot
+    model_note: str | None  # the first run's model is left for the one set in Operon's settings
+    at_model: str | None  # why it cannot start, said at the model, where another pick puts it right
+    refused: frontdoor.FrontDoorError | None  # why it cannot start otherwise
+
+
+async def _resolve(first: _First, picked_model: str | None, picked_mode: str | None) -> _Send:
+    record, environment = first.record, first.environment
+    default = task_model.default_model(environment)
+    # With no choice of model here (another model service), a start names none: only a pick sent anyway is kept,
+    # for the start's own check to refuse.
+    model = picked_model or (record.model or default if default is not None else None)
+    mode = picked_mode or first.mode
+    kept, lost = await asyncio.to_thread(_repeated, first, model, mode)
+    at_model, refused, folder = None, None, None
+    files: list[TaskFile] = []
+    try:
+        _cannot_start(first)
+        at_model = _first_unusable(first, model) or _model_refusal(first, model)
+        if at_model is None:
+            files, folder = await _inputs(first)
+    except frontdoor.FrontDoorError as exc:
+        refused = exc
+    task = frontdoor.FrontDoorTask(
+        intent=record.intent, environment=environment, start_url=record.start_url,
+        permission_mode=mode, max_steps=record.max_steps, review_plan=record.plan_review is not None,
+        files=files, work_folder=folder, follow_up_of=record.follow_up_of, model=model,
+        abilities=kept,  # empty, never None: a follow-up must not inherit the followed run's choice instead
+    )
+    note = MODEL_REPLACED if default is None and record.model else None
+    return _Send(task, lost, note, at_model, refused)
+
+
 async def build(
     run_id: str, model: str | None, permission_mode: str | None, asked: dict[str, bool],
 ) -> tuple[frontdoor.FrontDoorTask, str]:
     """The task that runs ``run_id`` again with the changes, and the first run's environment."""
     first = await _first(run_id)
-    _cannot_start(first)
-    record = first.record
-    model = model or record.model
-    if refused := _first_unusable(first, model):
-        raise frontdoor.FrontDoorError(refused)
-    mode = permission_mode or first.mode
-    kept, _lost = await asyncio.to_thread(_repeated, first, model, mode)
-    choice = {**kept, **asked}
+    send = await _resolve(first, model, permission_mode)
+    if send.at_model:
+        raise frontdoor.FrontDoorError(send.at_model)
+    if send.refused:
+        raise send.refused
+    choice = {**(send.task.abilities or {}), **asked}
     if asked.get("structure_read") is False:  # clicking by name reads the names too
         choice["structure"] = False
-    files, folder = await _inputs(first, model)
-    task = frontdoor.FrontDoorTask(
-        intent=record.intent, environment=first.environment, start_url=record.start_url,
-        permission_mode=mode, max_steps=record.max_steps, review_plan=record.plan_review is not None,
-        files=files, work_folder=folder, follow_up_of=record.follow_up_of, model=model,
-        abilities=choice,  # empty, never None: a follow-up must not inherit the followed run's choice instead
-    )
-    return task, first.environment
+    return send.task.model_copy(update={"abilities": choice}), first.environment
 
 
 async def box(run_id: str, model: str | None = None, permission_mode: str | None = None) -> dict[str, Any]:
     """What the "Run again with changes" box shows: the first run's choices, what can change, and why it cannot run."""
     first = await _first(run_id)
-    record, environment = first.record, first.environment
-    choosable = task_model.default_model(environment) is not None
-    first_model = (record.model or task_model.default_model(environment)) if choosable else None
-    model = (model or first_model) if choosable else None
-    mode = permission_mode or first.mode
-    why_not = None
-    unusable = _first_unusable(first, model)
-    model_why = unusable or _model_refusal(first, model)  # said at the model, where the box can put it right
-    try:
-        _cannot_start(first)
-        if not unusable:  # else the start's own checks would only say it again
-            files, folder = ([], None) if model_why else await _inputs(first, model)
-            probe = frontdoor.FrontDoorTask(
-                intent=record.intent, environment=environment, files=files, work_folder=folder,
-                follow_up_of=record.follow_up_of, model=model, permission_mode=mode,
-                abilities=(await asyncio.to_thread(_repeated, first, model, mode))[0],
-            )
-            await frontdoor.check_follow_up(probe, environment)
-            await frontdoor.check_model(probe, environment)  # the model picked may have no key saved
-            await frontdoor.check_task_files(probe, environment)
-    except frontdoor.FrontDoorError as exc:
-        why_not = str(exc)
+    send = await _resolve(first, model, permission_mode)
+    refused = send.refused
+    if refused is None and send.at_model is None:
+        try:
+            await frontdoor.check_start(send.task)
+        except frontdoor.FrontDoorError as exc:
+            refused = exc
     report = await frontdoor.build_report(run_id)
-    return await asyncio.to_thread(
-        _box_view, first, first_model, model, mode, why_not, model_why, report["cost_usd"])
+    why_not = None if refused is None else str(refused)
+    return await asyncio.to_thread(_box_view, first, send, why_not, report["cost_usd"])
 
 
-def _box_view(
-    first: _First, first_model: str | None, model: str | None, mode: str, why_not: str | None,
-    model_why: str | None, cost: float | None,
-) -> dict[str, Any]:
-    environment, record = first.environment, first.record
-    kept, lost = _repeated(first, model, mode)
+def _box_view(first: _First, send: _Send, why_not: str | None, cost: float | None) -> dict[str, Any]:
+    environment, record, mode = first.environment, first.record, send.task.permission_mode or first.mode
+    default = task_model.default_model(environment)
+    first_model = (record.model or default) if default is not None else None
+    model = send.task.model if default is not None else None  # the pick the box shows; none with no choice
+    kept, lost = send.task.abilities or {}, send.lost
     screen_only = _screen_only(environment, model)
     now = abilities.current(get_settings())
     rows = [
@@ -214,7 +231,7 @@ def _box_view(
     # What only the Claude or GPT pick takes away is said by its grey row, not under "Cannot be repeated now".
     greyed: dict[str, bool] = {}
     if screen_only:
-        _kept, anyway = _repeated(first, task_model.default_model(environment), mode)
+        _kept, anyway = _repeated(first, default, mode)
         greyed = {name: on for name, on in lost.items() if name not in anyway}
         lost = {name: on for name, on in lost.items() if name in anyway}
     choices = task_model.options(environment)
@@ -240,7 +257,7 @@ def _box_view(
         "cost_usd": cost, "limit_usd": limit or None, "no_limit": no_limit,
         # How many tools the first run had on are now grey: still a change from it.
         "greyed_were_on": sum(on for name, on in greyed.items() if name not in _NOT_IN_THE_BOX),
-        "model_why": mask_for_api(model_why),
+        "model_why": mask_for_api(send.at_model), "model_note": send.model_note,
         "same_folder": bool(record.work_folder) and not why_not, "why_not": mask_for_api(why_not),
         # OPERON_WORK_FOLDER puts a run that picks no folder in its own, which the first run did not work in.
         "new_folder": bool(get_settings().file_limit_folder) and not (record.work_folder or screen_only or why_not),

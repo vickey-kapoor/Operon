@@ -91,10 +91,7 @@ async def start(task: frontdoor.FrontDoorTask) -> dict[str, Any]:
 async def _ready(task: frontdoor.FrontDoorTask) -> None:
     """The checks before a task starts, the same for a new one and one run again (KAN-640)."""
     try:
-        await frontdoor.check_abilities(task, task.environment)
-        await frontdoor.check_task_files(task, task.environment)
-        await frontdoor.check_follow_up(task, task.environment)
-        await frontdoor.check_model(task, task.environment)
+        await frontdoor.check_start(task)
     except frontdoor.FrontDoorError as exc:
         raise _http(exc) from exc
     if task.environment == "browser" and not test_safe_mode_enabled():

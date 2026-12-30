@@ -139,12 +139,13 @@ Put your Gemini key in `.env` (or in `~/.operon/operon.env`, an optional per-use
   does not change any score (KAN-206).
 - **Run a task again with changes (KAN-640).** `GET /app/api/runs/{id}/again[?model=&permission_mode=]` says what a
   second try would have: the first run's `model` and `permission_mode`, the model choices, the tool `rows` that can
-  work for it, `cannot_repeat`, `not_recorded`, `cost_usd`, `limit_usd`, `no_limit`, `same_folder`, `new_folder`, `model_why` and `why_not`. It starts nothing.
+  work for it, `cannot_repeat`, `not_recorded`, `cost_usd`, `limit_usd`, `no_limit`, `same_folder`, `new_folder`, `model_why`, `model_note` and `why_not`. It starts nothing.
   `POST` takes only `{model, permission_mode, abilities}` (the changes) and starts one new run: its words,
   environment, start page, step limit, plan-first, folder, uploaded files (only if unchanged since the upload) and
   `follow_up_of` are the first run's, its tools what the first run had (`settings.json`), and it goes through the same
   checks and limits as any start. The new run's status holds `compare_with`. 409 while another task runs.
-  A row with `off_now` is on as in the first run although the computer's settings have it off now.
+  With no model to pick here (another model service), a first run that named one runs on the model set in the
+  computer's settings, and `model_note` says so. A row with `off_now` is on as in the first run although the computer's settings have it off now.
   The model judged is the one that would run: when the first run's can no longer be used, `model_why` says so and
   another pick starts. No dollar limit can stop the run when its model is in `no_limit`, or while a row with
   `unpriced` is on. A first run with uploaded files and a work folder is run again only while `OPERON_WORK_FOLDER`

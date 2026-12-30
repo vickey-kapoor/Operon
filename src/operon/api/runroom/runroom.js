@@ -4932,6 +4932,7 @@
 
   function redoNotes() {
     var data = redo.data, notes = [];
+    if (data.model_note) notes.push(data.model_note);
     if (data.same_folder) notes.push("It works in the same folder, with what the first run changed.");
     if (data.new_folder) notes.push("The first run had no folder. This one also works in the folder set in OPERON_WORK_FOLDER.");
     if (data.cannot_repeat.length) notes.push("Cannot be repeated now: " + data.cannot_repeat.join(", ") + ".");
@@ -4967,7 +4968,7 @@
     showNote("redo-model-why", data.model_why || "");
     setText($("redo-cost"), redoCost());
     // Nothing to start until something differs from the first run.
-    var differs = changed || redo.model !== redo.first.model || redo.mode !== redo.first.permission_mode;
+    var differs = changed || !!data.model_note || redo.model !== redo.first.model || redo.mode !== redo.first.permission_mode;
     $("redo-start").disabled = redo.starting || !!data.why_not || !!data.model_why || !differs;
   }
 

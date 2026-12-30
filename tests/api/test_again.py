@@ -465,3 +465,17 @@ async def test_an_unpriced_check_that_cannot_be_switched_off_leaves_no_dollar_li
     box = (await _get(f"/app/api/runs/{first}/again" + (f"?model={model}" if model else ""))).json()
 
     assert set(box["no_limit"]) == {option["id"] for option in box["models"]["options"]}
+
+
+async def test_with_no_model_to_pick_the_set_one_runs_it_and_the_box_says_so(runs, monkeypatch) -> None:
+    first = await runs.make([_done()])
+    assert (await _record(runs, first)).model
+    monkeypatch.setenv("OPERON_BROWSER_BACKEND", "model")  # another model service: no model to pick
+    monkeypatch.setenv("OPERON_MODEL_PROFILE", "claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-test-key")
+
+    box = (await _get(f"/app/api/runs/{first}/again")).json()
+
+    assert (box["models"], box["model"], box["model_why"], box["why_not"]) == (None, None, None, None)
+    assert box["model_note"] == again.MODEL_REPLACED
+    assert (await _record(runs, await _again(runs, first))).model is None

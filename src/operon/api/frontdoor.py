@@ -232,6 +232,15 @@ async def start_task(
     return await run_status(response.run_id)
 
 
+async def check_start(task: FrontDoorTask) -> None:
+    """Every refusal of a start that can be told beforehand, for the route that starts a task and for the box
+    that says whether it would (KAN-640)."""
+    await check_abilities(task, task.environment)
+    await check_task_files(task, task.environment)
+    await check_follow_up(task, task.environment)
+    await check_model(task, task.environment)
+
+
 async def check_task_files(task: RunTaskRequest | FrontDoorTask, environment: str) -> None:
     """Refuse files or a folder a run cannot use (KAN-397), before anything is started or saved.
 

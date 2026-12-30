@@ -157,6 +157,8 @@ class AgentState(StrictModel):
     # KAN-575: the model's own question (masked) while the run waits on the answer; None otherwise. Apart from
     # ``pause_reason``, which a restart overwrites.
     model_question: str | None = Field(default=None, json_schema_extra={"ending": True})
+    # KAN-633: the ready-made answers of that question, as offered; empty when none are.
+    model_choices: list[str] = Field(default_factory=list, json_schema_extra={"ending": True})
     # KAN-580: the person pressed Stop on the Run room page (a CLI or API stop leaves it False).
     stopped_by_person: bool = Field(default=False, json_schema_extra={"ending": True})
     # KAN-226: what the pause waits on, so an approval survives a restart; None otherwise.
@@ -165,7 +167,8 @@ class AgentState(StrictModel):
     def cancel_ask(self) -> None:
         """Drop the question this pause was asking. A start page, if one was waiting, stays.
 
-        The question is ``hitl_message``, ``pause_reason``, ``model_question`` and ``pending_approval.reason``.
+        The question is ``hitl_message``, ``pause_reason``, ``model_question`` (with
+        ``model_choices``) and ``pending_approval.reason``.
         A takeover cancels the approval, so those three go together: a later yes must not
         answer a question this transition already dropped (KAN-236).
         """
@@ -173,6 +176,7 @@ class AgentState(StrictModel):
         self.pause_reason = None
         self.pause_action = None
         self.model_question = None
+        self.model_choices = []
         pending = self.pending_approval
         if pending is not None:
             self.pending_approval = PendingApproval(start_url=pending.start_url)
@@ -188,6 +192,8 @@ class AgentState(StrictModel):
         parts: list[Any] = [self.run_id, asked, pending.model_dump(mode="json") if pending is not None else None]
         if self.stop_reason is StopReason.WAITING_FOR_USER:
             parts.append(self.step_count)
+        if self.model_choices:  # KAN-633: only then, so every other question keeps its id
+            parts.append(self.model_choices)
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).hexdigest()[:16]
 
     def reopen(self, *, end_marker_only: bool = False) -> None:

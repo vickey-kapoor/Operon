@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -24,9 +25,10 @@ from operon.agent.backends.model_adapter.registry import ModelProfile
 from operon.clients.anthropic_computer_use import AnthropicComputerUseHttpClient
 from operon.core.paths import prompts_dir
 from operon.models.capture import CaptureFrame
-from operon.models.common import RunStatus
+from operon.models.common import RunStatus, RunTaskRequest, StepRequest
 from operon.models.policy import ActionType
 from operon.models.state import AgentState
+from tests.agent.backends.test_gemini_give_up import _browser, _loop, _reply
 
 QUESTION = "Which account should I use?"
 
@@ -279,3 +281,70 @@ def _colours(value: Any) -> list[tuple]:
 def _colour(data: str) -> tuple:
     with Image.open(io.BytesIO(base64.b64decode(data))) as image:
         return tuple(min(255, round(c / 8) * 8) for c in image.convert("RGB").getpixel((0, 0)))
+
+
+# KAN-633: ready-made answers, in every model format.
+
+CHOICES = ["The work one", "The home one"]
+ASKING = {"question": QUESTION, "choices": CHOICES}
+
+
+def _asking_backend(fmt: str, args: dict) -> tuple[Any, Any]:
+    """A backend whose first reply asks with ``args``, and what it sends to the model."""
+    if fmt == "gemini":
+        backend, client = _browser([_reply({"name": "ask_user", "args": args}), _reply({"name": "wait_5_seconds", "args": {}})])
+        sent: list[str] = []
+        real = client.generate_turn
+
+        async def generate_turn(*, contents: list[dict]) -> dict:
+            sent.append(json.dumps(contents, default=str))
+            return await real(contents=contents)
+
+        client.generate_turn = generate_turn
+        return backend, lambda: sent[-1]
+    if fmt == "claude":
+        client = Claude([
+            {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "b", "name": "ask_user", "input": args}]},
+            {"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]},
+        ])
+        return _claude(client), lambda: json.dumps(client.requests[-1], default=str)
+    if fmt == "openai":
+        responses = Responses([{"id": "r1", "output": [
+            {"type": "function_call", "call_id": "b", "name": "ask_user", "arguments": json.dumps(args)},
+        ]}, {"id": "r2", "output": []}])
+        backend = OpenAIComputerUseBackend(
+            profile=ModelProfile(name="o", adapter="openai_native", model="gpt-6.1-sol"), client=responses,
+            environment="browser", task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+        )
+        return backend, lambda: json.dumps(responses.requests[-1]["input_items"], default=str)
+    chat = Chat([_chat_reply(("b", "ask_user", args)), _chat_reply(("c", "wait", {"seconds": 1}))])
+    backend = ModelAdapterBackend(
+        profile=ModelProfile(name="m", adapter="openai_compat", model="m", parser="neutral_tools"), client=chat,
+        environment="browser", task_prompt_path=prompts_dir() / "model_adapter_task_prompt.txt",
+    )
+    return backend, lambda: json.dumps(chat.requests[-1]["messages"][-1], default=str)
+
+
+@pytest.mark.parametrize("args", [ASKING, {"question": QUESTION}], ids=["choices", "none"])
+@pytest.mark.parametrize("fmt", ["gemini", "claude", "openai", "chat"])
+async def test_every_format_offers_the_choices_and_reads_the_picked_one(monkeypatch, tmp_path, fmt, args) -> None:
+    from operon.agent import hitl
+
+    monkeypatch.setenv("OPERON_ASK_USER", "on")
+    monkeypatch.setattr(hitl, "notify_desktop", lambda *a, **k: None)
+    monkeypatch.setattr(hitl, "post_hitl_webhook", AsyncMock())
+    monkeypatch.setattr(hitl, "start_escalation_timer", AsyncMock())
+    backend, newest_request = _asking_backend(fmt, args)
+    loop, _, executor = _loop(tmp_path, backend)
+    run_id = (await loop.start_run(RunTaskRequest(intent="Open the page", max_steps=10))).run_id
+
+    await loop.step_run(StepRequest(run_id=run_id))
+    record = await loop.run_store.get_run(run_id)
+    assert record.status is RunStatus.WAITING_FOR_USER and executor.execute.await_count == 0
+    assert record.model_choices == args.get("choices", [])
+
+    picked = "The home one" if "choices" in args else "something typed"
+    await loop.resume_run(run_id, answer=picked)
+    await loop.step_run(StepRequest(run_id=run_id))
+
+    assert picked in newest_request()

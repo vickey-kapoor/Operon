@@ -537,6 +537,8 @@ async def _answer(
 async def _answer_question(client, run_id: str, waiting: dict[str, Any], ask, out) -> dict[str, Any]:
     """The model's own question (KAN-575): words answer it, and nothing is approved."""
     out(f"Operon has a question: {waiting['reason']}")
+    if waiting.get("choices"):  # KAN-633: shown to read, the person still types
+        out(f"Possible answers: {' / '.join(waiting['choices'])}")
     out("Don't type a password or code here; use /take and type it on screen.")
     reply = (await asyncio.to_thread(
         ask, "Type your answer / Enter to continue without one / /take to take over / /stop to stop: "

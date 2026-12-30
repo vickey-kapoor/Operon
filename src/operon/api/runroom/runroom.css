@@ -302,9 +302,11 @@ a.cut-off-meta { color: var(--blue-text); }
 .ask-title { margin: 0; font: 600 16px/1.4 var(--font); }
 .approve-why { color: #5D5D5D; white-space: pre-wrap; }
 .approve-actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding: 8px 0 14px; background: #fff; }
+.approve-actions.choices { position: static; }
 .approve-card button { min-height: 44px; max-width: 100%; padding: 8px 20px; border: 1px solid #D4D4D4; border-radius: 999px; background: #fff; font-weight: 500; overflow-wrap: anywhere; cursor: pointer; }
 .approve-card button:disabled { cursor: not-allowed; }
 .approve-card .btn-approve { border-color: #0D0D0D; background: #0D0D0D; color: #fff; }
+.approve-card .btn-quiet { border-color: transparent; color: #5D5D5D; }
 .plan-steps { margin: 0; padding-left: 22px; }
 .plan-edit-label { font-size: 14px; font-weight: 600; }
 .plan-edit { flex: none; width: 100%; padding: 10px 12px; font-size: 15px; line-height: 1.6; resize: vertical; }

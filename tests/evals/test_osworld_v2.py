@@ -47,7 +47,7 @@ class BaseTask(dict):
 # The fake desktop: serves a "drawn" screenshot, records its environment and does what ``probe/behaviour``
 # says for the task. It lives in the checkout, so it runs in the runner's child like the real one.
 DESKTOP_ENV = """
-import json, os, signal, threading, time, weakref
+import json, os, signal, sys, threading, time, weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -61,6 +61,18 @@ def lose_a_stop():
     thing = Thing()
     ref = weakref.ref(thing, lambda _: os.kill(os.getpid(), signal.SIGTERM))
     del thing
+
+
+def lose_a_stop_while_operon_runs():
+    # The runner is __main__ here, and reads the spend at every poll.
+    main, pids = sys.modules["__main__"], PROBE.parents[1] / "fake_operon" / "pids"
+    task_spend, lost = main.task_spend, []
+    def spend(runs_root):
+        if pids.exists() and not lost:
+            lost.append(True)
+            lose_a_stop()
+        return task_spend(runs_root)
+    main.task_spend = spend
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -107,6 +119,8 @@ class DesktopEnv:
         print(task_config["instruction"])
         if self.behaviour().get("setup") == "lose a stop":
             lose_a_stop()
+        if self.behaviour().get("operon") == "lose a stop":
+            lose_a_stop_while_operon_runs()
         if self.behaviour().get("setup") == "error":
             raise RuntimeError(task_config["instruction"])
         if self.behaviour().get("setup") == "odd":
@@ -605,16 +619,20 @@ def test_kan_649_a_stop_lost_in_a_weakref_callback_still_ends_the_run(
 
 
 @posix
-@pytest.mark.parametrize("where", ["setup", "evaluate"])
+@pytest.mark.parametrize("where", ["setup", "operon", "evaluate"])
 def test_kan_649_a_stop_the_worker_lost_still_ends_it(world: World, capfd: pytest.CaptureFixture[str],
                                                       where: str) -> None:
-    world.mode(cost=0.2, hang=where == "setup")  # hang: a started operon writes "pids"
+    world.mode(cost=0.2, hang=where != "evaluate")  # hang: a started operon writes "pids"
     world.behave(t001={where: "lose a stop"})
     assert world.run("--task-timeout", "3") == 1
     assert "The run ended early: exit code " in world.said(capfd)
     assert not (world.repo / "probe" / "task_env_002").exists()  # no other task was started
     if where == "setup":
         assert not (world.fake / "pids").exists()  # no paid operon was started
+    elif where == "operon":
+        all_gone(world)
+        assert not (world.repo / "probe" / "running_at_evaluate").exists()  # stopped, not timed out and scored
+        assert world.report()[0]["results"][0]["cost_usd"] == 0.2  # money already spent is still counted
     else:
         assert world.report()[0]["results"][0]["status"] == "passed"  # a finished score is kept
 
@@ -634,24 +652,6 @@ def test_kan_649_a_stop_lost_during_the_fetch_still_ends_it(world: World, capfd:
     monkeypatch.setattr(world.hub, "open", open_then_lose)
     assert world.fetch() == 130
     assert "The fetch was stopped by a signal." in world.said(capfd)
-
-
-@posix
-def test_kan_649_a_stop_lost_while_operon_runs_ends_it_at_the_next_poll(tmp_path: Path) -> None:
-    stop = runner.StopAsked()
-    polls = 0
-
-    def check() -> None:
-        nonlocal polls
-        polls += 1
-        stop.asked = polls == 3  # before the start, a poll, then the lost stop
-        stop.check()
-
-    code = f"import os, time; open({str(tmp_path / 'pid')!r}, 'w').write(str(os.getpid())); time.sleep(60)"
-    run = runner.capped_run(tmp_path / "runs", 1.0, 0.5, [], check_stop=check)
-    with pytest.raises(KeyboardInterrupt):
-        run([sys.executable, "-c", code], timeout=20)
-    assert not alive(int((tmp_path / "pid").read_text()))
 
 
 @posix
